@@ -1,7 +1,7 @@
 # ONI Together Project Memory
 
-Last grounded review: 2026-07-13
-Reviewed baseline: `1030b2685e8f729b928cd3928e50dbbfd25dacd1` (`v0.7.3-alpha` code line)
+Last grounded review: 2026-11-27
+Reviewed baseline: `b58714d7` (`v0.8` + November Bugfix Update `764025` + `FixRoomConstrains`), rebased `liweijin` @ `2847c0da`
 
 This document is durable project-specific context for maintaining the `liweijin` branch. Update it when architecture, build prerequisites, branch policy, or verified behavior changes. Do not use it as a task-progress log.
 
@@ -30,10 +30,11 @@ Maintenance scope is deliberately gameplay-first. This is trusted friends/family
 Supported network choices are abstracted behind transport interfaces:
 
 - Steamworks lobby/P2P transport;
-- Riptide LAN/direct-IP transport;
+- LiteNetLib LAN/direct-IP transport (default LAN transport since v0.8, with LAN broadcast discovery and 4 channels);
+- Riptide LAN/direct-IP transport (legacy selectable fallback; host and clients must use matching LAN transports);
 - LAN save transfer can use a separate TCP file-transfer path.
 
-Lobby limits in `NetworkConfig` are minimum 2, default 4, maximum 16. These are protocol/UI limits, not a stability guarantee.
+Lobby limits in `NetworkConfig` are minimum 2, default 4, maximum 16. Server tick rate is configurable in lobby settings (20, 30, 60 default, 90, 120, 128 TPS). These are protocol/UI limits, not a stability guarantee.
 
 ## Solution shape
 
@@ -58,7 +59,7 @@ Lobby limits in `NetworkConfig` are minimum 2, default 4, maximum 16. These are 
    - Experimental `net8.0` executable.
    - Not a production-ready headless ONI server.
 
-The repository contains roughly 489 tracked C# files at this baseline; the overwhelming majority live under `ONI_Together/`.
+The repository contains roughly 591 tracked C# files at the `v0.8` (`b58714d7`) baseline; the overwhelming majority live under `ONI_Together/`, with the new Mirror-style `OxySync` framework split across `Shared/OxySync/` and `ONI_Together/Networking/OxySync/`.
 
 ## Initialization and runtime loop
 
@@ -92,7 +93,7 @@ Primary entry point:
 - checks inactive save transfers on clients;
 - flushes transport packet queues.
 
-Phase 0 synchronization foundations are recorded in `docs/implementation/2026-07-13-phase0-sync-foundations.md`. The maintained branch now uses receiver-local monotonic time for entity snapshot freshness and a thread-safe, bounded per-frame FIFO for TCP/background callbacks. Pure regression tests run independently of ONI under `tests/`, but the Unity integration still requires a full U59 build and dual-instance runtime verification.
+Phase 0 synchronization foundations are recorded in `docs/implementation/2026-07-13-phase0-sync-foundations.md` and re-audited against `v0.8` in `docs/audits/2026-11-27-v08-architecture-audit.md`. After rebasing onto `v0.8`, legacy `EntityPositionHandler` / `EntityPositionPacket` were superseded by upstream `OxySyncEntityPositionHandler`, while `MainThreadExecutor`'s thread-safe bounded `FrameActionQueue` remains active on `liweijin`. Pure managed regression tests (`tests/ONI_Together.Core.Tests`) passed `13/13` on Colab CPU (`.NET 8.0.428`, commit `2847c0d`); full `TargetGameVersion=764025` compilation and dual-instance runtime verification still require 8ka with licensed ONI assemblies.
 
 ## Session, transport, and connection state
 

@@ -1,8 +1,19 @@
 # ONI Together 实时联机与同步性能路线图
 
-更新日期：2026-07-13
+更新日期：2026-11-27
 
-源码基线：`9a7aca573f22e02bae6bd115abdc034cc08ab1f3`。后续 `fe6b2ef9abe7d0b44bbc827e90e5010500a3949e` 只修改维护规则，Mod 源码未变化。
+源码基线：已 Rebase 至上游 `b58714d7`（`v0.8` + November Bugfix Update `764025` + `FixRoomConstrains`），当前 `liweijin` 代码基线 `2847c0da`。
+
+## v0.8 Rebase 后增量状态（2026-11-27）
+
+- **上游已大幅推进**：引入 `OxySync` 框架、按小行星/16x16 区块划分的 `InterestGroups`、默认 LAN 传输切至 `LiteNetLib`、可调 `ServerTickRate`（20–128 TPS）、`Network Overlay`、`resource-syncer-v2`（PR #262）及建筑运行快照（PR #261）。
+- **已验证项**：`tests/ONI_Together.Core.Tests` 在 Colab CPU（`.NET SDK 8.0.428`）实测 `13 passed, 0 failed`；`MainThreadExecutor` 的 `FrameActionQueue` 有界主线程队列修复在 `v0.8` 上依然有效且零冲突保留。
+- **新发现的高优修复项（详见 `docs/audits/2026-11-27-v08-architecture-audit.md`）**：
+  1. **P0**：`Shared/OxySync/NetworkTransform.cs` 尚未接入 `SnapshotTimeline`，仍在用客户端 `UtcNow` 直接对比主机时间戳，且 `AddSnapshot` 未拒绝乱序旧包；
+  2. **P0（官方已知）**：小人进入太空火箭崩溃（需在 8ka 采集 `Player.log` 堆栈，并补齐 `Grid.IsValidCell`、`VitalStatsSyncer` 判空与火箭登舱同步）；
+  3. **P1**：`OxySyncManager.Update()` 每 Tick 为 `GetPlayersInGroup().Count` 分配临时 `List<ulong>`、销毁清理未同步移除索引、且未变脏对象不更新 `InterestGroup`；
+  4. **P1**：`LiteNetLibServer.OnPeerDisconnected` 漏清 `InterestGroupManager.ClearPlayer(clientId)`，且 `MarkClientLoading` / `ConsumeReconnectFromLoad` 未实现；
+  5. **P1**：`OxySync` 多处用 `string.GetHashCode()` 作网络 ID，与 `.NET 8` 独立端存在跨进程随机哈希不兼容风险。
 
 ## 范围
 
@@ -12,18 +23,19 @@
 - 光标、小人、动画、任务、建筑和世界状态连续可见；
 - 丢包、乱序、延迟和短暂断线不会形成永久分叉；
 - 大殖民地与 Hard Sync 不应造成严重卡顿；
-- U59 新玩法纳入明确同步覆盖。
+- 最新版本（`764025` / November Bugfix Update 及相关 DLC）新玩法纳入明确同步覆盖。
 
 账号认证、权限、反作弊、对抗性客户端、玩家资产归属和独立物品不在范围内。
 
 详细证据：
 
+- `docs/audits/2026-11-27-v08-architecture-audit.md`（v0.8 架构审计与 Colab CPU 实测）
 - `docs/audits/2026-07-13-sync-correctness.md`
 - `docs/audits/2026-07-13-network-performance.md`
 - `docs/audits/2026-07-13-gameplay-sync-coverage.md`
 - `docs/implementation/2026-07-13-phase0-sync-foundations.md`
 
-前三份结论来自静态代码审计。Phase 0 已开始修复本地时钟新鲜度和主线程回调队列，并在 8ka 通过不依赖 ONI 的聚焦测试；在取得 U59 程序集并完成兼容编译、双实例和故障注入前，仍不宣称 Unity 集成或运行时行为已验证。
+Phase 0 已完成主线程回调队列重构并在 Colab CPU（`.NET 8.0.428`）通过 13/13 纯托管核心测试；在 8ka 取得 `764025` 程序集并完成完整编译、双实例和故障注入前，仍不宣称 Unity 集成或运行时行为已验证。
 
 ## 总体判断
 
