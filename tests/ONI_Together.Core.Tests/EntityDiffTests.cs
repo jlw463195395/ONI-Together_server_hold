@@ -196,3 +196,78 @@ static class CellGatedQueueTests
         if (!value) throw new InvalidOperationException("expected true");
     }
 }
+
+static class EntityDigestTests
+{
+    public static readonly (string Name, System.Action Run)[] All =
+    {
+        ("chunk digest does not depend on order", DigestIsOrderIndependent),
+        ("chunk digest changes when an item moves or its mass step changes", DigestSeesMovesAndMass),
+        ("cells map to 16x16 chunks", CellsMapToChunks),
+        ("digest schedule puts settled changes first and walks the rest", ScheduleOrder),
+        ("resync planner caps requests and waits out the cooldown", PlannerCapsAndCoolsDown),
+        ("a matching digest cancels a pending resync", MatchCancelsRequest),
+    };
+
+    private static void DigestIsOrderIndependent()
+    {
+        var a = new Shared.Sync.ChunkDigest();
+        var b = new Shared.Sync.ChunkDigest();
+        ulong x = Shared.Sync.EntityDigest.Building(500, 12345, 0, 1), y = Shared.Sync.EntityDigest.Item(7, 999, 501, 200f);
+        a.Add(x); a.Add(y);
+        b.Add(y); b.Add(x);
+        Check(a.Equals(b) && a.Count == 2);
+    }
+
+    private static void DigestSeesMovesAndMass()
+    {
+        Check(Shared.Sync.EntityDigest.Item(7, 999, 501, 200f) != Shared.Sync.EntityDigest.Item(7, 999, 502, 200f));
+        Check(Shared.Sync.EntityDigest.Item(7, 999, 501, 100f) == Shared.Sync.EntityDigest.Item(7, 999, 501, 101f));
+        Check(Shared.Sync.EntityDigest.Item(7, 999, 501, 100f) != Shared.Sync.EntityDigest.Item(7, 999, 501, 150f));
+        Check(Shared.Sync.EntityDigest.Building(500, 1, 0, 1) != Shared.Sync.EntityDigest.Building(500, 1, 1, 1));
+    }
+
+    private static void CellsMapToChunks()
+    {
+        Check(Shared.Sync.EntityDigest.ChunksPerRow(736) == 46);
+        Check(Shared.Sync.EntityDigest.ChunkCount(736, 304) == 46 * 19);
+        Check(Shared.Sync.EntityDigest.ChunkOf(134 * 736 + 53, 736) == 8 * 46 + 3);
+        Check(Shared.Sync.EntityDigest.ChunkOf(-1, 736) == -1);
+    }
+
+    private static void ScheduleOrder()
+    {
+        var schedule = new Shared.Sync.DigestSchedule(10, 2);
+        var batch = new List<int>();
+        schedule.MarkChanged(7, 0);
+        schedule.Next(4, 1, batch);
+        Check(string.Join(",", batch) == "0,1,2,3");
+        schedule.Next(4, 2.5, batch);
+        Check(string.Join(",", batch) == "7,4,5,6");
+        Check(schedule.Pending == 0);
+    }
+
+    private static void PlannerCapsAndCoolsDown()
+    {
+        var planner = new Shared.Sync.ResyncPlanner(10, 2);
+        planner.Observe(1, false); planner.Observe(2, false); planner.Observe(3, false);
+        Check(string.Join(",", planner.Take(0)) == "1,2");
+        Check(string.Join(",", planner.Take(1)) == "3");
+        planner.Observe(1, false);
+        Check(planner.Take(5).Count == 0);
+        Check(string.Join(",", planner.Take(11)) == "1");
+    }
+
+    private static void MatchCancelsRequest()
+    {
+        var planner = new Shared.Sync.ResyncPlanner(10, 4);
+        planner.Observe(4, false);
+        planner.Observe(4, true);
+        Check(planner.Take(0).Count == 0);
+    }
+
+    private static void Check(bool value)
+    {
+        if (!value) throw new InvalidOperationException("expected true");
+    }
+}

@@ -14,5 +14,6 @@
     <Compile Include="../../Shared/Diagnostics/EntityDiff.cs" Link="Production/EntityDiff.cs" />
     <Compile Include="../../Shared/Diagnostics/EntityOrigin.cs" Link="Production/EntityOrigin.cs" />
     <Compile Include="../../Shared/Sync/CellGatedQueue.cs" Link="Production/CellGatedQueue.cs" />
+    <Compile Include="../../Shared/Sync/EntityDigest.cs" Link="Production/EntityDigest.cs" />
   </ItemGroup>
 </Project>

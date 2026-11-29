@@ -1,5 +1,5 @@
 # Host + client smoke on 188: join, run 45 s at 3x, pause, settle, compare clocks and entity census, quit, restore mods.json.
-param([int]$RunSeconds = 45)
+param([int]$RunSeconds = 45, [switch]$NoReconcile)
 $ErrorActionPreference = 'Continue'
 . D:\oni-test\scripts\oni_ctl.ps1
 function Get-Field([string]$Line, [string]$Name) { if ($Line -match "$Name=(\S+)") { return $Matches[1] }; return '' }
@@ -15,6 +15,7 @@ try {
     while ((Get-Date) -lt $deadline) { Start-Sleep -Seconds 4; Assert-OniSingle; $s = Invoke-Oni host 'status' 20; if ($s -match 'inGame=True' -and $s -match 'inSession=True') { break } }
     "HOST READY after {0:N0}s: {1}" -f ((Get-Date) - $t0).TotalSeconds, $s
     if (-not ($s -match 'inGame=True' -and $s -match 'inSession=True')) { throw 'host did not load the save and start the server' }
+    if ($NoReconcile) { "RECON " + (Invoke-Oni host 'recon off' 20) }
 
     Start-OniInstance client
     if (-not (Wait-OniReady client 90)) { throw 'client harness not ready within 90 s (dev mod not loaded?)' }
@@ -57,6 +58,8 @@ try {
         if ($hv -ne $kv) { "  DIFF {0} host={1} client={2}" -f $n, $hv, $kv }
     }
 
+    "RECON host: " + ((Invoke-Oni host 'recon' 20) -replace '^.*=> ', '')
+    "RECON client: " + ((Invoke-Oni client 'recon' 20) -replace '^.*=> ', '')
     # Per-object diff of every live networked object, with the entity journals of both sides.
     $he = Invoke-Oni host 'entities h' 120
     $ce = Invoke-Oni client 'entities c' 120

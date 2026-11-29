@@ -48,6 +48,7 @@ namespace ONI_Together.Patches.World
 				packet.SetPrimaryData(pe);
 			}
 			PacketSender.SendToAllClients(packet);
+			ONI_Together.Networking.Synchronization.EntityReconciler.MarkChanged(Grid.PosToCell(go));
 		}
 
 		/// <summary>Client: an announcement of a loose item this client already has moves it and sets its mass.</summary>
@@ -107,6 +108,53 @@ namespace ONI_Together.Patches.World
 				return true;
 			__result = false;
 			return false;
+		}
+	}
+}
+
+namespace ONI_Together.Patches.World
+{
+	/// <summary>Host: a partial take leaves the pile lighter; clients only learned about full takes.</summary>
+	[HarmonyPatch(typeof(Pickupable), nameof(Pickupable.Take))]
+	internal static class Pickupable_Take_AnnounceRestPatch
+	{
+		private static void Postfix(Pickupable __instance, Pickupable __result)
+		{
+			if (!MultiplayerSession.IsHostInSession || __instance == null || __result == __instance || __instance.storage != null) return;
+			if (__instance.TotalAmount <= 0f) return;
+			try { ItemAnnouncements.Announce(__instance); }
+			catch (System.Exception ex) { DebugConsole.LogError($"[Pickupable_Take_AnnounceRestPatch] {ex}"); }
+		}
+	}
+
+	/// <summary>
+	/// Client: plants and rot do not make items here; the host spawns and announces them. Seen in the
+	/// 188 journal as client-only WoodLog / ColdWheatSeed (Crop.SpawnConfiguredFruit from the synced
+	/// plant state), RotPile (Rottable's Spoiled state, synced from the host) and ToxicSand
+	/// (RotPile.ConvertToElement), each next to the host's announced copy.
+	/// </summary>
+	[HarmonyPatch]
+	internal static class ClientLocalItemSpawnPatches
+	{
+		[HarmonyPatch(typeof(Crop), nameof(Crop.SpawnConfiguredFruit))]
+		[HarmonyPrefix]
+		private static bool SpawnConfiguredFruit() => !MultiplayerSession.IsClient;
+
+		[HarmonyPatch(typeof(Crop), nameof(Crop.SpawnSomeFruit))]
+		[HarmonyPrefix]
+		private static bool SpawnSomeFruit() => !MultiplayerSession.IsClient;
+
+		[HarmonyPatch(typeof(RotPile), "ConvertToElement")]
+		[HarmonyPrefix]
+		private static bool ConvertToElement() => !MultiplayerSession.IsClient;
+
+		/// <summary>The caller still sets the pile up this frame; Unity destroys it at the end of the frame.</summary>
+		[HarmonyPatch(typeof(Scenario), nameof(Scenario.SpawnPrefab), new[] { typeof(int), typeof(int), typeof(int), typeof(string), typeof(Grid.SceneLayer) })]
+		[HarmonyPostfix]
+		private static void DiscardLocalRotPile(GameObject __result, string name)
+		{
+			if (!MultiplayerSession.IsClient || __result == null || name != "RotPile") return;
+			__result.DeleteObject();
 		}
 	}
 }

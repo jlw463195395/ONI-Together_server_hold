@@ -1,0 +1,164 @@
+using HarmonyLib;
+using ONI_Together.DebugTools;
+using ONI_Together.Misc;
+using ONI_Together.Networking.Components;
+using ONI_Together.Networking.Packets.Tools.Build;
+using ONI_Together.Networking.Packets.World;
+using ONI_Together.Patches.World;
+using Shared.Sync;
+using System.Collections.Generic;
+using System.Linq;
+using UnityEngine;
+
+namespace ONI_Together.Networking.Synchronization
+{
+	internal static partial class EntityReconciler
+	{
+		/// <summary>Host: what one chunk holds, with what a client needs to recreate it.</summary>
+		private static EntityChunkStatePacket BuildState(int chunk)
+		{
+			int width = Grid.WidthInCells;
+			var state = new EntityChunkStatePacket { GridWidth = width, Chunk = chunk };
+			foreach (var building in global::Components.BuildingCompletes.Items)
+			{
+				if (!Counts(building)) continue;
+				int cell = Grid.PosToCell(building);
+				if (EntityDigest.ChunkOf(cell, width) != chunk) continue;
+				var pe = building.GetComponent<PrimaryElement>();
+				var deconstructable = building.GetComponent<Deconstructable>();
+				var materials = deconstructable != null && deconstructable.constructionElements != null && deconstructable.constructionElements.Length > 0
+					? deconstructable.constructionElements.Select(t => t.Name).ToList()
+					: new List<string> { pe != null && pe.Element != null ? pe.Element.tag.Name : "" };
+				var visualizer = building.GetComponent<KAnimGraphTileVisualizer>();
+				var facade = building.GetComponent<BuildingFacade>();
+				state.Buildings.Add(new EntityChunkStatePacket.BuildingEntry
+				{
+					Cell = cell,
+					PrefabId = building.Def.PrefabID,
+					Orientation = OrientationOf(building),
+					ObjectLayer = (int)building.Def.ObjectLayer,
+					Temperature = pe != null ? pe.Temperature : building.Def.Temperature,
+					Facade = facade != null && !string.IsNullOrEmpty(facade.CurrentFacade) ? facade.CurrentFacade : "DEFAULT_FACADE",
+					Materials = materials,
+					Connections = visualizer != null ? (int)visualizer.Connections : 0,
+				});
+			}
+			foreach (var item in global::Components.Pickupables.Items)
+			{
+				if (!Counts(item, out var identity)) continue;
+				int cell = Grid.PosToCell(item);
+				if (EntityDigest.ChunkOf(cell, width) != chunk) continue;
+				var pe = item.GetComponent<PrimaryElement>();
+				var kpid = item.GetComponent<KPrefabID>();
+				bool element = pe.Element != null && pe.Mass > 0f && item.GetComponent<SubstanceChunk>() != null
+					&& pe.ElementID != SimHashes.Creature && pe.ElementID != SimHashes.Void;
+				var position = item.transform.position;
+				state.Items.Add(new EntityChunkStatePacket.ItemEntry
+				{
+					NetId = identity.NetId,
+					IsElement = element,
+					Hash = element ? pe.Element.id.GetHashCode() : kpid.PrefabTag.GetHashCode(),
+					Name = element ? pe.Element.id.ToString() : kpid.PrefabTag.Name,
+					X = position.x, Y = position.y, Z = position.z,
+					Mass = pe.Mass, Temperature = pe.Temperature, DiseaseIdx = pe.DiseaseIdx, DiseaseCount = pe.DiseaseCount,
+				});
+			}
+			return state;
+		}
+
+		/// <summary>Client: make one chunk match the host's list.</summary>
+		internal static void ApplyChunkState(EntityChunkStatePacket state)
+		{
+			if (MultiplayerSession.IsHost || state.GridWidth != Grid.WidthInCells || !Utils.IsInGame()) return;
+			StatesApplied++;
+			int width = Grid.WidthInCells;
+			int built = 0, removed = 0, spawned = 0, moved = 0;
+			var removedNames = new List<string>();
+
+			var hostBuildings = new HashSet<(int, int, string)>(state.Buildings.Select(b => (b.Cell, b.ObjectLayer, b.PrefabId)));
+			var localBuildings = new HashSet<(int, int, string)>();
+			var extra = new List<GameObject>();
+			foreach (var building in global::Components.BuildingCompletes.Items)
+			{
+				if (!Counts(building)) continue;
+				int cell = Grid.PosToCell(building);
+				if (EntityDigest.ChunkOf(cell, width) != state.Chunk) continue;
+				var key = (cell, (int)building.Def.ObjectLayer, building.Def.PrefabID);
+				localBuildings.Add(key);
+				if (!hostBuildings.Contains(key)) extra.Add(building.gameObject);
+			}
+
+			var hostItems = new HashSet<int>(state.Items.Select(i => i.NetId));
+			foreach (var item in global::Components.Pickupables.Items)
+			{
+				if (!Counts(item, out var identity)) continue;
+				if (EntityDigest.ChunkOf(Grid.PosToCell(item), width) != state.Chunk) continue;
+				if (!hostItems.Contains(identity.NetId)) extra.Add(item.gameObject);
+			}
+			foreach (var go in extra)
+			{
+				removedNames.Add(EntityDump.PrefabOf(go));
+				go.DeleteObject();
+				removed++;
+			}
+
+			foreach (var b in state.Buildings)
+			{
+				if (localBuildings.Contains((b.Cell, b.ObjectLayer, b.PrefabId))) continue;
+				new BuildCompletePacket
+				{
+					Cell = b.Cell, PrefabID = b.PrefabId, Orientation = (Orientation)b.Orientation,
+					MaterialTags = b.Materials ?? new List<string>(), Temperature = b.Temperature, FacadeID = b.Facade,
+					UtilityConnectionFlags = (UtilityConnections)b.Connections, ObjectLayer = (ObjectLayer)b.ObjectLayer,
+				}.OnDispatched();
+				built++;
+			}
+
+			foreach (var i in state.Items)
+			{
+				var position = new Vector3(i.X, i.Y, i.Z);
+				if (NetworkIdentityRegistry.Exists(i.NetId) && NetworkIdentityRegistry.TryGetGameObject(i.NetId, out var known))
+				{
+					int before = Grid.PosToCell(known);
+					ItemAnnouncements.ApplyToKnownItem(known, position, i.IsElement, i.Mass, i.Temperature);
+					if (Grid.PosToCell(known) != before) moved++;
+					continue;
+				}
+				var spawn = i.IsElement
+					? new SpawnPrefabPacket(i.NetId, i.Hash, position, i.Mass, i.Temperature, i.DiseaseIdx, i.DiseaseCount, i.Name)
+					: new SpawnPrefabPacket(i.NetId, i.Hash, position, i.Name) { Mass = i.Mass, Temperature = i.Temperature, DiseaseIndex = i.DiseaseIdx, DiseaseCount = i.DiseaseCount };
+				spawn.OnDispatched();
+				spawned++;
+			}
+
+			Built += built; Removed += removed; Spawned += spawned; Moved += moved;
+			if (built + removed + spawned + moved > 0)
+				DebugConsole.Log($"[EntityReconciler] chunk {state.Chunk}: built {built}, removed {removed} ({string.Join(",", removedNames.Take(6))}), spawned {spawned}, moved {moved}");
+		}
+	}
+
+	/// <summary>Starts the reconciler with the world and tells the host's schedule which chunks changed.</summary>
+	[HarmonyPatch]
+	internal static class EntityReconcilerPatches
+	{
+		[HarmonyPatch(typeof(Game), "OnSpawn")]
+		[HarmonyPostfix]
+		private static void GameSpawned() => EntityReconciler.EnsureRunner();
+
+		[HarmonyPatch(typeof(Pickupable), nameof(Pickupable.OnSpawn))]
+		[HarmonyPostfix]
+		private static void ItemSpawned(Pickupable __instance) => EntityReconciler.MarkChanged(Grid.PosToCell(__instance));
+
+		[HarmonyPatch(typeof(Pickupable), nameof(Pickupable.OnCleanUp))]
+		[HarmonyPrefix]
+		private static void ItemCleanedUp(Pickupable __instance) => EntityReconciler.MarkChanged(Grid.PosToCell(__instance));
+
+		[HarmonyPatch(typeof(BuildingComplete), nameof(BuildingComplete.OnSpawn))]
+		[HarmonyPostfix]
+		private static void BuildingSpawned(BuildingComplete __instance) => EntityReconciler.MarkChanged(Grid.PosToCell(__instance));
+
+		[HarmonyPatch(typeof(BuildingComplete), nameof(BuildingComplete.OnCleanUp))]
+		[HarmonyPrefix]
+		private static void BuildingCleanedUp(BuildingComplete __instance) => EntityReconciler.MarkChanged(Grid.PosToCell(__instance));
+	}
+}

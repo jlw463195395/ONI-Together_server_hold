@@ -230,6 +230,10 @@ namespace ONI_Together.DebugTools
 						["prefabs"] = byPrefab,
 					});
 				}
+				case "recon":
+					// recon on|off: the host's entity reconciliation (off measures the raw event loss)
+					if (a.Length > 1) Networking.Synchronization.EntityReconciler.Enabled = a[1] != "off";
+					return $"recon enabled={Networking.Synchronization.EntityReconciler.Enabled} {Networking.Synchronization.EntityReconciler.Describe()} deferredDrops={Networking.Synchronization.DeferredDrops.Count}";
 				case "entities":
 					return EntityDump.Write(Path.Combine(Dir, "entities_" + a[1] + ".json"));
 				case "entdiff":
