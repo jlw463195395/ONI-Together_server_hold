@@ -1,6 +1,6 @@
 using Shared.Networking;
 
-var tests = new (string Name, Action Run)[]
+var tests = new (string Name, System.Action Run)[]
 {
     ("missing snapshot is stale", () => AssertTrue(SnapshotFreshness.IsStale(false, 0, 10, 2))),
     ("recent local receipt is fresh", () => AssertFalse(SnapshotFreshness.IsStale(true, 8.5, 10, 2))),
