@@ -156,7 +156,8 @@ namespace ONI_Together.SharedUniverse
 					Model.Set(StartWorldId, immigration.timeBeforeSpawn, immigration.bImmigrantAvailable, immigration.spawnIdx);
 					MigratedStartWorld = true;
 				}
-				TrackHomes();
+				// This may run while the save is still spawning (a pod's meter): only use homes already known.
+				TrackHomes(resolveHomes: false);
 				Mirror();
 			}
 			DebugConsole.Log($"[SharedUniverse] Printing pods: {plan.Mode} ({(IsAuthority ? "host" : "client")}{(MigratedStartWorld ? ", start world took the global timer" : string.Empty)}) start=w{StartWorldId} schedule=[{Schedule.Describe()}] {DescribeWorlds()}");
@@ -170,7 +171,7 @@ namespace ONI_Together.SharedUniverse
 			if (--_trackCountdown <= 0)
 			{
 				_trackCountdown = TrackEveryTicks;
-				TrackHomes();
+				TrackHomes(resolveHomes: true);
 			}
 			RefreshRunning();
 			_becameAvailable.Clear();
@@ -213,6 +214,18 @@ namespace ONI_Together.SharedUniverse
 			{
 				DebugConsole.Log($"[SharedUniverse] Printing pod timer for w{worldId} starts at the claim.");
 			}
+		}
+
+		/// <summary>HOST/offline: a pod spawned (load or new game); its home gets a timer even before the game runs.</summary>
+		public static void OnPodSpawned(Telepad pad)
+		{
+			var state = Instance;
+			var universe = SharedUniverseState.Instance;
+			if (pad == null || state == null || universe == null || !state.IsPerWorld || !state.IsAuthority)
+				return;
+			int world = pad.GetMyWorldId();
+			if (universe.Model.ClaimableResolved && universe.Model.Claims.IsClaimable(world) && state.Model.Track(world, state.Schedule))
+				DebugConsole.Log($"[SharedUniverse] Printing pod timer for w{world} at {state.Schedule.InitialInterval.ToString("0", CultureInfo.InvariantCulture)} s ({(state.Participates(world) ? "running" : "halted until claimed")}).");
 		}
 
 		/// <summary>
@@ -268,12 +281,16 @@ namespace ONI_Together.SharedUniverse
 			return "[" + string.Join("; ", parts) + "]";
 		}
 
-		private void TrackHomes()
+		/// <param name="resolveHomes">Let SharedUniverseState scan the cluster for its homes first (only once the game runs).</param>
+		private void TrackHomes(bool resolveHomes)
 		{
 			var universe = SharedUniverseState.Instance;
 			if (universe == null)
 				return;
-			universe.EnsureClaimableWorldsResolved();
+			if (resolveHomes)
+				universe.EnsureClaimableWorldsResolved();
+			if (!universe.Model.ClaimableResolved)
+				return;
 			foreach (int id in ImmigrationRules.TrackedHomes(universe.Model.Claims.GetClaimableWorlds(), HasPod))
 				if (Model.Track(id, Schedule))
 					DebugConsole.Log($"[SharedUniverse] Printing pod timer for w{id} at {Schedule.InitialInterval.ToString("0", CultureInfo.InvariantCulture)} s ({(Participates(id) ? "running" : "halted until claimed")}).");

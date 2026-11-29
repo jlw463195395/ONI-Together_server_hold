@@ -160,6 +160,13 @@ namespace ONI_Together.SharedUniverse
 			}
 		}
 
+		/// <summary>The first pod to spawn resolves the save's mode; every pod's home gets its timer (host) while loading.</summary>
+		[HarmonyPatch(typeof(Telepad), nameof(Telepad.OnSpawn))]
+		internal static class Telepad_OnSpawn_Track
+		{
+			public static void Postfix(Telepad __instance) => WorldImmigrationState.OnPodSpawned(__instance);
+		}
+
 		// ---- scopes: vanilla code that reads Immigration for one pod ----------------------------------------
 
 		/// <summary>Portal open/close, "printables available" notification (status item), "next print" status item.</summary>
