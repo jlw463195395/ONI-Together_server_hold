@@ -96,10 +96,14 @@ namespace Shared.SharedUniverse
             return ClaimResult.Claimed;
         }
 
+        /// <summary>The player's home world; <paramref name="worldId"/> is -1 when there is none (world 0 is a real world).</summary>
         public bool TryGetHome(string? rawKey, out int worldId)
         {
+            // Dictionary.TryGetValue writes default(int) = 0 on a miss, so reset after it.
+            if (PlayerKey.TryNormalize(rawKey, out string? key) && _homeByKey.TryGetValue(key, out worldId))
+                return true;
             worldId = -1;
-            return PlayerKey.TryNormalize(rawKey, out string? key) && _homeByKey.TryGetValue(key, out worldId);
+            return false;
         }
 
         public bool TryGetOwner(int worldId, [NotNullWhen(true)] out string? key)
@@ -110,9 +114,11 @@ namespace Shared.SharedUniverse
         /// <summary>The player gives up their home; the world becomes claimable again (its colony stays).</summary>
         public bool Release(string? rawKey, out int releasedWorldId)
         {
-            releasedWorldId = -1;
             if (!PlayerKey.TryNormalize(rawKey, out string? key) || !_homeByKey.TryGetValue(key, out releasedWorldId))
+            {
+                releasedWorldId = -1;
                 return false;
+            }
 
             _homeByKey.Remove(key);
             _ownerByWorld.Remove(releasedWorldId);
