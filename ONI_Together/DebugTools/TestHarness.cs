@@ -174,7 +174,7 @@ namespace ONI_Together.DebugTools
 		///  dig CELL | cancel CELL | deconstruct CELL | sweep CELL | sweepitem CELL | unsweepitem CELL
 		///  build PREFAB CELL ELEMENT [ORIENTATION 0-3] | prio CELL VALUE | speed 0-3 | pause | unpause | toggle
 		///  camera CELL | dump NAME X0 Y0 X1 Y1 | dupes NAME | hardsync | fps N
-		///  log TEXT | status | xy CELL | dumpc NAME CELL RADIUS | items CELL | quit
+		///  log TEXT | status | xy CELL | dumpc NAME CELL RADIUS | items CELL | universe | quit
 		/// </summary>
 		private static string PauseStatus()
 		{
@@ -191,6 +191,8 @@ namespace ONI_Together.DebugTools
 					return $"seed={CustomGameSettings.Instance?.GetCurrentWorldgenSeed()} save={SaveGame.Instance?.BaseName} world={ClusterManager.Instance?.activeWorld?.name} grid={Grid.WidthInCells}x{Grid.HeightInCells}";
 				case "status":
 					return $"host={MultiplayerSession.IsHost} loss={DropUnreliableChance} dropped={_droppedUnreliable} inSession={MultiplayerSession.InActiveSession} client={GameClient.State} players={MultiplayerSession.PlayerCount} inGame={Utils.IsInGame()} speed={SpeedControlScreen.Instance?.GetSpeed()} paused={SpeedControlScreen.Instance?.IsPaused} {PauseStatus()} cycle={GameClock.Instance?.GetCycle()} time={GameClock.Instance?.GetTime():F1} ids={NetworkIdentityRegistry.Count} grid={Grid.WidthInCells}x{Grid.HeightInCells}";
+				case "universe":
+					return ONI_Together.SharedUniverse.PlayerIdentityService.Describe();
 				case "xy":
 				{
 					int cell = ParseCell(a[1]);

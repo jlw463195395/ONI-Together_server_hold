@@ -8,7 +8,10 @@ namespace ONI_Together.Networking
 		// Version 2 introduces deterministic OxySync field/RPC hashes, dedicated
 		// TargetRpc dispatch, and bounded/null-aware RPC and Variant framing.
 		// Version 1 peers must not connect because their wire identifiers differ.
-		public const int CurrentProtocolVersion = 2;
+		// Version 3 (m4/foundations) appends the persistent player key and display name to
+		// GameStateRequestPacket and changes chunk interest-group ids to bit-packed (world, chunk)
+		// ids (Shared/OxySync/InterestGroupIds.cs). Version 2 peers are rejected by the version check.
+		public const int CurrentProtocolVersion = 3;
 
 		private static int? _packetFingerprint;
 		private static string _modVersion;
