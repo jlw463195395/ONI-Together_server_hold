@@ -4,6 +4,7 @@ using ONI_Together.DebugTools;
 using ONI_Together.Networking.Components;
 using ONI_Together.Networking.OxySync.Components;
 using ONI_Together.Networking.Packets.Architecture;
+using ONI_Together.Networking.Synchronization;
 using ONI_Together.Scripts.Creatures;
 using ONI_Together.Scripts.Duplicants;
 using Shared.Profiling;
@@ -127,9 +128,17 @@ public class SpawnPrefabPacket : IPacket
                 // A drop is announced when the host spawns it and again from Pickupable.OnSpawn,
                 // the game sets its mass and temperature in between
                 if (existing.TryGetComponent<KPrefabID>(out var prefabId) && prefabId.PrefabTag.GetHashCode() == Hash)
+                {
                     ApplyPrimaryData(existing.gameObject, addDisease: false);
+                    // Host re-announcements (item dropped from a storage, pile that absorbed another) carry position and mass.
+                    ONI_Together.Patches.World.ItemAnnouncements.ApplyToKnownItem(existing.gameObject, Position, HasElementData, Mass, Temperature);
+                }
                 return;
             }
+
+            // A drop in a cell this client has not dug yet would be entombed and lost (DeferredDrops).
+            if (HasElementData && DeferredDrops.DeferWhileSolid(this, Position))
+                return;
 
             GameObject go = null;
             if (HasElementData)

@@ -1,0 +1,112 @@
+using HarmonyLib;
+using ONI_Together.DebugTools;
+using ONI_Together.Networking;
+using ONI_Together.Networking.Components;
+using ONI_Together.Networking.Packets.World;
+using UnityEngine;
+
+namespace ONI_Together.Patches.World
+{
+	/// <summary>
+	/// Loose items stay host-authoritative after they spawn. Found with the 188 entity journal:
+	///  - an item that spawned inside a storage (a split a dupe takes, a fabricator product the
+	///    fabricator stores) is never announced by Pickupable.OnSpawn, and when a dupe later drops
+	///    it the client never learns it exists; items the client knows stayed where they were picked up;
+	///  - clients merged piles that landed on each other (Pickupable.TryAbsorb on landing) on their
+	///    own, so the absorbed pile was gone on the client while the host kept it (or merged the other way).
+	/// Now the host announces every item that leaves a storage into the world and the new mass of a pile
+	/// that absorbed another one; clients never merge loose piles themselves and take position and mass
+	/// from an announcement of an item they already have.
+	/// </summary>
+	internal static class ItemAnnouncements
+	{
+		/// <summary>Host: tells the clients that this loose item exists, where it is and what it weighs.</summary>
+		internal static void Announce(Pickupable pickupable)
+		{
+			if (!MultiplayerSession.IsHostInSession || pickupable == null || pickupable.storage != null) return;
+			var go = pickupable.gameObject;
+			if (go == null || go.IsNullOrDestroyed()) return;
+			if (go.GetComponent<CreatureBrain>() != null || go.GetComponent<Health>() != null || go.GetComponent<MinionIdentity>() != null) return;
+			if (!go.TryGetComponent<KPrefabID>(out var kpid)) return;
+
+			var identity = go.AddOrGet<NetworkIdentity>();
+			if (identity.NetId == 0) identity.RegisterIdentity();
+			if (identity.NetId == 0) return;
+
+			var pe = go.GetComponent<PrimaryElement>();
+			bool substance = pe != null && pe.Element != null && pe.Mass > 0f && go.GetComponent<SubstanceChunk>() != null
+				&& pe.ElementID != SimHashes.Creature && pe.ElementID != SimHashes.Void;
+			SpawnPrefabPacket packet;
+			if (substance)
+			{
+				packet = new SpawnPrefabPacket(identity.NetId, pe.Element.id.GetHashCode(), go.transform.position,
+					pe.Mass, pe.Temperature, pe.DiseaseIdx, pe.DiseaseCount, pe.Element.id.ToString());
+			}
+			else
+			{
+				packet = new SpawnPrefabPacket(identity.NetId, kpid.PrefabTag.GetHashCode(), go.transform.position, kpid.PrefabTag.Name) { IsActive = go.activeSelf };
+				packet.SetPrimaryData(pe);
+			}
+			PacketSender.SendToAllClients(packet);
+		}
+
+		/// <summary>Client: an announcement of a loose item this client already has moves it and sets its mass.</summary>
+		internal static void ApplyToKnownItem(GameObject go, Vector3 position, bool hasElementData, float mass, float temperature)
+		{
+			if (!go.TryGetComponent<Pickupable>(out var pickupable) || pickupable.storage != null) return;
+			if (go.GetComponent<CreatureBrain>() != null || go.GetComponent<Health>() != null || go.GetComponent<MinionIdentity>() != null) return;
+			if (hasElementData && mass > 0f && go.TryGetComponent<PrimaryElement>(out var pe))
+			{
+				pe.Mass = mass;
+				if (temperature > 0f) pe.Temperature = temperature;
+			}
+			int cell = Grid.PosToCell(position);
+			if (!Grid.IsValidCell(cell) || cell == Grid.PosToCell(go)) return;
+			go.transform.SetPosition(position);
+			if (!GameComps.Fallers.Has(go)) GameComps.Fallers.Add(go, Vector2.zero);
+		}
+	}
+
+	/// <summary>Host: every drop path (Drop, DropAll, DropSome, ...) ends in Storage.MakeWorldActive.</summary>
+	[HarmonyPatch(typeof(Storage), "MakeWorldActive")]
+	internal static class Storage_MakeWorldActive_AnnouncePatch
+	{
+		private static void Postfix(GameObject go)
+		{
+			if (!MultiplayerSession.IsHostInSession || go == null || go.IsNullOrDestroyed()) return;
+			try
+			{
+				if (go.TryGetComponent<Pickupable>(out var pickupable)) ItemAnnouncements.Announce(pickupable);
+			}
+			catch (System.Exception ex)
+			{
+				DebugConsole.LogError($"[Storage_MakeWorldActive_AnnouncePatch] {ex}");
+			}
+		}
+	}
+
+	/// <summary>Host: the pile that absorbed another one has a new mass (the absorbed pile's cleanup removes it on clients).</summary>
+	[HarmonyPatch(typeof(Pickupable), "Absorb")]
+	internal static class Pickupable_Absorb_AnnouncePatch
+	{
+		private static void Postfix(Pickupable __instance)
+		{
+			if (!MultiplayerSession.IsHostInSession || __instance == null || __instance.storage != null) return;
+			try { ItemAnnouncements.Announce(__instance); }
+			catch (System.Exception ex) { DebugConsole.LogError($"[Pickupable_Absorb_AnnouncePatch] {ex}"); }
+		}
+	}
+
+	/// <summary>Client: loose piles do not merge here; the host merges them and says so.</summary>
+	[HarmonyPatch(typeof(Pickupable), nameof(Pickupable.TryAbsorb))]
+	internal static class Pickupable_TryAbsorb_ClientPatch
+	{
+		private static bool Prefix(Pickupable __instance, Pickupable other, ref bool __result)
+		{
+			if (!MultiplayerSession.IsClient || __instance.storage != null || other == null || other.storage != null)
+				return true;
+			__result = false;
+			return false;
+		}
+	}
+}

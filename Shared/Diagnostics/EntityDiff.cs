@@ -34,6 +34,9 @@ namespace Shared.Diagnostics
         /// <summary>The difference is expected to settle by itself (an item a dupe is carrying).</summary>
         public bool InFlight;
 
+        /// <summary>Contents of a storage that is not replicated to clients (see <see cref="EntityRecord.HolderMirrored"/>).</summary>
+        public bool Internal;
+
         public string Prefab => Host?.Prefab ?? Client?.Prefab ?? "";
     }
 
@@ -44,10 +47,12 @@ namespace Shared.Diagnostics
 
         public int Count(EntityDiffKind kind) => Entries.Count(e => e.Kind == kind);
 
-        /// <summary>Entries where the worlds disagree about which objects exist, minus the ones in flight.</summary>
-        public int Divergent => Entries.Count(e => IsDivergence(e.Kind) && !e.InFlight);
+        /// <summary>Entries where the worlds disagree about which objects exist, minus in-flight and internal ones.</summary>
+        public int Divergent => Entries.Count(e => IsDivergence(e.Kind) && !e.InFlight && !e.Internal);
 
         public int InFlight => Entries.Count(e => IsDivergence(e.Kind) && e.InFlight);
+
+        public int Internal => Entries.Count(e => IsDivergence(e.Kind) && e.Internal && !e.InFlight);
 
         public static bool IsDivergence(EntityDiffKind kind) =>
             kind is EntityDiffKind.HostOnly or EntityDiffKind.ClientOnly or EntityDiffKind.PrefabMismatch
@@ -100,9 +105,9 @@ namespace Shared.Diagnostics
             PairLeftovers(report, hostLeft, clientLeft, r => r.Prefab + "|" + Place(r), EntityDiffKind.IdMismatch);
             PairLeftovers(report, hostLeft, clientLeft, r => IsStructure(r) ? "cell|" + r.Cell : null, EntityDiffKind.PrefabMismatch);
             foreach (var h in hostLeft)
-                report.Entries.Add(new EntityDiffEntry { Kind = EntityDiffKind.HostOnly, Host = h, InFlight = h.Kind == "carried" });
+                report.Entries.Add(new EntityDiffEntry { Kind = EntityDiffKind.HostOnly, Host = h, InFlight = h.Kind == "carried", Internal = IsInternal(h) });
             foreach (var c in clientLeft)
-                report.Entries.Add(new EntityDiffEntry { Kind = EntityDiffKind.ClientOnly, Client = c });
+                report.Entries.Add(new EntityDiffEntry { Kind = EntityDiffKind.ClientOnly, Client = c, Internal = IsInternal(c) });
             foreach (var h in host.Where(r => r.Registered != 1))
                 report.Entries.Add(new EntityDiffEntry { Kind = EntityDiffKind.HostUnregistered, Host = h });
             foreach (var c in client.Where(r => r.Registered != 1))
@@ -113,6 +118,9 @@ namespace Shared.Diagnostics
         }
 
         internal static bool IsStructure(EntityRecord r) => r.Kind is "building" or "construction";
+
+        /// <summary>Stored in a storage whose contents clients do not replicate.</summary>
+        internal static bool IsInternal(EntityRecord r) => r.Kind == "stored" && !r.HolderMirrored;
 
         /// <summary>Where an object sits: its holder for stored items, else its cell.</summary>
         internal static string Place(EntityRecord r) => r.Holder != 0 ? "h" + r.Holder.ToString(CultureInfo.InvariantCulture) : "c" + r.Cell.ToString(CultureInfo.InvariantCulture);

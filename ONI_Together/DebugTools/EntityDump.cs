@@ -99,6 +99,8 @@ namespace ONI_Together.DebugTools
 					var holder = storage.gameObject.GetExistingNetIdentity();
 					record.Holder = holder != null ? holder.NetId : 0;
 					record.HolderPrefab = PrefabOf(storage.gameObject);
+					record.HolderMirrored = storage.GetComponent<ONI_Together.Networking.OxySync.Components.StorageSyncer>() != null
+						|| storage.GetComponent<ONI_Together.Networking.Components.StructureStateSyncers.StorageStateSyncer>() != null;
 					record.Cell = Grid.PosToCell(storage.gameObject);
 				}
 				if (go.GetComponent<ElementChunk>() != null && primary != null) record.State = primary.ElementID.ToString();

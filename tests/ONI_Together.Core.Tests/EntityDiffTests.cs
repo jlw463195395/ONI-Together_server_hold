@@ -9,6 +9,7 @@ static class EntityDiffTests
         ("entity diff pairs a finished building with a stale site", PairsFinishedBuildingWithStaleSite),
         ("entity diff counts carried items as in flight", CarriedItemsAreInFlight),
         ("entity diff reports live objects the registry misses", ReportsUnregistered),
+        ("entity diff keeps unreplicated storage contents apart", UnmirroredStorageIsInternal),
         ("entity origin: sent but never dispatched", OriginSentNotDispatched),
         ("entity origin: removed at the end of a packet's frame", OriginRemovedAfterPacket),
         ("entity origin: host spawn without a packet", OriginHostSpawnUnsent),
@@ -72,6 +73,19 @@ static class EntityDiffTests
         Equal(1, report.Divergent);
     }
 
+    private static void UnmirroredStorageIsInternal()
+    {
+        var crusherInput = R(60, "ZincOre", 80, "stored");
+        crusherInput.Holder = 7;
+        var fridgeFood = R(61, "SaltySticksFood", 90, "stored");
+        fridgeFood.Holder = 8;
+        fridgeFood.HolderMirrored = true;
+        var report = EntityDiff.Compare(new[] { crusherInput, fridgeFood }, new EntityRecord[0]);
+        Equal(1, report.Internal);
+        Equal(1, report.Divergent);
+        Equal("SaltySticksFood", report.Entries.Single(e => !e.Internal).Prefab);
+    }
+
     private static JournalEvent E(string kind, int id, string packet = "", int frame = 1, int cell = -1, int instance = 0, string prefab = "") =>
         new JournalEvent { Kind = kind, NetId = id, Packet = packet, Frame = frame, Cell = cell, Instance = instance, Prefab = prefab };
 
@@ -119,6 +133,65 @@ static class EntityDiffTests
     }
 
     private static void True(bool value)
+    {
+        if (!value) throw new InvalidOperationException("expected true");
+    }
+}
+
+static class CellGatedQueueTests
+{
+    public static readonly (string Name, System.Action Run)[] All =
+    {
+        ("gated queue keeps items until their cell opens", KeepsUntilOpen),
+        ("gated queue releases expired items in arrival order", ReleasesExpiredInOrder),
+        ("gated queue refuses items beyond its capacity", RefusesBeyondCapacity),
+        ("gated queue rejects a bad capacity or wait", RejectsBadArguments),
+    };
+
+    private static void KeepsUntilOpen()
+    {
+        var queue = new Shared.Sync.CellGatedQueue<string>(8, 3);
+        queue.Enqueue("a", 10, 0);
+        queue.Enqueue("b", 11, 0);
+        queue.Enqueue("c", 10, 0);
+        var ready = new List<(string Item, int Cell, bool Expired)>();
+        Check(queue.Drain(cell => cell == 10, 1, ready) == 2);
+        Check(ready[0].Item == "a" && ready[1].Item == "c" && !ready[0].Expired);
+        Check(queue.Count == 1);
+    }
+
+    private static void ReleasesExpiredInOrder()
+    {
+        var queue = new Shared.Sync.CellGatedQueue<string>(8, 3);
+        queue.Enqueue("a", 10, 0);
+        queue.Enqueue("b", 11, 1);
+        var ready = new List<(string Item, int Cell, bool Expired)>();
+        Check(queue.Drain(_ => false, 2.9, ready) == 0);
+        Check(queue.Drain(_ => false, 3.5, ready) == 1 && ready[0].Item == "a" && ready[0].Expired);
+        Check(queue.Drain(_ => false, 4.0, ready) == 1 && ready[1].Item == "b");
+        Check(queue.Count == 0);
+    }
+
+    private static void RefusesBeyondCapacity()
+    {
+        var queue = new Shared.Sync.CellGatedQueue<int>(2, 3);
+        Check(queue.Enqueue(1, 1, 0) && queue.Enqueue(2, 2, 0));
+        Check(!queue.Enqueue(3, 3, 0));
+        queue.Clear();
+        Check(queue.Count == 0 && queue.Enqueue(3, 3, 0));
+    }
+
+    private static void RejectsBadArguments()
+    {
+        bool threw = false;
+        try { _ = new Shared.Sync.CellGatedQueue<int>(0, 3); } catch (ArgumentOutOfRangeException) { threw = true; }
+        Check(threw);
+        threw = false;
+        try { _ = new Shared.Sync.CellGatedQueue<int>(4, 0); } catch (ArgumentOutOfRangeException) { threw = true; }
+        Check(threw);
+    }
+
+    private static void Check(bool value)
     {
         if (!value) throw new InvalidOperationException("expected true");
     }

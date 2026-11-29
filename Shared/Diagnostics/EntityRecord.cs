@@ -29,6 +29,13 @@ namespace Shared.Diagnostics
 
         public string HolderPrefab = "";
 
+        /// <summary>
+        /// The holder's contents are replicated to clients (StorageSyncer / StorageStateSyncer). Other
+        /// storages (fabricator inputs, construction sites, building buffers, critter stomachs) are not:
+        /// clients only see what comes out of them.
+        /// </summary>
+        public bool HolderMirrored;
+
         /// <summary>Element of a substance, orientation of a building.</summary>
         public string State = "";
     }

@@ -38,7 +38,7 @@ var tests = new (string Name, System.Action Run)[]
     ("hold rejects an empty or unknown reason", HoldRejectsBadReason),
     ("reset forgets the hold", HoldResetForgets),
     ("resume stops at the step limit", HoldResumeIsBounded),
-}.Concat(EntityDiffTests.All).ToArray();
+}.Concat(EntityDiffTests.All).Concat(CellGatedQueueTests.All).ToArray();
 
 var failures = 0;
 foreach (var test in tests)

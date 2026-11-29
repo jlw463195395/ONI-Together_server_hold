@@ -154,8 +154,8 @@ namespace Shared.Diagnostics
             var lines = new List<string>
             {
                 string.Format(CultureInfo.InvariantCulture,
-                    "ENTDIFF divergent={0} inFlight={1} host live={2} reg={3} client live={4} reg={5} matched={6} idDiff={7} mass={8} moved={9}",
-                    report.Divergent, report.InFlight, report.HostLive, report.HostRegistered, report.ClientLive, report.ClientRegistered,
+                    "ENTDIFF divergent={0} inFlight={1} internal={2} host live={3} reg={4} client live={5} reg={6} matched={7} idDiff={8} mass={9} moved={10}",
+                    report.Divergent, report.InFlight, report.Internal, report.HostLive, report.HostRegistered, report.ClientLive, report.ClientRegistered,
                     report.Matched, report.Count(EntityDiffKind.IdMismatch), report.Count(EntityDiffKind.MassMismatch), report.Count(EntityDiffKind.Moved)),
             };
             var relevant = report.Entries.Where(e => e.Kind != EntityDiffKind.Moved && e.Kind != EntityDiffKind.MassMismatch).ToList();

@@ -117,11 +117,18 @@ namespace ONI_Together.Networking.Packets.World
 				// Do not overwrite constructed tiles / joint plates with solid natural elements via Replace;
 				// doing so clears the tile's SolidImpermeable sim properties and makes tiles/joint plates
 				// appear as raw dirt/rock on clients.
-				bool hasSolidTileBuilding = Grid.Foundation[u.Cell] ||
-					(Grid.Objects[u.Cell, (int)ObjectLayer.FoundationTile] is UnityEngine.GameObject tileObj &&
-					 tileObj != null &&
-					 tileObj.TryGetComponent<SimCellOccupier>(out var occupier) &&
-					 occupier != null);
+				var tileObj = Grid.Objects[u.Cell, (int)ObjectLayer.FoundationTile];
+				SimCellOccupier occupier = null;
+				if (tileObj != null) tileObj.TryGetComponent(out occupier);
+
+				// A constructed solid tile owns its cell; whether it exists is up to the build and deconstruct
+				// packets. Replacing a tile leaves the host's cell empty for a few frames, and a scan in that
+				// window sent Vacuum here after the client had already built the new tile: SimCellOccupier
+				// then destroyed it (OnSolidElementChanged) and everything on top fell through.
+				if (occupier != null && occupier.doReplaceElement)
+					continue;
+
+				bool hasSolidTileBuilding = Grid.Foundation[u.Cell] || occupier != null;
 
 				if (hasSolidTileBuilding &&
 					u.ElementIdx < ElementLoader.elements.Count &&

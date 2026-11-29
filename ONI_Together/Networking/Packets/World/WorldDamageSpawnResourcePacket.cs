@@ -1,6 +1,7 @@
 using ONI_Together.DebugTools;
 using ONI_Together.Networking.Components;
 using ONI_Together.Networking.Packets.Architecture;
+using ONI_Together.Networking.Synchronization;
 using System.IO;
 using Shared.Profiling;
 using UnityEngine;
@@ -70,6 +71,11 @@ namespace ONI_Together.Networking.Packets.World
 		public void OnDispatched()
 		{
 			using var _ = Profiler.Scope();
+
+			// The dig itself (DigCompletePacket) comes after the drop; spawned into the still solid cell the
+			// drop would be entombed and its mass folded back into the cell (DeferredDrops).
+			if (DeferredDrops.DeferWhileSolid(this, Position))
+				return;
 
 			ProcessingIncoming = true;
 			try

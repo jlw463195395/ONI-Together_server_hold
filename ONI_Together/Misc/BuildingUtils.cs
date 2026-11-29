@@ -132,7 +132,11 @@ namespace ONI_Together.Misc
                             pe.AddDisease(diseaseIdx, diseaseCount, diseaseReason);
                     }
                     scrapObject.SetActive(true);
-                    storage.Store(scrapObject, true, true);
+                    var stored = storage.Store(scrapObject, true, true);
+                    // block_events also skips the item's own OnStore, so it never knew it was stored: it stayed
+                    // a loose item on the client, lying (and merging) at the storage's cell.
+                    if (stored == scrapObject && scrapObject.TryGetComponent<Pickupable>(out var pickupable))
+                        pickupable.OnStore(storage);
                 }
             }
         }
