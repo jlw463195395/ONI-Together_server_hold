@@ -303,6 +303,11 @@ namespace ONI_Together
         [JsonProperty] public int HardSyncCycleInterval { get; set; } = 0;
         [JsonProperty] public bool PauseSimOnPlayerDisconnect { get; set; } = false;
         [JsonProperty] public ServerTickRate TickRate { get; set; } = ServerTickRate.TPS_60;
+        // Give back the mod's own pause (server start, join, hard sync) once every player is ready;
+        // false keeps the game paused, and one unpause resumes it. A player's pause always stays.
+        [JsonProperty] public bool ResumeWhenAllReady { get; set; } = true;
+        // Server use: keep the game paused while no player is connected. ONI_TOGETHER_SERVER=1 forces both on.
+        [JsonProperty] public bool PauseWhileEmpty { get; set; } = false;
 
         public int GetHardSyncCycleInterval()
         {

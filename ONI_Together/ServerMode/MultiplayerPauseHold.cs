@@ -1,0 +1,255 @@
+using HarmonyLib;
+using ONI_Together.DebugTools;
+using ONI_Together.Networking;
+using ONI_Together.Networking.OxySync.Components;
+using Shared.ServerMode;
+
+namespace ONI_Together.ServerMode
+{
+	/// <summary>
+	/// Host side of <see cref="PauseHold"/>: the only place where the mod pauses the simulation for its
+	/// own reasons (server start, save transfer to a joining player, hard sync, empty server) and resumes
+	/// it once every player is ready. The patches below report players' toggles and the moment the game
+	/// runs again, and make a single unpause enough however many pauses ONI has counted.
+	/// </summary>
+	public static class MultiplayerPauseHold
+	{
+		/// <summary>ONI_TOGETHER_SERVER=1 forces the server behaviour (resume when ready, pause while empty), for tests.</summary>
+		public static readonly bool ServerOverride = System.Environment.GetEnvironmentVariable("ONI_TOGETHER_SERVER") == "1";
+
+		private static readonly PauseHold Hold = new PauseHold();
+		private static readonly AccessTools.FieldRef<SpeedControlScreen, int> PauseCountRef = CreatePauseCountRef();
+
+		// The screen the hold's state belongs to; a new world brings a new screen and a fresh counter.
+		private static SpeedControlScreen _screen;
+
+		public static bool ResumeWhenAllReady => ServerOverride || (Configuration.Instance?.Host?.Server?.ResumeWhenAllReady ?? true);
+
+		public static bool PauseWhileEmpty => ServerOverride || (Configuration.Instance?.Host?.Server?.PauseWhileEmpty ?? false);
+
+		public static PauseHoldReason Reasons => Hold.Reasons;
+
+		public static bool OwnsPause => Hold.OwnsPause;
+
+		public static bool PlayerPaused => Hold.PlayerPaused;
+
+		/// <summary>Active reasons without spaces, e.g. "Starting+Empty" or "None".</summary>
+		public static string DescribeReasons() => Hold.Reasons.ToString().Replace(", ", "+");
+
+		/// <summary>ONI's pause counter (pauses still to be removed before the game runs), or -1 if it cannot be read.</summary>
+		public static int PauseCount(SpeedControlScreen screen)
+		{
+			if (screen == null || PauseCountRef == null)
+				return -1;
+			try { return PauseCountRef(screen); }
+			catch { return -1; }
+		}
+
+		/// <summary>The server is up (LAN or Steam lobby): hold the world until the first player has joined.</summary>
+		public static void OnServerStarted()
+		{
+			if (!TryGetHostScreen(out var screen))
+				return;
+
+			Hold.Reset();
+			Apply(screen, Hold.Acquire(PauseHoldReason.Starting), "server started");
+			if (PauseWhileEmpty)
+				Apply(screen, Hold.Set(PauseHoldReason.Empty, true, ResumeWhenAllReady), "server empty");
+		}
+
+		/// <summary>A reason starts now (save requested by a joining player, hard sync).</summary>
+		public static void Acquire(PauseHoldReason reason, string why)
+		{
+			if (!TryGetHostScreen(out var screen))
+				return;
+
+			Apply(screen, Hold.Acquire(reason), why);
+		}
+
+		/// <summary>
+		/// Called where the host processes "all clients ready": either every connected player is ready,
+		/// or nobody is left (ReadyManager.RefreshReadyState). Clients return straight away.
+		/// </summary>
+		public static void OnAllClientsReady()
+		{
+			if (!TryGetHostScreen(out var screen))
+				return;
+
+			bool resume = ResumeWhenAllReady;
+			if (HasRemotePlayers())
+			{
+				if (ReadyManager.IsEveryoneReady())
+					Apply(screen, Hold.Release(PauseHoldReason.All, resume), "all players ready");
+				return;
+			}
+
+			// Nobody is left to wait for, so a join or hard sync that lost its players is over.
+			// Empty goes first: the hold keeps its pause instead of resuming for one call.
+			if (PauseWhileEmpty)
+				Apply(screen, Hold.Set(PauseHoldReason.Empty, true, resume), "server empty");
+			Apply(screen, Hold.Release(PauseHoldReason.Joining | PauseHoldReason.HardSync, resume), "nobody left to sync");
+		}
+
+		/// <summary>The session ends (host stops or quits): leave at most one pause behind, then forget the hold.</summary>
+		public static void OnSessionEnded()
+		{
+			var screen = SpeedControlScreen.Instance;
+			if (screen != null && ReferenceEquals(screen, _screen) && Hold.OwnsPause && PauseCount(screen) > 1)
+			{
+				screen.Unpause(false);
+				DebugConsole.Log($"[PauseHold] session ended: gave the hold's pause back (pauses now {PauseCount(screen)})");
+			}
+
+			Hold.Reset();
+			_screen = null;
+		}
+
+		internal static void OnToggled(SpeedControlScreen screen, bool wasPaused, bool playSound)
+		{
+			// Outside multiplayer ONI keeps its own behaviour.
+			if (screen == null || !MultiplayerSession.InActiveSession)
+				return;
+
+			bool isPaused = screen.IsPaused;
+			bool onHost = MultiplayerSession.IsHost && TryGetHostScreen(out var host) && ReferenceEquals(host, screen);
+			bool heldBefore = onHost && Hold.OwnsPause;
+			var action = onHost ? Hold.OnToggle(wasPaused, isPaused) : PauseHold.ResolveToggle(wasPaused, isPaused);
+
+			if (onHost && !wasPaused && isPaused)
+				DebugConsole.Log($"[PauseHold] player paused (pauses={PauseCount(screen)}, reasons={DescribeReasons()})");
+
+			if (action == PauseHoldAction.None)
+				return;
+
+			int before = PauseCount(screen);
+			PauseHold.Apply(action, new ScreenCounter(screen, playSound));
+			DebugConsole.Log($"[PauseHold] one unpause cleared {before} stacked pause(s) (host={onHost}, heldBefore={heldBefore}, reasons={DescribeReasons()}, paused={screen.IsPaused})");
+		}
+
+		internal static void OnUnpaused(SpeedControlScreen screen)
+		{
+			if (screen == null || screen.IsPaused || !ReferenceEquals(screen, _screen))
+				return;
+
+			if (Hold.OwnsPause)
+				DebugConsole.Log($"[PauseHold] game resumed by a player while holding for {DescribeReasons()}");
+			Hold.OnRunning();
+		}
+
+		private static bool TryGetHostScreen(out SpeedControlScreen screen)
+		{
+			screen = SpeedControlScreen.Instance;
+			if (screen == null || !MultiplayerSession.IsHost)
+				return false;
+
+			if (!ReferenceEquals(screen, _screen))
+			{
+				Hold.Reset();
+				_screen = screen;
+			}
+			return true;
+		}
+
+		private static bool HasRemotePlayers()
+		{
+			foreach (ulong id in MultiplayerSession.ConnectedPlayers.Keys)
+			{
+				if (id != MultiplayerSession.HostUserID)
+					return true;
+			}
+
+			// LAN clients drop their connection while they load the save and come back with a new id.
+			return NetworkConfig.TransportServer != null && NetworkConfig.TransportServer.HasPendingLoadingClients();
+		}
+
+		private static void Apply(SpeedControlScreen screen, PauseHoldAction action, string why)
+		{
+			if (action == PauseHoldAction.None)
+				return;
+
+			int before = PauseCount(screen);
+			PauseHold.Apply(action, new ScreenCounter(screen, false));
+			DebugConsole.Log($"[PauseHold] {why}: {action} (pauses {before} -> {PauseCount(screen)}, reasons={DescribeReasons()})");
+
+			// Unpause reaching zero calls SetSpeed, whose patch broadcasts the speed; Pause does not,
+			// and clients would run on until the next 2 s rebroadcast.
+			if (action == PauseHoldAction.Pause && screen.IsPaused)
+				GameSpeedSyncer.Instance?.RequestSetSpeed((int)GameSpeedSyncer.SpeedState.Paused);
+		}
+
+		private static AccessTools.FieldRef<SpeedControlScreen, int> CreatePauseCountRef()
+		{
+			try
+			{
+				return AccessTools.FieldRefAccess<SpeedControlScreen, int>("pauseCount");
+			}
+			catch (System.Exception ex)
+			{
+				DebugConsole.LogWarning($"[PauseHold] SpeedControlScreen.pauseCount is not readable: {ex.Message}");
+				return null;
+			}
+		}
+
+		private readonly struct ScreenCounter : IPauseCounter
+		{
+			private readonly SpeedControlScreen _screen;
+			private readonly bool _playSound;
+
+			public ScreenCounter(SpeedControlScreen screen, bool playSound)
+			{
+				_screen = screen;
+				_playSound = playSound;
+			}
+
+			public bool IsPaused => _screen.IsPaused;
+
+			public void Pause() => _screen.Pause(_playSound);
+
+			public void Unpause() => _screen.Unpause(_playSound);
+		}
+	}
+
+	/// <summary>Reports players' toggles to the hold and makes one unpause enough.</summary>
+	[HarmonyPatch(typeof(SpeedControlScreen), nameof(SpeedControlScreen.TogglePause))]
+	internal static class SpeedControlScreen_TogglePause_PauseHoldPatch
+	{
+		[HarmonyPrefix]
+		private static void Prefix(SpeedControlScreen __instance, out bool __state)
+		{
+			__state = __instance.IsPaused;
+		}
+
+		// Runs before SpeedControlScreen_SendSpeedPacketPatch, so it broadcasts the final state.
+		[HarmonyPostfix]
+		[HarmonyPriority(Priority.First)]
+		private static void Postfix(SpeedControlScreen __instance, bool __state, bool playsound)
+		{
+			try
+			{
+				MultiplayerPauseHold.OnToggled(__instance, __state, playsound);
+			}
+			catch (System.Exception ex)
+			{
+				DebugConsole.LogError($"[PauseHold] TogglePause postfix failed: {ex}", false);
+			}
+		}
+	}
+
+	/// <summary>Tells the hold when the game runs again, whoever unpaused it.</summary>
+	[HarmonyPatch(typeof(SpeedControlScreen), nameof(SpeedControlScreen.Unpause))]
+	internal static class SpeedControlScreen_Unpause_PauseHoldPatch
+	{
+		[HarmonyPostfix]
+		private static void Postfix(SpeedControlScreen __instance)
+		{
+			try
+			{
+				MultiplayerPauseHold.OnUnpaused(__instance);
+			}
+			catch (System.Exception ex)
+			{
+				DebugConsole.LogError($"[PauseHold] Unpause postfix failed: {ex}", false);
+			}
+		}
+	}
+}

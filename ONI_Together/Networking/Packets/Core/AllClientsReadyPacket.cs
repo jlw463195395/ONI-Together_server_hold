@@ -36,7 +36,8 @@ namespace ONI_Together.Networking.Packets.Core
 			//CoroutineRunner.RunOne(CloseOverlayAfterDelay());
 			MultiplayerOverlay.Show(STRINGS.UI.MP_OVERLAY.SYNC.FINALIZING_SYNC);
             MultiplayerOverlay.Close();
-            //SpeedControlScreen.Instance?.Unpause(false);
+            // Host only: give back the mod's own pause (join, hard sync, server start) once everyone is ready.
+            ONI_Together.ServerMode.MultiplayerPauseHold.OnAllClientsReady();
 		}
 
 		private static IEnumerator CloseOverlayAfterDelay()

@@ -21,14 +21,18 @@ $deadline = $t0.AddSeconds(300); $c = ''
 while ((Get-Date) -lt $deadline) { Start-Sleep -Seconds 4; $c = Invoke-Oni client 'status' 20; if ($c -match 'client=InGame') { break } }
 "CLIENT READY after {0:N0}s: {1}" -f ((Get-Date) - $t0).TotalSeconds, $c
 
-Invoke-Oni host 'speed 2' 20 | Out-Null
+# The host gives its own pause back once the client is ready; count raw unpauses still needed after that.
+Start-Sleep -Seconds 3
+$s = Invoke-Oni host 'status' 20
+"HOST AFTER JOIN: $s"
 $unpauses = 0
-for ($i = 0; $i -lt 5; $i++) {
+while ($unpauses -lt 5 -and $s -match 'paused=True') {
     Invoke-Oni host 'unpause' 20 | Out-Null; $unpauses++
     Start-Sleep -Milliseconds 700
-    if ((Invoke-Oni host 'status' 20) -match 'paused=False') { break }
+    $s = Invoke-Oni host 'status' 20
 }
 "UNPAUSE commands needed: $unpauses"
+Invoke-Oni host 'speed 2' 20 | Out-Null
 Start-Sleep -Seconds $RunSeconds
 Get-Process OxygenNotIncluded | ForEach-Object { "  proc pid={0} cpu_s={1:N0} ws_mb={2:N0}" -f $_.Id, $_.CPU, ($_.WorkingSet64 / 1MB) }
 Invoke-Oni host 'pause' 20 | Out-Null

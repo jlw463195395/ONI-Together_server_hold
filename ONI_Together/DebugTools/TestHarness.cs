@@ -6,6 +6,7 @@ using ONI_Together.Networking;
 using ONI_Together.Networking.Components;
 using ONI_Together.Networking.Packets.Architecture;
 using ONI_Together.Networking.Packets.Tools.Build;
+using ONI_Together.ServerMode;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -171,10 +172,15 @@ namespace ONI_Together.DebugTools
 		/// <summary>
 		/// Commands (cells are Grid cell indices; "x,y" is accepted too):
 		///  dig CELL | cancel CELL | deconstruct CELL | sweep CELL | sweepitem CELL | unsweepitem CELL
-		///  build PREFAB CELL ELEMENT [ORIENTATION 0-3] | prio CELL VALUE | speed 0-3 | pause | unpause
+		///  build PREFAB CELL ELEMENT [ORIENTATION 0-3] | prio CELL VALUE | speed 0-3 | pause | unpause | toggle
 		///  camera CELL | dump NAME X0 Y0 X1 Y1 | dupes NAME | hardsync | fps N
 		///  log TEXT | status | xy CELL | dumpc NAME CELL RADIUS | items CELL | quit
 		/// </summary>
+		private static string PauseStatus()
+		{
+			return $"pauses={MultiplayerPauseHold.PauseCount(SpeedControlScreen.Instance)} hold={MultiplayerPauseHold.DescribeReasons()} holdOwned={MultiplayerPauseHold.OwnsPause} playerPaused={MultiplayerPauseHold.PlayerPaused} resumeReady={MultiplayerPauseHold.ResumeWhenAllReady} emptyPause={MultiplayerPauseHold.PauseWhileEmpty}";
+		}
+
 		private static string Execute(string line)
 		{
 			var a = line.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
@@ -184,7 +190,7 @@ namespace ONI_Together.DebugTools
 				case "seed":
 					return $"seed={CustomGameSettings.Instance?.GetCurrentWorldgenSeed()} save={SaveGame.Instance?.BaseName} world={ClusterManager.Instance?.activeWorld?.name} grid={Grid.WidthInCells}x{Grid.HeightInCells}";
 				case "status":
-					return $"host={MultiplayerSession.IsHost} loss={DropUnreliableChance} dropped={_droppedUnreliable} inSession={MultiplayerSession.InActiveSession} client={GameClient.State} players={MultiplayerSession.PlayerCount} inGame={Utils.IsInGame()} speed={SpeedControlScreen.Instance?.GetSpeed()} paused={SpeedControlScreen.Instance?.IsPaused} cycle={GameClock.Instance?.GetCycle()} time={GameClock.Instance?.GetTime():F1} ids={NetworkIdentityRegistry.Count} grid={Grid.WidthInCells}x{Grid.HeightInCells}";
+					return $"host={MultiplayerSession.IsHost} loss={DropUnreliableChance} dropped={_droppedUnreliable} inSession={MultiplayerSession.InActiveSession} client={GameClient.State} players={MultiplayerSession.PlayerCount} inGame={Utils.IsInGame()} speed={SpeedControlScreen.Instance?.GetSpeed()} paused={SpeedControlScreen.Instance?.IsPaused} {PauseStatus()} cycle={GameClock.Instance?.GetCycle()} time={GameClock.Instance?.GetTime():F1} ids={NetworkIdentityRegistry.Count} grid={Grid.WidthInCells}x{Grid.HeightInCells}";
 				case "xy":
 				{
 					int cell = ParseCell(a[1]);
@@ -254,6 +260,10 @@ namespace ONI_Together.DebugTools
 				case "unpause":
 					SpeedControlScreen.Instance.Unpause(false);
 					return "unpaused";
+				case "toggle":
+					// What the space bar and the pause button do (pause and unpause above are the raw counter calls).
+					SpeedControlScreen.Instance.TogglePause(false);
+					return $"paused={SpeedControlScreen.Instance.IsPaused} {PauseStatus()}";
 				case "camera":
 				{
 					int cell = ParseCell(a[1]);

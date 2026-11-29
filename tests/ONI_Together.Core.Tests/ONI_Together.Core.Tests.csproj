@@ -9,5 +9,6 @@
     <Compile Include="../../Shared/Networking/SnapshotOrdering.cs" Link="Production/SnapshotOrdering.cs" />
     <Compile Include="../../Shared/Networking/FrameActionQueue.cs" Link="Production/FrameActionQueue.cs" />
     <Compile Include="../../Shared/Networking/RecentPlacementTracker.cs" Link="Production/RecentPlacementTracker.cs" />
+    <Compile Include="../../Shared/ServerMode/PauseHold.cs" Link="Production/PauseHold.cs" />
   </ItemGroup>
 </Project>

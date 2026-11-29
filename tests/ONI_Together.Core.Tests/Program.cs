@@ -1,4 +1,5 @@
 using Shared.Networking;
+using Shared.ServerMode;
 
 var tests = new (string Name, System.Action Run)[]
 {
@@ -22,6 +23,21 @@ var tests = new (string Name, System.Action Run)[]
     ("small clock rollback keeps a placement recent", PlacementSurvivesSmallRollback),
     ("prune drops only expired placements", PlacementPruneDropsExpiredOnly),
     ("tracker rejects a non-positive grace", PlacementRejectsBadGrace),
+    ("hold pauses once for overlapping reasons", HoldPausesOnceForOverlappingReasons),
+    ("hold resumes only when the last reason clears", HoldResumesWhenLastReasonClears),
+    ("join after a save load resumes without an unpause", HoldJoinAfterLoadResumes),
+    ("hold keeps a player's pause", HoldKeepsPlayerPause),
+    ("player resume overrides the hold", HoldPlayerResumeOverrides),
+    ("player pause after an override is kept", HoldKeepsPauseAfterOverride),
+    ("new reason pauses again after an override", HoldRepausesForNewReason),
+    ("one unpause clears stacked pauses", ToggleClearsStackedPauses),
+    ("hold without resume stays paused for one unpause", HoldWithoutResumeNeedsOneUnpause),
+    ("empty server pauses only when it empties", HoldEmptyActsOnChange),
+    ("server emptying during a join keeps the hold", HoldEmptyDuringJoin),
+    ("releasing an inactive reason changes nothing", HoldIgnoresInactiveRelease),
+    ("hold rejects an empty or unknown reason", HoldRejectsBadReason),
+    ("reset forgets the hold", HoldResetForgets),
+    ("resume stops at the step limit", HoldResumeIsBounded),
 };
 
 var failures = 0;
@@ -153,6 +169,195 @@ static void PlacementRejectsBadGrace()
     AssertThrows<ArgumentOutOfRangeException>(() => new RecentPlacementTracker(double.NaN));
 }
 
+static void HoldPausesOnceForOverlappingReasons()
+{
+    var hold = new PauseHold();
+    var game = new FakeSpeedControl(hold);
+    AssertEqual(PauseHoldAction.Pause, Applied(hold.Acquire(PauseHoldReason.Starting), game));
+    AssertEqual(PauseHoldAction.None, Applied(hold.Acquire(PauseHoldReason.Joining), game));
+    AssertEqual(PauseHoldAction.None, Applied(hold.Acquire(PauseHoldReason.HardSync), game));
+    AssertEqual(1, game.Count);
+    AssertTrue(hold.OwnsPause);
+}
+
+static void HoldResumesWhenLastReasonClears()
+{
+    var hold = new PauseHold();
+    var game = new FakeSpeedControl(hold);
+    Applied(hold.Acquire(PauseHoldReason.Starting), game);
+    Applied(hold.Acquire(PauseHoldReason.Joining), game);
+    AssertEqual(PauseHoldAction.None, Applied(hold.Release(PauseHoldReason.Joining, true), game));
+    AssertTrue(game.IsPaused);
+    AssertEqual(PauseHoldAction.Resume, Applied(hold.Release(PauseHoldReason.Starting, true), game));
+    AssertEqual(0, game.Count);
+    AssertFalse(hold.OwnsPause);
+}
+
+static void HoldJoinAfterLoadResumes()
+{
+    // 188 baseline: load pause + server start + save request left three pauses.
+    var hold = new PauseHold();
+    var game = new FakeSpeedControl(hold);
+    game.Pause(); // Game.OnSpawn pauses every loaded save
+    Applied(hold.Acquire(PauseHoldReason.Starting), game);
+    Applied(hold.Acquire(PauseHoldReason.Joining), game);
+    AssertEqual(2, game.Count);
+    AssertEqual(PauseHoldAction.Resume, Applied(hold.Release(PauseHoldReason.All, true), game));
+    AssertFalse(game.IsPaused);
+}
+
+static void HoldKeepsPlayerPause()
+{
+    var hold = new PauseHold();
+    var game = new FakeSpeedControl(hold);
+    game.Toggle(); // a player pauses
+    AssertTrue(hold.PlayerPaused);
+    Applied(hold.Acquire(PauseHoldReason.Joining), game);
+    AssertEqual(2, game.Count);
+    AssertEqual(PauseHoldAction.Unpause, Applied(hold.Release(PauseHoldReason.All, true), game));
+    AssertEqual(1, game.Count);
+    game.Toggle(); // one press resumes
+    AssertFalse(game.IsPaused);
+}
+
+static void HoldPlayerResumeOverrides()
+{
+    var hold = new PauseHold();
+    var game = new FakeSpeedControl(hold);
+    game.Pause(); // load pause under the hold
+    Applied(hold.Acquire(PauseHoldReason.Joining), game);
+    game.Toggle(); // one press, although two pauses are counted
+    AssertFalse(game.IsPaused);
+    AssertFalse(hold.OwnsPause);
+    AssertEqual(PauseHoldReason.Joining, hold.Reasons);
+    AssertEqual(PauseHoldAction.None, Applied(hold.Release(PauseHoldReason.All, true), game));
+    AssertFalse(game.IsPaused);
+}
+
+static void HoldKeepsPauseAfterOverride()
+{
+    var hold = new PauseHold();
+    var game = new FakeSpeedControl(hold);
+    Applied(hold.Acquire(PauseHoldReason.HardSync), game);
+    game.Toggle(); // player resumes
+    game.Toggle(); // and pauses again
+    AssertEqual(1, game.Count);
+    AssertEqual(PauseHoldAction.None, Applied(hold.Release(PauseHoldReason.All, true), game));
+    AssertEqual(1, game.Count);
+}
+
+static void HoldRepausesForNewReason()
+{
+    var hold = new PauseHold();
+    var game = new FakeSpeedControl(hold);
+    Applied(hold.Acquire(PauseHoldReason.Joining), game);
+    game.Toggle(); // player resumes during the first join
+    AssertEqual(PauseHoldAction.Pause, Applied(hold.Acquire(PauseHoldReason.Joining), game));
+    AssertEqual(1, game.Count);
+    AssertTrue(hold.OwnsPause);
+}
+
+static void ToggleClearsStackedPauses()
+{
+    var hold = new PauseHold();
+    var host = new FakeSpeedControl(hold);
+    host.Pause();
+    host.Pause();
+    host.Pause();
+    host.Toggle();
+    AssertEqual(0, host.Count);
+
+    var client = new FakeSpeedControl(null); // clients only mirror the host
+    client.Pause();
+    client.Pause();
+    client.Toggle();
+    AssertEqual(0, client.Count);
+}
+
+static void HoldWithoutResumeNeedsOneUnpause()
+{
+    var hold = new PauseHold();
+    var game = new FakeSpeedControl(hold);
+    game.Pause();
+    Applied(hold.Acquire(PauseHoldReason.Starting), game);
+    AssertEqual(PauseHoldAction.None, Applied(hold.Release(PauseHoldReason.All, false), game));
+    AssertTrue(game.IsPaused);
+    AssertFalse(hold.OwnsPause);
+    game.Toggle();
+    AssertFalse(game.IsPaused);
+}
+
+static void HoldEmptyActsOnChange()
+{
+    var hold = new PauseHold();
+    var game = new FakeSpeedControl(hold);
+    AssertEqual(PauseHoldAction.Pause, Applied(hold.Set(PauseHoldReason.Empty, true, true), game));
+    game.Toggle(); // someone resumes the empty server on purpose
+    AssertEqual(PauseHoldAction.None, Applied(hold.Set(PauseHoldReason.Empty, true, true), game));
+    AssertFalse(game.IsPaused);
+    AssertEqual(PauseHoldAction.None, Applied(hold.Set(PauseHoldReason.Empty, false, true), game));
+    AssertEqual(PauseHoldAction.Pause, Applied(hold.Set(PauseHoldReason.Empty, true, true), game));
+    AssertEqual(1, game.Count);
+}
+
+static void HoldEmptyDuringJoin()
+{
+    var hold = new PauseHold();
+    var game = new FakeSpeedControl(hold);
+    Applied(hold.Acquire(PauseHoldReason.Joining), game);
+    // The joining player dropped and nobody is left: empty first, then the join ends.
+    AssertEqual(PauseHoldAction.None, Applied(hold.Set(PauseHoldReason.Empty, true, true), game));
+    AssertEqual(PauseHoldAction.None, Applied(hold.Release(PauseHoldReason.Joining | PauseHoldReason.HardSync, true), game));
+    AssertEqual(1, game.Count);
+    AssertEqual(PauseHoldReason.Empty, hold.Reasons);
+    AssertEqual(PauseHoldAction.Resume, Applied(hold.Release(PauseHoldReason.All, true), game));
+    AssertEqual(0, game.Count);
+}
+
+static void HoldIgnoresInactiveRelease()
+{
+    var hold = new PauseHold();
+    var game = new FakeSpeedControl(hold);
+    Applied(hold.Acquire(PauseHoldReason.Starting), game);
+    AssertEqual(PauseHoldAction.None, Applied(hold.Release(PauseHoldReason.HardSync, true), game));
+    AssertEqual(PauseHoldReason.Starting, hold.Reasons);
+    AssertTrue(hold.OwnsPause);
+    AssertEqual(1, game.Count);
+}
+
+static void HoldRejectsBadReason()
+{
+    AssertThrows<ArgumentOutOfRangeException>(() => new PauseHold().Acquire(PauseHoldReason.None));
+    AssertThrows<ArgumentOutOfRangeException>(() => new PauseHold().Acquire((PauseHoldReason)64));
+    AssertThrows<ArgumentOutOfRangeException>(() => new PauseHold().Set(PauseHoldReason.None, true, true));
+}
+
+static void HoldResetForgets()
+{
+    var hold = new PauseHold();
+    var game = new FakeSpeedControl(hold);
+    game.Toggle();
+    Applied(hold.Acquire(PauseHoldReason.Starting | PauseHoldReason.Empty), game);
+    hold.Reset();
+    AssertEqual(PauseHoldReason.None, hold.Reasons);
+    AssertFalse(hold.OwnsPause);
+    AssertFalse(hold.PlayerPaused);
+    AssertEqual(PauseHoldAction.Pause, hold.Acquire(PauseHoldReason.Starting));
+}
+
+static void HoldResumeIsBounded()
+{
+    var stuck = new StuckPauseCounter();
+    PauseHold.Apply(PauseHoldAction.Resume, stuck);
+    AssertEqual(PauseHold.MaxResumeSteps, stuck.Unpauses);
+}
+
+static PauseHoldAction Applied(PauseHoldAction action, IPauseCounter game)
+{
+    PauseHold.Apply(action, game);
+    return action;
+}
+
 static void AssertThrows<TException>(System.Action action) where TException : Exception
 {
     try
@@ -192,4 +397,53 @@ static void AssertFalse(bool value)
 {
     if (value)
         throw new InvalidOperationException("expected false");
+}
+
+/// <summary>
+/// ONI's SpeedControlScreen pause counter (Pause adds one, Unpause removes one down to zero,
+/// TogglePause picks by IsPaused) plus what the mod's Harmony patches report to the hold.
+/// </summary>
+sealed class FakeSpeedControl : IPauseCounter
+{
+    private readonly PauseHold? _hold;
+
+    public FakeSpeedControl(PauseHold? hold) => _hold = hold;
+
+    public int Count { get; private set; }
+
+    public bool IsPaused => Count > 0;
+
+    public void Pause() => Count++;
+
+    public void Unpause()
+    {
+        Count = Math.Max(0, Count - 1);
+        if (Count == 0)
+            _hold?.OnRunning(); // Unpause postfix
+    }
+
+    /// <summary>A player's toggle: ONI's TogglePause, then the mod's TogglePause postfix.</summary>
+    public void Toggle()
+    {
+        bool wasPaused = IsPaused;
+        if (wasPaused)
+            Unpause();
+        else
+            Pause();
+
+        var action = _hold != null ? _hold.OnToggle(wasPaused, IsPaused) : PauseHold.ResolveToggle(wasPaused, IsPaused);
+        PauseHold.Apply(action, this);
+    }
+}
+
+/// <summary>A counter that never clears, to prove Resume terminates.</summary>
+sealed class StuckPauseCounter : IPauseCounter
+{
+    public int Unpauses { get; private set; }
+
+    public bool IsPaused => true;
+
+    public void Pause() { }
+
+    public void Unpause() => Unpauses++;
 }

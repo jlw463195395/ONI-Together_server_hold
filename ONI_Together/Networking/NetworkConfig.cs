@@ -96,7 +96,7 @@ namespace ONI_Together.Networking
             SteamLobby.CreateLobby(onSuccess: () =>
             {
                 //SpeedControlScreen.Instance?.Unpause(false);
-                SpeedControlScreen.Instance.Pause(true);
+                ONI_Together.ServerMode.MultiplayerPauseHold.OnServerStarted();
                 Game.Instance.Trigger(MP_HASHES.OnMultiplayerGameSessionInitialized);
             });
         }
@@ -120,7 +120,7 @@ namespace ONI_Together.Networking
             }
             SelectToolPatch.UpdateColor();
             Game.Instance.Trigger(MP_HASHES.OnMultiplayerGameSessionInitialized);
-            SpeedControlScreen.Instance.Pause(true);
+            ONI_Together.ServerMode.MultiplayerPauseHold.OnServerStarted();
         }
 
         /// <summary>
@@ -128,6 +128,7 @@ namespace ONI_Together.Networking
         /// </summary>
         public static void Stop()
         {
+            ONI_Together.ServerMode.MultiplayerPauseHold.OnSessionEnded();
             GameClient.IsHardSyncInProgress = false;
 
             switch(transport)

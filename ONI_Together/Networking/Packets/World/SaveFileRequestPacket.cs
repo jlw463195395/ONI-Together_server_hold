@@ -42,7 +42,7 @@ namespace ONI_Together.Networking.Packets.World
 				return;
 
 			DebugConsole.Log($"[Packets/SaveFileRequest] Received request from {Requester}");
-			SpeedControlScreen.Instance?.Pause(false);
+			ONI_Together.ServerMode.MultiplayerPauseHold.Acquire(Shared.ServerMode.PauseHoldReason.Joining, $"save requested by {Requester}");
 			MultiplayerOverlay.Show(STRINGS.UI.MP_OVERLAY.HOST.SEND_SAVE_FILE);
 			SendSaveFile(Requester);
 		}

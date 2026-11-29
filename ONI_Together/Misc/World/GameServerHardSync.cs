@@ -74,7 +74,7 @@ namespace ONI_Together.Networking
 
 			ResetCycleCounter();
 
-			SpeedControlScreen.Instance?.Pause(false); // Pause the game
+			ONI_Together.ServerMode.MultiplayerPauseHold.Acquire(Shared.ServerMode.PauseHoldReason.HardSync, "hard sync"); // Pause the game
 			MultiplayerOverlay.Show(STRINGS.UI.MP_OVERLAY.SYNC.HARDSYNC_INPROGRESS);
 
             numberOfClientsAtTimeOfSync = MultiplayerSession.ConnectedPlayers.Count;
