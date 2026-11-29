@@ -101,24 +101,39 @@ namespace ONI_Together.DebugTools
 			e.NetId = identity.NetId;
 			e.Instance = identity.GetInstanceID();
 			var go = identity.gameObject;
-			e.Prefab = go.PrefabID().Name;
+			e.Prefab = EntityDump.PrefabOf(go);
 			e.Cell = Grid.PosToCell(go);
 		}
+
+		// Every hook swallows its own failures: an exception here would surface in the game's call.
+		private static void Guard(System.Action record)
+		{
+			try { record(); }
+			catch (System.Exception ex)
+			{
+				if (++_failures <= 5) DebugConsole.LogWarning($"[EntityJournal] hook failed: {ex.Message}");
+			}
+		}
+
+		private static int _failures;
 
 		private static void RegisterPrefix(NetworkIdentity __instance, out bool __state) => __state = _isRegistered(__instance);
 
 		private static void RegisterPostfix(NetworkIdentity __instance, bool __state)
 		{
 			if (__state || !Tracking || !_isRegistered(__instance)) return;
-			var e = new JournalEvent { Kind = JournalEvent.Registered, Packet = CurrentPacket };
-			FillObject(e, __instance);
-			if (_registry.TryGetValue(__instance.NetId, out var holder) && holder != __instance)
+			Guard(() =>
 			{
-				e.Kind = JournalEvent.Collision;
-				e.Other = holder != null ? holder.GetInstanceID() : 0;
-			}
-			e.Stack = ShortStack();
-			Add(e);
+				var e = new JournalEvent { Kind = JournalEvent.Registered, Packet = CurrentPacket };
+				FillObject(e, __instance);
+				if (_registry.TryGetValue(__instance.NetId, out var holder) && holder != __instance)
+				{
+					e.Kind = JournalEvent.Collision;
+					e.Other = holder != null ? holder.GetInstanceID() : 0;
+				}
+				e.Stack = ShortStack();
+				Add(e);
+			});
 		}
 
 		private static void OverridePrefix(NetworkIdentity __instance, out int __state) => __state = __instance.NetId;
@@ -126,31 +141,40 @@ namespace ONI_Together.DebugTools
 		private static void OverridePostfix(NetworkIdentity __instance, int __state)
 		{
 			if (!Tracking) return;
-			var e = new JournalEvent { Kind = JournalEvent.Overridden, Packet = CurrentPacket, Other = __state };
-			FillObject(e, __instance);
-			Add(e);
+			Guard(() =>
+			{
+				var e = new JournalEvent { Kind = JournalEvent.Overridden, Packet = CurrentPacket, Other = __state };
+				FillObject(e, __instance);
+				Add(e);
+			});
 		}
 
 		private static void CleanUpPrefix(NetworkIdentity __instance)
 		{
 			if (!Tracking || __instance.NetId == 0) return;
-			var e = new JournalEvent { Kind = JournalEvent.CleanedUp, Packet = CurrentPacket };
-			FillObject(e, __instance);
-			Add(e);
+			Guard(() =>
+			{
+				var e = new JournalEvent { Kind = JournalEvent.CleanedUp, Packet = CurrentPacket };
+				FillObject(e, __instance);
+				Add(e);
+			});
 		}
 
 		private static void SendPrefix(IPacket packet)
 		{
-			string type = packet.GetType().Name;
-			SentCounts[type] = SentCounts.TryGetValue(type, out int n) ? n + 1 : 1;
-			if (Lifecycle.Contains(type)) Add(Describe(JournalEvent.Sent, packet, type));
+			Guard(() =>
+			{
+				string type = packet.GetType().Name;
+				SentCounts[type] = SentCounts.TryGetValue(type, out int n) ? n + 1 : 1;
+				if (Lifecycle.Contains(type)) Add(Describe(JournalEvent.Sent, packet, type));
+			});
 		}
 
 		private static void DispatchPrefix(IPacket __instance)
 		{
 			string type = __instance.GetType().Name;
 			Context.Push(type);
-			if (Lifecycle.Contains(type)) Add(Describe(JournalEvent.Dispatched, __instance, type));
+			if (Lifecycle.Contains(type)) Guard(() => Add(Describe(JournalEvent.Dispatched, __instance, type)));
 		}
 
 		private static System.Exception DispatchFinalizer(System.Exception __exception)

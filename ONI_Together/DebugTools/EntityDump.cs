@@ -43,16 +43,25 @@ namespace ONI_Together.DebugTools
 				sent = new Dictionary<string, int>(EntityJournal.SentCounts),
 				dropped = new Dictionary<string, int>(EntityJournal.DroppedCounts),
 			};
+			int failed = 0;
 			foreach (var identity in Object.FindObjectsByType<NetworkIdentity>(FindObjectsInactive.Include, FindObjectsSortMode.None))
 			{
 				// Prefab templates carry identities too, but never spawn and have no NetId.
 				if (identity == null || (identity.NetId == 0 && !identity.isSpawned)) continue;
-				var record = Describe(identity, registry);
-				if (record != null) file.entities.Add(record);
+				try
+				{
+					var record = Describe(identity, registry);
+					if (record != null) file.entities.Add(record);
+				}
+				catch (System.Exception ex)
+				{
+					failed++;
+					if (failed <= 3) DebugConsole.LogWarning($"[EntityDump] {identity.name}: {ex.Message}");
+				}
 			}
 			File.WriteAllText(path, JsonConvert.SerializeObject(file));
 			int unregistered = file.entities.Count(e => e.Registered != 1);
-			return $"{path} live={file.entities.Count} registry={file.registry} unregistered={unregistered} journal={file.journal.Count}";
+			return $"{path} live={file.entities.Count} registry={file.registry} unregistered={unregistered} journal={file.journal.Count} failed={failed}";
 		}
 
 		private static EntityRecord Describe(NetworkIdentity identity, Dictionary<int, NetworkIdentity> registry)
@@ -63,7 +72,7 @@ namespace ONI_Together.DebugTools
 			{
 				NetId = identity.NetId,
 				Instance = identity.GetInstanceID(),
-				Prefab = go.PrefabID().Name ?? go.name,
+				Prefab = PrefabOf(go),
 				Cell = Grid.PosToCell(go),
 				World = go.GetMyWorldId(),
 				Registered = registry.TryGetValue(identity.NetId, out var entry) ? (entry == identity ? 1 : 2) : 0,
@@ -89,12 +98,12 @@ namespace ONI_Together.DebugTools
 					record.Kind = storage.GetComponent<MinionIdentity>() != null ? "carried" : "stored";
 					var holder = storage.gameObject.GetExistingNetIdentity();
 					record.Holder = holder != null ? holder.NetId : 0;
-					record.HolderPrefab = storage.gameObject.PrefabID().Name;
+					record.HolderPrefab = PrefabOf(storage.gameObject);
 					record.Cell = Grid.PosToCell(storage.gameObject);
 				}
 				if (go.GetComponent<ElementChunk>() != null && primary != null) record.State = primary.ElementID.ToString();
 			}
-			else if (go.HasTag(GameTags.Plant)) record.Kind = "plant";
+			else if (go.TryGetComponent<KPrefabID>(out var kpid) && kpid.HasTag(GameTags.Plant)) record.Kind = "plant";
 			else record.Kind = "other";
 
 			if (record.Kind == "building" || record.Kind == "construction")
@@ -104,6 +113,10 @@ namespace ONI_Together.DebugTools
 			}
 			return record;
 		}
+
+		/// <summary>The prefab id; objects without a KPrefabID (PrefabID() throws on them) go by their name.</summary>
+		internal static string PrefabOf(GameObject go) =>
+			go.TryGetComponent<KPrefabID>(out var kpid) ? kpid.PrefabTag.Name : "~" + go.name;
 
 		/// <summary>Compares two dumps and writes the text report next to <paramref name="outPath"/>; returns its summary line.</summary>
 		internal static string Diff(string hostPath, string clientPath, string outPath, int maxDetail)
