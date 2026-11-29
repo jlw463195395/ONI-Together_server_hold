@@ -1,0 +1,348 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: \n"
+"POT-Creation-Date: \n"
+"PO-Revision-Date: \n"
+"Last-Translator: \n"
+"Language-Team: \n"
+"Language: zh\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Application: Oxygen Not IncludedPOT Version: 2.0\n"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.TITLE
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.TITLE"
+msgid "Choose your home world"
+msgstr "选择你的母星"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.INTRO
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.INTRO"
+msgid "Each player owns one home asteroid in this shared universe.\nEveryone can still visit and work on every asteroid."
+msgstr "在这个共享宇宙里，每位玩家拥有一颗母星。\n所有人仍然可以造访并建设每一颗星球。"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.HEADER_WORLD
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.HEADER_WORLD"
+msgid "Asteroid"
+msgstr "星球"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.HEADER_BIOME
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.HEADER_BIOME"
+msgid "Biome"
+msgstr "生态"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.HEADER_STATUS
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.HEADER_STATUS"
+msgid "Status"
+msgstr "状态"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.BIOME_FORMAT
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.BIOME_FORMAT"
+msgid "{0}, {1}"
+msgstr "{0}，{1}"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.START_WORLD_SUFFIX
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.START_WORLD_SUFFIX"
+msgid " (start)"
+msgstr "（起始）"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.STATUS_FREE_CREW
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.STATUS_FREE_CREW"
+msgid "Free: a new crew is printed"
+msgstr "空闲：将打印一批新复制人"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.STATUS_FREE_COLONY
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.STATUS_FREE_COLONY"
+msgid "Free: {0} duplicants already live here"
+msgstr "空闲：已有 {0} 名复制人住在这里"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.STATUS_YOURS
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.STATUS_YOURS"
+msgid "Your home ({0} duplicants)"
+msgstr "你的母星（{0} 名复制人）"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.STATUS_TAKEN
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.STATUS_TAKEN"
+msgid "Home of {0} ({1} duplicants)"
+msgstr "{0} 的母星（{1} 名复制人）"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.STATUS_NOPOD
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.STATUS_NOPOD"
+msgid "No Printing Pod"
+msgstr "没有打印舱"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.STATUS_PENDING
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.STATUS_PENDING"
+msgid "Claim sent..."
+msgstr "认领已发送……"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.DETAIL_PRINT
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.DETAIL_PRINT"
+msgid "Claiming {0} prints a starting crew of {1} duplicants at its Printing Pod.\nChoose them with the game's cards, or let the host roll them."
+msgstr "认领 {0} 会在它的打印舱打印 {1} 名初始复制人。\n可以用游戏自带的卡片挑选，也可以交给主机随机。"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.DETAIL_TAKE_OVER
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.DETAIL_TAKE_OVER"
+msgid "{0} already has {1} duplicants (the crew of the universe's first landing).\nClaiming it makes them yours; nobody new is printed."
+msgstr "{0} 已有 {1} 名复制人（宇宙创建时着陆的那批）。\n认领后他们归你，不会再打印新的复制人。"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.BUTTON_CHOOSE_CREW
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.BUTTON_CHOOSE_CREW"
+msgid "Choose crew..."
+msgstr "挑选复制人……"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.BUTTON_RANDOM_CREW
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.BUTTON_RANDOM_CREW"
+msgid "Claim with a random crew"
+msgstr "随机复制人并认领"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.BUTTON_MOVE_IN
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.BUTTON_MOVE_IN"
+msgid "Make it my home"
+msgstr "设为我的母星"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.BUTTON_LATER
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.BUTTON_LATER"
+msgid "Later"
+msgstr "稍后"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.BUTTON_CLOSE
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.BUTTON_CLOSE"
+msgid "Close"
+msgstr "关闭"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.TOOLTIP_CHOOSE_CREW
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.TOOLTIP_CHOOSE_CREW"
+msgid "Pick the starting duplicants on the game's own cards (reroll, interests, standard or bionic)."
+msgstr "用游戏自带的卡片挑选初始复制人（重新随机、兴趣、标准或仿生）。"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.TOOLTIP_RANDOM_CREW
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.TOOLTIP_RANDOM_CREW"
+msgid "The host rolls three starting duplicants for you."
+msgstr "由主机为你随机三名初始复制人。"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.TOOLTIP_LATER
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.TOOLTIP_LATER"
+msgid "Close the picker. It stays in the pause menu (Home World)."
+msgstr "关闭选择界面。之后可在暂停菜单（母星）里再次打开。"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.BLOCK_WAITING
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.BLOCK_WAITING"
+msgid "Waiting for the host to describe the universe..."
+msgstr "正在等待主机发送宇宙信息……"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.BLOCK_NOT_SHARED
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.BLOCK_NOT_SHARED"
+msgid "This game is not a shared universe."
+msgstr "这局游戏不是共享宇宙。"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.BLOCK_HAS_HOME
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.BLOCK_HAS_HOME"
+msgid "Your home is {0}."
+msgstr "你的母星是 {0}。"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.BLOCK_PENDING
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.BLOCK_PENDING"
+msgid "Claim for {0} sent. Waiting for the host (it waits while a player is joining)..."
+msgstr "已发送对 {0} 的认领，正在等待主机（有玩家正在加入时主机会先等待）……"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.BLOCK_NOTHING_OFFERED
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.BLOCK_NOTHING_OFFERED"
+msgid "No home world is free right now."
+msgstr "现在没有空闲的母星。"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.BLOCK_NOTHING_SELECTED
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.BLOCK_NOTHING_SELECTED"
+msgid "Select a free home world."
+msgstr "请选择一颗空闲的母星。"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.BLOCK_NO_KEY
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.BLOCK_NO_KEY"
+msgid "This game has no lasting player id, so it cannot own a home."
+msgstr "这局游戏没有持久的玩家标识，无法拥有母星。"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.LAST_REFUSED
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.LAST_REFUSED"
+msgid "The host refused the last claim: {0}"
+msgstr "主机拒绝了上一次认领：{0}"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.LAST_NO_ANSWER
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.LAST_NO_ANSWER"
+msgid "The host did not answer the last claim ({0}). Try again."
+msgstr "主机没有回应上一次认领（{0}），请重试。"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.NOT_SENT
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.NOT_SENT"
+msgid "Not sent: {0}"
+msgstr "未发送：{0}"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CREW.TITLE
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CREW.TITLE"
+msgid "Starting crew for {0}"
+msgstr "{0} 的初始复制人"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CREW.HINT
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CREW.HINT"
+msgid "Reroll and adjust them as at the start of a new colony. They arrive at the Printing Pod of {0}."
+msgstr "像开新殖民地时一样重新随机或调整他们。他们会出现在 {0} 的打印舱。"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CREW.BUTTON_CONFIRM
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CREW.BUTTON_CONFIRM"
+msgid "Claim with this crew"
+msgstr "用这批复制人认领"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CREW.BUTTON_BACK
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CREW.BUTTON_BACK"
+msgid "Back"
+msgstr "返回"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CREW.UNAVAILABLE
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CREW.UNAVAILABLE"
+msgid "The duplicant cards could not be opened ({0}). Use \"Claim with a random crew\" instead."
+msgstr "无法打开复制人卡片（{0}）。请改用“随机复制人并认领”。"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.BIOMES.UNKNOWN
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.BIOMES.UNKNOWN"
+msgid "Unknown"
+msgstr "未知"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.BIOMES.TERRA
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.BIOMES.TERRA"
+msgid "Terra"
+msgstr "类地"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.BIOMES.FOREST
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.BIOMES.FOREST"
+msgid "Forest"
+msgstr "森林"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.BIOMES.SWAMP
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.BIOMES.SWAMP"
+msgid "Swamp"
+msgstr "沼泽"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.BIOMES.PREHISTORIC
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.BIOMES.PREHISTORIC"
+msgid "Prehistoric"
+msgstr "史前"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.BIOMES.AQUATIC
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.BIOMES.AQUATIC"
+msgid "Aquatic"
+msgstr "水生"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.BIOMES.FROZEN
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.BIOMES.FROZEN"
+msgid "Frozen (Ceres)"
+msgstr "冰冻（谷神星）"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.DIFFICULTY.UNKNOWN
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.DIFFICULTY.UNKNOWN"
+msgid "difficulty unknown"
+msgstr "难度未知"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.DIFFICULTY.EASY
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.DIFFICULTY.EASY"
+msgid "easy"
+msgstr "简单"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.DIFFICULTY.MEDIUM
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.DIFFICULTY.MEDIUM"
+msgid "medium"
+msgstr "中等"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.DIFFICULTY.HARD
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.DIFFICULTY.HARD"
+msgid "hard"
+msgstr "困难"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.OUTCOMES.CLAIMED
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.OUTCOMES.CLAIMED"
+msgid "claimed, starting crew printed"
+msgstr "已认领，初始复制人已打印"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.OUTCOMES.CLAIMEDEXISTINGCOLONY
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.OUTCOMES.CLAIMEDEXISTINGCOLONY"
+msgid "claimed, the duplicants living there are yours"
+msgstr "已认领，住在那里的复制人归你了"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.OUTCOMES.ALREADYYOURS
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.OUTCOMES.ALREADYYOURS"
+msgid "already your home"
+msgstr "已经是你的母星"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.OUTCOMES.INVALIDPLAYER
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.OUTCOMES.INVALIDPLAYER"
+msgid "this player cannot own a home (no lasting player id)"
+msgstr "该玩家无法拥有母星（没有持久的玩家标识）"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.OUTCOMES.NOTCLAIMABLE
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.OUTCOMES.NOTCLAIMABLE"
+msgid "not one of the universe's home worlds"
+msgstr "不是这个宇宙的母星"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.OUTCOMES.TAKENBYOTHER
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.OUTCOMES.TAKENBYOTHER"
+msgid "another player owns this world"
+msgstr "另一位玩家拥有这颗星球"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.OUTCOMES.ALREADYHASHOME
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.OUTCOMES.ALREADYHASHOME"
+msgid "you already have a home"
+msgstr "你已经有母星了"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.OUTCOMES.NOTSHAREDUNIVERSE
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.OUTCOMES.NOTSHAREDUNIVERSE"
+msgid "this save is not a shared universe"
+msgstr "这个存档不是共享宇宙"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.OUTCOMES.UNKNOWNPLAYER
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.OUTCOMES.UNKNOWNPLAYER"
+msgid "the host does not know this connection yet"
+msgstr "主机还不认识这个连接"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.OUTCOMES.NOPRINTINGPOD
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.OUTCOMES.NOPRINTINGPOD"
+msgid "the world has no Printing Pod"
+msgstr "这颗星球没有打印舱"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.OUTCOMES.INVALIDCREW
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.OUTCOMES.INVALIDCREW"
+msgid "the chosen crew was not valid"
+msgstr "选择的复制人无效"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.OUTCOMES.SPAWNFAILED
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.OUTCOMES.SPAWNFAILED"
+msgid "printing the crew failed"
+msgstr "打印复制人失败"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.OUTCOMES.EXPIRED
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.OUTCOMES.EXPIRED"
+msgid "the request expired while players were joining"
+msgstr "有玩家加入期间请求已过期"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.MENU.HOME_WORLD
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.MENU.HOME_WORLD"
+msgid "Home World"
+msgstr "母星"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CHAT.HOMES_FREE
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CHAT.HOMES_FREE"
+msgid "Shared universe: {0} home worlds are free and you have none yet. Pick one in the pause menu (Home World)."
+msgstr "共享宇宙：有 {0} 颗母星空闲，你还没有母星。可在暂停菜单（母星）里选择。"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CHAT.CLAIMED
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CHAT.CLAIMED"
+msgid "{0} claimed {1} as their home ({2} duplicants printed)."
+msgstr "{0} 认领了 {1} 作为母星（打印了 {2} 名复制人）。"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CHAT.MOVED_IN
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CHAT.MOVED_IN"
+msgid "{0} made {1} their home."
+msgstr "{0} 把 {1} 设为了母星。"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CHAT.REFUSED
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CHAT.REFUSED"
+msgid "Claim refused: {0}"
+msgstr "认领被拒绝：{0}"
+

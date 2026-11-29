@@ -870,6 +870,106 @@ namespace ONI_Together
 					public static LocString LAST_SYNCED_NEVER = "never";
 				}
 			}
+
+			// Shared universe: home picker (ONI_Together/SharedUniverse/HomePickerScreen.cs, HomeCrewScreen.cs) and claim messages.
+			public class SHARED_UNIVERSE
+			{
+				public class PICKER
+				{
+					public static LocString TITLE = "Choose your home world";
+					public static LocString INTRO = "Each player owns one home asteroid in this shared universe.\nEveryone can still visit and work on every asteroid.";
+					public static LocString HEADER_WORLD = "Asteroid";
+					public static LocString HEADER_BIOME = "Biome";
+					public static LocString HEADER_STATUS = "Status";
+					public static LocString BIOME_FORMAT = "{0}, {1}";
+					public static LocString START_WORLD_SUFFIX = " (start)";
+					public static LocString STATUS_FREE_CREW = "Free: a new crew is printed";
+					public static LocString STATUS_FREE_COLONY = "Free: {0} duplicants already live here";
+					public static LocString STATUS_YOURS = "Your home ({0} duplicants)";
+					public static LocString STATUS_TAKEN = "Home of {0} ({1} duplicants)";
+					public static LocString STATUS_NOPOD = "No Printing Pod";
+					public static LocString STATUS_PENDING = "Claim sent...";
+					public static LocString DETAIL_PRINT = "Claiming {0} prints a starting crew of {1} duplicants at its Printing Pod.\nChoose them with the game's cards, or let the host roll them.";
+					public static LocString DETAIL_TAKE_OVER = "{0} already has {1} duplicants (the crew of the universe's first landing).\nClaiming it makes them yours; nobody new is printed.";
+					public static LocString BUTTON_CHOOSE_CREW = "Choose crew...";
+					public static LocString BUTTON_RANDOM_CREW = "Claim with a random crew";
+					public static LocString BUTTON_MOVE_IN = "Make it my home";
+					public static LocString BUTTON_LATER = "Later";
+					public static LocString BUTTON_CLOSE = "Close";
+					public static LocString TOOLTIP_CHOOSE_CREW = "Pick the starting duplicants on the game's own cards (reroll, interests, standard or bionic).";
+					public static LocString TOOLTIP_RANDOM_CREW = "The host rolls three starting duplicants for you.";
+					public static LocString TOOLTIP_LATER = "Close the picker. It stays in the pause menu (Home World).";
+					public static LocString BLOCK_WAITING = "Waiting for the host to describe the universe...";
+					public static LocString BLOCK_NOT_SHARED = "This game is not a shared universe.";
+					public static LocString BLOCK_HAS_HOME = "Your home is {0}.";
+					public static LocString BLOCK_PENDING = "Claim for {0} sent. Waiting for the host (it waits while a player is joining)...";
+					public static LocString BLOCK_NOTHING_OFFERED = "No home world is free right now.";
+					public static LocString BLOCK_NOTHING_SELECTED = "Select a free home world.";
+					public static LocString BLOCK_NO_KEY = "This game has no lasting player id, so it cannot own a home.";
+					public static LocString LAST_REFUSED = "The host refused the last claim: {0}";
+					public static LocString LAST_NO_ANSWER = "The host did not answer the last claim ({0}). Try again.";
+					public static LocString NOT_SENT = "Not sent: {0}";
+				}
+
+				public class CREW
+				{
+					public static LocString TITLE = "Starting crew for {0}";
+					public static LocString HINT = "Reroll and adjust them as at the start of a new colony. They arrive at the Printing Pod of {0}.";
+					public static LocString BUTTON_CONFIRM = "Claim with this crew";
+					public static LocString BUTTON_BACK = "Back";
+					public static LocString UNAVAILABLE = "The duplicant cards could not be opened ({0}). Use \"Claim with a random crew\" instead.";
+				}
+
+				public class BIOMES
+				{
+					public static LocString UNKNOWN = "Unknown";
+					public static LocString TERRA = "Terra";
+					public static LocString FOREST = "Forest";
+					public static LocString SWAMP = "Swamp";
+					public static LocString PREHISTORIC = "Prehistoric";
+					public static LocString AQUATIC = "Aquatic";
+					public static LocString FROZEN = "Frozen (Ceres)";
+				}
+
+				public class DIFFICULTY
+				{
+					public static LocString UNKNOWN = "difficulty unknown";
+					public static LocString EASY = "easy";
+					public static LocString MEDIUM = "medium";
+					public static LocString HARD = "hard";
+				}
+
+				// One per Shared.SharedUniverse.ClaimOutcome (field name = enum name in upper case).
+				public class OUTCOMES
+				{
+					public static LocString CLAIMED = "claimed, starting crew printed";
+					public static LocString CLAIMEDEXISTINGCOLONY = "claimed, the duplicants living there are yours";
+					public static LocString ALREADYYOURS = "already your home";
+					public static LocString INVALIDPLAYER = "this player cannot own a home (no lasting player id)";
+					public static LocString NOTCLAIMABLE = "not one of the universe's home worlds";
+					public static LocString TAKENBYOTHER = "another player owns this world";
+					public static LocString ALREADYHASHOME = "you already have a home";
+					public static LocString NOTSHAREDUNIVERSE = "this save is not a shared universe";
+					public static LocString UNKNOWNPLAYER = "the host does not know this connection yet";
+					public static LocString NOPRINTINGPOD = "the world has no Printing Pod";
+					public static LocString INVALIDCREW = "the chosen crew was not valid";
+					public static LocString SPAWNFAILED = "printing the crew failed";
+					public static LocString EXPIRED = "the request expired while players were joining";
+				}
+
+				public class MENU
+				{
+					public static LocString HOME_WORLD = "Home World";
+				}
+
+				public class CHAT
+				{
+					public static LocString HOMES_FREE = "Shared universe: {0} home worlds are free and you have none yet. Pick one in the pause menu (Home World).";
+					public static LocString CLAIMED = "{0} claimed {1} as their home ({2} duplicants printed).";
+					public static LocString MOVED_IN = "{0} made {1} their home.";
+					public static LocString REFUSED = "Claim refused: {0}";
+				}
+			}
 		}
 	}
 }

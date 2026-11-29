@@ -100,6 +100,7 @@ namespace ONI_Together.SharedUniverse
 		{
 			if (!MultiplayerSession.IsHost || !IsSharedUniverse)
 				return;
+			EnsureListenHostHome("player ready");
 			var info = BuildInfo();
 			PacketSender.SendToPlayer(connectionId, new SharedUniverseInfoPacket { Info = info });
 			DebugConsole.Log($"[SharedUniverse] Sent universe info to {connectionId}: {info.Describe()}");
@@ -134,9 +135,32 @@ namespace ONI_Together.SharedUniverse
 			Submit(claim, out _);
 		}
 
-		/// <summary>HOST (or offline): the local player claims <paramref name="worldId"/> (<see cref="AutoClaimSpec.First"/> = lowest fresh home).</summary>
-		public static string ClaimForLocalHost(int worldId, bool randomCrew)
+		/// <summary>
+		/// HOST, listen server (owner decision 2026-11-30): the host also plays, so it owns the start world with the crew that
+		/// embarked at worldgen. No-op on a dedicated server, on clients, outside a shared universe, when the host already has a
+		/// home or the start world is taken. Returns what happened, or null when nothing was claimed.
+		/// </summary>
+		public static string EnsureListenHostHome(string why)
 		{
+			if (MultiplayerSession.IsClient || SharedUniverseSettings.IsDedicatedServer || !IsSharedUniverse)
+				return null;
+			string hostKey = LocalPlayerKey.Get();
+			int target = StartWorldRules.HostClaimTarget(false, BuildInfo(), hostKey);
+			if (target < 0 || (PlayerKey.TryNormalize(hostKey, out string normalized) && _queue.Contains(normalized)))
+				return null;
+			string line = ClaimForLocalHost(target, randomCrew: true, chosen: null, out var result);
+			DebugConsole.Log($"[SharedUniverse] Listen-server host claims the start world w{target} ({why}): {line}");
+			return result != null ? $"w{target} {result.Outcome}" : line;
+		}
+
+		/// <summary>HOST (or offline): the local player claims <paramref name="worldId"/> (<see cref="AutoClaimSpec.First"/> = lowest fresh home).</summary>
+		public static string ClaimForLocalHost(int worldId, bool randomCrew) => ClaimForLocalHost(worldId, randomCrew, null, out _);
+
+		/// <param name="chosen">Starting duplicants picked in the home picker; null rolls them (unless <paramref name="randomCrew"/>).</param>
+		/// <param name="result">The answer, or null when the request is held while a player joins.</param>
+		public static string ClaimForLocalHost(int worldId, bool randomCrew, List<MinionStartingStats> chosen, out ClaimResultData result)
+		{
+			result = null;
 			if (MultiplayerSession.IsClient)
 				return "not the host";
 			if (worldId == AutoClaimSpec.First)
@@ -150,8 +174,9 @@ namespace ONI_Together.SharedUniverse
 			if (!randomCrew)
 			{
 				crew = new List<ImmigrantOptionEntry>();
-				foreach (var stats in StartingCrewSpawner.RollCrew(HomeClaimRules.MaxStartingCrew, worldId))
-					crew.Add(ImmigrantOptionEntry.FromGameDeliverable(stats));
+				foreach (var stats in chosen ?? StartingCrewSpawner.RollCrew(HomeClaimRules.MaxStartingCrew, worldId))
+					if (stats != null)
+						crew.Add(ImmigrantOptionEntry.FromGameDeliverable(stats));
 			}
 			string key = LocalPlayerKey.Get();
 			var claim = new PendingClaim
@@ -166,7 +191,7 @@ namespace ONI_Together.SharedUniverse
 				RandomCrew = randomCrew,
 				Crew = crew,
 			};
-			var result = Submit(claim, out bool queued);
+			result = Submit(claim, out bool queued);
 			return queued ? $"queued #{claim.RequestId} for w{worldId} (a player is still joining)" : result.Describe();
 		}
 
@@ -380,8 +405,8 @@ namespace ONI_Together.SharedUniverse
 			var home = result.Snapshot?.Find(result.WorldId);
 			string world = home != null && home.DisplayName.Length > 0 ? home.DisplayName : UniverseInfo.ShortWorldName(home?.WorldName);
 			return result.Outcome == ClaimOutcome.ClaimedExistingColony
-				? $"{result.PlayerName} took over the colony on {world}."
-				: $"{result.PlayerName} claimed {world} as their home ({result.CrewSpawned} duplicants printed).";
+				? string.Format(STRINGS.UI.SHARED_UNIVERSE.CHAT.MOVED_IN, result.PlayerName, world)
+				: string.Format(STRINGS.UI.SHARED_UNIVERSE.CHAT.CLAIMED, result.PlayerName, world, result.CrewSpawned);
 		}
 	}
 }

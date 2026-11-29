@@ -22,11 +22,15 @@ namespace ONI_Together.SharedUniverse
 		private static ClaimClientState _state;
 		private static int _autoAttempts;
 		private static bool _hintShown;
+		private static int _pickerRequestId;
 		private static readonly AutoClaimSpec? Auto = ReadAutoClaim();
 
 		private static double Now => Time.realtimeSinceStartup;
 
-		private static ClaimClientState State => _state ??= new ClaimClientState(LocalPlayerKey.Get());
+		internal static ClaimClientState State => _state ??= new ClaimClientState(LocalPlayerKey.Get());
+
+		/// <summary>The test switch ONI_TOGETHER_AUTO_CLAIM is set (the picker then never opens by itself).</summary>
+		internal static bool AutoClaimConfigured => Auto.HasValue;
 
 		public static void OnInfo(UniverseInfo info)
 		{
@@ -35,9 +39,10 @@ namespace ONI_Together.SharedUniverse
 			if (State.Phase == ClaimClientPhase.Choosing && !_hintShown)
 			{
 				_hintShown = true;
-				OxySyncChat.AddSystemMessage($"Shared universe: {info.GetOffered().Count} home worlds are free and you have none yet.");
+				OxySyncChat.AddSystemMessage(string.Format(STRINGS.UI.SHARED_UNIVERSE.CHAT.HOMES_FREE, info.GetOffered().Count));
 			}
 			TryAutoClaim();
+			HomePickerScreen.OnClaimStateChanged(answeredMine: false, outcome: null, worldId: -1);
 		}
 
 		public static void OnResult(ClaimResultData result)
@@ -51,18 +56,27 @@ namespace ONI_Together.SharedUniverse
 			}
 			else if (mine && !accepted)
 			{
-				OxySyncChat.AddSystemMessage($"Claim refused: {result.Message}");
+				OxySyncChat.AddSystemMessage(string.Format(STRINGS.UI.SHARED_UNIVERSE.CHAT.REFUSED, HomePickerText.Outcome(result.Outcome, result.Message)));
 			}
 			DebugConsole.Log($"[SharedUniverse] Claim result {result.Describe()} (mine={mine}); {State.Describe()}");
+			bool fromPicker = mine && _pickerRequestId != 0 && result.RequestId == _pickerRequestId;
+			if (mine)
+				_pickerRequestId = 0;
 			if (mine && !accepted)
 				TryAutoClaim();
+			HomePickerScreen.OnClaimStateChanged(mine, result.Outcome, result.WorldId, fromPicker);
 		}
 
 		/// <summary>
 		/// Sends a claim for <paramref name="worldId"/> (<see cref="AutoClaimSpec.First"/> = lowest fresh home).
 		/// <paramref name="force"/> skips the local checks so the host's refusal can be tested (TestHarness "claim ... force").
 		/// </summary>
-		public static string RequestClaim(int worldId, bool randomCrew, bool force = false)
+		public static string RequestClaim(int worldId, bool randomCrew, bool force = false) => RequestClaim(worldId, randomCrew, null, false, force);
+
+		/// <param name="chosen">Starting duplicants from the picker's cards; null rolls them here (unless <paramref name="randomCrew"/>).</param>
+		/// <param name="fromPicker">The home picker sent it: a refusal brings the picker back.</param>
+		/// <param name="force">Skip the local checks (TestHarness "claim ... force").</param>
+		public static string RequestClaim(int worldId, bool randomCrew, List<MinionStartingStats> chosen, bool fromPicker, bool force = false)
 		{
 			if (!MultiplayerSession.IsClient)
 				return "not connected as a client";
@@ -74,13 +88,16 @@ namespace ONI_Together.SharedUniverse
 			}
 			if (!State.TryBeginRequest(worldId, Now, out int requestId, out string error, force))
 				return "not sent: " + error;
+			_pickerRequestId = fromPicker ? requestId : 0;
 
 			var crew = new List<ImmigrantOptionEntry>();
 			var names = new List<string>();
 			if (!randomCrew)
 			{
-				foreach (var stats in StartingCrewSpawner.RollCrew(HomeClaimRules.MaxStartingCrew, worldId))
+				foreach (var stats in chosen ?? StartingCrewSpawner.RollCrew(HomeClaimRules.MaxStartingCrew, worldId))
 				{
+					if (stats == null)
+						continue;
 					crew.Add(ImmigrantOptionEntry.FromGameDeliverable(stats));
 					names.Add(stats.Name);
 				}
@@ -103,7 +120,9 @@ namespace ONI_Together.SharedUniverse
 			if (_state == null || !_state.Tick(Now))
 				return;
 			DebugConsole.LogWarning($"[SharedUniverse] {_state.LastMessage}");
+			_pickerRequestId = 0;
 			TryAutoClaim();
+			HomePickerScreen.OnClaimStateChanged(answeredMine: false, outcome: null, worldId: -1);
 		}
 
 		public static void Reset()
@@ -111,6 +130,8 @@ namespace ONI_Together.SharedUniverse
 			_state = null;
 			_autoAttempts = 0;
 			_hintShown = false;
+			_pickerRequestId = 0;
+			HomePickerScreen.Reset();
 		}
 
 		public static string Describe()

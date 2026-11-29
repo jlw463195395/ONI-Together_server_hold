@@ -20,7 +20,10 @@ namespace ONI_Together.Networking
 		// HomeClaimRules.cs hold their payloads).
 		// Version 5 is liweijin with the claim flow merged in, so a peer built from either version-4
 		// branch is rejected. Version 2 and 3 peers are rejected by the version check as before.
-		public const int CurrentProtocolVersion = 5;
+		// Version 6 is liweijin with m4/claim-ui merged in. The wire format is that of version 5, but the
+		// behaviour differs: a listen-server host claims the start world itself and homeless clients
+		// get the home picker, so neither a version-5 peer nor an m4/claim-ui (version 4) peer may join.
+		public const int CurrentProtocolVersion = 6;
 
 		private static int? _packetFingerprint;
 		private static string _modVersion;
