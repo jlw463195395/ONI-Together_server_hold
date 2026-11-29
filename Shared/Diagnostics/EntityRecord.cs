@@ -43,13 +43,16 @@ namespace Shared.Diagnostics
         public const string Overridden = "O";
         public const string CleanedUp = "D";
         public const string Collision = "C";
+        public const string DestroyRequested = "K";
+        public const string TileCellWrite = "T";
 
         public double Time;
         public int Frame;
 
         /// <summary>
         /// S sent by the host, R dispatched, X dropped before dispatch, A registered, O NetId overridden,
-        /// D cleaned up, C the NetId was already taken by another object.
+        /// D cleaned up, C the NetId was already taken by another object, K destruction requested (with
+        /// the requesting stack), T the cell of a constructed solid tile was written with a non-solid element.
         /// </summary>
         public string Kind = "";
 

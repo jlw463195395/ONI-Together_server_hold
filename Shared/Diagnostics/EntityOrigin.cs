@@ -11,6 +11,7 @@ namespace Shared.Diagnostics
         private readonly Dictionary<int, List<JournalEvent>> _byId = new Dictionary<int, List<JournalEvent>>();
         private readonly Dictionary<int, List<JournalEvent>> _byCell = new Dictionary<int, List<JournalEvent>>();
         private readonly Dictionary<int, List<JournalEvent>> _dispatchedByFrame = new Dictionary<int, List<JournalEvent>>();
+        private readonly Dictionary<int, JournalEvent> _destroyRequestByInstance = new Dictionary<int, JournalEvent>();
 
         public JournalIndex(IReadOnlyList<JournalEvent>? events)
         {
@@ -22,6 +23,8 @@ namespace Shared.Diagnostics
                 if (e.Cell >= 0 && (e.Kind == JournalEvent.Sent || e.Kind == JournalEvent.Dispatched || e.Kind == JournalEvent.Dropped))
                     Add(_byCell, e.Cell, e);
                 if (e.Kind == JournalEvent.Dispatched) Add(_dispatchedByFrame, e.Frame, e);
+                if (e.Kind == JournalEvent.DestroyRequested && e.Instance != 0 && !_destroyRequestByInstance.ContainsKey(e.Instance))
+                    _destroyRequestByInstance[e.Instance] = e;
             }
         }
 
@@ -36,12 +39,18 @@ namespace Shared.Diagnostics
         public string CauseOf(JournalEvent cleanup)
         {
             if (cleanup.Packet.Length > 0) return "in " + cleanup.Packet;
+            if (cleanup.Instance != 0 && _destroyRequestByInstance.TryGetValue(cleanup.Instance, out var request))
+                return request.Packet.Length > 0 ? "in " + request.Packet : "by " + Frames(request.Stack, 4);
             var near = new List<string>();
             for (int frame = cleanup.Frame; frame >= cleanup.Frame - 1; frame--)
                 if (_dispatchedByFrame.TryGetValue(frame, out var list))
                     near.AddRange(list.Select(e => e.Packet));
             return near.Count == 0 ? "no packet (local)" : "after " + string.Join("+", near.Distinct().Take(3));
         }
+
+        /// <summary>The first <paramref name="count"/> frames of a journal stack ("A.b&lt;C.d&lt;...").</summary>
+        public static string Frames(string stack, int count) =>
+            stack.Length == 0 ? "(no stack)" : string.Join("<", stack.Split('<').Take(count));
 
         private static void Add(Dictionary<int, List<JournalEvent>> map, int key, JournalEvent e)
         {
@@ -89,6 +98,9 @@ namespace Shared.Diagnostics
             var dropped = clientEvents.Where(e => e.Kind == JournalEvent.Dropped).ToList();
             if (dropped.Count > 0) return "dropped on client before dispatch: " + Packets(dropped);
             var gone = clientEvents.LastOrDefault(e => e.Kind == JournalEvent.CleanedUp && e.NetId == h.NetId);
+            var tileWrite = clientEvents.LastOrDefault(e => e.Kind == JournalEvent.TileCellWrite && e.NetId == h.NetId);
+            if (gone != null && tileWrite != null)
+                return "tile cell overwritten on client (" + tileWrite.Prefab + " " + (tileWrite.Packet.Length > 0 ? "in " + tileWrite.Packet : "by " + JournalIndex.Frames(tileWrite.Stack, 3)) + "), then removed: " + client.CauseOf(gone);
             if (gone != null) return "removed on client: " + client.CauseOf(gone);
             var sent = hostEvents.Where(e => e.Kind == JournalEvent.Sent).ToList();
             var appeared = hostEvents.FirstOrDefault(e => (e.Kind == JournalEvent.Registered || e.Kind == JournalEvent.Overridden) && e.NetId == h.NetId);
@@ -134,7 +146,7 @@ namespace Shared.Diagnostics
         private static string Packets(IEnumerable<JournalEvent> events) =>
             string.Join("+", events.Select(e => e.Packet).Where(p => p.Length > 0).Distinct().Take(4));
 
-        private static string Short(string stack) => stack.Length == 0 ? "(no stack)" : stack;
+        private static string Short(string stack) => JournalIndex.Frames(stack, 6);
 
         /// <summary>Text report: summary line, one line per prefab, then the first entries in detail.</summary>
         public static List<string> Format(EntityDiffReport report, int maxDetail)

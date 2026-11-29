@@ -60,6 +60,13 @@ namespace ONI_Together.DebugTools
 			harmony.Patch(AccessTools.Method(typeof(NetworkIdentity), nameof(NetworkIdentity.OnCleanUp)), prefix: Hook(nameof(CleanUpPrefix)));
 			harmony.Patch(AccessTools.Method(typeof(PacketSender), nameof(PacketSender.SendToAll)), prefix: Hook(nameof(SendPrefix)));
 			harmony.Patch(AccessTools.Method(typeof(PacketHandler), nameof(PacketHandler.HandleIncoming)), prefix: Hook(nameof(IncomingPrefix)));
+			// Who asks for an object's destruction (OnCleanUp runs at the end of the frame, its stack says nothing).
+			harmony.Patch(AccessTools.Method(AccessTools.TypeByName("TracesExtesions"), "DeleteObject", new[] { typeof(GameObject) }), prefix: Hook(nameof(DeletePrefix)));
+			// Who creates an object (it registers in Start, a frame later).
+			harmony.Patch(AccessTools.Method(typeof(Util), nameof(Util.KInstantiate), new[] { typeof(GameObject), typeof(Vector3), typeof(Quaternion), typeof(GameObject), typeof(string), typeof(bool), typeof(int) }), postfix: Hook(nameof(InstantiatePostfix)));
+			// Writes that turn the cell of a constructed solid tile into something else; SimCellOccupier then destroys the tile.
+			harmony.Patch(AccessTools.Method(typeof(SimMessages), nameof(SimMessages.ModifyCell)), prefix: Hook(nameof(ModifyCellPrefix)));
+			harmony.Patch(AccessTools.Method(typeof(SimMessages), nameof(SimMessages.Dig)), prefix: Hook(nameof(DigPrefix)));
 			int patched = 0;
 			foreach (var type in AccessTools.GetTypesFromAssembly(self.Assembly))
 			{
@@ -117,6 +124,64 @@ namespace ONI_Together.DebugTools
 
 		private static int _failures;
 
+		/// <summary>Creation stack and packet context of objects instantiated during the session, by GameObject instance id.</summary>
+		private static readonly Dictionary<int, (string Context, string Stack)> Born = new Dictionary<int, (string, string)>();
+
+		private static void InstantiatePostfix(GameObject __result)
+		{
+			if (!Tracking || __result == null || !__result.TryGetComponent<KPrefabID>(out _)) return;
+			Guard(() =>
+			{
+				if (Born.Count > 50000) Born.Clear();
+				Born[__result.GetInstanceID()] = (CurrentPacket, ShortStack());
+			});
+		}
+
+		private static void DeletePrefix(GameObject go)
+		{
+			if (!Tracking || go == null) return;
+			Guard(() =>
+			{
+				if (!go.TryGetComponent<NetworkIdentity>(out var identity) || identity.NetId == 0) return;
+				var e = new JournalEvent { Kind = "K", Packet = CurrentPacket };
+				FillObject(e, identity);
+				e.Stack = ShortStack();
+				Add(e);
+			});
+		}
+
+		private static GameObject SolidTileAt(int cell)
+		{
+			if (!Grid.IsValidCell(cell)) return null;
+			var go = Grid.Objects[cell, (int)ObjectLayer.FoundationTile];
+			return go != null && go.TryGetComponent<SimCellOccupier>(out var occupier) && occupier.doReplaceElement && go.GetComponent<BuildingComplete>() != null ? go : null;
+		}
+
+		private static void ModifyCellPrefix(int gameCell, ushort elementIdx)
+		{
+			if (!Tracking) return;
+			var tile = SolidTileAt(gameCell);
+			if (tile == null || (elementIdx < ElementLoader.elements.Count && ElementLoader.elements[elementIdx].IsSolid)) return;
+			Guard(() => AddTileWrite(tile, gameCell, "ModifyCell " + ElementName(elementIdx)));
+		}
+
+		private static void DigPrefix(int gameCell)
+		{
+			if (!Tracking) return;
+			var tile = SolidTileAt(gameCell);
+			if (tile != null) Guard(() => AddTileWrite(tile, gameCell, "Dig"));
+		}
+
+		/// <summary>T: something replaces the solid cell of a constructed tile with a non-solid element.</summary>
+		private static void AddTileWrite(GameObject tile, int cell, string what)
+		{
+			var e = new JournalEvent { Kind = "T", Packet = CurrentPacket, Cell = cell, Prefab = EntityDump.PrefabOf(tile) + " " + what };
+			var identity = tile.GetComponent<NetworkIdentity>();
+			if (identity != null) { e.NetId = identity.NetId; e.Instance = identity.GetInstanceID(); }
+			e.Stack = ShortStack();
+			Add(e);
+		}
+
 		private static void RegisterPrefix(NetworkIdentity __instance, out bool __state) => __state = _isRegistered(__instance);
 
 		private static void RegisterPostfix(NetworkIdentity __instance, bool __state)
@@ -131,7 +196,14 @@ namespace ONI_Together.DebugTools
 					e.Kind = JournalEvent.Collision;
 					e.Other = holder != null ? holder.GetInstanceID() : 0;
 				}
-				e.Stack = ShortStack();
+				int go = __instance.gameObject.GetInstanceID();
+				if (Born.TryGetValue(go, out var born))
+				{
+					Born.Remove(go);
+					if (e.Packet.Length == 0) e.Packet = born.Context;
+					e.Stack = "new: " + born.Stack;
+				}
+				else e.Stack = ShortStack();
 				Add(e);
 			});
 		}
@@ -261,18 +333,24 @@ namespace ONI_Together.DebugTools
 		/// <summary>The game methods that led to a registration, innermost first, without Harmony and journal frames.</summary>
 		private static string ShortStack()
 		{
-			var frames = new System.Diagnostics.StackTrace(3, false).GetFrames();
+			var frames = new System.Diagnostics.StackTrace(1, false).GetFrames();
 			if (frames == null) return "";
-			var names = new List<string>(8);
+			var names = new List<string>(10);
 			foreach (var frame in frames)
 			{
 				var method = frame.GetMethod();
 				var owner = method?.DeclaringType;
-				if (owner == null || owner == typeof(EntityJournal) || owner.Namespace == "HarmonyLib") continue;
+				if (owner == null || owner == typeof(EntityJournal) || owner.DeclaringType == typeof(EntityJournal) || owner.Namespace == "HarmonyLib") continue;
 				string name = owner.Name + "." + method.Name;
+				if (owner.Name == "DynamicMethodDefinition")
+				{
+					// A Harmony-patched method: "Namespace.Type.Method_Patch1" -> "Type.Method"
+					var parts = method.Name.Split('.');
+					name = parts.Length >= 2 ? parts[parts.Length - 2] + "." + parts[parts.Length - 1].Split('_')[0] : method.Name;
+				}
 				if (names.Count > 0 && names[names.Count - 1] == name) continue;
 				names.Add(name);
-				if (names.Count == 8) break;
+				if (names.Count == 10) break;
 			}
 			return string.Join("<", names);
 		}
