@@ -1,8 +1,10 @@
 ﻿using HarmonyLib;
 using ONI_Together.DebugTools;
 using ONI_Together.Networking;
+using ONI_Together.Networking.Components;
 using ONI_Together.Networking.Packets.Tools.Dig;
 using Shared.Profiling;
+using UnityEngine;
 
 namespace ONI_Together.Patches.ToolPatches.Dig
 {
@@ -18,6 +20,9 @@ namespace ONI_Together.Patches.ToolPatches.Dig
                 DebugConsole.LogWarning("[PlaceDig Patch] Skipped: MultiplayerSession.InSession is false");
                 return;
             }
+
+            if (MultiplayerSession.IsClient)
+                WorldStateSyncer.RecentLocalDigs.Mark(cell, Time.unscaledTime);
 
             if (DiggablePacket.ProcessingIncoming)
                 return;

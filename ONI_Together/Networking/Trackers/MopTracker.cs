@@ -1,4 +1,5 @@
 using HarmonyLib;
+using ONI_Together.Networking.Components;
 using System.Collections.Generic;
 using Shared.Profiling;
 using UnityEngine;
@@ -23,6 +24,9 @@ namespace ONI_Together.Networking.Trackers
 					{
 						MopPlacers.Add(__instance.gameObject);
 					}
+
+					if (MultiplayerSession.IsClient)
+						WorldStateSyncer.RecentLocalMops.Mark(Grid.PosToCell(__instance.gameObject), Time.unscaledTime);
 				}
 			}
 		}

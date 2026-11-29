@@ -15,6 +15,13 @@ var tests = new (string Name, System.Action Run)[]
     ("frame queue continues after action failure", FrameQueueContinuesAfterFailure),
     ("frame queue survives error-handler failure", FrameQueueSurvivesErrorHandlerFailure),
     ("frame queue accepts concurrent producers", FrameQueueAcceptsConcurrentProducers),
+    ("placement is recent inside its grace window", PlacementRecentInsideGrace),
+    ("placement expires at the grace boundary", PlacementExpiresAtGrace),
+    ("unknown cell is never recent", () => AssertFalse(new RecentPlacementTracker(3).IsRecent(7, 0))),
+    ("re-marking a cell restarts its window", PlacementRemarkRestartsWindow),
+    ("small clock rollback keeps a placement recent", PlacementSurvivesSmallRollback),
+    ("prune drops only expired placements", PlacementPruneDropsExpiredOnly),
+    ("tracker rejects a non-positive grace", PlacementRejectsBadGrace),
 };
 
 var failures = 0;
@@ -95,6 +102,69 @@ static void FrameQueueAcceptsConcurrentProducers()
     AssertEqual(1000, queue.Count);
     AssertEqual(1000, queue.Drain(1000));
     AssertEqual(1000, executed);
+}
+
+static void PlacementRecentInsideGrace()
+{
+    var tracker = new RecentPlacementTracker(3);
+    tracker.Mark(5, 10);
+    AssertTrue(tracker.IsRecent(5, 10));
+    AssertTrue(tracker.IsRecent(5, 12.999));
+}
+
+static void PlacementExpiresAtGrace()
+{
+    var tracker = new RecentPlacementTracker(3);
+    tracker.Mark(5, 10);
+    AssertFalse(tracker.IsRecent(5, 13));
+}
+
+static void PlacementRemarkRestartsWindow()
+{
+    var tracker = new RecentPlacementTracker(3);
+    tracker.Mark(5, 10);
+    tracker.Mark(5, 12);
+    AssertTrue(tracker.IsRecent(5, 14.5));
+    AssertEqual(1, tracker.Count);
+}
+
+static void PlacementSurvivesSmallRollback()
+{
+    var tracker = new RecentPlacementTracker(3);
+    tracker.Mark(5, 10);
+    AssertTrue(tracker.IsRecent(5, 9));
+    AssertFalse(tracker.IsRecent(5, 6));
+}
+
+static void PlacementPruneDropsExpiredOnly()
+{
+    var tracker = new RecentPlacementTracker(3);
+    tracker.Mark(1, 0);
+    tracker.Mark(2, 9);
+    AssertEqual(1, tracker.Prune(10));
+    AssertEqual(1, tracker.Count);
+    AssertFalse(tracker.IsRecent(1, 10));
+    AssertTrue(tracker.IsRecent(2, 10));
+}
+
+static void PlacementRejectsBadGrace()
+{
+    AssertThrows<ArgumentOutOfRangeException>(() => new RecentPlacementTracker(0));
+    AssertThrows<ArgumentOutOfRangeException>(() => new RecentPlacementTracker(double.NaN));
+}
+
+static void AssertThrows<TException>(System.Action action) where TException : Exception
+{
+    try
+    {
+        action();
+    }
+    catch (TException)
+    {
+        return;
+    }
+
+    throw new InvalidOperationException($"expected {typeof(TException).Name}");
 }
 
 static void AssertEqual<T>(T expected, T actual) where T : notnull

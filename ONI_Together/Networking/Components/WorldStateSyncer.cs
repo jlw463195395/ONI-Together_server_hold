@@ -4,6 +4,7 @@ using ONI_Together.Networking.Trackers;
 using ONI_Together.Networking.Transport.Steamworks;
 using ONI_Together.Networking.Transport.External;
 using System.Collections.Generic;
+using Shared.Networking;
 using Shared.Profiling;
 using UnityEngine;
 
@@ -12,6 +13,12 @@ namespace ONI_Together.Networking.Components
 	public class WorldStateSyncer : MonoBehaviour
 	{
 		public static WorldStateSyncer Instance { get; private set; }
+
+		// A marker placed locally may not have reached the host when its next reconciliation
+		// snapshot is taken; deleting it as a phantom made fresh player orders vanish.
+		private const double LocalMarkerGraceSeconds = 3.0;
+		internal static readonly RecentPlacementTracker RecentLocalDigs = new RecentPlacementTracker(LocalMarkerGraceSeconds);
+		internal static readonly RecentPlacementTracker RecentLocalMops = new RecentPlacementTracker(LocalMarkerGraceSeconds);
 
 		// Staggered sync - each sync runs every 5s but distributed across frames
 		private const float STAGGERED_SYNC_INTERVAL = 1f;
@@ -332,12 +339,14 @@ namespace ONI_Together.Networking.Components
 			{
 				var localDigs = new HashSet<int>();
 				var toRemove = new List<Diggable>();
+				double now = Time.unscaledTime;
+				RecentLocalDigs.Prune(now);
 
 				foreach (var diggable in global::Components.Diggables.Items)
 				{
 					int cell = Grid.PosToCell(diggable);
 					localDigs.Add(cell);
-					if (!packet.DigCells.Contains(cell))
+					if (!packet.DigCells.Contains(cell) && !RecentLocalDigs.IsRecent(cell, now))
 					{
 						toRemove.Add(diggable);
 					}
@@ -421,6 +430,8 @@ namespace ONI_Together.Networking.Components
 				// Reconcile Mops
 				var localMops = new HashSet<int>();
 				var toRemove = new List<GameObject>();
+				double now = Time.unscaledTime;
+				RecentLocalMops.Prune(now);
 
 				lock (MopTracker.MopPlacers)
 				{
@@ -442,7 +453,7 @@ namespace ONI_Together.Networking.Components
 							}
 						}
 
-						if (!existsRemote)
+						if (!existsRemote && !RecentLocalMops.IsRecent(cell, now))
 						{
 							toRemove.Add(go);
 						}
@@ -472,11 +483,8 @@ namespace ONI_Together.Networking.Components
 								position.z -= 0.15f;
 								placer.transform.SetPosition(position);
 								placer.SetActive(true);
-
-								// Set standard priority if possible (default 5)
-								var prioritizable = placer.GetComponent<Prioritizable>();
-								if (prioritizable != null && ToolMenu.Instance != null)
-									prioritizable.SetMasterPriority(ToolMenu.Instance.PriorityScreen.GetLastSelectedPriority());
+								// Keep the prefab's default priority. Copying the local tool priority here
+								// went back to the host through PrioritizablePatch and overwrote the original.
 							}
 						}
 					}
