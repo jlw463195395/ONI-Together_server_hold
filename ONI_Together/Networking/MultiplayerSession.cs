@@ -96,6 +96,7 @@ namespace ONI_Together.Networking
 
 			ConnectedPlayers.Clear();
 			InterestGroupManager.Clear();
+			ONI_Together.SharedUniverse.PlayerIdentityService.OnSessionCleared();
 			KnownPlayerNames.Clear();
 			HostUserID = Utils.NilUlong();
 			WorkProgressPatch.ClearTracking();
@@ -133,6 +134,7 @@ namespace ONI_Together.Networking
 		public static bool RemoveConnectedPlayer(ulong id)
 		{
 			InterestGroupManager.ClearPlayer(id);
+			ONI_Together.SharedUniverse.PlayerIdentityService.OnConnectionClosed(id);
 			return ConnectedPlayers.Remove(id);
 		}
 

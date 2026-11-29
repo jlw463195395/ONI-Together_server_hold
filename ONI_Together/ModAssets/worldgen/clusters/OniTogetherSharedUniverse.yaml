@@ -1,0 +1,203 @@
+# ONI Together Shared Universe (layout v1, m4/foundations) - authored for the ONI Together mod.
+# Six claimable starting moonlets (one per player) around a shared starmap of resource worlds.
+# Worlds and POIs are referenced by their game ids only; no game file content is copied here.
+#
+# Loaded from the mod's top-level worldgen/ folder (KMod layers it over StreamingAssets), so the
+# cluster id is "clusters/OniTogetherSharedUniverse". Keep the home list and order in sync with
+# Shared/SharedUniverse/SharedUniverseLayout.cs; tests/ONI_Together.Core.Tests checks both.
+#
+# Placement notes (ProcGenGame.Cluster.AssignClusterLocations, U60-764961):
+# - worlds are placed in file order on a random free hex of allowedRings, keeping `buffer` hexes
+#   to every placed world (falls back to buffer 2, fails worldgen only if that fails too);
+# - startWorldIndex picks the start world, which ONI centres at ring 0;
+# - every world with a startingBaseTemplate gets that template stamped by worldgen, start world or not.
+name: STRINGS.CLUSTER_NAMES.ONITOGETHER_SHAREDUNIVERSE.NAME
+description: STRINGS.CLUSTER_NAMES.ONITOGETHER_SHAREDUNIVERSE.DESCRIPTION
+requiredDlcIds: [EXPANSION1_ID, DLC2_ID, DLC4_ID, DLC5_ID]
+coordinatePrefix: ONITSU-C
+menuOrder: 90
+clusterCategory: SpacedOutStyle
+difficulty: 3
+
+startWorldIndex: 0
+numRings: 14
+worldPlacements:
+# --- Claimable homes (160x274 moonlets) ------------------------------------------------------
+# Home 1 is the start world: vanilla starting base and starting duplicants.
+- world: expansion1::worlds/TerraMoonlet
+  locationType: StartWorld
+  buffer: 3
+  allowedRings:
+    min: 0
+    max: 0
+# Homes 2-6 sit on rings 4-5 (the centre's buffer keeps ring 3 free), 4+ hexes apart.
+- world: expansion1::worlds/ForestMoonlet
+  locationType: InnerCluster
+  buffer: 3
+  allowedRings:
+    min: 3
+    max: 5
+- world: expansion1::worlds/SwampMoonlet
+  locationType: InnerCluster
+  buffer: 3
+  allowedRings:
+    min: 3
+    max: 5
+- world: dlc4::worlds/PrehistoricSpacedOutAsteroid
+  locationType: InnerCluster
+  buffer: 3
+  allowedRings:
+    min: 3
+    max: 5
+- world: dlc5::worlds/AquaticSpacedOutAsteroid
+  locationType: InnerCluster
+  buffer: 3
+  allowedRings:
+    min: 3
+    max: 5
+- world: dlc2::worlds/CeresSpacedOutAsteroid
+  locationType: InnerCluster
+  buffer: 3
+  allowedRings:
+    min: 3
+    max: 5
+# --- Shared worlds between the homes (early/mid rockets) ---------------------------------------
+- world: expansion1::worlds/IdealLandingSite # first rocket destination
+  buffer: 2
+  allowedRings:
+    min: 6
+    max: 7
+- world: expansion1::worlds/MetalHeavyLandingSite # metal-rich
+  buffer: 2
+  allowedRings:
+    min: 6
+    max: 8
+- world: expansion1::worlds/OilyMoonlet # oil
+  buffer: 2
+  allowedRings:
+    min: 6
+    max: 8
+- world: expansion1::worlds/MarshyMoonlet # isoresin
+  buffer: 2
+  allowedRings:
+    min: 6
+    max: 9
+- world: expansion1::worlds/WaterMoonlet # water, graphite
+  buffer: 2
+  allowedRings:
+    min: 7
+    max: 9
+- world: expansion1::worlds/MooMoonlet # gassy moos
+  buffer: 2
+  allowedRings:
+    min: 7
+    max: 9
+- world: expansion1::worlds/SmallRadioactiveLandingSite # uranium
+  buffer: 2
+  allowedRings:
+    min: 8
+    max: 10
+# --- Outer worlds (late rockets) ---------------------------------------------------------------
+- world: expansion1::worlds/TundraMoonlet # ice; its own rules hold the temporal tear opener
+  buffer: 3
+  allowedRings:
+    min: 9
+    max: 11
+- world: expansion1::worlds/RegolithMoonlet # regolith, meteors
+  buffer: 3
+  allowedRings:
+    min: 9
+    max: 12
+- world: expansion1::worlds/NiobiumMoonlet # rarest metal, farthest out
+  buffer: 3
+  allowedRings:
+    min: 11
+    max: 13
+
+# POIs keep 3 free hexes around each other; one that finds no room is skipped with a warning
+# unless `guarantee` is set (then only worlds and their 2-hex surroundings are avoided).
+poiPlacements:
+- pois:
+    - TemporalTear
+  numToSpawn: 1
+  avoidClumping: false
+  guarantee: true
+  allowedRings:
+    min: 11
+    max: 13
+# One ore field matching each home's biome, near the homes.
+- pois:
+    - HarvestableSpacePOI_SandyOreField
+    - HarvestableSpacePOI_ForestyOreField
+    - HarvestableSpacePOI_SwampyOreField
+    - HarvestableSpacePOI_DLC4PrehistoricOreField
+    - HarvestableSpacePOI_DLC5AquaticOreField
+    - HarvestableSpacePOI_DLC2CeresOreField
+  numToSpawn: 6
+  allowedRings:
+    min: 3
+    max: 7
+- pois:
+    - HarvestableSpacePOI_OrganicMassField
+  numToSpawn: 3
+  canSpawnDuplicates: true
+  allowedRings:
+    min: 3
+    max: 8
+- pois:
+    - HarvestableSpacePOI_RockyAsteroidField
+    - HarvestableSpacePOI_InterstellarIceField
+    - HarvestableSpacePOI_InterstellarOcean
+    - HarvestableSpacePOI_CarbonAsteroidField
+    - HarvestableSpacePOI_MetallicAsteroidField
+    - HarvestableSpacePOI_SatelliteField
+    - HarvestableSpacePOI_IceAsteroidField
+    - HarvestableSpacePOI_OxidizedAsteroidField
+    - HarvestableSpacePOI_SaltyAsteroidField
+    - HarvestableSpacePOI_OxygenRichAsteroidField
+  numToSpawn: 8
+  canSpawnDuplicates: true
+  allowedRings:
+    min: 6
+    max: 10
+- pois:
+    - HarvestableSpacePOI_GildedAsteroidField
+    - HarvestableSpacePOI_GlimmeringAsteroidField
+    - HarvestableSpacePOI_HeliumCloud
+    - HarvestableSpacePOI_OilyAsteroidField
+    - HarvestableSpacePOI_FrozenOreField
+    - HarvestableSpacePOI_GasGiantCloud
+    - HarvestableSpacePOI_ChlorineCloud
+    - HarvestableSpacePOI_RadioactiveGasCloud
+    - HarvestableSpacePOI_RadioactiveAsteroidField
+  numToSpawn: 9
+  allowedRings:
+    min: 9
+    max: 13
+- pois:
+    - ArtifactSpacePOI_GravitasSpaceStation1
+    - ArtifactSpacePOI_GravitasSpaceStation4
+    - ArtifactSpacePOI_GravitasSpaceStation6
+  numToSpawn: 2
+  avoidClumping: true
+  allowedRings:
+    min: 3
+    max: 7
+- pois:
+    - ArtifactSpacePOI_GravitasSpaceStation2
+    - ArtifactSpacePOI_GravitasSpaceStation3
+    - ArtifactSpacePOI_GravitasSpaceStation5
+    - ArtifactSpacePOI_GravitasSpaceStation7
+    - ArtifactSpacePOI_GravitasSpaceStation8
+  numToSpawn: 4
+  avoidClumping: true
+  allowedRings:
+    min: 7
+    max: 13
+- pois:
+    - ArtifactSpacePOI_RussellsTeapot
+  numToSpawn: 1
+  avoidClumping: true
+  allowedRings:
+    min: 11
+    max: 13

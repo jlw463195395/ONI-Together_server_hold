@@ -1,5 +1,7 @@
 ﻿using ONI_Together.DebugTools;
+using ONI_Together.Misc;
 using ONI_Together.Networking.Packets.Architecture;
+using ONI_Together.SharedUniverse;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
@@ -25,6 +27,9 @@ namespace ONI_Together.Networking.Packets.Handshake
 		public string ModVersion = string.Empty;
 		public bool ProtocolAccepted = true;
 		public string ProtocolFailureReason = string.Empty;
+		// Protocol 3: persistent player key (steam:<id> / guid:<hex>) and display name of the sender.
+		public string PlayerKey = string.Empty;
+		public string PlayerName = string.Empty;
 
 		public bool HasProtocolMetadata { get; private set; }
 
@@ -34,6 +39,7 @@ namespace ONI_Together.Networking.Packets.Handshake
 
 			var packet = new GameStateRequestPacket(clientId);
 			packet.PopulateProtocolMetadata();
+			packet.PopulateIdentity();
 			return packet;
 		}
 
@@ -58,6 +64,8 @@ namespace ONI_Together.Networking.Packets.Handshake
 			writer.Write(ModVersion ?? string.Empty);
 			writer.Write(ProtocolAccepted);
 			writer.Write(ProtocolFailureReason ?? string.Empty);
+			writer.Write(PlayerKey ?? string.Empty);
+			writer.Write(PlayerName ?? string.Empty);
 		}
 
 		public void Deserialize(BinaryReader reader)
@@ -93,6 +101,17 @@ namespace ONI_Together.Networking.Packets.Handshake
 			ProtocolAccepted = reader.ReadBoolean();
 			ProtocolFailureReason = reader.ReadString();
 			HasProtocolMetadata = true;
+
+			// Protocol 2 peers stop here; they fail the version check, so an empty key is never used.
+			PlayerKey = string.Empty;
+			PlayerName = string.Empty;
+			if (reader.BaseStream.Position >= reader.BaseStream.Length)
+			{
+				return;
+			}
+
+			PlayerKey = reader.ReadString();
+			PlayerName = reader.ReadString();
 		}
 
 		public void OnDispatched()
@@ -124,6 +143,7 @@ namespace ONI_Together.Networking.Packets.Handshake
 			}
 
 			MarkClientAsProtocolVerified();
+			PlayerIdentityService.OnClientHandshake(ClientId, PlayerKey, PlayerName);
 			CreateStateResponse();
 		}
 
@@ -140,6 +160,7 @@ namespace ONI_Together.Networking.Packets.Handshake
 
 			var packet = new GameStateRequestPacket();
 			packet.PopulateProtocolMetadata();
+			packet.PopulateIdentity(); // the host's own key, for clients that want to show who hosts
 			packet.ProtocolAccepted = protocolAccepted;
 			packet.ProtocolFailureReason = protocolFailureReason ?? string.Empty;
 
@@ -177,6 +198,12 @@ namespace ONI_Together.Networking.Packets.Handshake
 			PacketRegistryFingerprint = ProtocolCompatibility.PacketFingerprint;
 			ModVersion = ProtocolCompatibility.ModVersion;
 			HasProtocolMetadata = true;
+		}
+
+		private void PopulateIdentity()
+		{
+			PlayerKey = LocalPlayerKey.Get();
+			PlayerName = Utils.GetLocalPlayerName();
 		}
 
 		private bool IsProtocolCompatible(out string reason)

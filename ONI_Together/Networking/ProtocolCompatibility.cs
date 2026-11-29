@@ -8,9 +8,15 @@ namespace ONI_Together.Networking
 		// Version 2 introduces deterministic OxySync field/RPC hashes, dedicated
 		// TargetRpc dispatch, and bounded/null-aware RPC and Variant framing.
 		// Version 1 peers must not connect because their wire identifiers differ.
-		// Version 3 (liweijin M3) adds the entity reconciliation packets (EntityDigestPacket,
-		// EntityResyncRequestPacket, EntityChunkStatePacket) and host re-announcements of known items.
-		public const int CurrentProtocolVersion = 3;
+		// Version 3 was used by two branches with different wire formats:
+		// - liweijin M3 added the entity reconciliation packets (EntityDigestPacket,
+		//   EntityResyncRequestPacket, EntityChunkStatePacket) and host re-announcements of known items;
+		// - m4/foundations appended the persistent player key and display name to
+		//   GameStateRequestPacket and changed chunk interest-group ids to bit-packed (world, chunk)
+		//   ids (Shared/OxySync/InterestGroupIds.cs).
+		// Version 4 is the merge of both, so a peer built from either branch alone is rejected.
+		// Version 2 peers are rejected by the version check as before.
+		public const int CurrentProtocolVersion = 4;
 
 		private static int? _packetFingerprint;
 		private static string _modVersion;
