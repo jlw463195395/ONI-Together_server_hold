@@ -162,10 +162,19 @@ namespace ONI_Together.Networking.Packets.Tools.Build
                 }
 
                 // Clean up ghost/constructable or replaced building using ONI's proper lifecycle
-                // so automation port visualizers are removed synchronously.
-                existing.DeleteObject();
-                Grid.Objects[Cell, layerIndex] = null;
+                // so automation port visualizers are removed synchronously. Only buildings and sites:
+                // a plant growing into the cell can hold this layer instead of the site (188: a
+                // SeaLettuce under a ladder), and deleting it left the site next to the finished ladder.
+                if (existing.GetComponent<Building>() != null)
+                {
+                    existing.DeleteObject();
+                    Grid.Objects[Cell, layerIndex] = null;
+                }
+                else existing = null;
             }
+
+            if (existing == null || existing.GetComponent<Constructable>() == null)
+                RemoveShadowedConstructionSite(def);
 
             // Always build the completed building even if the ghost Constructable was missing on the client.
             float safeTemp = Temperature > 1f && !float.IsNaN(Temperature) && !float.IsInfinity(Temperature)
@@ -204,6 +213,19 @@ namespace ONI_Together.Networking.Packets.Tools.Build
             }
 
             DebugConsole.Log($"[BuildCompletePacket] Finalized {PrefabID} at cell {Cell}");
+        }
+
+        /// <summary>The construction site of this building at this cell, when the layer lookup did not find it.</summary>
+        private void RemoveShadowedConstructionSite(BuildingDef def)
+        {
+            foreach (var site in Object.FindObjectsByType<Constructable>(FindObjectsSortMode.None))
+            {
+                // Replacement sites are removed through the replacement layer above.
+                if (site == null || site.IsReplacementTile || Grid.PosToCell(site) != Cell) continue;
+                var building = site.GetComponent<Building>();
+                if (building == null || building.Def != def) continue;
+                site.gameObject.DeleteObject();
+            }
         }
 
         private static GameObject FindMatchingBridgeConstructable(int checkCell, int layerIndex, string expectedPrefabId)
