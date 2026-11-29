@@ -367,7 +367,6 @@ namespace ONI_Together.SharedUniverse
 			}
 			_note = null;
 			DestroyDialog(); // the cards replace the list until Back or Claim
-			DebugConsole.Log($"[SharedUniverse] Crew cards for w{worldId}.");
 		}
 
 		private static void OnCrewConfirmed(int worldId, List<MinionStartingStats> crew)
@@ -382,7 +381,7 @@ namespace ONI_Together.SharedUniverse
 			if (MultiplayerSession.IsClient)
 			{
 				line = HomeClaimClient.RequestClaim(worldId, randomCrew, crew, fromPicker: true);
-				if (line.StartsWith("not sent"))
+				if (line.StartsWith("not sent", System.StringComparison.Ordinal))
 					_note = string.Format(PICKER.NOT_SENT, line.Substring("not sent".Length).TrimStart(':', ' '));
 			}
 			else

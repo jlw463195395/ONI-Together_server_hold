@@ -24,8 +24,12 @@ namespace ONI_Together.SharedUniverse
 
 		private System.Action<List<MinionStartingStats>> _onConfirm;
 		private System.Action _onBack;
+		/// <summary>Only used when the copied layout leaves a card without a size (roughly the printing pod's card).</summary>
+		private static readonly Vector2 FallbackCardSize = new Vector2(320f, 620f);
+
 		private bool _finished;
 		private bool _cleaningUp;
+		private string _layoutNote = "?";
 		private List<string> _worldTags;
 		private int _worldId = -1;
 
@@ -108,7 +112,7 @@ namespace ONI_Together.SharedUniverse
 					.Build(), panel);
 
 				var cards = PUIElements.CreateUI(panel, "Cards", false);
-				CopyCardLayout(ImmigrantScreen.instance.containerParent, cards);
+				screen._layoutNote = CopyCardLayout(ImmigrantScreen.instance.containerParent, cards);
 
 				var buttons = PUIElements.CreateUI(panel, "Buttons", false);
 				var row = buttons.AddComponent<HorizontalLayoutGroup>();
@@ -127,6 +131,10 @@ namespace ONI_Together.SharedUniverse
 				screen.proceedButton = screen.ConfirmButtonObject.GetComponent<KButton>();
 				Instance = screen;
 				root.SetActive(true);
+				// Unity logs exceptions thrown in Awake instead of passing them on; a screen without cards is useless.
+				if (screen.containers == null || screen.containers.Count == 0)
+					throw new System.InvalidOperationException("no duplicant card was created");
+				DebugConsole.Log($"[SharedUniverse] Crew cards for w{worldId} ({screen.containers.Count} cards, layout {screen._layoutNote}).");
 				return screen;
 			}
 			catch (System.Exception ex)
@@ -203,6 +211,42 @@ namespace ONI_Together.SharedUniverse
 			}
 			foreach (var card in Cards)
 				EnsureSwimming(card);
+			CheckCardLayout();
+		}
+
+		/// <summary>
+		/// The cards row copies the printing pod's layout without seeing its prefab; if that leaves a card collapsed (no
+		/// preferred size), give the cards a fixed size instead. Logged either way, so a runtime check can see what happened.
+		/// </summary>
+		private void CheckCardLayout()
+		{
+			var panel = transform.Find("Panel") as RectTransform;
+			var row = containerParent != null ? containerParent.GetComponent<RectTransform>() : null;
+			if (panel == null || row == null)
+				return;
+			LayoutRebuilder.ForceRebuildLayoutImmediate(panel);
+			bool collapsed = false;
+			var sizes = new List<string>();
+			foreach (var card in Cards)
+			{
+				var rect = card.GetComponent<RectTransform>();
+				sizes.Add($"{rect.rect.width:F0}x{rect.rect.height:F0}");
+				if (rect.rect.width < 50f || rect.rect.height < 50f)
+					collapsed = true;
+			}
+			if (collapsed && containerParent.TryGetComponent(out HorizontalLayoutGroup group))
+			{
+				group.childControlWidth = false;
+				group.childControlHeight = false;
+				foreach (var card in Cards)
+				{
+					var rect = card.GetComponent<RectTransform>();
+					if (rect.rect.width < 50f || rect.rect.height < 50f)
+						rect.sizeDelta = FallbackCardSize;
+				}
+				LayoutRebuilder.ForceRebuildLayoutImmediate(panel);
+			}
+			DebugConsole.Log($"[SharedUniverse] Crew cards {string.Join(",", sizes)}{(collapsed ? " (collapsed, now " + FallbackCardSize + ")" : string.Empty)}; panel {panel.rect.width:F0}x{panel.rect.height:F0}; screen {Screen.width}x{Screen.height}; layout {_layoutNote}.");
 		}
 
 		private void EnsureSwimming(CharacterContainer card)
@@ -315,6 +359,7 @@ namespace ONI_Together.SharedUniverse
 			var panel = screen.transform.Find("Panel") as RectTransform;
 			data["panel"] = panel != null ? $"{panel.rect.width:F0}x{panel.rect.height:F0}" : "?";
 			data["screen"] = $"{Screen.width}x{Screen.height}";
+			data["layout"] = screen._layoutNote;
 			data["confirm"] = HomePickerScreen.ButtonState(screen.ConfirmButtonObject);
 			data["back"] = HomePickerScreen.ButtonState(screen.BackButtonObject);
 			return data;
@@ -330,7 +375,8 @@ namespace ONI_Together.SharedUniverse
 		/// The cards row copies the layout of the printing pod's own card row (ImmigrantScreen.containerParent), so the
 		/// card prefab sits the way the game lays it out; a plain horizontal row if that layout is unknown.
 		/// </summary>
-		private static void CopyCardLayout(GameObject template, GameObject cards)
+		/// <returns>What was copied, for the log.</returns>
+		private static string CopyCardLayout(GameObject template, GameObject cards)
 		{
 			var grid = template != null ? template.GetComponent<GridLayoutGroup>() : null;
 			if (grid != null)
@@ -344,7 +390,7 @@ namespace ONI_Together.SharedUniverse
 				copy.childAlignment = grid.childAlignment;
 				copy.constraint = GridLayoutGroup.Constraint.FixedRowCount;
 				copy.constraintCount = 1;
-				return;
+				return $"grid cell={grid.cellSize} spacing={grid.spacing}";
 			}
 			var row = cards.AddComponent<HorizontalLayoutGroup>();
 			var source = template != null ? template.GetComponent<HorizontalOrVerticalLayoutGroup>() : null;
@@ -357,7 +403,7 @@ namespace ONI_Together.SharedUniverse
 				row.childControlHeight = source.childControlHeight;
 				row.childForceExpandWidth = false;
 				row.childForceExpandHeight = false;
-				return;
+				return $"row spacing={source.spacing} control={source.childControlWidth}/{source.childControlHeight} expand={source.childForceExpandWidth}/{source.childForceExpandHeight}";
 			}
 			row.spacing = 8f;
 			row.childAlignment = TextAnchor.UpperCenter;
@@ -365,6 +411,7 @@ namespace ONI_Together.SharedUniverse
 			row.childControlHeight = false;
 			row.childForceExpandWidth = false;
 			row.childForceExpandHeight = false;
+			return "default row (" + (template == null ? "no template" : source != null ? source.GetType().Name : "no layout group") + ")";
 		}
 	}
 }
