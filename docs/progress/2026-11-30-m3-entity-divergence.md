@@ -91,6 +91,7 @@
 - `NetworkIdentity` 在 `Start` 里注册（下一帧），注册时的调用栈只看得到 `KMonoBehaviour.Start`；创建者要在 `Util.KInstantiate` 后缀里记，销毁者要在 `TracesExtesions.DeleteObject`（ONI 的 `DeleteObject` 扩展）前缀里记，`OnCleanUp` 在帧末运行，调用栈没有信息。
 - 冒烟里主机在客户端读档时已经恢复运行（hold 在客户端上报就绪时释放），刚加入的几秒客户端在追积压包，对账在这段时间会做一些修补；不影响最终结果，但看计数时要知道。
 - 分支 `m4/foundations`（另一个工作流）也把协议升到了 3，包集合不同；两边合并时要再升一次版本。
+- 8ka 工作区现在停在 `e3ddb079`（文档提交没在 8ka 上构建），下一个 bundle 从 `e3ddb079` 起算。188 的 `D:\oni-test\scripts` 已是本次的脚本版本，`mods\Dev\ONI_Together_dev` 是 `e3ddb079` 的构建（`d3a9f1b9…a6ea9`）。
 
 ## 7. 下一步
 
