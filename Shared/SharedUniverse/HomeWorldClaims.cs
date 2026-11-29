@@ -70,7 +70,21 @@ namespace Shared.SharedUniverse
 
         public ClaimResult TryClaim(string? rawKey, int worldId)
         {
-            if (!TryNormalizePersistent(rawKey, out string? key))
+            ClaimResult result = Evaluate(rawKey, worldId, out string? key);
+            if (result != ClaimResult.Claimed)
+                return result;
+
+            _ownerByWorld[worldId] = key!;
+            _homeByKey[key!] = worldId;
+            return ClaimResult.Claimed;
+        }
+
+        /// <summary>What <see cref="TryClaim"/> would return right now, without changing anything.</summary>
+        public ClaimResult CheckClaim(string? rawKey, int worldId) => Evaluate(rawKey, worldId, out _);
+
+        private ClaimResult Evaluate(string? rawKey, int worldId, out string? key)
+        {
+            if (!TryNormalizePersistent(rawKey, out key))
                 return ClaimResult.InvalidPlayer;
             if (!_claimable.Contains(worldId))
                 return ClaimResult.NotClaimable;
@@ -79,9 +93,6 @@ namespace Shared.SharedUniverse
                 return owner == key ? ClaimResult.AlreadyYours : ClaimResult.TakenByOther;
             if (_homeByKey.ContainsKey(key))
                 return ClaimResult.AlreadyHasHome;
-
-            _ownerByWorld[worldId] = key;
-            _homeByKey[key] = worldId;
             return ClaimResult.Claimed;
         }
 

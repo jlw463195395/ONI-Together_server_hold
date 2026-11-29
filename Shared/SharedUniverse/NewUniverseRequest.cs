@@ -1,0 +1,99 @@
+using System;
+using System.Globalization;
+
+namespace Shared.SharedUniverse
+{
+    /// <summary>
+    /// Parsed TestHarness auto value for an unattended new universe (pure):
+    /// <c>new|&lt;seed&gt;|&lt;ip&gt;|&lt;port&gt;[|&lt;colony name&gt;[|&lt;cluster id&gt;]]</c>.
+    /// Empty optional fields keep the defaults (ONI's random colony name, the mod's shared-universe cluster).
+    /// </summary>
+    public sealed class NewUniverseRequest
+    {
+        public const string Mode = "new";
+        public const int MaxColonyNameLength = 40;
+
+        public int Seed;
+        public string Ip = "127.0.0.1";
+        public int Port = 8090;
+        /// <summary>Colony (and save folder) name; null keeps the name ONI rolls.</summary>
+        public string? ColonyName;
+        public string ClusterId = SharedUniverseLayout.ClusterId;
+
+        public static bool TryParse(string? auto, out NewUniverseRequest request, out string error)
+        {
+            request = new NewUniverseRequest();
+            error = string.Empty;
+            if (string.IsNullOrWhiteSpace(auto))
+            {
+                error = "empty";
+                return false;
+            }
+
+            string[] parts = auto!.Split('|');
+            if (!string.Equals(parts[0].Trim(), Mode, StringComparison.OrdinalIgnoreCase))
+            {
+                error = $"not a '{Mode}' request";
+                return false;
+            }
+            if (parts.Length < 2 || parts.Length > 6)
+            {
+                error = "expected new|<seed>|<ip>|<port>[|<colony name>[|<cluster id>]]";
+                return false;
+            }
+
+            if (!int.TryParse(parts[1].Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out request.Seed))
+            {
+                error = $"seed '{parts[1]}' is not a non-negative integer";
+                return false;
+            }
+            if (parts.Length >= 3 && parts[2].Trim().Length > 0)
+                request.Ip = parts[2].Trim();
+            if (parts.Length >= 4 && parts[3].Trim().Length > 0)
+            {
+                if (!int.TryParse(parts[3].Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out request.Port) || request.Port < 1 || request.Port > 65535)
+                {
+                    error = $"port '{parts[3]}' is not in 1-65535";
+                    return false;
+                }
+            }
+            if (parts.Length >= 5 && parts[4].Trim().Length > 0)
+            {
+                string name = parts[4].Trim();
+                if (!IsValidColonyName(name))
+                {
+                    error = $"colony name '{name}' must be 1-{MaxColonyNameLength} letters, digits, spaces, '-' or '_'";
+                    return false;
+                }
+                request.ColonyName = name;
+            }
+            if (parts.Length >= 6 && parts[5].Trim().Length > 0)
+            {
+                string cluster = parts[5].Trim();
+                if (cluster.IndexOf(' ') >= 0)
+                {
+                    error = $"cluster id '{cluster}' contains a space";
+                    return false;
+                }
+                request.ClusterId = cluster;
+            }
+            return true;
+        }
+
+        /// <summary>The colony name becomes a save folder, so only a conservative character set is accepted.</summary>
+        public static bool IsValidColonyName(string? name)
+        {
+            if (string.IsNullOrWhiteSpace(name) || name!.Length > MaxColonyNameLength || name.Trim() != name)
+                return false;
+            foreach (char c in name)
+                if (!(char.IsLetterOrDigit(c) || c == ' ' || c == '-' || c == '_'))
+                    return false;
+            return true;
+        }
+
+        public override string ToString()
+        {
+            return $"seed={Seed} cluster={ClusterId} listen={Ip}:{Port} colony={ColonyName ?? "(random)"}";
+        }
+    }
+}
