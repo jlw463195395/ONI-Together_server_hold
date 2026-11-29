@@ -2,6 +2,7 @@ using HarmonyLib;
 using ONI_Together.Networking;
 using ONI_Together.Networking.Components;
 using ONI_Together.Networking.Packets.Tools;
+using ONI_Together.Networking.Packets.Tools.Dig;
 using ONI_Together.Networking.Packets.World;
 using Shared.Profiling;
 
@@ -16,6 +17,7 @@ namespace ONI_Together.Patches.World
 
 			if (PrioritizeStatePacket.IsApplying) return;
 			if (DragToolPacket.ProcessingIncoming) return;
+			if (DiggablePacket.ProcessingIncoming) return;
 			if (!MultiplayerSession.InActiveSession) return;
 			if (__instance == null || __instance.gameObject == null) return;
 

@@ -27,14 +27,16 @@ namespace ONI_Together.Networking.Packets.Tools.Dig
 
             Cell           = cell;
             AnimationDelay = animationDelay;
+
+            // Captured once where the dig was placed. Reading it in Serialize replaced the
+            // player's priority with the host's own tool priority whenever the host forwarded it.
+            if (ToolMenu.Instance?.PriorityScreen != null)
+                Priority = ToolMenu.Instance.PriorityScreen.GetLastSelectedPriority();
         }
 
         public void Serialize(BinaryWriter writer)
         {
             using var _ = Profiler.Scope();
-
-            if (ToolMenu.Instance?.PriorityScreen != null)
-                Priority = ToolMenu.Instance.PriorityScreen.GetLastSelectedPriority();
 
             writer.Write(Cell);
             writer.Write(AnimationDelay);
@@ -55,19 +57,18 @@ namespace ONI_Together.Networking.Packets.Tools.Dig
         {
             using var _ = Profiler.Scope();
 
-            GameObject game_object;
             ProcessingIncoming = true;
             try
             {
-                game_object = DigTool.PlaceDig(Cell, AnimationDelay);
+                GameObject game_object = DigTool.PlaceDig(Cell, AnimationDelay);
+                Prioritizable prioritizable = game_object?.GetComponent<Prioritizable>();
+                // Inside the guard so PrioritizablePatch does not echo the priority back.
+                prioritizable?.SetMasterPriority(Priority);
             }
             finally
             {
                 ProcessingIncoming = false;
             }
-
-            Prioritizable prioritizable = game_object?.GetComponent<Prioritizable>();
-            prioritizable?.SetMasterPriority(Priority);
         }
     }
 }
