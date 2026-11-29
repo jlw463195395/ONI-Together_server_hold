@@ -1,8 +1,14 @@
 # ONI Together 实时联机与同步性能路线图
 
-更新日期：2026-11-27
+更新日期：2026-11-29
 
-源码基线：已 Rebase 至上游 `b58714d7`（`v0.8` + November Bugfix Update `764025` + `FixRoomConstrains`），当前 `liweijin` 代码基线 `2847c0da`。
+源码基线：已合并上游 `450822e0`（`v0.8.1`，November Bugfix Update `764025`），`liweijin` 合并提交 `1f17d276`。
+
+## v0.8.1 合并后增量状态（2026-11-29）
+
+- **上游变化**：移除 Riptide 传输层；新增与传输层无关的外部传输 Provider API（`ONI_Together_API/Transport/`）；重做 Steam 大厅与 Rich Presence；补充实体生成、侧边栏、建筑状态、存档加载等同步补丁。
+- **已验证项**：合并提交 `1f17d276` 在 8ka（`.NET SDK 8.0.128`）跑通 `tests/ONI_Together.Core.Tests`，`13 passed, 0 failed`；主 Mod 编译因 8ka 缺少正版 `Managed` DLL 仍未执行。
+- **审计项变化（详见 `docs/audits/2026-11-29-v081-merge-review.md`）**：下文第 1 项 P0 时钟偏差已由上游修复（本地 `Stopwatch` 时钟 + 主机偏移估计 + 乱序拒绝）；第 2–5 项仍未修复。另外 `InterestGroupManager.ClearPlayer` 全仓没有调用方，断线后残留兴趣组订阅的问题对所有传输层都存在。
 
 ## v0.8 Rebase 后增量状态（2026-11-27）
 
@@ -29,13 +35,14 @@
 
 详细证据：
 
+- `docs/audits/2026-11-29-v081-merge-review.md`（v0.8.1 合并复核与 8ka 核心测试）
 - `docs/audits/2026-11-27-v08-architecture-audit.md`（v0.8 架构审计与 Colab CPU 实测）
 - `docs/audits/2026-07-13-sync-correctness.md`
 - `docs/audits/2026-07-13-network-performance.md`
 - `docs/audits/2026-07-13-gameplay-sync-coverage.md`
 - `docs/implementation/2026-07-13-phase0-sync-foundations.md`
 
-Phase 0 已完成主线程回调队列重构并在 Colab CPU（`.NET 8.0.428`）通过 13/13 纯托管核心测试；在 8ka 取得 `764025` 程序集并完成完整编译、双实例和故障注入前，仍不宣称 Unity 集成或运行时行为已验证。
+Phase 0 已完成主线程回调队列重构，并先后在 Colab CPU（`.NET 8.0.428`）和合并 v0.8.1 后的 8ka（`.NET 8.0.128`）通过 13/13 纯托管核心测试；在 8ka 取得 `764025` 程序集并完成完整编译、双实例和故障注入前，仍不宣称 Unity 集成或运行时行为已验证。
 
 ## 总体判断
 

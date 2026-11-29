@@ -1,7 +1,7 @@
 # ONI Together Project Memory
 
-Last grounded review: 2026-11-27
-Reviewed baseline: `b58714d7` (`v0.8` + November Bugfix Update `764025` + `FixRoomConstrains`), rebased `liweijin` @ `2847c0da`
+Last grounded review: 2026-11-29
+Reviewed baseline: upstream `450822e0` (`v0.8.1`, November Bugfix Update `764025`), merged into `liweijin` @ `1f17d276`
 
 This document is durable project-specific context for maintaining the `liweijin` branch. Update it when architecture, build prerequisites, branch policy, or verified behavior changes. Do not use it as a task-progress log.
 
@@ -31,8 +31,10 @@ Supported network choices are abstracted behind transport interfaces:
 
 - Steamworks lobby/P2P transport;
 - LiteNetLib LAN/direct-IP transport (default LAN transport since v0.8, with LAN broadcast discovery and 4 channels);
-- Riptide LAN/direct-IP transport (legacy selectable fallback; host and clients must use matching LAN transports);
+- external transports supplied by other Mods through the transport-agnostic provider API in `ONI_Together_API/Transport/` (`TransportRegistry.RegisterExternalTransport_API`, new in v0.8.1);
 - LAN save transfer can use a separate TCP file-transfer path.
+
+The Riptide transport was removed from the main Mod in v0.8.1; only the experimental dedicated server still references it.
 
 Lobby limits in `NetworkConfig` are minimum 2, default 4, maximum 16. Server tick rate is configurable in lobby settings (20, 30, 60 default, 90, 120, 128 TPS). These are protocol/UI limits, not a stability guarantee.
 
@@ -43,7 +45,7 @@ Lobby limits in `NetworkConfig` are minimum 2, default 4, maximum 16. Server tic
 1. `ONI_Together/ONI_Together.csproj`
    - Main game Mod.
    - `netstandard2.1`, C# preview, unsafe enabled.
-   - Packages include PLib and Riptide.
+   - Packages include PLib, LiteNetLib, and DiscordRichPresence (Riptide removed in v0.8.1).
    - Uses ILRepack to produce one main Mod DLL.
    - Generates `mod.yaml` and `mod_info.yaml` during build.
 
@@ -59,7 +61,7 @@ Lobby limits in `NetworkConfig` are minimum 2, default 4, maximum 16. Server tic
    - Experimental `net8.0` executable.
    - Not a production-ready headless ONI server.
 
-The repository contains roughly 591 tracked C# files at the `v0.8` (`b58714d7`) baseline; the overwhelming majority live under `ONI_Together/`, with the new Mirror-style `OxySync` framework split across `Shared/OxySync/` and `ONI_Together/Networking/OxySync/`.
+The repository contains roughly 620 tracked C# files at the `v0.8.1` (`450822e0`) baseline; the overwhelming majority live under `ONI_Together/`, with the new Mirror-style `OxySync` framework split across `Shared/OxySync/` and `ONI_Together/Networking/OxySync/`.
 
 ## Initialization and runtime loop
 
@@ -93,7 +95,7 @@ Primary entry point:
 - checks inactive save transfers on clients;
 - flushes transport packet queues.
 
-Phase 0 synchronization foundations are recorded in `docs/implementation/2026-07-13-phase0-sync-foundations.md` and re-audited against `v0.8` in `docs/audits/2026-11-27-v08-architecture-audit.md`. After rebasing onto `v0.8`, legacy `EntityPositionHandler` / `EntityPositionPacket` were superseded by upstream `OxySyncEntityPositionHandler`, while `MainThreadExecutor`'s thread-safe bounded `FrameActionQueue` remains active on `liweijin`. Pure managed regression tests (`tests/ONI_Together.Core.Tests`) passed `13/13` on Colab CPU (`.NET 8.0.428`, commit `2847c0d`); full `TargetGameVersion=764025` compilation and dual-instance runtime verification still require 8ka with licensed ONI assemblies.
+Phase 0 synchronization foundations are recorded in `docs/implementation/2026-07-13-phase0-sync-foundations.md` and re-audited against `v0.8` in `docs/audits/2026-11-27-v08-architecture-audit.md`. After rebasing onto `v0.8`, legacy `EntityPositionHandler` / `EntityPositionPacket` were superseded by upstream `OxySyncEntityPositionHandler`, while `MainThreadExecutor`'s thread-safe bounded `FrameActionQueue` remains active on `liweijin`. Pure managed regression tests (`tests/ONI_Together.Core.Tests`) passed `13/13` on Colab CPU (`.NET 8.0.428`, commit `2847c0d`) and again on 8ka after the v0.8.1 merge (`.NET 8.0.128`, commit `1f17d276`); full `TargetGameVersion=764025` compilation and dual-instance runtime verification still require 8ka with licensed ONI assemblies.
 
 ## Session, transport, and connection state
 
@@ -108,10 +110,11 @@ Key files:
 
 `MultiplayerSession` stores host/client role, local/host IDs, connected players, cursors, and known names. It is global static state and therefore a high-risk lifecycle/reset area.
 
-`NetworkConfig` selects one of two transports:
+`NetworkConfig.NetworkTransport` selects one of:
 
-- `STEAMWORKS`
-- `RIPTIDE`
+- `STEAMWORKS` (`0`)
+- `LITENETLIB` (`1`)
+- `CUSTOM` (`3`, an external provider registered through `TransportRegistry`)
 
 The abstract boundaries are:
 
@@ -119,7 +122,7 @@ The abstract boundaries are:
 - `TransportClient`
 - `TransportPacketSender`
 
-Concrete implementations live under `Transport/Steamworks` and `Transport/Riptide` (some namespaces still retain older Steam/Lan naming). When changing transport behavior, verify both implementations and all identity/connection conversions.
+Concrete implementations live under `Transport/Steamworks` and `Transport/LiteNetLib`, with driver wrappers in `Transport/Drivers` and external-provider adapters in `Transport/External` (some namespaces still retain older Steam/Lan naming). When changing transport behavior, verify every implementation and all identity/connection conversions.
 
 `GameClient` validates:
 
@@ -143,7 +146,7 @@ Key files:
 
 At Mod load, `PacketRegistry.RegisterDefaults()` reflects over the executing assembly and auto-registers concrete `IPacket` implementations unless they opt out.
 
-Packet IDs are derived from type identity through `API_Helper.GetHashCode`. The compatibility fingerprint is SHA-256 over sorted registered integer packet IDs, truncated to an `Int32`. Current explicit protocol version is `1`.
+Packet IDs are derived from type identity through `API_Helper.GetHashCode`. The compatibility fingerprint is SHA-256 over sorted registered integer packet IDs, truncated to an `Int32`. Current explicit protocol version is `2` (`ProtocolCompatibility.CurrentProtocolVersion`).
 
 Consequences:
 
@@ -220,7 +223,7 @@ Key files:
 
 Hard sync pauses the host simulation, marks clients unready, instructs clients to enter hard-sync flow, sends the current save, and waits for clients to load and report ready. It is sensitive to player-count accounting, disconnects, save size, chunk timing, and packet-processing gates.
 
-The Steam-style save path tracks individual chunks and ACKs, selectively retransmits chunks missing for more than five seconds, and times out stale transfers after two minutes. LAN may use TCP for the file while Riptide handles live packets.
+The Steam-style save path tracks individual chunks and ACKs, selectively retransmits chunks missing for more than five seconds, and times out stale transfers after two minutes. LAN may use TCP for the file while LiteNetLib handles live packets.
 
 `HardSyncAtCycleStart` exists but defaults to `false` in `Configuration.ServerSettings`; it is an operator choice, not an unconditional behavior.
 
@@ -250,7 +253,7 @@ Never commit:
 - Steam login material;
 - generated binaries or local path configuration.
 
-ONI Together itself is MIT-licensed. Preserve the original copyright and license notice.
+Since v0.8, ONI Together uses the custom source-available Lyraedan ONI Together License v1.0, not MIT: hosting source and forks is allowed, but publishing compiled builds or packages needs the maintainer's written permission, commercial use is forbidden, and upstream contributions must not be substantially AI-generated. Preserve `LICENSE.md` and the copyright notice.
 
 ## 8ka build environment
 
@@ -267,13 +270,11 @@ As of this review:
   - game libraries: `/opt/mengyao-build/oni-game/OxygenNotIncluded_Data/Managed`
   - Mod output: `/opt/mengyao-build/oni-mod-output`
 - Official SteamCMD is installed under `/opt/mengyao-build/steamcmd`.
-- The repository currently declares ONI target build `700386` (`U57`).
-- Current Steam public ONI as reviewed on 2026-07-13 is `U59-740622`, Steam build `24096873` (released 2026-07-07).
-- The U57-to-U59 mismatch is a compatibility migration to verify, not merely a missing-file problem. Expect Klei/Unity API and Harmony target changes.
+- Since the v0.8 rebase the repository declares `TargetGameVersion = NovBugFix = 764025` (November Bugfix Update); the earlier `U57-700386` to `U59-740622` migration gap no longer applies.
 - An anonymous SteamCMD install was attempted and correctly refused with `No subscription`; ONI is paid content. Acquire it by copying from a legitimately owned installation or by authenticating SteamCMD interactively with an owning account. Never store Steam credentials in Git or scripts.
-- ONI Managed DLLs are not yet present on 8ka.
+- ONI Managed DLLs are still not present on 8ka: on 2026-11-29 `/opt/mengyao-build/oni-game/OxygenNotIncluded_Data/Managed` was empty and no `Assembly-CSharp*.dll` existed anywhere on the host. The `/opt` workspace is also still at the pre-rebase commit `e7f7691`.
 - The Linux publicizer documentation additionally requires the .NET 6 runtime; the installed .NET 8 SDK alone may not satisfy that tool.
-- No build or test has been run at this baseline because the licensed game references are missing.
+- No main-Mod build has been run at the `v0.8` / `v0.8.1` baselines because the licensed game references are missing; only the pure managed core tests have run (see above).
 
 The ONI files must be supplied from a legitimately owned installation without checking them into Git. Place them in a controlled, untracked location on 8ka and point `Directory.Build.props.user` to that location.
 
@@ -284,7 +285,7 @@ The repository has in-game/debug test infrastructure under:
 - `ONI_Together/DebugTools/UnitTests/`
 - `ONI_Together/Tests/`
 
-These are not equivalent to a mature standalone CI test suite. The only GitHub workflow currently present is named `DISABLED_publish.yml`, but GitHub still reports it as active: renaming a workflow file does not disable it. Its only recorded `v0.7.3` run failed while compiling `Shared` because the runner lacked the licensed ONI/Unity/Harmony references. It is not a working full-Mod build/test gate.
+These are not equivalent to a mature standalone CI test suite. The only GitHub workflow currently present is named `DISABLED_publish.yml`, but GitHub still reports it as active: renaming a workflow file does not disable it. Its only recorded `v0.7.3` run failed while compiling `Shared` because the runner lacked the licensed ONI/Unity/Harmony references. It is not a working full-Mod build/test gate. On the fork, Actions are enabled and this workflow is still `active` (checked 2026-11-29); it triggers on `v*` tag pushes, so do not push tags to the fork while it is active.
 
 Therefore maintenance verification must combine:
 
@@ -304,7 +305,7 @@ Therefore maintenance verification must combine:
 - Viewport culling can turn visual camera behavior into simulation/network correctness behavior.
 - Hard sync correctness depends on save transfer, load lifecycle, ready state, and disconnect handling together.
 - A successful host-side action does not prove the client applied or rendered it correctly.
-- Steam and Riptide use different connection identity types hidden behind `object`, increasing runtime-cast risk.
+- Transports historically used different connection identity types hidden behind `object` (Steam vs. the removed Riptide transport); re-check the LiteNetLib and external-provider conversions before relying on identity casts.
 - Dedicated-server code exists but should not be represented as a supported headless ONI runtime.
 
 ## Static synchronization and performance audit
@@ -316,7 +317,7 @@ The 2026-07-13 gameplay-first audit is preserved in:
 - `docs/audits/2026-07-13-network-performance.md`
 - `docs/audits/2026-07-13-gameplay-sync-coverage.md`
 
-Highest-priority findings are non-atomic Hard Sync, save-transfer generation collisions, broken normal reconnect, unreliable state without revisions, LAN chunk loss/leaks, incorrect client stale-repair guards, non-authoritative concurrent tool commands, incomplete building topology recovery, and major gameplay gaps in resources, critters, equipment, skills, solid conduits, electrical topology, and U59 aquatic systems. These are static findings until reproduced and measured with U59 host/client instances on 8ka.
+Highest-priority findings are non-atomic Hard Sync, save-transfer generation collisions, broken normal reconnect, unreliable state without revisions, LAN chunk loss/leaks, incorrect client stale-repair guards, non-authoritative concurrent tool commands, incomplete building topology recovery, and major gameplay gaps in resources, critters, equipment, skills, solid conduits, electrical topology, and U59 aquatic systems. These are static findings until reproduced and measured with current-build (`764025`) host/client instances on 8ka.
 
 ## First maintenance priorities
 
@@ -326,7 +327,7 @@ Before broad feature development, establish and continuously improve on 8ka:
 2. an exhaustive gameplay synchronization matrix covering tools, duplicants, chores, buildings, world cells, conduits, automation, resources, plants/critters, pause/speed, save/load, reconnect, and hard sync;
 3. latency, jitter, packet-loss, bandwidth, host-frame-time, client-frame-time, allocation, and GC measurements under representative 2-4 player colonies;
 4. fixes for player-visible divergence, stale viewport state, jerky movement/animation, delayed actions, dropped unreliable updates, duplicate execution, and unnecessary hard syncs;
-5. licensed ONI U59 Managed references and compatibility migration from declared target `U57-700386` to current `U59-740622`;
+5. licensed ONI `Managed` references for the declared `764025` build restored on 8ka (the folder is empty as of 2026-11-29);
 6. reproducible remote restore/build/package commands plus packet-registry and serialization compatibility checks;
 7. host/client log collection and a release manifest containing Git commit, upstream base, Mod version, protocol version, ONI build, artifact SHA-256, tested DLC configuration, and measured multiplayer performance.
 
