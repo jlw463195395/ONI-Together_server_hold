@@ -111,6 +111,8 @@ namespace Shared.SharedUniverse
             int selected = FindSelectable(view.Rows, selectedWorldId) != null ? selectedWorldId : DefaultSelection(view.Rows);
             if (view.PendingWorldId >= 0)
                 selected = view.PendingWorldId;
+            if (view.HomeWorldId >= 0)
+                selected = view.HomeWorldId; // the player's own home is highlighted; nothing else can be claimed
             view.Selected = FindRow(view.Rows, selected);
             view.SelectedWorldId = view.Selected != null ? selected : -1;
             if (view.Selected != null)

@@ -907,6 +907,7 @@ namespace ONI_Together
 					public static LocString BLOCK_NOTHING_SELECTED = "Select a free home world.";
 					public static LocString BLOCK_NO_KEY = "This game has no lasting player id, so it cannot own a home.";
 					public static LocString LAST_REFUSED = "The host refused the last claim: {0}";
+					public static LocString LAST_NO_ANSWER = "The host did not answer the last claim ({0}). Try again.";
 					public static LocString NOT_SENT = "Not sent: {0}";
 				}
 

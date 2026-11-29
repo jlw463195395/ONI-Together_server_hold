@@ -112,6 +112,7 @@ static class HomePickerTests
         Equal(HomeRowState.Yours, RowOf(mine, 2).State);
         Equal(HomePickerBlock.HasHome, mine.Block);
         Equal(2, mine.HomeWorldId);
+        True(mine.SelectedWorldId == 2 && mine.SelectedArrival == HomeArrival.None && !mine.CanClaim && !mine.CanChooseCrew, "own home highlighted, nothing claimable");
     }
 
     static void Selection()
@@ -270,6 +271,7 @@ static class HomePickerTests
 
         var after = HomePicker.Build(client, -1);
         True(after.Block == HomePickerBlock.HasHome && RowOf(after, 1).State == HomeRowState.Yours && RowOf(after, 1).LiveDuplicants == 3 && !after.CanClaim, "has home");
+        True(after.SelectedWorldId == 1 && after.HomeWorldId == 1, "own home selected");
     }
 
     static void AutoOpen()

@@ -25,6 +25,7 @@ namespace ONI_Together.SharedUniverse
 		private System.Action<List<MinionStartingStats>> _onConfirm;
 		private System.Action _onBack;
 		private bool _finished;
+		private bool _cleaningUp;
 		private List<string> _worldTags;
 		private int _worldId = -1;
 
@@ -266,16 +267,21 @@ namespace ONI_Together.SharedUniverse
 		public override void OnDeactivate()
 		{
 			base.OnDeactivate();
+			// Deactivate destroys the object only at the end of the frame; the picker reopens right away.
+			if (Instance == this)
+				Instance = null;
 			if (!_finished)
 			{
-				// Escape (KModalScreen.OnKeyDown) or a scene change: same as Back.
+				// Escape (KModalScreen.OnKeyDown): same as Back. A scene change only cleans up.
 				_finished = true;
-				_onBack?.Invoke();
+				if (!_cleaningUp)
+					_onBack?.Invoke();
 			}
 		}
 
 		public override void OnCleanUp()
 		{
+			_cleaningUp = true;
 			if (Instance == this)
 				Instance = null;
 			base.OnCleanUp();

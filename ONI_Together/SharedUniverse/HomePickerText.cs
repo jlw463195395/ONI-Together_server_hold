@@ -105,7 +105,7 @@ namespace ONI_Together.SharedUniverse
 			if (view.LastOutcome.HasValue && !ClaimOutcomes.IsAccepted(view.LastOutcome.Value))
 				return string.Format(PICKER.LAST_REFUSED, Outcome(view.LastOutcome.Value, view.LastMessage));
 			if (!view.LastOutcome.HasValue && view.LastMessage.Length > 0)
-				return string.Format(PICKER.LAST_REFUSED, view.LastMessage); // timed out (English text from ClaimClientState)
+				return string.Format(PICKER.LAST_NO_ANSWER, view.LastMessage); // timed out (detail from ClaimClientState)
 			return string.Empty;
 		}
 

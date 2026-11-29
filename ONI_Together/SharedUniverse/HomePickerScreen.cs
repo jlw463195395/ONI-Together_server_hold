@@ -229,7 +229,7 @@ namespace ONI_Together.SharedUniverse
 				r++;
 				grid.AddRow(new GridRowSpec());
 				int id = row.WorldId;
-				bool selectable = row.Selectable && view.Block != HomePickerBlock.RequestPending;
+				bool selectable = row.Selectable && (view.Block == HomePickerBlock.None || view.Block == HomePickerBlock.NothingSelected);
 				var button = new PButton("Home" + id.ToString(CultureInfo.InvariantCulture))
 				{
 					Text = HomePickerText.RowTitle(row),
@@ -262,18 +262,24 @@ namespace ONI_Together.SharedUniverse
 				FlexSize = new Vector2(1f, 0f),
 				Margin = new RectOffset(0, 0, 6, 0),
 			};
-			if (view.SelectedArrival == HomeArrival.TakeOverColony)
+			bool claiming = ShowsClaimButtons(view.Block);
+			if (claiming && view.SelectedArrival == HomeArrival.TakeOverColony)
 			{
 				panel.AddChild(Button("claim", PICKER.BUTTON_MOVE_IN, null, view.CanClaim, true, () => ClaimSelected()));
 			}
-			else
+			else if (claiming)
 			{
 				panel.AddChild(Button("crew", PICKER.BUTTON_CHOOSE_CREW, PICKER.TOOLTIP_CHOOSE_CREW, view.CanChooseCrew, true, OpenCrew));
 				panel.AddChild(Button("claim", PICKER.BUTTON_RANDOM_CREW, PICKER.TOOLTIP_RANDOM_CREW, view.CanClaim, false, () => ClaimSelected()));
 			}
-			string later = view.Block == HomePickerBlock.HasHome || view.Block == HomePickerBlock.NotSharedUniverse ? PICKER.BUTTON_CLOSE : PICKER.BUTTON_LATER;
-			panel.AddChild(Button("later", later, PICKER.TOOLTIP_LATER, true, false, () => Close("later")));
+			panel.AddChild(Button("later", claiming ? PICKER.BUTTON_LATER : PICKER.BUTTON_CLOSE, PICKER.TOOLTIP_LATER, true, false, () => Close("later")));
 			return panel;
+		}
+
+		/// <summary>Claim buttons while choosing (also greyed out while a request is on its way); only Close otherwise.</summary>
+		private static bool ShowsClaimButtons(HomePickerBlock block)
+		{
+			return block == HomePickerBlock.None || block == HomePickerBlock.NothingSelected || block == HomePickerBlock.RequestPending;
 		}
 
 		private static PButton Button(string key, string text, string tooltip, bool enabled, bool pink, System.Action onClick)
@@ -574,6 +580,10 @@ namespace ONI_Together.SharedUniverse
 				return "shot: no test dir";
 			string path = System.IO.Path.Combine(dir, "shot_" + name + ".png");
 			var type = System.Type.GetType("UnityEngine.ScreenCapture, UnityEngine.ScreenCaptureModule");
+			if (type == null)
+				foreach (var assembly in System.AppDomain.CurrentDomain.GetAssemblies())
+					if ((type = assembly.GetType("UnityEngine.ScreenCapture")) != null)
+						break;
 			var method = type?.GetMethod("CaptureScreenshot", new[] { typeof(string) });
 			if (method == null)
 				return "shot: UnityEngine.ScreenCapture not available";

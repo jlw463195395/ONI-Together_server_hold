@@ -166,6 +166,11 @@ msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.LAST_REFUSED"
 msgid "The host refused the last claim: {0}"
 msgstr "主机拒绝了上一次认领：{0}"
 
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.LAST_NO_ANSWER
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.LAST_NO_ANSWER"
+msgid "The host did not answer the last claim ({0}). Try again."
+msgstr "主机没有回应上一次认领（{0}），请重试。"
+
 #. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.NOT_SENT
 msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.PICKER.NOT_SENT"
 msgid "Not sent: {0}"
