@@ -1,6 +1,7 @@
 ﻿using System;
 using ONI_Together.DebugTools;
 using ONI_Together.Misc;
+using ONI_Together.Networking.OxySync;
 using ONI_Together.Networking.States;
 using Shared.Profiling;
 using System.Collections.Generic;
@@ -94,6 +95,7 @@ namespace ONI_Together.Networking
 			using var _ = Profiler.Scope();
 
 			ConnectedPlayers.Clear();
+			InterestGroupManager.Clear();
 			KnownPlayerNames.Clear();
 			HostUserID = Utils.NilUlong();
 			WorkProgressPatch.ClearTracking();
@@ -122,6 +124,16 @@ namespace ONI_Together.Networking
 			using var _ = Profiler.Scope();
 
 			return ConnectedPlayers.TryGetValue(id, out var player) ? player : null;
+		}
+
+		/// <summary>
+		/// HOST ONLY - Forgets a player who left, including their interest-group subscriptions.
+		/// LAN ids are reused (peer id + 2), so stale subscriptions would leak to the next player.
+		/// </summary>
+		public static bool RemoveConnectedPlayer(ulong id)
+		{
+			InterestGroupManager.ClearPlayer(id);
+			return ConnectedPlayers.Remove(id);
 		}
 
 		public static MultiplayerPlayer LocalPlayer => GetPlayer(LocalUserID);

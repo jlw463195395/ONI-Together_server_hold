@@ -33,6 +33,25 @@ namespace ONI_Together.Networking.OxySync
             _playerGroups.Remove(playerId);
         }
 
+        public static void Clear()
+        {
+            _playerGroups.Clear();
+        }
+
+        /// <summary>Allocation-free equivalent of <c>GetPlayersInGroup(groupId).Count &gt; 0</c> for per-tick checks.</summary>
+        public static bool HasPlayersInGroup(int groupId)
+        {
+            if (groupId == -1)
+                return MultiplayerSession.ConnectedPlayers.Count > 0;
+
+            foreach (var groups in _playerGroups.Values)
+            {
+                if (groups.Contains(groupId))
+                    return true;
+            }
+            return false;
+        }
+
         public static bool IsPlayerInGroup(ulong playerId, int groupId)
         {
             if (groupId == -1) return true;

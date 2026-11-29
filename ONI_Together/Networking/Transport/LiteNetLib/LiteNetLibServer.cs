@@ -348,7 +348,7 @@ namespace ONI_Together.Networking.Transport.Lan
                 if (MultiplayerSession.ConnectedPlayers.TryGetValue(clientId, out var player))
                 {
                     player.Connection = null;
-                    MultiplayerSession.ConnectedPlayers.Remove(clientId);
+                    MultiplayerSession.RemoveConnectedPlayer(clientId);
                     DebugConsole.Log("[LiteNetLibServer] Player " + clientId + " disconnected. Reason: " + disconnectInfo.Reason);
                 }
 
@@ -453,7 +453,7 @@ namespace ONI_Together.Networking.Transport.Lan
                 _peersByClientId.Remove(clientId);
                 _clientIdByPeerId.Remove(peer.Id);
                 ClientList.Remove(clientId);
-                MultiplayerSession.ConnectedPlayers.Remove(clientId);
+                MultiplayerSession.RemoveConnectedPlayer(clientId);
                 DebugConsole.Log("[LiteNetLibServer] Kicked client: " + clientId);
             }
         }

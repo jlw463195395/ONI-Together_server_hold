@@ -265,8 +265,11 @@ namespace ONI_Together.Networking.OxySync.Components
                 {
                     int worldId = behaviour.GetMyWorldId();
                     if (worldId >= 0 && behaviour.GameObject != null)
-                        behaviour.InterestGroup = WorldChunkHelper.GetGroupId(worldId,
-                            Grid.PosToCell(behaviour.GameObject.transform.position));
+                    {
+                        int cell = Grid.PosToCell(behaviour.GameObject.transform.position);
+                        if (Grid.IsValidCell(cell))
+                            behaviour.InterestGroup = WorldChunkHelper.GetGroupId(worldId, cell);
+                    }
                 }
             }
 
@@ -433,7 +436,7 @@ namespace ONI_Together.Networking.OxySync.Components
             bool hasSubscribers = false;
             foreach (var key in _changedByGroup.Keys)
             {
-                if (InterestGroupManager.GetPlayersInGroup(key.Group).Count > 0)
+                if (InterestGroupManager.HasPlayersInGroup(key.Group))
                 {
                     hasSubscribers = true;
                     break;
@@ -450,7 +453,10 @@ namespace ONI_Together.Networking.OxySync.Components
                 int currentWorld = behaviour.GetMyWorldId();
                 if (currentWorld >= 0 && behaviour.GameObject != null)
                 {
-                    int newGroup = WorldChunkHelper.GetGroupId(currentWorld, Grid.PosToCell(behaviour.GameObject.transform.position));
+                    // Entities in transit (rocket interiors, teleports) can sit outside the grid for a
+                    // frame; keep their current group instead of hashing an invalid cell.
+                    int cell = Grid.PosToCell(behaviour.GameObject.transform.position);
+                    int newGroup = Grid.IsValidCell(cell) ? WorldChunkHelper.GetGroupId(currentWorld, cell) : behaviour.InterestGroup;
                     if (newGroup != behaviour.InterestGroup)
                     {
                         RemoveBehaviourFromGroupIndex(behaviour, behaviour.InterestGroup);

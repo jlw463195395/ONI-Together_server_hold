@@ -49,7 +49,7 @@ namespace ONI_Together.Networking.OxySync.Components
 
             // Off-screen chunk entities receive a reliable full snapshot when a
             // player subscribes, so do not continually rebuild status strings.
-            if (InterestGroup != -1 && InterestGroupManager.GetPlayersInGroup(InterestGroup).Count == 0)
+            if (InterestGroup != -1 && !InterestGroupManager.HasPlayersInGroup(InterestGroup))
                 return;
 
             byte[] next = Encode(_selectable.GetStatusItemGroup());
