@@ -20,6 +20,11 @@ namespace ONI_Together.Patches.ToolPatches.Dig
 			if (!Grid.IsValidCell(cell))
 				return;
 
+			// OnStopWork also runs when a duplicant abandons the dig. Only a dig that removed
+			// the tile may tell clients to destroy it, otherwise they get a hole the host lacks.
+			if (Grid.Solid[cell])
+				return;
+
 			var packet = new DigCompletePacket
 			{
 				Cell = cell,
