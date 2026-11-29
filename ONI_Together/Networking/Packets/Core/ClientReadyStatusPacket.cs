@@ -148,6 +148,8 @@ namespace ONI_Together.Networking.Packets.Core
 				ReadyManager.RefreshScreen();
 			}
 			ReadyManager.RefreshReadyState();
+			if (Status == ClientReadyState.Ready)
+				ONI_Together.SharedUniverse.HomeClaimService.OnClientReady(SenderId);
 		}
 	}
 }

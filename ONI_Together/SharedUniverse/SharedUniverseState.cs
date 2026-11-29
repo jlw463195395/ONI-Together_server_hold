@@ -24,6 +24,7 @@ namespace ONI_Together.SharedUniverse
 		[Serialize] private List<int> homeWorldIds = new List<int>();
 		[Serialize] private List<int> claimableWorldIds = new List<int>();
 		[Serialize] private bool claimableResolved;
+		[Serialize] private List<int> foundedWorldIds = new List<int>();
 
 		public UniverseState Model { get; } = new UniverseState();
 
@@ -46,6 +47,7 @@ namespace ONI_Together.SharedUniverse
 				HomeWorldIds = homeWorldIds,
 				ClaimableWorldIds = claimableWorldIds,
 				ClaimableResolved = claimableResolved,
+				FoundedWorldIds = foundedWorldIds,
 			});
 			foreach (string warning in warnings)
 				DebugConsole.LogWarning($"[SharedUniverse] Save data: {warning}");
@@ -63,6 +65,7 @@ namespace ONI_Together.SharedUniverse
 			homeWorldIds = data.HomeWorldIds;
 			claimableWorldIds = data.ClaimableWorldIds;
 			claimableResolved = data.ClaimableResolved;
+			foundedWorldIds = data.FoundedWorldIds;
 		}
 
 		public override void OnSpawn()

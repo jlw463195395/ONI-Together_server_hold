@@ -11,7 +11,10 @@ namespace ONI_Together.Networking
 		// Version 3 (m4/foundations) appends the persistent player key and display name to
 		// GameStateRequestPacket and changes chunk interest-group ids to bit-packed (world, chunk)
 		// ids (Shared/OxySync/InterestGroupIds.cs). Version 2 peers are rejected by the version check.
-		public const int CurrentProtocolVersion = 3;
+		// Version 4 (m4/claim-flow) adds the home-claim packets (SharedUniverseInfoPacket,
+		// HomeClaimRequestPacket, HomeClaimResultPacket; Shared/SharedUniverse/UniverseInfo.cs and
+		// HomeClaimRules.cs hold their payloads). Version 3 peers are rejected by the version check.
+		public const int CurrentProtocolVersion = 4;
 
 		private static int? _packetFingerprint;
 		private static string _modVersion;
