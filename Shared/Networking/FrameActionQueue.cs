@@ -9,11 +9,12 @@ namespace Shared.Networking
     /// </summary>
     public sealed class FrameActionQueue
     {
-        private readonly ConcurrentQueue<Action> _actions = new ConcurrentQueue<Action>();
+        // Qualified on purpose: Assembly-CSharp declares a global `Action` enum that shadows System.Action here.
+        private readonly ConcurrentQueue<System.Action> _actions = new ConcurrentQueue<System.Action>();
 
         public int Count => _actions.Count;
 
-        public void Enqueue(Action action)
+        public void Enqueue(System.Action action)
         {
             if (action == null)
                 throw new ArgumentNullException(nameof(action));
@@ -21,7 +22,7 @@ namespace Shared.Networking
             _actions.Enqueue(action);
         }
 
-        public int Drain(int maxActions, Action<Exception>? onError = null)
+        public int Drain(int maxActions, System.Action<Exception>? onError = null)
         {
             if (maxActions <= 0)
                 throw new ArgumentOutOfRangeException(nameof(maxActions));

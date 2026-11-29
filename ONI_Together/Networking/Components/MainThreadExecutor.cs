@@ -37,12 +37,12 @@ namespace ONI_Together.Networking.Components
                 dispatcher = null;
         }
 
-        public void QueueEvent(bool condition, Action action)
+        public void QueueEvent(bool condition, System.Action action)
         {
             if (condition)
                 events.Enqueue(action);
         }
 
-        public void QueueEvent(Action action) => events.Enqueue(action);
+        public void QueueEvent(System.Action action) => events.Enqueue(action);
     }
 }
