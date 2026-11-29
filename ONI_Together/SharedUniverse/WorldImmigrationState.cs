@@ -199,11 +199,14 @@ namespace ONI_Together.SharedUniverse
 			return prints;
 		}
 
-		/// <summary>HOST: a home was claimed; a newly printed starting crew restarts its timer at vanilla's first interval.</summary>
+		/// <summary>
+		/// HOST, after a committed claim (HomeClaimService.Process, one line): a newly printed starting crew restarts the home's
+		/// timer at vanilla's first interval; a refused or rolled-back claim changes nothing.
+		/// </summary>
 		public static void OnHomeClaimed(int worldId, ClaimOutcome outcome, int crewSpawned)
 		{
 			var state = Instance;
-			if (state == null || !state.IsPerWorld || !state.IsAuthority)
+			if (!ClaimOutcomes.IsAccepted(outcome) || state == null || !state.IsPerWorld || !state.IsAuthority)
 				return;
 			if (ImmigrationRules.RestartsOnClaim(outcome, crewSpawned))
 			{

@@ -1,8 +1,9 @@
 # Per-world printing pods on 188 (plan D4). The host generates a new universe without clicks and hosts it; the client joins
 # and claims the first fresh home (ONI_TOGETHER_AUTO_CLAIM=first,random). Driven by the TestHarness "immigration" command
 # (open/pick/reject press the real screen buttons):
-#  1. every claimable home has its own timer; the start world took vanilla's global timer and runs on a listen server
-#     (halts while unclaimed on a dedicated one, -Server); unclaimed homes halt; the global timer mirrors the start world.
+#  1. every home has a pod (needs liweijin's HomeBaseSpawner, 7de16bc7) and its own timer; the start world took vanilla's
+#     global timer and runs on a listen server (halts while unclaimed on a dedicated one, -Server); unclaimed homes halt;
+#     the global timer mirrors the start world. Homes are read from the host's claim data, never by name or count.
 #  2. the client copies the host's values (compared while paused); the client's home restarted at the first interval;
 #     timers run independently.
 #  3. "immigration time" opens printables at the client's home only; the client opens its pod and the host locks the client's
@@ -127,7 +128,14 @@ try {
     $modeText = if ($perWorld) { 'per-world' } else { 'shared' }
     Check 'settings report the immigration mode' ($settingsLine -match "immigration=$modeText") $settingsLine
 
-    $h0 = Wait-Pods host 'h0' { param($j) $j.resolved } 60
+    # The homes come from the host's claim data (no world names or counts hard-coded: layouts change). Every home has a pod
+    # once liweijin's HomeBaseSpawner (7de16bc7) opened their bases before hosting; each pod registers its home as it spawns.
+    $hc = Wait-Claims host 'h0c' { param($j) $j.shared } 30
+    $homeIds = @(@($hc.Json.homes) | ForEach-Object { [int]$_.world } | Sort-Object)
+    $podHomes = @(@($hc.Json.homes) | Where-Object { $_.pod } | ForEach-Object { [int]$_.world } | Sort-Object)
+    "HOMES [{0}] with a pod [{1}]" -f ($homeIds -join ','), ($podHomes -join ',')
+    Check 'every home has a printing pod' ($homeIds.Count -ge 2 -and $podHomes.Count -eq $homeIds.Count) ("homes={0} pods={1} (needs HomeBaseSpawner)" -f $homeIds.Count, $podHomes.Count)
+    $h0 = Wait-Pods host 'h0' { param($j) $j.resolved -and ((-not $j.perWorld) -or @($j.worlds).Count -ge $podHomes.Count) } 60
     "HOST PODS " + $h0.Line
     if (-not $h0.Ok) { throw 'host printing pods never resolved' }
     $start = [int]$h0.Json.start
@@ -138,7 +146,8 @@ try {
     if ($perWorld) {
         Check 'host runs per-world printing pods' ($h0.Json.perWorld -and $h0.Json.authority -and $h0.Json.mode -eq 'PerWorld') ("mode={0} authority={1}" -f $h0.Json.mode, $h0.Json.authority)
         $pods = @($h0.Json.worlds)
-        Check 'six homes have their own timer and pod' ($pods.Count -eq 6 -and @($pods | Where-Object { -not $_.pod }).Count -eq 0) (Show-Pods $h0.Json)
+        $timerHomes = @($pods | ForEach-Object { [int]$_.world } | Sort-Object)
+        Check 'every home with a pod has its own timer' ($podHomes.Count -ge 1 -and ($timerHomes -join ',') -eq ($podHomes -join ',') -and @($pods | Where-Object { -not $_.pod }).Count -eq 0) ("timers=[{0}] :: {1}" -f ($timerHomes -join ','), (Show-Pods $h0.Json))
         Check 'start world took the global timer' ($h0.Json.migrated -eq $true) "migrated=$($h0.Json.migrated)"
         if ($Server) { Check 'dedicated: the unclaimed start world halts' ($null -ne $s0 -and -not $s0.takesPart) (Show-Pod $s0) }
         else { Check 'listen: the start world runs as the host home' ($null -ne $s0 -and $s0.takesPart) (Show-Pod $s0) }

@@ -327,10 +327,8 @@ namespace ONI_Together.SharedUniverse
 					if (decision.SpawnCrew && SpawnOrRollBack(c, decision.Key, claims, result))
 						state.Model.MarkFounded(c.WorldId);
 					if (ClaimOutcomes.IsAccepted(result.Outcome))
-					{
 						StartingCrewSpawner.MarkDiscovered(c.WorldId);
-						WorldImmigrationState.OnHomeClaimed(c.WorldId, result.Outcome, result.CrewSpawned);
-					}
+					WorldImmigrationState.OnHomeClaimed(c.WorldId, result.Outcome, result.CrewSpawned);
 				}
 			}
 			return Finish(result);
