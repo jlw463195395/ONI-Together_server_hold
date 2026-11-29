@@ -15,7 +15,7 @@
 | `deploy_mod.ps1` | 用暂存在测试机上的构建替换 `mods\Dev\ONI_Together_dev`，核对 DLL 的 SHA-256 |
 | `oni_task.ps1` / `launch_instance.ps1` | 在桌面会话里启动 `host` 或 `client` 实例；`-Server` 给主机设 `ONI_TOGETHER_SERVER=1` |
 | `oni_ctl.ps1` | `Invoke-Oni`（写 `commands.txt`、等 `results.txt`）、`Get-OniJson`；场景护栏：`Clear-OniTest`（开始前清掉残留实例、`Restarter.exe` 和别的场景脚本）、`Start-OniInstance`（每次启动前重新 `enable`，只启动一个实例）、`Assert-OniSingle`（同一路径出现第二个进程就中止）、`Wait-OniReady` / `Stop-OniTest`（启动失败时打印 `Player.log` 末尾、结束实例、恢复 `mods.json`） |
-| `scenario_smoke.ps1` | 加入 → 3 倍速运行 → 暂停稳定 → 对比时钟和实体清单 → 退出 → 恢复 `mods.json` |
+| `scenario_smoke.ps1` | 加入 → 3 倍速运行 → 暂停稳定 → 对比时钟、实体清单和逐对象 diff（`entities` / `entdiff`）→ 退出 → 恢复 `mods.json` → 两边的 `harness\` 和 `Player.log` 存到 `D:\oni-test\runs\<时间>\`；`-NoReconcile` 关掉主机的实体对账，测只靠事件的分叉 |
 | `scenario_pause.ps1` | 暂停策略：加入后主机自动恢复、主机和客户端各一次 `toggle` 暂停/恢复、对比时钟和清单、客户端退出后（`-Server`）主机自动暂停 |
 
 路径按测试机 188 写死（游戏在 `D:\steam\steamapps\common\OxygenNotIncluded`，测试副本在 `D:\oni-test`），换机器时修改脚本顶部的变量。
@@ -38,6 +38,7 @@ ssh $H 'powershell -NoProfile -ExecutionPolicy Bypass -File D:\oni-test\scripts\
 - 每次启动前要清空 `harness\` 目录（`scenario_smoke.ps1` 会做），否则 `commands.txt` 里旧的 `quit` 会在新进程启动时被重放。
 - 远端默认 shell 是 PowerShell：不要在 SSH 命令里再套一层 `powershell -Command "..."`，变量会被外层展开；一律上传脚本后用 `-File` 运行。
 - 测试机的 Steam 账号如果同时在别的电脑上玩 ONI，会互相冲突。
+- `entities NAME` 导出所有带 `NetworkIdentity` 的对象和本实例的实体日志（发送/派发/丢弃的生命周期包，注册、覆盖、销毁请求及其调用栈，瓷砖格被写成非固体），`entdiff 主机JSON 客户端JSON NAME` 逐对象对比并按预制体给出可能来源（纯逻辑在 `Shared/Diagnostics/`）；`recon [on|off]` 查看/开关实体对账。
 - `speed` 的取值是 0 / 1 / 2（2 = 3 倍速）。联机时改速度会经 `GameSpeedSyncer` 恢复运行。
 - `pause` / `unpause` 直接加减 ONI 的暂停计数；`toggle` 等同玩家按空格（一次即可恢复，见 `MultiplayerPauseHold`）。`status` 里的 `pauses=` 是计数，`hold=` 是 Mod 自己的暂停原因，`holdOwned` / `playerPaused` / `resumeReady` / `emptyPause` 是暂停策略的状态和生效配置。
 - 场景脚本在 90 s 内等不到 `harness ready`（开发版 Mod 没加载）就打印 `Player.log` 末尾、结束实例、恢复 `mods.json` 并退出，不再继续启动客户端。
