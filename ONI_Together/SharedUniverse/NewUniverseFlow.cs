@@ -26,8 +26,9 @@ namespace ONI_Together.SharedUniverse
 	/// <item>WattsonMessage starts the initial save itself (StartInitialSave -&gt; SaveLoader.InitialSave); then it is dismissed
 	/// (<c>Deactivate</c>, as Escape does) and the LAN server starts (<c>NetworkConfig.StartServer</c>).</item>
 	/// </list>
-	/// Story traits are switched off (the destination screen picks five at random) so a seed always gives the same universe;
-	/// the result line carries the settings coordinate that reproduces it in the game's own UI.
+	/// Story traits follow the server setting (<see cref="SharedUniverseSettings.StoryTraits"/>, default off; the destination
+	/// screen would pick five at random), so a seed and the setting always give the same universe; the result line carries the
+	/// settings coordinate that reproduces it in the game's own UI. A listen-server host then owns the start world.
 	/// Every step that is unavailable or times out reports "auto new FAILED at &lt;step&gt;" and stops; the instance stays up.
 	/// </summary>
 	internal static class NewUniverseFlow
@@ -126,6 +127,12 @@ namespace ONI_Together.SharedUniverse
 			if (error != null) { Fail(report, step, "dismissing the welcome message: " + error); yield break; }
 			report($"auto new: initial save {savePath} ({new FileInfo(savePath).Length / 1024} KB)");
 
+			step = "host home";
+			string home = null;
+			error = Guard(() => { home = HomeClaimService.EnsureListenHostHome("new universe"); return null; });
+			if (error != null) { Fail(report, step, error); yield break; }
+			report($"auto new: host home {home ?? (SharedUniverseSettings.IsDedicatedServer ? "none (dedicated server)" : "unchanged")}");
+
 			step = "host";
 			error = Guard(() => StartHosting(request));
 			if (error != null) { Fail(report, step, error); yield break; }
@@ -169,15 +176,51 @@ namespace ONI_Together.SharedUniverse
 			settings.SetQualitySetting(CustomGameSettingConfigs.WorldgenSeed, seed.ToString(System.Globalization.CultureInfo.InvariantCulture));
 			// Saves must stay in the (redirected) local save folder, not Steam cloud.
 			settings.SetQualitySetting(CustomGameSettingConfigs.SaveToCloud, "Disabled");
-			settings.DisableAllStories();
+			string stories = ApplyStoryTraits(settings, seed, out string storyError);
+			if (storyError != null) return storyError;
 			settings.RemoveInvalidMixingSettings();
 
 			string cluster = settings.GetCurrentQualitySetting(CustomGameSettingConfigs.ClusterLayout)?.id;
 			if (cluster != request.ClusterId) return $"cluster setting is '{cluster}' after selecting '{request.ClusterId}'";
 			int actualSeed = settings.GetCurrentWorldgenSeed();
 			if (actualSeed != seed) return $"seed setting is {actualSeed} after selecting {seed}";
-			report($"auto new: settings cluster={cluster} seed={actualSeed} coordinate={settings.GetSettingsCoordinate()} stories=0 worlds={layout.worldPlacements?.Count}");
+			report($"auto new: settings cluster={cluster} seed={actualSeed} coordinate={settings.GetSettingsCoordinate()} stories={stories} worlds={layout.worldPlacements?.Count} {SharedUniverseSettings.Describe()}");
 			return null;
+		}
+
+		/// <summary>
+		/// Server setting <see cref="SharedUniverseSettings.StoryTraits"/> (default none): every story off, then the chosen ones
+		/// "Guaranteed", as StoryContentPanel.SetStoryState does; read back with GetCurrentStories (what OfflineWorldGen uses).
+		/// </summary>
+		private static string ApplyStoryTraits(CustomGameSettings settings, int seed, out string error)
+		{
+			error = null;
+			string raw = SharedUniverseSettings.StoryTraits;
+			if (!StoryTraitSelection.TryParse(raw, out var spec, out string parseError))
+			{
+				error = $"story traits '{raw}': {parseError}";
+				return null;
+			}
+			settings.DisableAllStories();
+			var available = new List<string>();
+			foreach (var story in Db.Get().Stories.resources)
+				if (story != null && settings.StorySettings.ContainsKey(story.Id))
+					available.Add(story.Id);
+			var chosen = StoryTraitSelection.Choose(spec, available, seed, out var unknown);
+			if (unknown.Count > 0)
+			{
+				error = $"story traits '{raw}': unknown {string.Join(",", unknown)} (known: {string.Join(",", available)})";
+				return null;
+			}
+			foreach (string id in chosen)
+				settings.SetStorySetting(settings.StorySettings[id], true);
+			var actual = settings.GetCurrentStories();
+			if (actual.Count != chosen.Count || !chosen.TrueForAll(actual.Contains))
+			{
+				error = $"stories are {StoryTraitSelection.Describe(actual)} after choosing {StoryTraitSelection.Describe(chosen)}";
+				return null;
+			}
+			return $"{chosen.Count}[{spec}:{StoryTraitSelection.Describe(chosen)}]";
 		}
 
 		private static string StartWorldGen()

@@ -308,6 +308,13 @@ namespace ONI_Together
         [JsonProperty] public bool ResumeWhenAllReady { get; set; } = true;
         // Server use: keep the game paused while no player is connected. ONI_TOGETHER_SERVER=1 forces both on.
         [JsonProperty] public bool PauseWhileEmpty { get; set; } = false;
+        // Shared universe: the host does not play (dedicated server), so it claims no home and the start world with its
+        // worldgen duplicants goes to the first player who claims it. A listen-server host owns the start world.
+        // ONI_TOGETHER_SERVER=1 forces it on.
+        [JsonProperty] public bool DedicatedServer { get; set; } = false;
+        // Story traits of a new shared universe: "none", "random" (five, as the new-game screen picks them), "all", or
+        // story ids separated by commas. ONI_TOGETHER_STORY_TRAITS overrides it.
+        [JsonProperty] public string SharedUniverseStoryTraits { get; set; } = "none";
 
         public int GetHardSyncCycleInterval()
         {

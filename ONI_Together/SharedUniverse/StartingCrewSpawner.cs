@@ -209,18 +209,24 @@ namespace ONI_Together.SharedUniverse
 			}
 		}
 
-		private static void EnsureSwimming(MinionStartingStats stats, List<string> worldTags)
+		/// <summary>World tags of <paramref name="worldId"/>'s worldgen settings (e.g. "Aquatic"), or null.</summary>
+		internal static List<string> WorldTagsOf(int worldId) => WorldTags(worldId);
+
+		/// <returns>True when the swimming trait was added.</returns>
+		internal static bool EnsureSwimming(MinionStartingStats stats, List<string> worldTags)
 		{
 			if (stats?.Traits == null || stats.personality == null)
-				return;
+				return false;
 			if (!StartingCrewRules.NeedsSwimming(worldTags, stats.personality.model == GameTags.Minions.Models.Bionic))
-				return;
+				return false;
 			foreach (var trait in stats.Traits)
 				if (trait != null && trait.Id == SwimmingTraitId)
-					return;
+					return false;
 			var swimming = Db.Get().traits.TryGet(SwimmingTraitId);
-			if (swimming != null)
-				stats.Traits.Insert(stats.Traits.Count > 0 ? 1 : 0, swimming);
+			if (swimming == null)
+				return false;
+			stats.Traits.Insert(stats.Traits.Count > 0 ? 1 : 0, swimming);
+			return true;
 		}
 
 		/// <summary>NewBaseScreen.SpawnMinions puts crew member i at (pad x + i + 1, pad y); fall back to the pad if that cell is unusable.</summary>

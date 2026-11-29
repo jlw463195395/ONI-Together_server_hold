@@ -192,6 +192,7 @@ namespace ONI_Together.DebugTools
 		///  camera CELL | dump NAME X0 Y0 X1 Y1 | dupes NAME | hardsync | fps N
 		///  log TEXT | status | xy CELL | dumpc NAME CELL RADIUS | items CELL | universe | quit
 		///  claims [NAME] | claim WORLD|first [random] | save [PATH]  (shared-universe claim flow)
+		///  picker [state NAME|open|menu|close|select W|crew|claim|later|reroll I|confirm|back|shot NAME]  (home picker UI)
 		/// </summary>
 		private static string PauseStatus()
 		{
@@ -216,6 +217,8 @@ namespace ONI_Together.DebugTools
 					return ONI_Together.SharedUniverse.SharedUniverseCommands.Claim(a);
 				case "save":
 					return ONI_Together.SharedUniverse.SharedUniverseCommands.Save(a);
+				case "picker":
+					return ONI_Together.SharedUniverse.SharedUniverseCommands.Picker(a, WriteJson);
 				case "xy":
 				{
 					int cell = ParseCell(a[1]);

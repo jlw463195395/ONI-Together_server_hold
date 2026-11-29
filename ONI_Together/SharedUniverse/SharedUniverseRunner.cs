@@ -33,6 +33,7 @@ namespace ONI_Together.SharedUniverse
 			{
 				HomeClaimService.Tick();
 				HomeClaimClient.Tick();
+				HomePickerScreen.Tick();
 			}
 			catch (System.Exception ex)
 			{
