@@ -71,6 +71,7 @@ namespace Shared.Diagnostics
         {
             foreach (var e in report.Entries)
             {
+                if (e.Origin.Length > 0) continue;
                 switch (e.Kind)
                 {
                     case EntityDiffKind.HostOnly: e.Origin = MissingOnClient(e.Host!, host, client); break;

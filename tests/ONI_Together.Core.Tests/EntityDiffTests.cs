@@ -10,6 +10,7 @@ static class EntityDiffTests
         ("entity diff counts carried items as in flight", CarriedItemsAreInFlight),
         ("entity diff reports live objects the registry misses", ReportsUnregistered),
         ("entity diff keeps unreplicated storage contents apart", UnmirroredStorageIsInternal),
+        ("entity diff compares a rebuilt storage by mass, not by object", RebuiltStorageComparesByMass),
         ("entity origin: sent but never dispatched", OriginSentNotDispatched),
         ("entity origin: removed at the end of a packet's frame", OriginRemovedAfterPacket),
         ("entity origin: host spawn without a packet", OriginHostSpawnUnsent),
@@ -84,6 +85,16 @@ static class EntityDiffTests
         Equal(1, report.Internal);
         Equal(1, report.Divergent);
         Equal("SaltySticksFood", report.Entries.Single(e => !e.Internal).Prefab);
+    }
+
+    private static void RebuiltStorageComparesByMass()
+    {
+        EntityRecord Food(int id, float mass) => new EntityRecord { NetId = id, Instance = id, Prefab = "SaltySticksFood", Cell = 90, Kind = "stored", Mass = mass, Holder = 8, HolderMirrored = true };
+        var merged = EntityDiff.Compare(new[] { Food(1, 16f), Food(2, 2.7f) }, new[] { Food(9, 18.7f) });
+        Equal(0, merged.Divergent);
+        Equal(1, merged.Count(EntityDiffKind.IdMismatch));
+        var short_ = EntityDiff.Compare(new[] { Food(1, 16f), Food(2, 2.7f) }, new[] { Food(9, 16f) });
+        Equal(1, short_.Divergent);
     }
 
     private static JournalEvent E(string kind, int id, string packet = "", int frame = 1, int cell = -1, int instance = 0, string prefab = "") =>

@@ -102,6 +102,7 @@ namespace Shared.Diagnostics
             foreach (var rest in clientById.Values)
                 clientLeft.AddRange(rest);
 
+            PairReplicatedStorage(report, hostLeft, clientLeft);
             PairLeftovers(report, hostLeft, clientLeft, r => r.Prefab + "|" + Place(r), EntityDiffKind.IdMismatch);
             PairLeftovers(report, hostLeft, clientLeft, r => IsStructure(r) ? "cell|" + r.Cell : null, EntityDiffKind.PrefabMismatch);
             foreach (var h in hostLeft)
@@ -165,6 +166,30 @@ namespace Shared.Diagnostics
         {
             float delta = System.Math.Abs(a - b);
             return delta > 0.001f && delta > 0.01f * System.Math.Max(System.Math.Abs(a), System.Math.Abs(b));
+        }
+
+        /// <summary>
+        /// A replicated storage is rebuilt on the client from the host's contents with new objects (new
+        /// NetIds) that may merge into one stack, so it is compared per holder and prefab by total mass.
+        /// </summary>
+        private static void PairReplicatedStorage(EntityDiffReport report, List<EntityRecord> hostLeft, List<EntityRecord> clientLeft)
+        {
+            static bool Replicated(EntityRecord r) => r.Kind == "stored" && r.HolderMirrored && r.Holder != 0;
+            static string Key(EntityRecord r) => r.Holder.ToString(CultureInfo.InvariantCulture) + "|" + r.Prefab;
+            var clientGroups = clientLeft.Where(Replicated).GroupBy(Key).ToDictionary(g => g.Key, g => g.ToList());
+            foreach (var group in hostLeft.Where(Replicated).GroupBy(Key).ToList())
+            {
+                if (!clientGroups.TryGetValue(group.Key, out var clients)) continue;
+                var hosts = group.ToList();
+                if (MassDiffers(hosts.Sum(r => r.Mass), clients.Sum(r => r.Mass))) continue;
+                hostLeft.RemoveAll(hosts.Contains);
+                clientLeft.RemoveAll(clients.Contains);
+                report.Entries.Add(new EntityDiffEntry
+                {
+                    Kind = EntityDiffKind.IdMismatch, Host = hosts[0], Client = clients[0],
+                    Origin = "stored in " + hosts[0].HolderPrefab + ", rebuilt (" + hosts.Count + " vs " + clients.Count + " objects, same mass)",
+                });
+            }
         }
 
         private static void PairLeftovers(EntityDiffReport report, List<EntityRecord> hostLeft, List<EntityRecord> clientLeft,
