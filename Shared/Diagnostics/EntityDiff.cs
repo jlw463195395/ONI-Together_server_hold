@@ -120,8 +120,12 @@ namespace Shared.Diagnostics
 
         internal static bool IsStructure(EntityRecord r) => r.Kind is "building" or "construction";
 
-        /// <summary>Stored in a storage whose contents clients do not replicate.</summary>
-        internal static bool IsInternal(EntityRecord r) => r.Kind == "stored" && !r.HolderMirrored;
+        /// <summary>
+        /// Stored in a storage whose contents clients do not replicate, or an invisible chore helper
+        /// (SleepLocator and the like, created by the chore monitors that also run on clients).
+        /// </summary>
+        internal static bool IsInternal(EntityRecord r) =>
+            (r.Kind == "stored" && !r.HolderMirrored) || (r.Kind == "other" && r.Prefab.EndsWith("Locator", System.StringComparison.Ordinal));
 
         /// <summary>Where an object sits: its holder for stored items, else its cell.</summary>
         internal static string Place(EntityRecord r) => r.Holder != 0 ? "h" + r.Holder.ToString(CultureInfo.InvariantCulture) : "c" + r.Cell.ToString(CultureInfo.InvariantCulture);

@@ -77,6 +77,11 @@ namespace ONI_Together.Networking.Packets.World
 			if (DeferredDrops.DeferWhileSolid(this, Position))
 				return;
 
+			// Already here (the reconciler recreated it while this drop waited for its cell): spawning it
+			// again made a second object that took the NetId over from the first.
+			if (!MultiplayerSession.IsHost && NetId != 0 && NetworkIdentityRegistry.Exists(NetId))
+				return;
+
 			ProcessingIncoming = true;
 			try
 			{
