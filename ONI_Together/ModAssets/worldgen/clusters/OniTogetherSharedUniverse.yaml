@@ -1,4 +1,4 @@
-# ONI Together Shared Universe (layout v1, m4/foundations) - authored for the ONI Together mod.
+# ONI Together Shared Universe (layout v2; v1 from m4/foundations) - authored for the ONI Together mod.
 # Six claimable starting moonlets (one per player) around a shared starmap of resource worlds.
 # Worlds and POIs are referenced by their game ids only; no game file content is copied here.
 #
@@ -11,6 +11,9 @@
 #   to every placed world (falls back to buffer 2, fails worldgen only if that fails too);
 # - startWorldIndex picks the start world, which ONI centres at ring 0;
 # - every world with a startingBaseTemplate gets that template stamped by worldgen, start world or not.
+# Layout v2 (2026-11-30, first runs on 188): only worlds some vanilla cluster uses. v1 had OilyMoonlet and
+# SmallRadioactiveLandingSite, which the game files mark "# unused"; OilyMoonlet failed worldgen on every seed it
+# was reached with ("Guaranteed placement failure ... poi/oil/small_oilpockets_geyser_*").
 name: STRINGS.CLUSTER_NAMES.ONITOGETHER_SHAREDUNIVERSE.NAME
 description: STRINGS.CLUSTER_NAMES.ONITOGETHER_SHAREDUNIVERSE.DESCRIPTION
 requiredDlcIds: [EXPANSION1_ID, DLC2_ID, DLC4_ID, DLC5_ID]
@@ -72,7 +75,7 @@ worldPlacements:
   allowedRings:
     min: 6
     max: 8
-- world: expansion1::worlds/OilyMoonlet # oil
+- world: expansion1::worlds/WarpOilySwamp # oil (vanilla: the Terra cluster's warp world, other end of its teleporters)
   buffer: 2
   allowedRings:
     min: 6
@@ -92,7 +95,7 @@ worldPlacements:
   allowedRings:
     min: 7
     max: 9
-- world: expansion1::worlds/SmallRadioactiveLandingSite # uranium
+- world: expansion1::worlds/SwampyLandingSite # uranium (radioactive biome), metal; the Forest cluster's rocket world
   buffer: 2
   allowedRings:
     min: 8

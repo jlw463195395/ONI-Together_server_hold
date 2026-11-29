@@ -561,6 +561,9 @@ static class SharedUniverseTests
         True(worlds[startIndex].Min == 0 && worlds[startIndex].Max == 0, "start world at ring 0");
         foreach (var p in worlds)
             True(p.Min >= 0 && p.Min <= p.Max && p.Max < numRings, $"{p.World} rings {p.Min}-{p.Max} within numRings {numRings}");
+        // 188: layout v1's OilyMoonlet (unused by every vanilla cluster) failed worldgen on every seed that reached it.
+        foreach (var p in worlds)
+            False(SharedUniverseLayout.UnusedVanillaWorlds.Contains(p.World));
     }
 
     static string FindRepoFile(string relative)

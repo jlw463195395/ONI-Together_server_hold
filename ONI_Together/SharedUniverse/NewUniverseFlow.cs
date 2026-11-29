@@ -44,7 +44,7 @@ namespace ONI_Together.SharedUniverse
 		/// Seeds tried in a row (seed, seed + 1, ...) when worldgen fails ("not all seeds germinate": a guaranteed template
 		/// found no room, e.g. seed 424242 on dlc4 PrehistoricSpacedOutAsteroid), as a player would retry in the game's UI.
 		/// </summary>
-		public const int MaxSeedAttempts = 5;
+		public const int MaxSeedAttempts = 10;
 
 		public static void Start(NewUniverseRequest request, System.Action<string> report)
 		{

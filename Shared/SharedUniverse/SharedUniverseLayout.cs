@@ -17,7 +17,18 @@ namespace Shared.SharedUniverse
         /// </summary>
         public const string ClusterId = "clusters/" + ClusterFileName;
 
-        public const int LayoutVersion = 1;
+        /// <summary>2: shared worlds Klei leaves unused replaced (OilyMoonlet failed worldgen on every seed); homes unchanged.</summary>
+        public const int LayoutVersion = 2;
+
+        /// <summary>
+        /// World files the game ships but no vanilla cluster uses ("# unused" in U60-764961); their worldgen is untested
+        /// (OilyMoonlet's guaranteed oil geysers never fit), so the layout must not place them. Checked by core tests.
+        /// </summary>
+        public static readonly IReadOnlyList<string> UnusedVanillaWorlds = new[]
+        {
+            "expansion1::worlds/OilyMoonlet",
+            "expansion1::worlds/SmallRadioactiveLandingSite",
+        };
 
         /// <summary>STRINGS keys used by the YAML's name/description (registered at Db.Initialize).</summary>
         public const string NameStringKey = "STRINGS.CLUSTER_NAMES.ONITOGETHER_SHAREDUNIVERSE.NAME";
