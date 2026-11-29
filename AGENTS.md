@@ -11,7 +11,8 @@
 - Local source-reading workspace: `/home/jlw/projects/Oxygen_Not_Included_Together` (Windows Colab hub: `F:\jlw\some_code_for_use\colab\Oxygen_Not_Included_Together`)
 - Remote build/test workspace: `root@192.168.0.110:/opt/mengyao-build/Oxygen_Not_Included_Together` (8ka); pure-managed `.NET 8` unit tests (`tests/ONI_Together.Core.Tests`) may also run on ephemeral Google Colab CPU sessions via `colab-cli`.
 - SSH key from the control host: `/home/jlw/.ssh/jlw-8card-coolify`
-- From the Windows Colab hub, `ssh 8ka` logs in as `jlw`. The root-owned `/opt` workspace is still at the pre-rebase commit `e7f7691`, so ad-hoc verification extracts `git archive <commit>` into `~/oni-verify/merge-<commit>` and leaves `/opt` untouched.
+- From the Windows Colab hub, `ssh 8ka` logs in as `jlw`. Since 2026-11-30 the maintained 8ka build workspace is the jlw-owned `~/oni-build/Oxygen_Not_Included_Together` (its untracked `Directory.Build.props.user` points `GameLibsFolder` at `~/oni-build/game/u60-764961/OxygenNotIncluded_Data/Managed` and `ModFolder` at `~/oni-build/mod-output`); commits reach it as `git bundle` files over `scp`, because GitHub access from 8ka is slow. The root-owned `/opt` workspace is stale (pre-rebase `e7f7691`) and unused.
+- Build on 8ka with `DOTNET_ROLL_FORWARD=Major` (only the .NET 8 runtime is installed; the pinned publicizer/refasmer tools target older runtimes).
 
 ## Non-negotiable workflow rules
 
@@ -19,7 +20,7 @@
 2. Synchronization is one-way: pull/fetch upstream changes and merge them into `liweijin` after review. Do not routinely send fixes upstream; only do so when the user explicitly approves or feedback is exceptionally necessary. The `upstream` remote has push URL `DISABLED` on maintained workspaces to prevent accidental pushes.
 3. Keep `main` as a clean fast-forward mirror of `upstream/main`. Never place project-specific commits on `main`.
 4. Put all maintained fixes, compatibility work, documentation, and releases on `liweijin` or short-lived branches based on it.
-5. Never run builds, tests, package restore, publicizer, game launch, or runtime smoke checks on the control host. All such work must run on 8ka.
+5. Never run builds, tests, package restore, publicizer, game launch, or runtime smoke checks on the control host. Builds and core tests run on 8ka; game runtime tests (two instances, host + client) run on the LAN Windows test machine `192.168.0.188` (same ONI build, all DLC) through `tools/runtime-harness/`. The owner's main PC is used only with explicit permission, and its `mods.json` must be restored afterwards.
 6. The control host may only perform lightweight source reading, Git metadata inspection, diff review, documentation edits, and other non-build static analysis.
 7. Do not commit or redistribute Klei game DLLs, decompiled ONI source, game assets, Steam credentials, or private keys.
 8. `Directory.Build.props.user`, `PublicisedAssembly/`, build outputs, and local game libraries remain untracked.
@@ -32,6 +33,7 @@ This is a trusted friends/family co-op Mod for a single-player colony simulation
 
 - Do not spend maintenance time on account authentication, authorization systems, anti-cheat, adversarial clients, player-owned inventories, or per-player asset isolation unless the user explicitly changes scope.
 - Player/connection IDs are routing and session-lifecycle tools, not a security boundary.
+- 2026-11-30 owner scope change: build a **server mode** (always-on authoritative host, drop-in/drop-out players) and a **shared universe** in which each player claims a home asteroid inside one Spaced Out cluster. Resources stay per asteroid by default (ONI's per-world inventories), with optional sharing. Everyone may still view and control every asteroid. Asteroid ownership is gameplay state, not a security boundary; authentication, anti-cheat and enforced permissions remain out of scope. Plan: `docs/plans/2026-11-30-server-mode-shared-universe.md`.
 - Prioritize player-visible synchronization: cursors and tools, duplicant movement/animation/chores, buildings, world cells, conduits, automation, resources, plants/critters, pause/speed, save loading, reconnect, and hard sync.
 - Treat frame pacing, network bandwidth, GC pressure, packet loss behavior, interpolation, viewport catch-up, and host/client divergence as first-class correctness concerns.
 - Every networking review must actively search for synchronization bugs, stale state, unsynchronized gameplay paths, latency spikes, redundant scans/packets, and avoidable hard syncs.
@@ -76,7 +78,9 @@ Do not automatically merge upstream directly into a release used by players. Pay
 - Session state: `ONI_Together/Networking/MultiplayerSession.cs`.
 - Main mod build depends on the licensed ONI installation's `OxygenNotIncluded_Data/Managed` DLLs and publicizes `Assembly-CSharp.dll` plus `Assembly-CSharp-firstpass.dll` during the remote build.
 - 8ka owns full ONI assembly builds and dual-instance runtime verification; ephemeral Colab CPU sessions may run pure-managed tests (`tests/ONI_Together.Core.Tests`) and must be stopped immediately after verification.
-- As of 2026-11-29, 8ka has no ONI assemblies (`/opt/mengyao-build/oni-game/OxygenNotIncluded_Data/Managed` is empty). Until the licensed `Managed` folder is restored, only `tests/ONI_Together.Core.Tests` can be verified; main-mod compile and runtime smoke tests of `v0.8.1` are pending. Merge review: `docs/audits/2026-11-29-v081-merge-review.md`.
+- Game libraries: the owner's licensed install is **U60-764961** (`KleiVersion.ChangeList`, newer than the declared `764025`; all DLC directories present). Its `Managed` folder and a full-game archive are kept privately in the owner's GCS/Drive (paths in the workspace `PROGRESS.md`, never in this repo) and extracted on 8ka as above.
+- 2026-11-30: `361fdd15` builds the main mod on 8ka against U60-764961 (0 errors, ILRepacked `ONI_Together.dll`, `mod_info.yaml` `minimumSupportedBuild: 764025`) and passes core tests 13/13. Batch-1 sync fixes (`12b6e5cc..ba169957`) build there with core tests 20/20. First runtime smoke (2026-11-30, owner PC and 188, identical results): join works in about 20 s, but the client diverges right away (entity census −21/−23, client clock 5–9 s ahead, stacked pause needs two `unpause`); see the plan's §1.5. Merge review: `docs/audits/2026-11-29-v081-merge-review.md`.
+- Pitfall: Assembly-CSharp declares a global `Action` input enum that shadows `System.Action` in files whose `using System;` sits at compilation-unit level. Write `System.Action` (the codebase convention) or keep usings inside the namespace; `tests/ONI_Together.Core.Tests/OniGlobalActionShadow.cs` reproduces the shadowing so core tests catch regressions.
 
 ## Verification expectations on 8ka
 

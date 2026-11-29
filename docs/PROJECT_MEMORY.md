@@ -95,7 +95,7 @@ Primary entry point:
 - checks inactive save transfers on clients;
 - flushes transport packet queues.
 
-Phase 0 synchronization foundations are recorded in `docs/implementation/2026-07-13-phase0-sync-foundations.md` and re-audited against `v0.8` in `docs/audits/2026-11-27-v08-architecture-audit.md`. After rebasing onto `v0.8`, legacy `EntityPositionHandler` / `EntityPositionPacket` were superseded by upstream `OxySyncEntityPositionHandler`, while `MainThreadExecutor`'s thread-safe bounded `FrameActionQueue` remains active on `liweijin`. Pure managed regression tests (`tests/ONI_Together.Core.Tests`) passed `13/13` on Colab CPU (`.NET 8.0.428`, commit `2847c0d`) and again on 8ka after the v0.8.1 merge (`.NET 8.0.128`, commit `1f17d276`); full `TargetGameVersion=764025` compilation and dual-instance runtime verification still require 8ka with licensed ONI assemblies.
+Phase 0 synchronization foundations are recorded in `docs/implementation/2026-07-13-phase0-sync-foundations.md` and re-audited against `v0.8` in `docs/audits/2026-11-27-v08-architecture-audit.md`. After rebasing onto `v0.8`, legacy `EntityPositionHandler` / `EntityPositionPacket` were superseded by upstream `OxySyncEntityPositionHandler`, while `MainThreadExecutor`'s thread-safe bounded `FrameActionQueue` remains active on `liweijin`. Pure managed regression tests (`tests/ONI_Together.Core.Tests`) passed `13/13` on Colab CPU (`.NET 8.0.428`, commit `2847c0d`) and again on 8ka after the v0.8.1 merge (`.NET 8.0.128`, commit `1f17d276`); the main Mod compiles on 8ka against U60-764961 since `361fdd15`, but dual-instance runtime verification is still pending.
 
 ## Session, transport, and connection state
 
@@ -173,6 +173,8 @@ The codebase synchronizes behavior through several layers:
 - Save transfer and hard sync repair accumulated divergence.
 
 ## Runtime sync cadence
+
+> v0.8.1 cadences were re-verified from code on 2026-11-30 in `docs/plans/2026-11-30-server-mode-shared-universe.md` §1.1, and measured in §1.5. The list below predates OxySync and is partly stale: duplicant positions are now an OxySync `NetworkTransform` at about 30 Hz (other entities 20 Hz), the host processes client commands once per server tick (default 60 TPS), and the 30 s building reconciliation (`BuildingSyncer`) is not attached at all.
 
 The network pump runs every Unity frame, but the game state is not serialized as a full-frame stream. Synchronization is hybrid and subsystem-specific:
 
@@ -257,24 +259,22 @@ Since v0.8, ONI Together uses the custom source-available Lyraedan ONI Together 
 
 ## 8ka build environment
 
-As of this review:
+As of 2026-11-30:
 
-- OS: Ubuntu 22.04 x86_64
-- Workspace: `/opt/mengyao-build/Oxygen_Not_Included_Together`
-- Branch: `liweijin`
-- .NET SDK: `8.0.128`
-- Local tools restored:
+- OS: Ubuntu 22.04 x86_64; .NET SDK `8.0.128` with only the .NET `8.0.28` runtime.
+- Workspace: jlw-owned `~/oni-build/Oxygen_Not_Included_Together` on `liweijin` (the root-owned `/opt/mengyao-build/Oxygen_Not_Included_Together` is stale at pre-rebase `e7f7691` and unused). New commits arrive as `git bundle` files over `scp` because GitHub is slow from 8ka; nuget.org is reachable.
+- Local tools restored (`dotnet tool restore`), run with `DOTNET_ROLL_FORWARD=Major`:
   - `jetbrains.refasmer.clitool 2.0.3`
   - `bepinex.assemblypublicizer.cli 0.5.0-beta.2`
 - Ignored `Directory.Build.props.user` is configured with:
-  - game libraries: `/opt/mengyao-build/oni-game/OxygenNotIncluded_Data/Managed`
-  - Mod output: `/opt/mengyao-build/oni-mod-output`
+  - game libraries: `~/oni-build/game/u60-764961/OxygenNotIncluded_Data/Managed` (owner's licensed U60-764961 install)
+  - Mod output: `~/oni-build/mod-output` (the build copies to `ONI_Together_dev/`)
 - Official SteamCMD is installed under `/opt/mengyao-build/steamcmd`.
 - Since the v0.8 rebase the repository declares `TargetGameVersion = NovBugFix = 764025` (November Bugfix Update); the earlier `U57-700386` to `U59-740622` migration gap no longer applies.
 - An anonymous SteamCMD install was attempted and correctly refused with `No subscription`; ONI is paid content. Acquire it by copying from a legitimately owned installation or by authenticating SteamCMD interactively with an owning account. Never store Steam credentials in Git or scripts.
-- ONI Managed DLLs are still not present on 8ka: on 2026-11-29 `/opt/mengyao-build/oni-game/OxygenNotIncluded_Data/Managed` was empty and no `Assembly-CSharp*.dll` existed anywhere on the host. The `/opt` workspace is also still at the pre-rebase commit `e7f7691`.
-- The Linux publicizer documentation additionally requires the .NET 6 runtime; the installed .NET 8 SDK alone may not satisfy that tool.
-- No main-Mod build has been run at the `v0.8` / `v0.8.1` baselines because the licensed game references are missing; only the pure managed core tests have run (see above).
+- The owner's licensed install is U60-764961 (Windows, all DLC directories). Its `Managed` folder was copied to 8ka on 2026-11-30; the full Windows game is archived privately in the owner's GCS/Drive for runtime experiments. 8ka still cannot run ONI itself (no Linux depot, no Wine/Proton setup).
+- First successful main-Mod build: `361fdd15` on 2026-11-30 (0 errors, 265 warnings; publicized assemblies generated with the .NET 8 runtime via roll-forward, so .NET 6 was not needed).
+- Pitfall: Assembly-CSharp declares a global `Action` input enum that shadows `System.Action` wherever `using System;` sits at compilation-unit level. Write `System.Action` (the codebase convention, 100+ uses) or keep usings inside the namespace. `tests/ONI_Together.Core.Tests/OniGlobalActionShadow.cs` reproduces the shadowing so the core tests fail the same way the game build would.
 
 The ONI files must be supplied from a legitimately owned installation without checking them into Git. Place them in a controlled, untracked location on 8ka and point `Directory.Build.props.user` to that location.
 
@@ -327,7 +327,7 @@ Before broad feature development, establish and continuously improve on 8ka:
 2. an exhaustive gameplay synchronization matrix covering tools, duplicants, chores, buildings, world cells, conduits, automation, resources, plants/critters, pause/speed, save/load, reconnect, and hard sync;
 3. latency, jitter, packet-loss, bandwidth, host-frame-time, client-frame-time, allocation, and GC measurements under representative 2-4 player colonies;
 4. fixes for player-visible divergence, stale viewport state, jerky movement/animation, delayed actions, dropped unreliable updates, duplicate execution, and unnecessary hard syncs;
-5. licensed ONI `Managed` references for the declared `764025` build restored on 8ka (the folder is empty as of 2026-11-29);
+5. a machine that can actually run ONI with the Mod for host/client runtime tests (licensed `Managed` references are on 8ka since 2026-11-30 and the main Mod compiles against U60-764961);
 6. reproducible remote restore/build/package commands plus packet-registry and serialization compatibility checks;
 7. host/client log collection and a release manifest containing Git commit, upstream base, Mod version, protocol version, ONI build, artifact SHA-256, tested DLC configuration, and measured multiplayer performance.
 
