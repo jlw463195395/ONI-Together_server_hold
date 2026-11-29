@@ -1,14 +1,9 @@
-# Player identity on 188 (listen server, LAN, one host + one client):
-#  1. after the join the host's registry ("universe") lists both players online under persistent guid keys
-#     that match each instance's own localKey;
-#  2. the client quits and rejoins: it maps back to the same key (prints whether the LAN id changed) and
-#     the registry does not grow;
-#  3. both quit, the host reloads the save it wrote at the last join: both keys come back (offline), and the
-#     client's next join is a Reconnected, not a NewPlayer; both keys are the same as in step 1.
-# Quits both instances, restores mods.json and copies every phase's harness folder and Player.log
-# (plus the [SharedUniverse] log lines) to D:\oni-test\runs\<time>-universe.
-# The host writes its running game back to warehouse.sav at every join (SaveHelper.GetWorldSave), and
-# the listen host keeps running between the quit and the rejoin, so the save is put back at the end.
+# Shared universe on 188: the host generates a new universe without clicks (ONI_TOGETHER_AUTO=new|...), the client
+# joins and claims the first fresh home with a crew it rolled itself (ONI_TOGETHER_AUTO_CLAIM=first), the host claims
+# another home with a random crew; both sides must show the crews on those worlds and the worlds discovered. Then the
+# host saves, both quit, the host reloads the save (and the client rejoins): claims, crews and discovery must survive.
+# Ends by quitting both instances and restoring mods.json.
+param([int]$Seed = 424242, [string]$Colony = 'OTUniverseTest', [int]$WorldGenTimeoutSec = 1800, [switch]$Server, [switch]$SkipReload)
 $ErrorActionPreference = 'Continue'
 . D:\oni-test\scripts\oni_ctl.ps1
 function Get-Field([string]$Line, [string]$Name) { if ($Line -match "$Name=(\S+)") { return $Matches[1] }; return '' }
@@ -26,136 +21,175 @@ function Wait-Status([string]$Instance, [string]$Pattern, [int]$TimeoutSec) {
     }
     return @{ Status = $s; Seconds = ((Get-Date) - $t0).TotalSeconds; Ok = ($s -match $Pattern) }
 }
-# "... online=2 [guid:0123abcd...=Name@3 home=-1; guid:...=Name@offline home=-1] claimable=[...]" -> one object per player.
-function Get-Players([string]$Line) {
-    if ($Line -notmatch 'online=\d+ \[(.*?)\](?: claimable=|\s*$)') { return }
-    foreach ($entry in ($Matches[1] -split '; ')) {
-        if ($entry -match '^(?<key>[^=]+)=(?<name>.*)@(?<conn>\w+) home=(?<home>-?\d+)$') {
-            [pscustomobject]@{ Key = $Matches['key']; Name = $Matches['name']; Conn = $Matches['conn']; Home = $Matches['home'] }
-        }
-    }
+# One-shot environment for the next launch of $Instance (read and renamed by launch_instance.ps1).
+function Set-OniEnv([string]$Instance, [hashtable]$Vars) {
+    $lines = @($Vars.GetEnumerator() | ForEach-Object { "{0}={1}" -f $_.Key, $_.Value })
+    [IO.File]::WriteAllLines("$script:OniRoot\$Instance\env.txt", $lines, (New-Object Text.UTF8Encoding($false)))
 }
-function Find-Player($Players, [string]$Key) { return $Players | Where-Object { $_.Key -eq $Key } | Select-Object -First 1 }
-function Wait-Universe([string]$Instance, [string]$Pattern, [int]$TimeoutSec) {
-    $t0 = Get-Date; $deadline = $t0.AddSeconds($TimeoutSec); $u = ''
-    while ((Get-Date) -lt $deadline) {
+function Clear-OniHarness([string]$Instance) {
+    Remove-Item "$script:OniRoot\$Instance\harness\*", "$script:OniRoot\$Instance\env.txt" -Force -ErrorAction SilentlyContinue
+}
+# Polls "claims NAME" until $Until accepts the JSON (claims_NAME.json).
+function Wait-Claims([string]$Instance, [string]$Name, [scriptblock]$Until, [int]$TimeoutSec) {
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    while ($true) {
         Assert-OniSingle
-        $u = Invoke-Oni $Instance 'universe' 20
-        if ($u -match $Pattern) { break }
-        Start-Sleep -Milliseconds 700
+        $line = Invoke-Oni $Instance "claims $Name" 20
+        $json = Get-OniJson $Instance "claims_$Name"
+        if ($null -ne $json -and (& $Until $json)) { return @{ Ok = $true; Json = $json; Line = $line } }
+        if ((Get-Date) -gt $deadline) { return @{ Ok = $false; Json = $json; Line = $line } }
+        Start-Sleep -Seconds 1
     }
-    return @{ Line = $u; Seconds = ((Get-Date) - $t0).TotalSeconds; Ok = ($u -match $Pattern) }
 }
-function Start-Phase([string]$Instance) {
-    Remove-Item "D:\oni-test\$Instance\harness\*" -Force -ErrorAction SilentlyContinue
-    Start-OniInstance $Instance
-    if (-not (Wait-OniReady $Instance 90)) { throw "$Instance harness not ready within 90 s (dev mod not loaded?)" }
-    $pattern = if ($Instance -eq 'host') { 'inSession=True.*inGame=True' } else { 'client=InGame' }
-    $r = Wait-Status $Instance $pattern 300
-    "{0} READY after {1:N0}s: {2}" -f $Instance.ToUpper(), $r.Seconds, $r.Status
-    if (-not $r.Ok) { throw "$Instance did not get into the game" }
+function Get-Home($Json, [int]$World) { return @($Json.homes | Where-Object { $_.world -eq $World }) | Select-Object -First 1 }
+function Get-Dupes([string]$Instance, [string]$Name) {
+    Invoke-Oni $Instance "dupes $Name" 30 | Out-Null
+    $json = Get-OniJson $Instance "dupes_$Name"
+    if ($null -eq $json) { return @() }
+    return @($json)
 }
-function Stop-Instance([string]$Instance) {
-    Invoke-Oni $Instance 'quit' 15 | Out-Null
-    $exe = "D:\oni-test\$Instance\OxygenNotIncluded.exe"
-    $deadline = (Get-Date).AddSeconds(60)
-    while ((Get-Date) -lt $deadline -and @(Get-Process OxygenNotIncluded -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe }).Count -gt 0) { Start-Sleep -Seconds 1 }
-    Get-Process OxygenNotIncluded -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe } | ForEach-Object { "force stopping $Instance pid=$($_.Id)"; Stop-Process -Id $_.Id -Force }
-}
-function Save-Phase([string]$Instance, [string]$Phase) {
-    Copy-Item "D:\oni-test\$Instance\harness" "$run\$Phase-$Instance-harness" -Recurse -ErrorAction SilentlyContinue
-    Copy-Item "D:\oni-test\$Instance\Player.log" "$run\$Phase-$Instance-Player.log" -ErrorAction SilentlyContinue
-    Select-String -Path "D:\oni-test\$Instance\Player.log" -Pattern '\[SharedUniverse\]' -ErrorAction SilentlyContinue |
-        ForEach-Object { $t = $_.Line.Trim(); "  LOG {0} {1} :: {2}" -f $Phase, $Instance, $t.Substring(0, [Math]::Min(220, $t.Length)) }
-}
-function Count-Log([string]$Instance, [string]$Text) {
-    return @(Select-String -Path "D:\oni-test\$Instance\Player.log" -SimpleMatch -Pattern $Text -ErrorAction SilentlyContinue).Count
-}
+function Get-WorldDupes($Dupes, [int]$World) { return @($Dupes | Where-Object { $null -ne $_ -and $_.world -eq $World }) }
+function Show-Home($Entry) { if ($null -eq $Entry) { return 'missing' }; "w{0} {1} pod={2} dupes={3} discovered={4} owner={5}" -f $Entry.world, $Entry.worldName, $Entry.pod, $Entry.dupes, $Entry.discovered, $Entry.owner }
 
-$run = 'D:\oni-test\runs\' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-universe'
-New-Item -ItemType Directory -Force $run | Out-Null
+"MODE seed=$Seed colony=$Colony server=$Server reload=$(-not $SkipReload)"
 $aborted = $false
+$quitDone = $false
+$saveFiles = "$script:OniRoot\host\klei\OxygenNotIncluded\save_files"
 Clear-OniTest
-$save = 'D:\oni-test\host\klei\OxygenNotIncluded\save_files\warehouse\warehouse.sav'
-Copy-Item $save "$run\warehouse.sav.before"
-Remove-Item D:\oni-test\host\harness\*, D:\oni-test\client\harness\* -Force -ErrorAction SilentlyContinue
+Clear-OniHarness host; Clear-OniHarness client
+Get-ChildItem $saveFiles -Directory -Filter "$Colony*" -ErrorAction SilentlyContinue | ForEach-Object { "removing old colony folder $($_.FullName)"; Remove-Item $_.FullName -Recurse -Force }
 try {
-    # --- 1. host loads, client joins ---
-    Start-Phase host
-    "UNIVERSE host after load: " + ((Invoke-Oni host 'universe' 20) -replace '^.*=> ', '')
-    Start-Phase client
-    $u = Wait-Universe host 'online=2 ' 30
-    "UNIVERSE host after join (+{0:N1}s): {1}" -f $u.Seconds, ($u.Line -replace '^.*=> ', '')
-    $cu = Invoke-Oni client 'universe' 20
-    "UNIVERSE client: " + ($cu -replace '^.*=> ', '')
-    $hostKey = Get-Field $u.Line 'localKey'; $clientKey = Get-Field $cu 'localKey'
-    $players1 = @(Get-Players $u.Line)
-    $hp = Find-Player $players1 $hostKey; $cp = Find-Player $players1 $clientKey
-    Check 'keys are persistent guid keys, one per instance' ($hostKey -like 'guid:*' -and $clientKey -like 'guid:*' -and $hostKey -ne $clientKey) "host=$hostKey client=$clientKey"
-    Check 'host registry lists both players online' ($u.Ok -and $hp -and $cp -and $hp.Conn -ne 'offline' -and $cp.Conn -ne 'offline') ("players={0} host@{1} client@{2}" -f $players1.Count, $hp.Conn, $cp.Conn)
-    $conn1 = $cp.Conn
+    # --- 1. new universe on the host ---------------------------------------------------------------
+    Set-OniEnv host @{ ONI_TOGETHER_AUTO = "new|$Seed|127.0.0.1|8090|$Colony" }
+    Start-OniInstance host -Server:$Server
+    if (-not (Wait-OniReady host 90)) { throw 'host harness not ready within 90 s (dev mod not loaded?)' }
+    $t0 = Get-Date
+    $hosting = Wait-OniResult host 'auto new: hosting|auto new FAILED' 0 $WorldGenTimeoutSec
+    Get-OniResultLines host | Where-Object { $_ -match 'auto new' } | ForEach-Object { "  $_" }
+    if ($hosting -notmatch 'auto new: hosting') { throw "new universe failed after $([int]((Get-Date) - $t0).TotalSeconds) s: $hosting" }
+    $savePath = if ($hosting -match 'save=(.+?\.sav)') { $Matches[1] } else { '' }
+    "HOST HOSTING after {0:N0}s save=$savePath" -f ((Get-Date) - $t0).TotalSeconds
+    Check 'new universe saved' ($savePath -ne '' -and (Test-Path $savePath)) $savePath
+    "UNIVERSE " + (Invoke-Oni host 'universe' 20)
+    "SEED " + (Invoke-Oni host 'seed' 20)
 
-    # --- 2. client quits and rejoins ---
-    $reconnectsBefore = Count-Log host "Reconnected: $clientKey"
-    Stop-Instance client
-    $u = Wait-Universe host 'online=1 ' 60
-    $cp = Find-Player @(Get-Players $u.Line) $clientKey
-    Check 'client goes offline in the host registry' ($u.Ok -and $cp -and $cp.Conn -eq 'offline') ("+{0:N1}s {1}" -f $u.Seconds, ($u.Line -replace '^.*=> ', ''))
-    Save-Phase client 'p1'
-    Start-Phase client
-    $u = Wait-Universe host 'online=2 ' 30
-    "UNIVERSE host after rejoin: " + ($u.Line -replace '^.*=> ', '')
-    $clientKey2 = Get-Field (Invoke-Oni client 'universe' 20) 'localKey'
-    $players2 = @(Get-Players $u.Line)
-    $cp = Find-Player $players2 $clientKey
-    Check 'rejoined client keeps its key' ($clientKey2 -eq $clientKey) "before=$clientKey after=$clientKey2"
-    Check 'rejoined client maps back to the same registry entry' ($u.Ok -and $cp -and $cp.Conn -ne 'offline' -and $players2.Count -eq $players1.Count) ("players {0} -> {1}, client @{2} -> @{3}" -f $players1.Count, $players2.Count, $conn1, $cp.Conn)
-    "INFO LAN id changed on rejoin: {0} ({1} -> {2})" -f ($cp.Conn -ne $conn1), $conn1, $cp.Conn
-    Check 'host logged the rejoin as Reconnected' ((Count-Log host "Reconnected: $clientKey") -gt $reconnectsBefore) ("Reconnected lines {0} -> {1}" -f $reconnectsBefore, (Count-Log host "Reconnected: $clientKey"))
+    $h0 = Wait-Claims host 'h0' { param($j) $j.shared } 30
+    "HOST CLAIMS " + $h0.Line
+    $homes = @($h0.Json.homes)
+    $hostKey = $h0.Json.localKey
+    Check 'shared universe with six claimable homes' ($h0.Ok -and $homes.Count -eq 6) ("homes={0}" -f $homes.Count)
+    Check 'every home has a printing pod' (@($homes | Where-Object { -not $_.pod }).Count -eq 0) (($homes | ForEach-Object { "w$($_.world)=$($_.pod)" }) -join ' ')
+    $start = @($homes | Where-Object { $_.start }) | Select-Object -First 1
+    Check 'start world holds the first crew and is discovered' ($null -ne $start -and $start.dupes -ge 1 -and $start.discovered) (Show-Home $start)
+    Check 'other homes start without duplicants' (@($homes | Where-Object { -not $_.start -and $_.dupes -gt 0 }).Count -eq 0) (($homes | ForEach-Object { Show-Home $_ }) -join '; ')
+    # Informational: a home inside the start's revealed starmap radius may already be discovered.
+    "INFO homes discovered before any claim: " + ((@($homes | Where-Object { $_.discovered }) | ForEach-Object { "w$($_.world)" }) -join ',')
+    Check 'nothing claimed yet' ($h0.Json.claimed -eq 0) "claimed=$($h0.Json.claimed)"
 
-    # --- 3. host reloads the save written at the last join ---
-    Stop-Instance client
-    Stop-Instance host
-    Save-Phase host 'p2'; Save-Phase client 'p2'
-    Start-Phase host
-    $u = Invoke-Oni host 'universe' 20
-    "UNIVERSE host after reload: " + ($u -replace '^.*=> ', '')
-    $players3 = @(Get-Players $u)
-    $hp = Find-Player $players3 $hostKey; $cp = Find-Player $players3 $clientKey
-    Check 'host key is stable across restarts' ((Get-Field $u 'localKey') -eq $hostKey) ("{0} vs {1}" -f (Get-Field $u 'localKey'), $hostKey)
-    Check 'both keys survive the host save and reload' ($hp -and $cp -and $players3.Count -eq $players1.Count -and $cp.Conn -eq 'offline') ("players={0} host@{1} client@{2}" -f $players3.Count, $hp.Conn, $cp.Conn)
-    Check 'host log reports the loaded players' ((Count-Log host 'known players') -gt 0) ("'Loaded N known players' lines: {0}" -f (Count-Log host 'known players'))
-    Start-Phase client
-    $u = Wait-Universe host 'online=2 ' 30
-    "UNIVERSE host after reload + join: " + ($u.Line -replace '^.*=> ', '')
-    $players4 = @(Get-Players $u.Line)
-    $cp = Find-Player $players4 $clientKey
-    Check 'client key is stable across restarts' ((Get-Field (Invoke-Oni client 'universe' 20) 'localKey') -eq $clientKey) $clientKey
-    Check 'client is recognised after the reload' ($u.Ok -and $cp -and $cp.Conn -ne 'offline' -and $players4.Count -eq $players1.Count) ("players={0} client@{1}" -f $players4.Count, $cp.Conn)
-    Check 'reload + join is a Reconnected, not a NewPlayer' ((Count-Log host "Reconnected: $clientKey") -gt 0 -and (Count-Log host "NewPlayer: $clientKey") -eq 0) ("Reconnected={0} NewPlayer={1}" -f (Count-Log host "Reconnected: $clientKey"), (Count-Log host "NewPlayer: $clientKey"))
+    # --- 2. client joins and claims the first fresh home with its own crew ---------------------------
+    Set-OniEnv client @{ ONI_TOGETHER_AUTO_CLAIM = 'first' }
+    Start-OniInstance client
+    if (-not (Wait-OniReady client 90)) { throw 'client harness not ready within 90 s (dev mod not loaded?)' }
+    $c = Wait-Status client 'client=InGame' 600
+    "CLIENT READY after {0:N0}s: {1}" -f $c.Seconds, $c.Status
+    if (-not $c.Ok) { throw 'client did not get into the game' }
+    $c1 = Wait-Claims client 'c1' { param($j) $j.phase -eq 'HasHome' } 120
+    "CLIENT CLAIMS " + $c1.Line
+    $clientKey = $c1.Json.localKey
+    $clientHome = [int]$c1.Json.home
+    Check 'client claimed a home by itself' $c1.Ok ("phase={0} home={1} last={2} '{3}'" -f $c1.Json.phase, $clientHome, $c1.Json.last, $c1.Json.lastMessage)
+    Check 'client claimed a fresh non-start home' ($c1.Ok -and $null -ne $start -and $clientHome -ne $start.world) "home=$clientHome start=$($start.world)"
+
+    $h1 = Wait-Claims host 'h1' { param($j) (Get-Home $j $clientHome).dupes -ge 1 } 30
+    $hh = Get-Home $h1.Json $clientHome
+    Check 'host records the client as owner' ($null -ne $hh -and $hh.owner -eq $clientKey) (Show-Home $hh)
+    Check 'client home is discovered on the host' ($null -ne $hh -and $hh.discovered) (Show-Home $hh)
+    Check 'client crew is on its home (host)' ($null -ne $hh -and $hh.dupes -eq 3) (Show-Home $hh)
+    $ch = Get-Home $c1.Json $clientHome
+    Check 'client sees its own claim' ($null -ne $ch -and $ch.owner -eq $clientKey) (Show-Home $ch)
+
+    Start-Sleep -Seconds 3
+    $hd = Get-Dupes host 'h1'; $cd = Get-Dupes client 'c1'
+    $hw = Get-WorldDupes $hd $clientHome; $cw = Get-WorldDupes $cd $clientHome
+    "DUPES host total={0} on w{1}: {2}" -f $hd.Count, $clientHome, (($hw | ForEach-Object { "$($_.name)#$($_.netId)" }) -join ', ')
+    "DUPES client total={0} on w{1}: {2}" -f $cd.Count, $clientHome, (($cw | ForEach-Object { "$($_.name)#$($_.netId)" }) -join ', ')
+    Check 'host dump: three duplicants on the client home' ($hw.Count -eq 3) "count=$($hw.Count)"
+    Check 'client dump: the same duplicants on its home' ($cw.Count -eq 3 -and ((@($hw | ForEach-Object { $_.netId }) | Sort-Object) -join ',') -eq ((@($cw | ForEach-Object { $_.netId }) | Sort-Object) -join ',')) ("host={0} client={1}" -f ((@($hw | ForEach-Object { $_.netId }) | Sort-Object) -join ','), ((@($cw | ForEach-Object { $_.netId }) | Sort-Object) -join ','))
+    Check 'total duplicants agree' ($hd.Count -eq $cd.Count) "host=$($hd.Count) client=$($cd.Count)"
+
+    # --- 3. the listen-server host claims another home with a random crew ------------------------------
+    $r = Invoke-Oni host 'claim first random' 30
+    "HOST CLAIM $r"
+    $hostHome = if ($r -match ' w(\d+) Claimed') { [int]$Matches[1] } else { -1 }
+    Check 'host claim with a random crew' ($r -match 'Claimed crew=3') $r
+    $h2 = Wait-Claims host 'h2' { param($j) $null -ne (Get-Home $j $hostHome) } 10
+    $hh2 = Get-Home $h2.Json $hostHome
+    Check 'host owns its home' ($null -ne $hh2 -and $hh2.owner -eq $hostKey -and $hh2.dupes -eq 3 -and $hh2.discovered) (Show-Home $hh2)
+    $c2 = Wait-Claims client 'c2' { param($j) (Get-Home $j $hostHome).owner -eq $hostKey } 30
+    Check 'client learns the host claim from the broadcast' $c2.Ok (Show-Home (Get-Home $c2.Json $hostHome))
+    $deadline = (Get-Date).AddSeconds(30)
+    do { Start-Sleep -Seconds 2; $cw2 = Get-WorldDupes (Get-Dupes client 'c2') $hostHome } while ($cw2.Count -lt 3 -and (Get-Date) -lt $deadline)
+    Check 'client dump: the host crew arrived' ($cw2.Count -eq 3) "count=$($cw2.Count)"
+
+    $deny = Invoke-Oni client "claim $hostHome" 20
+    Check 'client cannot claim the host home' ($deny -match 'not sent: ') $deny
+    $deny2 = Invoke-Oni client 'claim first' 20
+    Check 'client cannot claim a second home' ($deny2 -match 'not sent: (already own|no fresh home)') $deny2
+
+    # --- 4. save, quit, reload -------------------------------------------------------------------------
+    $s = Invoke-Oni host 'save' 180
+    "SAVE $s"
+    Check 'host saved the colony' ($s -match 'saved .*claims=2') $s
+    Invoke-Oni client 'quit' 15 | Out-Null
+    Invoke-Oni host 'quit' 15 | Out-Null
+    $deadline = (Get-Date).AddSeconds(60)
+    while ((Get-Date) -lt $deadline -and (Get-Process OxygenNotIncluded -ErrorAction SilentlyContinue)) { Start-Sleep -Seconds 2 }
+    Stop-OniProcesses
+    $quitDone = $true
+
+    if (-not $SkipReload) {
+        Clear-OniHarness host; Clear-OniHarness client
+        Set-OniEnv host @{ ONI_TOGETHER_AUTO = "host|$savePath|127.0.0.1|8090" }
+        Start-OniInstance host -Server:$Server
+        $quitDone = $false
+        if (-not (Wait-OniReady host 90)) { throw 'host harness not ready after the reload' }
+        $r3 = Wait-Status host 'inSession=True.*inGame=True' 600
+        "HOST RELOADED after {0:N0}s: {1}" -f $r3.Seconds, $r3.Status
+        if (-not $r3.Ok) { throw 'host did not reload the universe save' }
+        "UNIVERSE " + (Invoke-Oni host 'universe' 20)
+        $h3 = Wait-Claims host 'h3' { param($j) $j.shared } 30
+        $a = Get-Home $h3.Json $clientHome; $b = Get-Home $h3.Json $hostHome
+        Check 'client claim persisted' ($null -ne $a -and $a.owner -eq $clientKey -and $a.discovered -and $a.dupes -eq 3) (Show-Home $a)
+        Check 'host claim persisted' ($null -ne $b -and $b.owner -eq $hostKey -and $b.discovered -and $b.dupes -eq 3) (Show-Home $b)
+        $hd3 = Get-Dupes host 'h3'
+        Check 'reloaded dump: crews on their homes' ((Get-WorldDupes $hd3 $clientHome).Count -eq 3 -and (Get-WorldDupes $hd3 $hostHome).Count -eq 3) ("w{0}={1} w{2}={3}" -f $clientHome, (Get-WorldDupes $hd3 $clientHome).Count, $hostHome, (Get-WorldDupes $hd3 $hostHome).Count)
+
+        Start-OniInstance client
+        if (-not (Wait-OniReady client 90)) { throw 'client harness not ready for the rejoin' }
+        $c3s = Wait-Status client 'client=InGame' 600
+        if (-not $c3s.Ok) { throw 'client did not rejoin' }
+        $c3 = Wait-Claims client 'c3' { param($j) $j.phase -eq 'HasHome' } 60
+        Check 'rejoined client still owns its home' ($c3.Ok -and [int]$c3.Json.home -eq $clientHome -and $c3.Json.localKey -eq $clientKey) ("phase={0} home={1}" -f $c3.Json.phase, $c3.Json.home)
+    }
 }
 catch {
     $aborted = $true
-    $script:Failures++
     Stop-OniTest $_.Exception.Message
 }
 finally {
-    if (-not $aborted) {
-        Stop-Instance client
-        Stop-Instance host
+    if ($aborted) {
+        $script:Failures++
+    } elseif (-not $quitDone) {
+        Invoke-Oni client 'quit' 15 | Out-Null
+        Invoke-Oni host 'quit' 15 | Out-Null
+        $deadline = (Get-Date).AddSeconds(60)
+        while ((Get-Date) -lt $deadline -and (Get-Process OxygenNotIncluded -ErrorAction SilentlyContinue)) { Start-Sleep -Seconds 2 }
         Stop-OniProcesses
         & D:\oni-test\scripts\oni_mods.ps1 -Mode restore
+    } else {
+        & D:\oni-test\scripts\oni_mods.ps1 -Mode restore
     }
-    Save-Phase host 'p3'; Save-Phase client 'p3'
-    if (-not (Get-Process OxygenNotIncluded -ErrorAction SilentlyContinue)) {
-        Copy-Item $save "$run\warehouse.sav.after"
-        Copy-Item "$run\warehouse.sav.before" $save -Force
-        "save restored identical=" + ((Get-FileHash $save).Hash -eq (Get-FileHash "$run\warehouse.sav.before").Hash)
-    } else { 'save NOT restored: ONI still running' }
-    $documents = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Klei'
-    foreach ($root in 'D:\oni-test\host\klei', 'D:\oni-test\client\klei', $documents) {
-        Get-ChildItem $root -Recurse -Filter 'player_key.txt' -ErrorAction SilentlyContinue | ForEach-Object { "KEYFILE {0} = {1}" -f $_.FullName, (Get-Content $_.FullName -Raw).Trim() }
-    }
-    "ARTIFACTS $run"
+    Remove-Item "$script:OniRoot\host\env.txt", "$script:OniRoot\client\env.txt" -Force -ErrorAction SilentlyContinue
+    if (Get-Command Save-OniArtifacts -ErrorAction SilentlyContinue) { Save-OniArtifacts }
     "RESULT failures=$script:Failures aborted=$aborted"
 }

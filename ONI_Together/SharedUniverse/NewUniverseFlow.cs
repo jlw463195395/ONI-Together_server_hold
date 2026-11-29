@@ -1,0 +1,303 @@
+using System.Collections;
+using System.Collections.Generic;
+using System.IO;
+using Klei.CustomSettings;
+using ONI_Together.DebugTools;
+using ONI_Together.Misc;
+using ONI_Together.Networking;
+using ProcGen;
+using ProcGenGame;
+using Shared.SharedUniverse;
+using UnityEngine;
+
+namespace ONI_Together.SharedUniverse
+{
+	/// <summary>
+	/// Unattended new game (TestHarness <c>ONI_TOGETHER_AUTO=new|seed|ip|port[|colony[|cluster]]</c>; reusable by a later
+	/// server-mode setting). Every step is the call the new-game screens make (U60-764961, read-only decompilation):
+	/// <list type="number">
+	/// <item>MainMenu.NewGame: <c>WorldGen.WaitForPendingLoadSettings</c>; ModeSelectScreen: <c>CustomGameSettings.LoadClusters</c>,
+	/// <c>SetSurvivalDefaults</c>; ClusterCategorySelectionScreen: <c>DestinationSelectPanel.ChosenClusterCategorySetting</c>;
+	/// ColonyDestinationSelectScreen: <c>SetQualitySetting(ClusterLayout / WorldgenSeed)</c>, stories, <c>RemoveInvalidMixingSettings</c>.</item>
+	/// <item>MainMenu.OnSpawn's own auto-worldgen path: <c>Util.KInstantiateUI(ScreenPrefabs.Instance.WorldGenScreen)</c>; WorldGenScreen
+	/// clears the active save and runs OfflineWorldGen (reads the cluster and seed from CustomGameSettings), which loads "backend".</item>
+	/// <item>MinionSelectScreen (default starters rolled by SetDefaultMinionsRoutine) -&gt; <c>OnProceed</c> (the Embark button),
+	/// BaseNaming for the colony name; NewBaseScreen prints the crew on the start world's pod.</item>
+	/// <item>WattsonMessage starts the initial save itself (StartInitialSave -&gt; SaveLoader.InitialSave); then it is dismissed
+	/// (<c>Deactivate</c>, as Escape does) and the LAN server starts (<c>NetworkConfig.StartServer</c>).</item>
+	/// </list>
+	/// Story traits are switched off (the destination screen picks five at random) so a seed always gives the same universe;
+	/// the result line carries the settings coordinate that reproduces it in the game's own UI.
+	/// Every step that is unavailable or times out reports "auto new FAILED at &lt;step&gt;" and stops; the instance stays up.
+	/// </summary>
+	internal static class NewUniverseFlow
+	{
+		public static bool Running { get; private set; }
+
+		private const float WorldGenTimeoutSeconds = 1800f;
+		private const float StepTimeoutSeconds = 180f;
+		/// <summary>Loading the generated worlds into the game scene can take minutes on a slow machine.</summary>
+		private const float LoadTimeoutSeconds = 600f;
+
+		public static void Start(NewUniverseRequest request, System.Action<string> report)
+		{
+			if (Running)
+			{
+				report("auto new FAILED at start: a new universe is already being created");
+				return;
+			}
+			Running = true;
+			SharedUniverseRunner.Ensure().StartCoroutine(Run(request, report));
+		}
+
+		private static IEnumerator Run(NewUniverseRequest request, System.Action<string> report)
+		{
+			float started = Time.realtimeSinceStartup;
+			string step = "settings";
+			string error = Guard(() => ApplySettings(request, report));
+			if (error != null) { Fail(report, step, error); yield break; }
+
+			step = "worldgen";
+			error = Guard(() => StartWorldGen());
+			if (error != null) { Fail(report, step, error); yield break; }
+
+			float deadline = Time.realtimeSinceStartup + WorldGenTimeoutSeconds;
+			float nextProgress = Time.realtimeSinceStartup + 30f;
+			while (!Utils.IsInGame())
+			{
+				error = Guard(() => WorldGenErrors());
+				if (error != null) { Fail(report, step, error); yield break; }
+				if (Time.realtimeSinceStartup > deadline) { Fail(report, step, $"no game scene after {WorldGenTimeoutSeconds:F0} s"); yield break; }
+				if (Time.realtimeSinceStartup > nextProgress)
+				{
+					nextProgress = Time.realtimeSinceStartup + 30f;
+					report($"auto new: worldgen {WorldGenProgress()} after {Time.realtimeSinceStartup - started:F0} s");
+				}
+				yield return new WaitForSecondsRealtime(0.5f);
+			}
+			report($"auto new: worldgen done after {Time.realtimeSinceStartup - started:F0} s, loading the game");
+
+			step = "starting duplicants";
+			MinionSelectScreen screen = null;
+			deadline = Time.realtimeSinceStartup + LoadTimeoutSeconds;
+			while (true)
+			{
+				if (SaveLoader.Instance != null && SaveLoader.Instance.loadedFromSave) { Fail(report, step, "the game loaded a save instead of the generated world"); yield break; }
+				screen = UnityEngine.Object.FindFirstObjectByType<MinionSelectScreen>();
+				if (screen != null && CrewReady(screen))
+					break;
+				if (Time.realtimeSinceStartup > deadline) { Fail(report, step, screen == null ? "no MinionSelectScreen" : "the starting duplicants were never rolled"); yield break; }
+				yield return new WaitForSecondsRealtime(0.5f);
+			}
+			yield return new WaitForSecondsRealtime(2f); // as long as a player would look at the cards
+			string crew = null;
+			error = Guard(() => screen != null ? Embark(screen, request, out crew) : "the duplicant screen closed");
+			if (error != null) { Fail(report, step, error); yield break; }
+			report($"auto new: embarked with {crew}, colony '{SaveGame.Instance?.BaseName}', save {SaveLoader.GetActiveSaveFilePath()}");
+
+			step = "new base";
+			deadline = Time.realtimeSinceStartup + StepTimeoutSeconds;
+			while (Game.Instance == null || !Game.Instance.baseAlreadyCreated)
+			{
+				if (Time.realtimeSinceStartup > deadline) { Fail(report, step, "NewBaseScreen never created the base"); yield break; }
+				yield return new WaitForSecondsRealtime(0.5f);
+			}
+
+			step = "initial save";
+			WattsonMessage wattson = null;
+			deadline = Time.realtimeSinceStartup + StepTimeoutSeconds;
+			while (true)
+			{
+				wattson = UnityEngine.Object.FindFirstObjectByType<WattsonMessage>(FindObjectsInactive.Include);
+				if (wattson != null && wattson.initialSaveStarted)
+					break;
+				if (Time.realtimeSinceStartup > deadline) { Fail(report, step, wattson == null ? "no WattsonMessage" : "the welcome message never started the initial save"); yield break; }
+				yield return new WaitForSecondsRealtime(0.5f);
+			}
+			string savePath = SaveLoader.GetActiveSaveFilePath();
+			deadline = Time.realtimeSinceStartup + StepTimeoutSeconds;
+			while (string.IsNullOrEmpty(savePath) || !File.Exists(savePath))
+			{
+				if (Time.realtimeSinceStartup > deadline) { Fail(report, step, $"initial save '{savePath}' was not written"); yield break; }
+				yield return new WaitForSecondsRealtime(0.5f);
+				savePath = SaveLoader.GetActiveSaveFilePath();
+			}
+			error = Guard(() => { if (wattson.IsActive()) wattson.Deactivate(); return null; });
+			if (error != null) { Fail(report, step, "dismissing the welcome message: " + error); yield break; }
+			report($"auto new: initial save {savePath} ({new FileInfo(savePath).Length / 1024} KB)");
+
+			step = "host";
+			error = Guard(() => StartHosting(request));
+			if (error != null) { Fail(report, step, error); yield break; }
+			deadline = Time.realtimeSinceStartup + 60f;
+			while (!(MultiplayerSession.InActiveSession && MultiplayerSession.IsHost))
+			{
+				if (Time.realtimeSinceStartup > deadline) { Fail(report, step, $"the server did not start on {request.Ip}:{request.Port}"); yield break; }
+				yield return new WaitForSecondsRealtime(0.5f);
+			}
+
+			string summary = null;
+			Guard(() => { summary = Summary(); return null; });
+			report($"auto new: hosting {request.Ip}:{request.Port} after {Time.realtimeSinceStartup - started:F0} s; save={savePath} {summary}");
+			Running = false;
+		}
+
+		private static string ApplySettings(NewUniverseRequest request, System.Action<string> report)
+		{
+			if (MainMenu.Instance == null) return "not on the main menu";
+			var settings = CustomGameSettings.Instance;
+			if (settings == null) return "no CustomGameSettings";
+			if (ScreenPrefabs.Instance == null || ScreenPrefabs.Instance.WorldGenScreen == null) return "no WorldGenScreen prefab";
+
+			WorldGen.WaitForPendingLoadSettings(); // Global starts the load asynchronously at boot
+			settings.LoadClusters();
+			ClusterLayout layout = SettingsCache.clusterLayouts.GetClusterData(request.ClusterId);
+			if (layout == null)
+			{
+				// Same fallback as SaveLoaderPatch: load the worldgen settings synchronously once.
+				WorldGen.LoadSettings();
+				settings.LoadClusters();
+				layout = SettingsCache.clusterLayouts.GetClusterData(request.ClusterId);
+			}
+			if (layout == null)
+				return $"cluster '{request.ClusterId}' is not loaded (requires {string.Join(", ", RequiredDlcStatus(request.ClusterId))})";
+
+			settings.SetSurvivalDefaults();
+			DestinationSelectPanel.ChosenClusterCategorySetting = (int)layout.clusterCategory;
+			settings.SetQualitySetting(CustomGameSettingConfigs.ClusterLayout, request.ClusterId);
+			int seed = layout.fixedCoordinate != -1 ? layout.fixedCoordinate : request.Seed;
+			settings.SetQualitySetting(CustomGameSettingConfigs.WorldgenSeed, seed.ToString(System.Globalization.CultureInfo.InvariantCulture));
+			// Saves must stay in the (redirected) local save folder, not Steam cloud.
+			settings.SetQualitySetting(CustomGameSettingConfigs.SaveToCloud, "Disabled");
+			settings.DisableAllStories();
+			settings.RemoveInvalidMixingSettings();
+
+			string cluster = settings.GetCurrentQualitySetting(CustomGameSettingConfigs.ClusterLayout)?.id;
+			if (cluster != request.ClusterId) return $"cluster setting is '{cluster}' after selecting '{request.ClusterId}'";
+			int actualSeed = settings.GetCurrentWorldgenSeed();
+			if (actualSeed != seed) return $"seed setting is {actualSeed} after selecting {seed}";
+			report($"auto new: settings cluster={cluster} seed={actualSeed} coordinate={settings.GetSettingsCoordinate()} stories=0 worlds={layout.worldPlacements?.Count}");
+			return null;
+		}
+
+		private static string StartWorldGen()
+		{
+			// MainMenu.OnSpawn does exactly this for its own unattended worldgen (GenericGameSettings.devAutoWorldGen),
+			// without the dev flag that would reveal the whole map afterwards.
+			Util.KInstantiateUI(ScreenPrefabs.Instance.WorldGenScreen.gameObject, MainMenu.Instance.gameObject, force_active: true);
+			return WorldGenScreen.Instance == null ? "WorldGenScreen did not spawn" : null;
+		}
+
+		private static string WorldGenErrors()
+		{
+			var screen = WorldGenScreen.Instance;
+			var worldGen = screen != null ? screen.GetComponent<OfflineWorldGen>() : null;
+			if (worldGen == null || worldGen.errors == null || worldGen.errors.Count == 0)
+				return null;
+			var texts = new List<string>();
+			foreach (var e in worldGen.errors.ToArray())
+				texts.Add(e.errorDesc + (e.exception != null ? $" ({e.exception.GetType().Name}: {e.exception.Message})" : string.Empty));
+			return "worldgen error: " + string.Join(" | ", texts);
+		}
+
+		private static string WorldGenProgress()
+		{
+			var screen = WorldGenScreen.Instance;
+			var worldGen = screen != null ? screen.GetComponent<OfflineWorldGen>() : null;
+			return worldGen != null ? $"{worldGen.currentPercent * 100f:F0}%" : "?";
+		}
+
+		private static bool CrewReady(MinionSelectScreen screen)
+		{
+			var containers = screen.containers;
+			if (containers == null || containers.Count == 0)
+				return false;
+			foreach (var container in containers)
+				if (container is CharacterContainer character && character.Stats == null)
+					return false;
+			return true;
+		}
+
+		private static string Embark(MinionSelectScreen screen, NewUniverseRequest request, out string crew)
+		{
+			crew = null;
+			// BaseNaming rolls a name on spawn but leaves the save path unset when that name's folder exists.
+			string colonyName = request.ColonyName;
+			if (string.IsNullOrEmpty(colonyName) && string.IsNullOrEmpty(SaveLoader.GetActiveSaveFilePath()))
+				colonyName = "Shared Universe " + request.Seed.ToString(System.Globalization.CultureInfo.InvariantCulture);
+			if (!string.IsNullOrEmpty(colonyName))
+			{
+				string error = ApplyColonyName(screen, colonyName);
+				if (error != null) return error;
+			}
+			var names = new List<string>();
+			foreach (var container in screen.containers)
+				if (container is CharacterContainer character && character.Stats != null)
+					names.Add(character.Stats.Name);
+			crew = string.Join(", ", names);
+			screen.OnProceed(); // the Embark button
+			return null;
+		}
+
+		/// <summary>BaseNaming.OnEndEdit sets the base name and the save path; a name whose folder exists is refused, so add a suffix.</summary>
+		private static string ApplyColonyName(MinionSelectScreen screen, string colonyName)
+		{
+			var naming = screen.GetComponent<BaseNaming>();
+			if (naming == null) return "no BaseNaming on the duplicant screen";
+			for (int attempt = 0; attempt < 10; attempt++)
+			{
+				string name = attempt == 0 ? colonyName : $"{colonyName} {attempt + 1}";
+				naming.inputField.text = name;
+				naming.OnEndEdit(name);
+				string path = SaveLoader.GetActiveSaveFilePath();
+				if (SaveGame.Instance != null && SaveGame.Instance.BaseName == name && !string.IsNullOrEmpty(path) && System.IO.Path.GetFileNameWithoutExtension(path) == name)
+					return null;
+			}
+			return $"could not use colony name '{colonyName}' (save folders taken?)";
+		}
+
+		private static string StartHosting(NewUniverseRequest request)
+		{
+			Configuration.Instance.Host.LanSettings.Ip = request.Ip;
+			Configuration.Instance.Host.LanSettings.Port = request.Port;
+			Configuration.Instance.Host.LanSettings.Transport = LanTransportType.LiteNetLib;
+			NetworkConfig.UpdateLanTransport();
+			NetworkConfig.StartServer();
+			return null;
+		}
+
+		private static string Summary()
+		{
+			var info = HomeClaimService.BuildInfo();
+			int worlds = ClusterManager.Instance != null ? ClusterManager.Instance.WorldContainers.Count : 0;
+			return $"seed={CustomGameSettings.Instance?.GetCurrentWorldgenSeed()} coordinate={CustomGameSettings.Instance?.GetSettingsCoordinate()} grid={Grid.WidthInCells}x{Grid.HeightInCells} worlds={worlds} dupes={(global::Components.LiveMinionIdentities.Count)} universe: {info.Describe()}";
+		}
+
+		private static IEnumerable<string> RequiredDlcStatus(string clusterId)
+		{
+			if (!SharedUniverseLayout.IsSharedUniverseCluster(clusterId))
+				yield return "its DLC";
+			else
+				foreach (string dlc in SharedUniverseLayout.RequiredDlcIds)
+					yield return $"{dlc}={(DlcManager.IsContentSubscribed(dlc) ? "on" : "OFF")}";
+		}
+
+		private static void Fail(System.Action<string> report, string step, string error)
+		{
+			Running = false;
+			report($"auto new FAILED at {step}: {error}");
+		}
+
+		private static string Guard(System.Func<string> body)
+		{
+			try
+			{
+				return body();
+			}
+			catch (System.Exception ex)
+			{
+				return ex.GetType().Name + ": " + ex.Message;
+			}
+		}
+	}
+}

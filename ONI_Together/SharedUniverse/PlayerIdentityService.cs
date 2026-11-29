@@ -67,6 +67,7 @@ namespace ONI_Together.SharedUniverse
 		{
 			if (Registry.Unbind(connectionId, out string key))
 				DebugConsole.Log($"[SharedUniverse] {PlayerKey.Abbreviate(key)} went offline (connection {connectionId}).");
+			HomeClaimService.OnConnectionClosed(connectionId);
 		}
 
 		/// <summary>Session ended: everyone offline, nobody forgotten (names and homes stay in the save).</summary>
@@ -74,6 +75,8 @@ namespace ONI_Together.SharedUniverse
 		{
 			Registry.UnbindAll();
 			_detached.Clear();
+			HomeClaimService.Reset();
+			HomeClaimClient.Reset();
 		}
 
 		public static bool TryGetPlayerKey(ulong connectionId, out string key) => Registry.TryGetKey(connectionId, out key);

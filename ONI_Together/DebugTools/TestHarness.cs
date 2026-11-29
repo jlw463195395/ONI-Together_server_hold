@@ -24,6 +24,10 @@ namespace ONI_Together.DebugTools
 	///    so a second game instance never touches the real profile.
 	///  - ONI_TOGETHER_AUTO: "host:<save path>[:<ip>:<port>]" loads that save and starts a
 	///    LAN server from the main menu; "join:<ip>:<port>" connects as a client.
+	///    "new|<seed>|<ip>|<port>[|<colony>[|<cluster id>]]" generates a new universe (default: the
+	///    shared-universe cluster), embarks with the default crew and hosts it (SharedUniverse.NewUniverseFlow).
+	///  - ONI_TOGETHER_AUTO_CLAIM: "first" or a world id [",random"]; a client claims a home by itself
+	///    once the host sent the universe info (SharedUniverse.HomeClaimClient).
 	///  - <TEST_DIR>\commands.txt is polled twice a second; every new line is a command
 	///    (see Execute) and its result is appended to <TEST_DIR>\results.txt. Dumps of a
 	///    world region go to <TEST_DIR>\dump_<name>.json so the two sides can be diffed.
@@ -125,6 +129,18 @@ namespace ONI_Together.DebugTools
 				Result($"auto join: {ip}:{port}");
 				GameClient.ConnectToHost(ip: ip, port: port);
 			}
+			else if (parts[0] == Shared.SharedUniverse.NewUniverseRequest.Mode)
+			{
+				if (Shared.SharedUniverse.NewUniverseRequest.TryParse(Auto, out var request, out string error))
+				{
+					Result($"auto new: {request}");
+					ONI_Together.SharedUniverse.NewUniverseFlow.Start(request, Result);
+				}
+				else
+				{
+					Result($"auto new FAILED at parse: {error}");
+				}
+			}
 			else
 			{
 				Result($"auto: unrecognised '{Auto}'");
@@ -180,6 +196,7 @@ namespace ONI_Together.DebugTools
 		///  log TEXT | status | xy CELL | dumpc NAME CELL RADIUS | items CELL | universe | quit
 		///  entities NAME (every live networked object + the entity journal, see EntityDump)
 		///  entdiff HOST_JSON CLIENT_JSON NAME [DETAIL] (per-object diff of two entity dumps)
+		///  claims [NAME] | claim WORLD|first [random] | save [PATH]  (shared-universe claim flow)
 		/// </summary>
 		private static string PauseStatus()
 		{
@@ -198,6 +215,12 @@ namespace ONI_Together.DebugTools
 					return $"host={MultiplayerSession.IsHost} loss={DropUnreliableChance} dropped={_droppedUnreliable} inSession={MultiplayerSession.InActiveSession} client={GameClient.State} players={MultiplayerSession.PlayerCount} inGame={Utils.IsInGame()} speed={SpeedControlScreen.Instance?.GetSpeed()} paused={SpeedControlScreen.Instance?.IsPaused} {PauseStatus()} cycle={GameClock.Instance?.GetCycle()} time={GameClock.Instance?.GetTime():F1} ids={NetworkIdentityRegistry.Count} grid={Grid.WidthInCells}x{Grid.HeightInCells}";
 				case "universe":
 					return ONI_Together.SharedUniverse.PlayerIdentityService.Describe();
+				case "claims":
+					return ONI_Together.SharedUniverse.SharedUniverseCommands.Claims(a, WriteJson);
+				case "claim":
+					return ONI_Together.SharedUniverse.SharedUniverseCommands.Claim(a);
+				case "save":
+					return ONI_Together.SharedUniverse.SharedUniverseCommands.Save(a);
 				case "xy":
 				{
 					int cell = ParseCell(a[1]);
@@ -661,6 +684,7 @@ namespace ONI_Together.DebugTools
 					["name"] = identity.GetProperName(),
 					["netId"] = netIdentity != null ? netIdentity.NetId : 0,
 					["cell"] = Grid.PosToCell(go),
+					["world"] = identity.GetMyWorldId(),
 					["chore"] = chore != null ? chore.GetType().Name : "none",
 					["target"] = chore?.target != null ? Grid.PosToCell(chore.target.gameObject) : -1,
 				});

@@ -10,7 +10,8 @@ namespace Shared.SharedUniverse
     /// </summary>
     public sealed class UniverseSaveData
     {
-        public const int CurrentVersion = 1;
+        /// <summary>2: <see cref="FoundedWorldIds"/> (claim flow). Version 1 saves simply have none.</summary>
+        public const int CurrentVersion = 2;
 
         public int Version = CurrentVersion;
         public List<string> PlayerKeys = new List<string>();
@@ -19,14 +20,28 @@ namespace Shared.SharedUniverse
         public List<int> ClaimableWorldIds = new List<int>();
         /// <summary>True once the host has scanned the cluster for claimable homes (so an empty list means "none").</summary>
         public bool ClaimableResolved;
+        /// <summary>Homes whose starting crew was printed by a claim (the start world counts as founded without being listed).</summary>
+        public List<int> FoundedWorldIds = new List<int>();
     }
 
     /// <summary>Universe state of one save: known players plus home claims (pure).</summary>
     public sealed class UniverseState
     {
+        private readonly SortedSet<int> _founded = new SortedSet<int>();
+
         public PlayerRegistry Players { get; } = new PlayerRegistry();
         public HomeWorldClaims Claims { get; private set; } = new HomeWorldClaims(new int[0]);
         public bool ClaimableResolved { get; private set; }
+
+        /// <summary>
+        /// A claim printed this home's starting crew. Later claims of a founded home take over the colony living there
+        /// instead of printing another crew; duplicants merely visiting an unfounded home do not count.
+        /// </summary>
+        public bool MarkFounded(int worldId) => worldId >= 0 && _founded.Add(worldId);
+
+        public bool IsFounded(int worldId) => _founded.Contains(worldId);
+
+        public List<int> GetFoundedWorlds() => new List<int>(_founded);
 
         /// <summary>Sets the claimable homes once the cluster is known; claims on worlds that stay claimable are kept.</summary>
         public List<string> SetClaimableWorlds(IEnumerable<int> worldIds)
@@ -46,6 +61,7 @@ namespace Shared.SharedUniverse
             {
                 ClaimableWorldIds = Claims.GetClaimableWorlds(),
                 ClaimableResolved = ClaimableResolved,
+                FoundedWorldIds = GetFoundedWorlds(),
             };
 
             var listed = new HashSet<string>();
@@ -80,10 +96,15 @@ namespace Shared.SharedUniverse
         {
             var warnings = new List<string>();
             Players.Clear();
+            _founded.Clear();
             Claims = new HomeWorldClaims(data?.ClaimableWorldIds ?? new List<int>());
             ClaimableResolved = data != null && data.ClaimableResolved;
             if (data == null)
                 return warnings;
+
+            foreach (int id in data.FoundedWorldIds ?? new List<int>())
+                if (!MarkFounded(id))
+                    warnings.Add($"dropped founded world entry {id} (negative or repeated)");
 
             if (data.Version > UniverseSaveData.CurrentVersion)
                 warnings.Add($"universe data version {data.Version} is newer than {UniverseSaveData.CurrentVersion}; reading known fields only");

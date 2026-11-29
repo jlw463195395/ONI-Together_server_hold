@@ -14,9 +14,13 @@ namespace ONI_Together.Networking
 		// - m4/foundations appended the persistent player key and display name to
 		//   GameStateRequestPacket and changed chunk interest-group ids to bit-packed (world, chunk)
 		//   ids (Shared/OxySync/InterestGroupIds.cs).
-		// Version 4 is the merge of both, so a peer built from either branch alone is rejected.
-		// Version 2 peers are rejected by the version check as before.
-		public const int CurrentProtocolVersion = 4;
+		// Version 4 was used twice as well: liweijin for the merge of both (M3 + foundations), and
+		// m4/claim-flow (foundations only) for the home-claim packets (SharedUniverseInfoPacket,
+		// HomeClaimRequestPacket, HomeClaimResultPacket; Shared/SharedUniverse/UniverseInfo.cs and
+		// HomeClaimRules.cs hold their payloads).
+		// Version 5 is liweijin with the claim flow merged in, so a peer built from either version-4
+		// branch is rejected. Version 2 and 3 peers are rejected by the version check as before.
+		public const int CurrentProtocolVersion = 5;
 
 		private static int? _packetFingerprint;
 		private static string _modVersion;
