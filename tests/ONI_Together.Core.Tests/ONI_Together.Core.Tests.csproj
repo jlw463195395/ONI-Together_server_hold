@@ -10,5 +10,7 @@
     <Compile Include="../../Shared/Networking/FrameActionQueue.cs" Link="Production/FrameActionQueue.cs" />
     <Compile Include="../../Shared/Networking/RecentPlacementTracker.cs" Link="Production/RecentPlacementTracker.cs" />
     <Compile Include="../../Shared/ServerMode/PauseHold.cs" Link="Production/PauseHold.cs" />
+    <Compile Include="../../Shared/OxySync/InterestGroupIds.cs" Link="Production/InterestGroupIds.cs" />
+    <Compile Include="../../Shared/SharedUniverse/*.cs" LinkBase="Production/SharedUniverse" />
   </ItemGroup>
 </Project>
