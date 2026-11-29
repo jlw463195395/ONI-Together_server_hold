@@ -60,14 +60,14 @@
 ### 1.3 加入流程与身份
 
 - 每次有人加入：主机**暂停全服** → 存盘 → 传输完整存档（LAN 走 TCP，Steam 走分片 + ACK 重传）→ 客户端加载 → 重连并再次握手 → 上报 Ready → 全员就绪（`SaveFileRequestPacket.cs:45`、`SaveHelper.cs:440-447`、`ClientReadyStatusPacket.cs:84-150`）。自动恢复速度的代码被注释掉了（`AllClientsReadyPacket.cs:39`）。
-- 身份：Steam 用 SteamID，稳定；LiteNetLib 用 `peer.Id + 2`，重连后会变（`LiteNetLibServer.cs:231-245`）；所有身份只在内存里，不写进存档。
+- 身份：Steam 用 SteamID，稳定；LiteNetLib 用 `peer.Id + 2`，重连后会变（`LiteNetLibServer.cs:231-245`）；所有身份只在内存里，不写进存档。（M4 基础起：握手带持久玩家键，主机注册表随存档保存，见 §2.4。）
 - 主机必须是带本地玩家的完整游戏实例（主机永远视为就绪，`ReadyManager.cs:54-56`）。`ONI_Together_DedicatedServer` 只是 Riptide 中继，不跑模拟（`DedicatedServer.cs:38-49`），而主 Mod 已经移除了 Riptide，两者目前连不上。
 
 ### 1.4 与"多人各自起始星球"冲突的单例假设
 
 - 移民全局一份：所有打印舱镜像同一个 `Immigration.Instance` 的计时（`PrintingPodSyncer.cs:82-96`）；选项锁是静态字段，谁先打开界面谁决定选项（`ImmigrantScreenPatch.cs:20-30`）；任何一处选人都会对所有人结束这一轮（`PrintingPodSyncer.cs:208-257`）。
 - 研究、日程是全局的；暂停是全服的。
-- 兴趣组 ID = `(worldId+1)*10000 + cy*100 + cx`（16 格一块，`WorldChunkHelper.cs:9-28`），格子坐标超过 1600 格就会和别的组串号。
+- 兴趣组 ID = `(worldId+1)*10000 + cy*100 + cx`（16 格一块，`WorldChunkHelper.cs:9-28`），格子坐标超过 1600 格就会和别的组串号。（已修：M4 基础 `c85298b4` 改为按位打包，`Shared/OxySync/InterestGroupIds.cs`，世界 8 位 + 每轴 1024 块；区块仍是全局网格上从 0 格起算的 16×16 方块，与 M3 对账摘要的区块相同。）
 - 复制人位置（30 Hz）和生命值固定发给所有人，不按兴趣组裁剪（`OxySyncEntityPositionHandler.cs:39-50`）→ 带宽会随殖民地总数线性增长。
 - 没有任何"归属"字段，存档里只持久化了 `NetworkIdentity.NetId`。
 - 上游 Trello 里也有同类需求"Lets friends spawn on separate planetoids"，状态是 Under Consideration。
@@ -120,8 +120,11 @@ Steam 授权是关键约束：如果服务器进程必须登录 Steam 才能启�
 ### 2.4 共享宇宙与认领星球
 
 - **宇宙生成**：服务器新建游戏时，使用 Mod 自带的星团布局（`worldgen/clusters/*.yaml`），预先生成 N 颗"可认领的起始星球"，外加共享的外围星球和 POI。之所以预生成，是因为格子尺寸在开局/加载时就确定了（`ClusterManager.InitializeWorldGrid`），运行时只有火箭内舱这类小世界可以动态创建（`ClusterManager.CreateRocketInteriorWorld`）。运行时动态生成整颗星球留作后续研究。
-- **认领流程**：新玩家首次进入 → 加载服务器存档 → 如果还没有归属星球，弹出"选择星球"（未认领的起点列表）和复制人选择（复用 `CharacterSelectionController` 系列开局选人界面）→ 发送 `ClaimHomeWorld` 命令 → 服务器在该星球起点用 `TemplateLoader.Stamp` 放置起始基地模板（打印舱、配给箱等），按开局逻辑生成复制人（参照 `Telepad.AddNewBaseMinion` / `NewBaseScreen.SpawnMinions`），调用 `WorldContainer.SetDiscovered`，记录归属 → 广播给所有人。
+- **认领流程**：新玩家首次进入 → 加载服务器存档 → 如果还没有归属星球，弹出"选择星球"（未认领的起点列表）和复制人选择（复用 `CharacterSelectionController` 系列开局选人界面）→ 发送 `ClaimHomeWorld` 命令 → 服务器在该星球**已有的**打印舱（`GameUtil.GetTelepad(homeWorldId)`）按开局逻辑生成初始复制人（参照 `NewBaseScreen.SpawnMinions` / `Telepad.AddNewBaseMinion`），调用 `WorldContainer.SetDiscovered`，记录归属 → 广播给所有人。
+  - 认领时**不再**用 `TemplateLoader.Stamp` 放起始基地：`TemplateSpawning.SpawnStartingTemplate` 只看 `world.startingBaseTemplate` 是否为空、不看是不是起始世界（原版跃迁世界 `WarpOilySwamp` 也这样拿到基地），所以世界生成时每颗母星都已经盖好起始基地（打印舱 `Headquarters` + 配给箱）；认领时再盖一次会出现第二个打印舱。`NewBaseScreen` 只在 `ClusterManager.GetStartWorld()` 的打印舱生成初始复制人，其他母星的打印舱在认领前没有复制人（反编译核查见 `docs/progress/2026-11-30-m4-foundations.md` §3）。
+  - 待在 188 上用共享宇宙存档确认：确实有 6 个打印舱；非起始母星默认未发现；打印提示和只对起始世界打印舱触发的事件在其他母星上的表现。
 - **归属与身份**：`PlayerId` → `HomeWorldId`。Steam 下用 Steam ID；LiteNetLib 下由客户端首次连接时生成并本地保存一个持久 GUID。映射写进存档（自定义 KSerialization 组件），重连后恢复。
+  - 已实现（M4 基础，合并于 `4054fb9c`）：键 `steam:<SteamID64>` / `guid:<32 hex>`（LAN 的 GUID 存在 Mod 配置目录的 `player_key.txt`），握手包 `GameStateRequestPacket` 末尾带键和名字，主机注册表（`Shared/SharedUniverse/PlayerRegistry.cs`）和认领规则（`HomeWorldClaims.cs`）随存档组件 `SharedUniverseState` 保存。还没有认领命令、界面和复制人生成。188 实测见 `docs/progress/2026-11-30-merge-m4-foundations.md`。
 - **移民/打印舱**：原版 `Immigration` 是全局单例（一个计时器、一个打印界面），要改成每颗已认领星球独立计时、独立选择。
 - **研究**：原版 `Research` 也是全局单例。v1 保持全宇宙共享研究（合作，改动小）；"每人独立研究"作为可选的后续里程碑。
 - **控制**：沿用 `ClusterManager.SetActiveWorld` 切换视角；默认任何人都能操作任何星球（合作）。可以加一个高亮他人星球的 UX 开关，但它不是权限系统。
@@ -139,7 +142,8 @@ Steam 授权是关键约束：如果服务器进程必须登录 Steam 才能启�
 - **共享外围星球：约 10 颗**，从 Spaced Out 的资源星和小星球里选（例如富油、富金属、放射性、冰、岩浆、荒月）。最稀有的资源放在星图中心，促进玩家相遇和交换。
 - **距离**：起始星球分布在内圈，相邻两颗的距离按早期火箭能到达来设计，远处的需要中后期火箭。
 - **规模估计**：约 46 万格，是 owner 当前"仓库"存档（22 万格）的 2 倍左右。可选的"宽松模式"改用 240×380 的经典起点，资源自给自足，但规模会大 3 倍以上。
-- **前提**：兴趣组 ID 公式（每轴最多 1600 格）在这个规模下会溢出，M4 之前必须先改公式。还要验证 worldgen 能否把起始型星球作为普通星球生成（不放起始基地），在玩家认领时再盖起始基地。
+- **前提**：兴趣组 ID 公式（每轴最多 1600 格）在这个规模下会溢出，M4 之前必须先改公式（已完成，见 §1.4）。还要验证 worldgen 能否把起始型星球作为普通星球生成（不放起始基地），在玩家认领时再盖起始基地（反编译结论：不能，世界生成时每颗母星都会盖起始基地；认领流程据此改为在已有打印舱生成复制人，见 §2.4）。
+- 布局 v1 已写成 `ONI_Together/ModAssets/worldgen/clusters/OniTogetherSharedUniverse.yaml`（`clusters/OniTogetherSharedUniverse`，16 颗，6 颗母星）；起始世界必须在第 0 环，所以"最稀有资源放中心"改成放最外圈。新游戏界面和世界生成还没在实机上跑过。
 
 ## 3. 里程碑
 
@@ -147,9 +151,9 @@ Steam 授权是关键约束：如果服务器进程必须登录 Steam 才能启�
 | :--- | :--- | :--- |
 | M0 基础设施（2026-11-30 完成） | 游戏文件私有归档到 GCS/Drive；8ka 构建工作区；首次对 U60-764961 编译通过；修复 `System.Action` 遮蔽并加防回归测试 | 已达成：`361fdd15` 主 Mod 0 错误，核心测试 13/13 |
 | M1 运行时测试环境 + 可观测性（进行中） | 已完成：188 双实例全自动冒烟（计划任务拉起桌面会话、TestHarness 文件命令、census 对比，脚本在 `tools/runtime-harness/`）。待做：网络指标导出（每类包的频率、字节数、延迟）、只读漂移检测器（区块哈希比对）、确定性复现脚本（例如挖掘中断） | 能量化"操作丢失率"、延迟与漂移 |
-| M2 服务器模式 MVP（在 188 上，进行中） | 服务器启动配置；自动加载/新建；无本地玩家；无人在线自动暂停、暂停计数清零（2026-11-30 完成：单一暂停 hold + 就绪后自动恢复，见 `docs/progress/2026-11-30-m2-server-pause.md`）；定时存档与备份；加入时不再长时间冻结全服 | 服务器连续运行 24 小时，2 名客户端随进随出 |
-| M3 权威命令管线（实体分叉切片 2026-11-30 完成：逐对象诊断、7 条丢失路径修复、按区块的有界对账，188 两轮逐对象差异 0，见 `docs/progress/2026-11-30-m3-entity-divergence.md`） | 统一 Command/Result（序号、确认、服务器 tick）；覆盖挖掘、建造、拆除、拖地、收获、优先级、取消、侧边栏设置；建成和掉落事件的对账；时钟双向纠偏；暂停计数清零 | 双端操作零丢失，§1.5 的实体差异归零 |
-| M4 共享宇宙 v1 | 星团布局、认领流程、起始基地、复制人选择、归属持久化、每星球独立打印舱 | 3 名玩家各自开局，并能坐火箭会面 |
+| M2 服务器模式 MVP（在 188 上；暂停切片 2026-11-30 完成，其余进行中） | 服务器启动配置；自动加载/新建；无本地玩家；无人在线自动暂停、暂停计数清零（2026-11-30 完成：单一暂停 hold + 就绪后自动恢复，见 `docs/progress/2026-11-30-m2-server-pause.md`）；定时存档与备份；加入时不再长时间冻结全服 | 服务器连续运行 24 小时，2 名客户端随进随出 |
+| M3 权威命令管线（切片 1"实体分叉"2026-11-30 完成：逐对象诊断、7 条丢失路径修复、按区块的有界对账，188 两轮逐对象差异 0，见 `docs/progress/2026-11-30-m3-entity-divergence.md`；命令管线本身未开始） | 统一 Command/Result（序号、确认、服务器 tick）；覆盖挖掘、建造、拆除、拖地、收获、优先级、取消、侧边栏设置；建成和掉落事件的对账；时钟双向纠偏；暂停计数清零 | 双端操作零丢失，§1.5 的实体差异归零 |
+| M4 共享宇宙 v1（基础 2026-11-30 合并进 `liweijin`：兴趣组 ID、持久玩家键与主机注册表、认领规则、存档组件、星团布局 v1，协议 4，见 `docs/progress/2026-11-30-m4-foundations.md`、`docs/progress/2026-11-30-merge-m4-foundations.md`；认领流程在分支 `m4/claim-flow` 进行中） | 星团布局、认领流程、起始基地（世界生成已盖好，认领时只生成复制人，见 §2.4）、复制人选择、归属持久化、每星球独立打印舱 | 3 名玩家各自开局，并能坐火箭会面 |
 | M5 漂移修复与局部重同步 | 区块级重同步替代整档 Hard Sync；评估薄客户端 | 4 小时会话内无整档 Hard Sync |
 | M6 扩展玩法 | 资源共享开关、跨星球交易/运输、可选的独立研究 | 按需 |
 

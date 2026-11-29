@@ -17,6 +17,7 @@
 | `oni_ctl.ps1` | `Invoke-Oni`（写 `commands.txt`、等 `results.txt`）、`Get-OniJson`；场景护栏：`Clear-OniTest`（开始前清掉残留实例、`Restarter.exe` 和别的场景脚本）、`Start-OniInstance`（每次启动前重新 `enable`，只启动一个实例）、`Assert-OniSingle`（同一路径出现第二个进程就中止）、`Wait-OniReady` / `Stop-OniTest`（启动失败时打印 `Player.log` 末尾、结束实例、恢复 `mods.json`） |
 | `scenario_smoke.ps1` | 加入 → 3 倍速运行 → 暂停稳定 → 对比时钟、实体清单和逐对象 diff（`entities` / `entdiff`）→ 退出 → 恢复 `mods.json` → 两边的 `harness\` 和 `Player.log` 存到 `D:\oni-test\runs\<时间>\`；`-NoReconcile` 关掉主机的实体对账，测只靠事件的分叉 |
 | `scenario_pause.ps1` | 暂停策略：加入后主机自动恢复、主机和客户端各一次 `toggle` 暂停/恢复、对比时钟和清单、客户端退出后（`-Server`）主机自动暂停 |
+| `scenario_universe.ps1` | 玩家身份（M4 基础）：加入后主机 `universe` 里两名玩家在线、键是各自的 `guid:` 键；客户端退出再加入后映射回同一个键、玩家数不变；两边退出、主机重新读档（加入时写回的存档）后两个键都在（离线），客户端再加入是 `Reconnected` 而不是 `NewPlayer`；每个阶段的 `harness\`、`Player.log` 和 `[SharedUniverse]` 日志行存到 `D:\oni-test\runs\<时间>-universe\` |
 
 路径按测试机 188 写死（游戏在 `D:\steam\steamapps\common\OxygenNotIncluded`，测试副本在 `D:\oni-test`），换机器时修改脚本顶部的变量。
 
@@ -29,6 +30,7 @@ ssh $H 'powershell -NoProfile -ExecutionPolicy Bypass -File D:\oni-test\scripts\
 ssh $H 'powershell -NoProfile -ExecutionPolicy Bypass -File D:\oni-test\scripts\discover_188.ps1'   # 只需首次
 ssh $H 'powershell -NoProfile -ExecutionPolicy Bypass -File D:\oni-test\scripts\scenario_smoke.ps1 -RunSeconds 45'
 ssh $H 'powershell -NoProfile -ExecutionPolicy Bypass -File D:\oni-test\scripts\scenario_pause.ps1 -Server -RunSeconds 20'
+ssh $H 'powershell -NoProfile -ExecutionPolicy Bypass -File D:\oni-test\scripts\scenario_universe.ps1'
 ```
 
 更新构建：8ka 的 `mod-output/ONI_Together_dev` 经控制机中转，`scp -r` 到测试机的 `D:/oni-test/deploy/<commit>/`，再运行 `deploy_mod.ps1 -Source D:\oni-test\deploy\<commit>\ONI_Together_dev -Expected <sha256>`。
@@ -45,3 +47,5 @@ ssh $H 'powershell -NoProfile -ExecutionPolicy Bypass -File D:\oni-test\scripts\
 - 先启动的实例开机时会改写 `mods.json`（例如留下 `mod_load_in_progress`），后启动的实例就会进入 Mod 安全模式，所以每次启动前都要重新 `enable`。
 - 强制结束游戏前先结束 `Restarter.exe`，否则父进程一退出它就拉起新实例（环境变量照样继承，又会自动开服或加入）。
 - 通过 SSH 启动的场景脚本在 SSH 断开后仍会在测试机上继续运行；中途放弃时要结束那个 `powershell.exe`，否则它会往下一轮的 `commands.txt` 里写命令。
+- 玩家键（M4 基础）：LAN 下每个实例的 `guid:` 键存在各自重定向的 Klei 根下，`D:\oni-test\<实例>\klei\OxygenNotIncluded\mods\config\ONI_Together\player_key.txt`（真实 Documents 下没有）；删掉它就换一个新玩家。`universe` 打印本机键、星团、存档里的玩家名单（`键=名字@连接号|offline home=母星`）和可认领星球。
+- 主机在每次有人加入时把当前状态写回 `warehouse.sav`（`SaveHelper.GetWorldSave`），所以测试存档会随运行慢慢变化，现在也带着玩家名单；M4 合并前的存档备份在 `D:\oni-test\save-backup\warehouse-pre-m4\`。
