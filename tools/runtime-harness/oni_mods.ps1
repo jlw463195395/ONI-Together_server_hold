@@ -10,11 +10,26 @@ if ($Mode -eq 'restore') {
 }
 $json = Get-Content $path -Raw -Encoding UTF8 | ConvertFrom-Json
 if ($Mode -eq 'enable') {
+    # The owner's backup predates the dev mod, so after a restore the entry is gone and KMod
+    # would re-register it as a new, disabled mod at boot (no harness, game waits on a dialog).
+    $hasDev = @($json.mods | Where-Object { $_.label.id -eq 'ONI_Together_dev' -and $_.label.distribution_platform -eq 4 }).Count -gt 0
+    if (-not $hasDev) {
+        $json.mods += [pscustomobject]@{
+            label          = [pscustomobject]@{ distribution_platform = 4; id = 'ONI_Together_dev'; title = 'Oxygen Not Included Together'; version = -448208471 }
+            status         = 1
+            enabled        = $true
+            enabledForDlc  = @('', 'EXPANSION1_ID')
+            crash_count    = 0
+            reinstall_path = $null
+            staticID       = 'ONI_Together'
+        }
+    }
     foreach ($mod in $json.mods) {
         $isDev = $mod.label.id -eq 'ONI_Together_dev' -and $mod.label.distribution_platform -eq 4
-        if ($isDev) { $mod.enabled = $true; $mod.enabledForDlc = @('', 'EXPANSION1_ID') }
+        if ($isDev) { $mod.enabled = $true; $mod.enabledForDlc = @('', 'EXPANSION1_ID'); $mod.crash_count = 0 }
         elseif ($mod.label.title -match 'Multiplayer|Together') { $mod.enabled = $false; $mod.enabledForDlc = @() }
     }
+    $json.mod_load_in_progress = $false
     [IO.File]::WriteAllText($path, ($json | ConvertTo-Json -Depth 20), (New-Object Text.UTF8Encoding($false)))
     $json = Get-Content $path -Raw -Encoding UTF8 | ConvertFrom-Json
 }

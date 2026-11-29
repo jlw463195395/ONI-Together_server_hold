@@ -11,10 +11,12 @@
 | :--- | :--- |
 | `setup_188.ps1` | 建测试副本、两个实例目录和存档目录，备份 `mods.json` |
 | `discover_188.ps1` | 首次启动一次（不带测试工具），让 KMod 登记 `mods\Dev\ONI_Together_dev` |
-| `oni_mods.ps1` | `enable` / `restore` / `show` `mods.json` |
-| `oni_task.ps1` / `launch_instance.ps1` | 在桌面会话里启动 `host` 或 `client` 实例 |
-| `oni_ctl.ps1` | `Invoke-Oni`（写 `commands.txt`、等 `results.txt`）、`Get-OniJson` |
+| `oni_mods.ps1` | `enable` / `restore` / `show` `mods.json`（`enable` 在备份里没有开发版条目时补回，否则 KMod 会把它当成新 Mod 禁用） |
+| `deploy_mod.ps1` | 用暂存在测试机上的构建替换 `mods\Dev\ONI_Together_dev`，核对 DLL 的 SHA-256 |
+| `oni_task.ps1` / `launch_instance.ps1` | 在桌面会话里启动 `host` 或 `client` 实例；`-Server` 给主机设 `ONI_TOGETHER_SERVER=1` |
+| `oni_ctl.ps1` | `Invoke-Oni`（写 `commands.txt`、等 `results.txt`）、`Get-OniJson`、`Wait-OniReady` / `Stop-OniTest`（启动失败时快速中止） |
 | `scenario_smoke.ps1` | 加入 → 3 倍速运行 → 暂停稳定 → 对比时钟和实体清单 → 退出 → 恢复 `mods.json` |
+| `scenario_pause.ps1` | 暂停策略：加入后主机自动恢复、主机和客户端各一次 `toggle` 暂停/恢复、对比时钟和清单、客户端退出后（`-Server`）主机自动暂停 |
 
 路径按测试机 188 写死（游戏在 `D:\steam\steamapps\common\OxygenNotIncluded`，测试副本在 `D:\oni-test`），换机器时修改脚本顶部的变量。
 
@@ -26,11 +28,17 @@ ssh $H 'powershell -NoProfile -ExecutionPolicy Bypass -File D:\oni-test\scripts\
 # 测试存档 -> D:/oni-test/host/klei/OxygenNotIncluded/save_files/warehouse/warehouse.sav
 ssh $H 'powershell -NoProfile -ExecutionPolicy Bypass -File D:\oni-test\scripts\discover_188.ps1'   # 只需首次
 ssh $H 'powershell -NoProfile -ExecutionPolicy Bypass -File D:\oni-test\scripts\scenario_smoke.ps1 -RunSeconds 45'
+ssh $H 'powershell -NoProfile -ExecutionPolicy Bypass -File D:\oni-test\scripts\scenario_pause.ps1 -Server -RunSeconds 20'
 ```
+
+更新构建：8ka 的 `mod-output/ONI_Together_dev` 经控制机中转，`scp -r` 到测试机的 `D:/oni-test/deploy/<commit>/`，再运行 `deploy_mod.ps1 -Source D:\oni-test\deploy\<commit>\ONI_Together_dev -Expected <sha256>`。
 
 注意：
 
 - 每次启动前要清空 `harness\` 目录（`scenario_smoke.ps1` 会做），否则 `commands.txt` 里旧的 `quit` 会在新进程启动时被重放。
 - 远端默认 shell 是 PowerShell：不要在 SSH 命令里再套一层 `powershell -Command "..."`，变量会被外层展开；一律上传脚本后用 `-File` 运行。
 - 测试机的 Steam 账号如果同时在别的电脑上玩 ONI，会互相冲突。
-- `speed` 的取值是 0 / 1 / 2（2 = 3 倍速）；主机开服后的暂停是叠加计数的，可能需要多次 `unpause`。
+- `speed` 的取值是 0 / 1 / 2（2 = 3 倍速）。联机时改速度会经 `GameSpeedSyncer` 恢复运行。
+- `pause` / `unpause` 直接加减 ONI 的暂停计数；`toggle` 等同玩家按空格（一次即可恢复，见 `MultiplayerPauseHold`）。`status` 里的 `pauses=` 是计数，`hold=` 是 Mod 自己的暂停原因，`holdOwned` / `playerPaused` / `resumeReady` / `emptyPause` 是暂停策略的状态和生效配置。
+- 场景脚本在 90 s 内等不到 `harness ready`（开发版 Mod 没加载）就打印 `Player.log` 末尾、结束实例、恢复 `mods.json` 并退出，不再继续启动客户端。
+- 通过 SSH 启动的场景脚本在 SSH 断开后仍会在测试机上继续运行；中途放弃时要结束那个 `powershell.exe`，否则它会往下一轮的 `commands.txt` 里写命令。

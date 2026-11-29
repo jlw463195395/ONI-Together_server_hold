@@ -8,18 +8,20 @@ function Get-Field([string]$Line, [string]$Name) { if ($Line -match "$Name=(\S+)
 Remove-Item D:\oni-test\host\harness\*, D:\oni-test\client\harness\* -Force -ErrorAction SilentlyContinue
 
 & D:\oni-test\scripts\oni_task.ps1 -Instance host
-Wait-OniResult host 'harness ready' 0 180
+if (-not (Wait-OniReady host 90)) { Stop-OniTest 'host harness not ready within 90 s (dev mod not loaded?)'; exit 1 }
 $t0 = Get-Date
 $deadline = $t0.AddSeconds(300); $s = ''
 while ((Get-Date) -lt $deadline) { Start-Sleep -Seconds 4; $s = Invoke-Oni host 'status' 20; if ($s -match 'inGame=True' -and $s -match 'inSession=True') { break } }
 "HOST READY after {0:N0}s: {1}" -f ((Get-Date) - $t0).TotalSeconds, $s
+if (-not ($s -match 'inGame=True' -and $s -match 'inSession=True')) { Stop-OniTest 'host did not load the save and start the server'; exit 1 }
 
 & D:\oni-test\scripts\oni_task.ps1 -Instance client
-Wait-OniResult client 'harness ready' 0 180
+if (-not (Wait-OniReady client 90)) { Stop-OniTest 'client harness not ready within 90 s (dev mod not loaded?)'; exit 1 }
 $t0 = Get-Date
 $deadline = $t0.AddSeconds(300); $c = ''
 while ((Get-Date) -lt $deadline) { Start-Sleep -Seconds 4; $c = Invoke-Oni client 'status' 20; if ($c -match 'client=InGame') { break } }
 "CLIENT READY after {0:N0}s: {1}" -f ((Get-Date) - $t0).TotalSeconds, $c
+if (-not ($c -match 'client=InGame')) { Stop-OniTest 'client did not get into the game'; exit 1 }
 
 # The host gives its own pause back once the client is ready; count raw unpauses still needed after that.
 Start-Sleep -Seconds 3

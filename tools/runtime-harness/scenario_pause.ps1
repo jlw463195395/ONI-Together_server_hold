@@ -22,19 +22,22 @@ function Wait-Status([string]$Instance, [string]$Pattern, [int]$TimeoutSec) {
 
 "MODE server=$Server run=${RunSeconds}s"
 $clientQuit = $false
+$aborted = $false
 & D:\oni-test\scripts\oni_mods.ps1 -Mode enable | Select-String 'Together'
 Remove-Item D:\oni-test\host\harness\*, D:\oni-test\client\harness\* -Force -ErrorAction SilentlyContinue
 try {
     if ($Server) { & D:\oni-test\scripts\oni_task.ps1 -Instance host -Server } else { & D:\oni-test\scripts\oni_task.ps1 -Instance host }
-    Wait-OniResult host 'harness ready' 0 180 | Out-Null
+    if (-not (Wait-OniReady host 90)) { $aborted = $true; Stop-OniTest 'host harness not ready within 90 s (dev mod not loaded?)'; return }
     $r = Wait-Status host 'inSession=True.*inGame=True' 300
     "HOST READY after {0:N0}s: {1}" -f $r.Seconds, $r.Status
+    if (-not $r.Ok) { $aborted = $true; Stop-OniTest 'host did not load the save and start the server'; return }
     Check 'host holds the world before anyone joins' ((Get-Field $r.Status 'paused') -eq 'True') (Get-Pause $r.Status)
 
     & D:\oni-test\scripts\oni_task.ps1 -Instance client
-    Wait-OniResult client 'harness ready' 0 180 | Out-Null
+    if (-not (Wait-OniReady client 90)) { $aborted = $true; Stop-OniTest 'client harness not ready within 90 s (dev mod not loaded?)'; return }
     $c = Wait-Status client 'client=InGame' 300
     "CLIENT READY after {0:N0}s: {1}" -f $c.Seconds, $c.Status
+    if (-not $c.Ok) { $aborted = $true; Stop-OniTest 'client did not get into the game'; return }
 
     $h = Wait-Status host 'paused=False' 30
     Check 'host resumes after the join without an unpause' $h.Ok ("+{0:N1}s {1}" -f $h.Seconds, (Get-Pause $h.Status))
@@ -87,11 +90,15 @@ try {
     }
 }
 finally {
-    if (-not $clientQuit) { Invoke-Oni client 'quit' 15 | Out-Null }
-    Invoke-Oni host 'quit' 15 | Out-Null
-    $deadline = (Get-Date).AddSeconds(60)
-    while ((Get-Date) -lt $deadline -and (Get-Process OxygenNotIncluded -ErrorAction SilentlyContinue)) { Start-Sleep -Seconds 2 }
-    Get-Process OxygenNotIncluded -ErrorAction SilentlyContinue | ForEach-Object { "force stopping pid=$($_.Id)"; Stop-Process -Id $_.Id -Force }
-    & D:\oni-test\scripts\oni_mods.ps1 -Mode restore
-    "RESULT failures=$script:Failures"
+    if ($aborted) {
+        $script:Failures++
+    } else {
+        if (-not $clientQuit) { Invoke-Oni client 'quit' 15 | Out-Null }
+        Invoke-Oni host 'quit' 15 | Out-Null
+        $deadline = (Get-Date).AddSeconds(60)
+        while ((Get-Date) -lt $deadline -and (Get-Process OxygenNotIncluded -ErrorAction SilentlyContinue)) { Start-Sleep -Seconds 2 }
+        Get-Process OxygenNotIncluded -ErrorAction SilentlyContinue | ForEach-Object { "force stopping pid=$($_.Id)"; Stop-Process -Id $_.Id -Force }
+        & D:\oni-test\scripts\oni_mods.ps1 -Mode restore
+    }
+    "RESULT failures=$script:Failures aborted=$aborted"
 }

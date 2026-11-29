@@ -202,6 +202,11 @@ public static class SaveHelper
 			|| !ulong.TryParse(mod.label.id, out var localId))
 				return;
 
+			// Only installs a host mod sync is waiting for: an ordinary Workshop update at boot
+			// otherwise restarted the game once per updated mod (two updates = two new instances).
+			if (!MissingModIds.Contains(localId))
+				return;
+
 			RefreshMissingModList();
 		}
 	}
