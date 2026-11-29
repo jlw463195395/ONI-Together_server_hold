@@ -56,6 +56,15 @@ try {
         if ($k.prefabs.$n) { $kv = $k.prefabs.$n[0] }
         if ($hv -ne $kv) { "  DIFF {0} host={1} client={2}" -f $n, $hv, $kv }
     }
+
+    # Per-object diff of every live networked object, with the entity journals of both sides.
+    $he = Invoke-Oni host 'entities h' 120
+    $ce = Invoke-Oni client 'entities c' 120
+    "ENTITIES host: " + ($he -replace '^.*=> ', '')
+    "ENTITIES client: " + ($ce -replace '^.*=> ', '')
+    $d = Invoke-Oni client 'entdiff D:\oni-test\host\harness\entities_h.json D:\oni-test\client\harness\entities_c.json hc 150' 180
+    $report = 'D:\oni-test\client\harness\entdiff_hc.txt'
+    if (Test-Path $report) { Get-Content $report } else { "ENTDIFF missing: $d" }
 }
 catch {
     $aborted = $true
@@ -70,5 +79,6 @@ finally {
         Stop-OniProcesses
         & D:\oni-test\scripts\oni_mods.ps1 -Mode restore
     }
+    Save-OniArtifacts
     "RESULT aborted=$aborted"
 }

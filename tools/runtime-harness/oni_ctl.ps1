@@ -82,6 +82,17 @@ function Assert-OniSingle {
     }
 }
 
+# Copies both harness folders and Player.logs to D:\oni-test\runs\<time> (after the instances quit).
+function Save-OniArtifacts {
+    $run = "$script:OniRoot\runs\" + (Get-Date -Format 'yyyyMMdd-HHmmss')
+    New-Item -ItemType Directory -Force $run | Out-Null
+    foreach ($instance in 'host', 'client') {
+        Copy-Item "$script:OniRoot\$instance\harness" "$run\$instance-harness" -Recurse -ErrorAction SilentlyContinue
+        Copy-Item "$script:OniRoot\$instance\Player.log" "$run\$instance-Player.log" -ErrorAction SilentlyContinue
+    }
+    "ARTIFACTS $run"
+}
+
 function Get-OniJson([string]$Instance, [string]$Name) {
     $path = "$script:OniRoot\$Instance\harness\$Name.json"
     if (Test-Path $path) { return Get-Content $path -Raw | ConvertFrom-Json }

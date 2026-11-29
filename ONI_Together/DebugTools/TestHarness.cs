@@ -67,6 +67,8 @@ namespace ONI_Together.DebugTools
 			{
 				Directory.CreateDirectory(Dir);
 				modules.AddComponent<TestHarnessBehaviour>();
+				try { EntityJournal.Install(MultiplayerMod.Harmony); }
+				catch (Exception ex) { DebugConsole.LogError($"[TestHarness] entity journal not installed: {ex}"); }
 				Result($"harness ready; kleiRoot={KleiRoot}; auto={Auto}");
 			}
 			catch (Exception ex)
@@ -131,6 +133,7 @@ namespace ONI_Together.DebugTools
 
 		internal static void Tick()
 		{
+			EntityJournal.Tick();
 			if (Time.realtimeSinceStartup < _nextPoll) return;
 			_nextPoll = Time.realtimeSinceStartup + 0.5f;
 			try
@@ -175,6 +178,8 @@ namespace ONI_Together.DebugTools
 		///  build PREFAB CELL ELEMENT [ORIENTATION 0-3] | prio CELL VALUE | speed 0-3 | pause | unpause | toggle
 		///  camera CELL | dump NAME X0 Y0 X1 Y1 | dupes NAME | hardsync | fps N
 		///  log TEXT | status | xy CELL | dumpc NAME CELL RADIUS | items CELL | quit
+		///  entities NAME (every live networked object + the entity journal, see EntityDump)
+		///  entdiff HOST_JSON CLIENT_JSON NAME [DETAIL] (per-object diff of two entity dumps)
 		/// </summary>
 		private static string PauseStatus()
 		{
@@ -225,6 +230,10 @@ namespace ONI_Together.DebugTools
 						["prefabs"] = byPrefab,
 					});
 				}
+				case "entities":
+					return EntityDump.Write(Path.Combine(Dir, "entities_" + a[1] + ".json"));
+				case "entdiff":
+					return EntityDump.Diff(a[1], a[2], Path.Combine(Dir, "entdiff_" + a[3] + ".txt"), a.Length > 4 ? int.Parse(a[4]) : 80);
 				case "dumpc":
 				{
 					int cell = ParseCell(a[2]);
