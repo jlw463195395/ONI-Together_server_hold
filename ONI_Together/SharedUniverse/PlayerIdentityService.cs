@@ -51,6 +51,7 @@ namespace ONI_Together.SharedUniverse
 			if (!MultiplayerSession.IsHost)
 				return;
 
+			SharedUniverseState.Instance?.EnsureClaimableWorldsResolved();
 			ulong hostId = MultiplayerSession.HostUserID;
 			if (hostId == Utils.NilUlong())
 				return;
