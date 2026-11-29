@@ -122,9 +122,9 @@ Steam 授权是关键约束：如果服务器进程必须登录 Steam 才能启�
 - **宇宙生成**：服务器新建游戏时，使用 Mod 自带的星团布局（`worldgen/clusters/*.yaml`），预先生成 N 颗"可认领的起始星球"，外加共享的外围星球和 POI。之所以预生成，是因为格子尺寸在开局/加载时就确定了（`ClusterManager.InitializeWorldGrid`），运行时只有火箭内舱这类小世界可以动态创建（`ClusterManager.CreateRocketInteriorWorld`）。运行时动态生成整颗星球留作后续研究。
 - **认领流程**：新玩家首次进入 → 加载服务器存档 → 如果还没有归属星球，弹出"选择星球"（未认领的起点列表）和复制人选择（复用 `CharacterSelectionController` 系列开局选人界面）→ 发送 `ClaimHomeWorld` 命令 → 服务器在该星球**已有的**打印舱（`GameUtil.GetTelepad(homeWorldId)`）按开局逻辑生成初始复制人（参照 `NewBaseScreen.SpawnMinions` / `Telepad.AddNewBaseMinion`），调用 `WorldContainer.SetDiscovered`，记录归属 → 广播给所有人。
   - 认领时**不再**用 `TemplateLoader.Stamp` 放起始基地：`TemplateSpawning.SpawnStartingTemplate` 只看 `world.startingBaseTemplate` 是否为空、不看是不是起始世界（原版跃迁世界 `WarpOilySwamp` 也这样拿到基地），所以世界生成时每颗母星都已经盖好起始基地（打印舱 `Headquarters` + 配给箱）；认领时再盖一次会出现第二个打印舱。`NewBaseScreen` 只在 `ClusterManager.GetStartWorld()` 的打印舱生成初始复制人，其他母星的打印舱在认领前没有复制人（反编译核查见 `docs/progress/2026-11-30-m4-foundations.md` §3）。
-  - 待在 188 上用共享宇宙存档确认：确实有 6 个打印舱；非起始母星默认未发现；打印提示和只对起始世界打印舱触发的事件在其他母星上的表现。
+  - 188 实测（2026-11-30，认领流程合并）：世界生成确实给每颗母星盖了基地，但 `WorldGenSpawner` 只在格子被揭开、星球已发现后才生成模板里的实体，`DoReveal` 只揭开起始世界，所以原本只有起始世界有打印舱；现在主机在读档/新建时按起始世界同款圆圈（半径 18）打开每颗母星的基地（`HomeBaseSpawner`），6 个打印舱都在存档里。非起始母星默认未发现，认领时 `SetDiscovered` 并揭开该圆圈。打印提示和只对起始世界打印舱触发的事件在其他母星上的表现仍待观察。见 `docs/progress/2026-11-30-merge-m4-claim-flow.md`。
 - **归属与身份**：`PlayerId` → `HomeWorldId`。Steam 下用 Steam ID；LiteNetLib 下由客户端首次连接时生成并本地保存一个持久 GUID。映射写进存档（自定义 KSerialization 组件），重连后恢复。
-  - 已实现（M4 基础，合并于 `4054fb9c`）：键 `steam:<SteamID64>` / `guid:<32 hex>`（LAN 的 GUID 存在 Mod 配置目录的 `player_key.txt`），握手包 `GameStateRequestPacket` 末尾带键和名字，主机注册表（`Shared/SharedUniverse/PlayerRegistry.cs`）和认领规则（`HomeWorldClaims.cs`）随存档组件 `SharedUniverseState` 保存。还没有认领命令、界面和复制人生成。188 实测见 `docs/progress/2026-11-30-merge-m4-foundations.md`。
+  - 已实现（M4 基础，合并于 `4054fb9c`）：键 `steam:<SteamID64>` / `guid:<32 hex>`（LAN 的 GUID 存在 Mod 配置目录的 `player_key.txt`），握手包 `GameStateRequestPacket` 末尾带键和名字，主机注册表（`Shared/SharedUniverse/PlayerRegistry.cs`）和认领规则（`HomeWorldClaims.cs`）随存档组件 `SharedUniverseState` 保存。188 实测见 `docs/progress/2026-11-30-merge-m4-foundations.md`。认领协议、主机认领服务和初始复制人打印随认领流程合并（`68d91238`，协议 5，`docs/progress/2026-11-30-merge-m4-claim-flow.md`）；游戏内界面在 `m4/claim-ui`。
 - **移民/打印舱**：原版 `Immigration` 是全局单例（一个计时器、一个打印界面），要改成每颗已认领星球独立计时、独立选择。
 - **研究**：原版 `Research` 也是全局单例。v1 保持全宇宙共享研究（合作，改动小）；"每人独立研究"作为可选的后续里程碑。
 - **控制**：沿用 `ClusterManager.SetActiveWorld` 切换视角；默认任何人都能操作任何星球（合作）。可以加一个高亮他人星球的 UX 开关，但它不是权限系统。
@@ -143,7 +143,7 @@ Steam 授权是关键约束：如果服务器进程必须登录 Steam 才能启�
 - **距离**：起始星球分布在内圈，相邻两颗的距离按早期火箭能到达来设计，远处的需要中后期火箭。
 - **规模估计**：约 46 万格，是 owner 当前"仓库"存档（22 万格）的 2 倍左右。可选的"宽松模式"改用 240×380 的经典起点，资源自给自足，但规模会大 3 倍以上。
 - **前提**：兴趣组 ID 公式（每轴最多 1600 格）在这个规模下会溢出，M4 之前必须先改公式（已完成，见 §1.4）。还要验证 worldgen 能否把起始型星球作为普通星球生成（不放起始基地），在玩家认领时再盖起始基地（反编译结论：不能，世界生成时每颗母星都会盖起始基地；认领流程据此改为在已有打印舱生成复制人，见 §2.4）。
-- 布局 v1 已写成 `ONI_Together/ModAssets/worldgen/clusters/OniTogetherSharedUniverse.yaml`（`clusters/OniTogetherSharedUniverse`，16 颗，6 颗母星）；起始世界必须在第 0 环，所以"最稀有资源放中心"改成放最外圈。新游戏界面和世界生成还没在实机上跑过。
+- 布局已写成 `ONI_Together/ModAssets/worldgen/clusters/OniTogetherSharedUniverse.yaml`（`clusters/OniTogetherSharedUniverse`，16 颗，6 颗母星）；起始世界必须在第 0 环，所以"最稀有资源放中心"改成放最外圈。**v2**（2026-11-30，188 首次生成后）：v1 的 `OilyMoonlet`、`SmallRadioactiveLandingSite` 是游戏文件里标着 unused、没有任何原版星团用的星球（OilyMoonlet 的保底石油喷口每个种子都放不下），换成 `WarpOilySwamp`（石油）和 `SwampyLandingSite`（铀）。无点击世界生成在 188 上约 40 s（16 颗星），网格 1708×304；坏种子（游戏自己的"并非所有种子都能生根发芽"）自动换下一个。
 
 ## 3. 里程碑
 
@@ -153,7 +153,7 @@ Steam 授权是关键约束：如果服务器进程必须登录 Steam 才能启�
 | M1 运行时测试环境 + 可观测性（进行中） | 已完成：188 双实例全自动冒烟（计划任务拉起桌面会话、TestHarness 文件命令、census 对比，脚本在 `tools/runtime-harness/`）。待做：网络指标导出（每类包的频率、字节数、延迟）、只读漂移检测器（区块哈希比对）、确定性复现脚本（例如挖掘中断） | 能量化"操作丢失率"、延迟与漂移 |
 | M2 服务器模式 MVP（在 188 上；暂停切片 2026-11-30 完成，其余进行中） | 服务器启动配置；自动加载/新建；无本地玩家；无人在线自动暂停、暂停计数清零（2026-11-30 完成：单一暂停 hold + 就绪后自动恢复，见 `docs/progress/2026-11-30-m2-server-pause.md`）；定时存档与备份；加入时不再长时间冻结全服 | 服务器连续运行 24 小时，2 名客户端随进随出 |
 | M3 权威命令管线（切片 1"实体分叉"2026-11-30 完成：逐对象诊断、7 条丢失路径修复、按区块的有界对账，188 两轮逐对象差异 0，见 `docs/progress/2026-11-30-m3-entity-divergence.md`；命令管线本身未开始） | 统一 Command/Result（序号、确认、服务器 tick）；覆盖挖掘、建造、拆除、拖地、收获、优先级、取消、侧边栏设置；建成和掉落事件的对账；时钟双向纠偏；暂停计数清零 | 双端操作零丢失，§1.5 的实体差异归零 |
-| M4 共享宇宙 v1（基础 2026-11-30 合并进 `liweijin`：兴趣组 ID、持久玩家键与主机注册表、认领规则、存档组件、星团布局 v1，协议 4，见 `docs/progress/2026-11-30-m4-foundations.md`、`docs/progress/2026-11-30-merge-m4-foundations.md`；认领流程在分支 `m4/claim-flow` 进行中） | 星团布局、认领流程、起始基地（世界生成已盖好，认领时只生成复制人，见 §2.4）、复制人选择、归属持久化、每星球独立打印舱 | 3 名玩家各自开局，并能坐火箭会面 |
+| M4 共享宇宙 v1（基础 2026-11-30 合并进 `liweijin`：兴趣组 ID、持久玩家键与主机注册表、认领规则、存档组件、星团布局 v1，协议 4，见 `docs/progress/2026-11-30-m4-foundations.md`、`docs/progress/2026-11-30-merge-m4-foundations.md`；认领流程 2026-11-30 合并：无点击新建宇宙、认领包与主机认领服务、在母星自己的打印舱打印初始复制人、客户端状态机，布局 v2、主机打开六颗母星的基地、客户端不再自己生成世界生成实体，协议 5，188 端到端除首个会话里的 17 根树枝外全部通过，见 `docs/progress/2026-11-30-merge-m4-claim-flow.md`；选母星/选人界面和起始世界规则在分支 `m4/claim-ui`） | 星团布局、认领流程、起始基地（世界生成已盖好，认领时只生成复制人，见 §2.4）、复制人选择、归属持久化、每星球独立打印舱 | 3 名玩家各自开局，并能坐火箭会面 |
 | M5 漂移修复与局部重同步 | 区块级重同步替代整档 Hard Sync；评估薄客户端 | 4 小时会话内无整档 Hard Sync |
 | M6 扩展玩法 | 资源共享开关、跨星球交易/运输、可选的独立研究 | 按需 |
 
