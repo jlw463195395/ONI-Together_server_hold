@@ -9,5 +9,17 @@ if (-not $NoHarness) {
 }
 # Server pause policy: resume once every player is ready, pause while nobody is connected.
 if ($Server) { $env:ONI_TOGETHER_SERVER = '1' }
+# One-shot overrides from a scenario (e.g. ONI_TOGETHER_AUTO=new|..., ONI_TOGETHER_AUTO_CLAIM=first): NAME=VALUE lines
+# in $d\env.txt, applied only if written in the last 10 minutes, then renamed so they never leak into the next launch.
+$envFile = "$d\env.txt"
+if (Test-Path $envFile) {
+    if (((Get-Date) - (Get-Item $envFile).LastWriteTime).TotalMinutes -lt 10) {
+        foreach ($line in [IO.File]::ReadAllLines($envFile)) {
+            $i = $line.IndexOf('=')
+            if ($i -gt 0) { [Environment]::SetEnvironmentVariable($line.Substring(0, $i).Trim(), $line.Substring($i + 1), 'Process') }
+        }
+    }
+    Move-Item $envFile "$d\env.used.txt" -Force
+}
 $arguments = @('-logFile', "`"$d\Player.log`"", '-screen-fullscreen', '0', '-screen-width', '1024', '-screen-height', '576')
 Start-Process -FilePath "$d\OxygenNotIncluded.exe" -ArgumentList $arguments -WorkingDirectory $d
