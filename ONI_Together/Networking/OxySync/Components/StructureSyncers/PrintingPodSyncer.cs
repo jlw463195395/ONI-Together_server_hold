@@ -5,33 +5,58 @@ using KSerialization;
 using ONI_Together.DebugTools;
 using ONI_Together.Networking.Packets.Social;
 using ONI_Together.Patches.GamePatches;
+using ONI_Together.SharedUniverse;
 using Shared.OxySync;
 using Shared.OxySync.Attributes;
 using Shared.Profiling;
 
 namespace ONI_Together.Networking.OxySync.Components
 {
+    /// <summary>
+    /// One per printing pod (NetId from the pod's world). Vanilla shared immigration: every pod mirrors the global
+    /// <c>Immigration</c> timer. Per-world printing pods (shared universe, <see cref="WorldImmigration"/>): each pod carries
+    /// its own world's time, printables and print count from the host, and its options/selection traffic is that world's.
+    /// </summary>
     [SkipSaveFileSerialization]
     [FixedInterestGroup]
     public class PrintingPodSyncer : NetworkBehaviour
     {
         public static PrintingPodSyncer? Instance { get; private set; }
 
-        private Telepad _telepad;
+        private static readonly List<PrintingPodSyncer> Pods = new List<PrintingPodSyncer>();
 
-        [SyncVar(Hook = nameof(OnTimeBeforeSpawnChanged))]
+        /// <summary>Every live pod (per-world resync when a player becomes ready).</summary>
+        public static IReadOnlyList<PrintingPodSyncer> All => Pods;
+
+        private Telepad _telepad;
+        private int _worldId = -1;
+
+        public int WorldId => _worldId;
+
+        // The UI shows whole tenths of a cycle (60 s) and the meter has 8 notches: one update per game second is plenty.
+        [SyncVar(Hook = nameof(OnTimeBeforeSpawnChanged), Epsilon = 1f)]
         private float _timeBeforeSpawn;
+
+        // Per-world printing pods only: this world's printables and print count (vanilla clients derive them locally).
+        [SyncVar(Hook = nameof(OnPrintablesAvailableChanged), SendMode = (int)PacketSendMode.Reliable)]
+        private bool _printablesAvailable;
+
+        [SyncVar(Hook = nameof(OnPrintIndexChanged), SendMode = (int)PacketSendMode.Reliable)]
+        private int _printIndex;
 
         public override void OnSpawn()
         {
             // Resolve the identity before NetworkBehaviour registers itself, otherwise the
             // OxySync lookup is indexed under the telepad's previous NetId.
             _telepad = GetComponent<Telepad>();
-            NetId = (nameof(Telepad) + "_" + gameObject.GetMyWorldId()).GetHashCode();
+            _worldId = gameObject.GetMyWorldId();
+            NetId = (nameof(Telepad) + "_" + _worldId).GetHashCode();
 
             base.OnSpawn();
 
             Instance = this;
+            if (!Pods.Contains(this))
+                Pods.Add(this);
             SyncInterval = 0.2f;
             InterestGroup = -1;
         }
@@ -43,9 +68,16 @@ namespace ONI_Together.Networking.OxySync.Components
 
         public override void OnCleanUp()
         {
+            Pods.Remove(this);
             if (Instance == this)
                 Instance = null;
             base.OnCleanUp();
+        }
+
+        public override void OnForcedCleanUp()
+        {
+            Pods.Remove(this);
+            base.OnForcedCleanUp();
         }
 
         public void RequestBroadcastOptions(byte[] optionsBlob, int worldIndex)
@@ -84,6 +116,17 @@ namespace ONI_Together.Networking.OxySync.Components
             if (!isServer || !inSession) return;
             if (Immigration.Instance == null) return;
 
+            if (WorldImmigration.TryGet(out var perWorld))
+            {
+                var state = perWorld.Model.Find(_worldId);
+                if (state == null) return;
+                if (Math.Abs(state.TimeRemaining - _timeBeforeSpawn) > 0.001f)
+                    _timeBeforeSpawn = state.TimeRemaining;
+                _printablesAvailable = state.Available;
+                _printIndex = state.SpawnIdx;
+                return;
+            }
+
             float current = Immigration.Instance.GetTimeRemaining();
             if (Math.Abs(current - _timeBeforeSpawn) > 0.001f)
                 _timeBeforeSpawn = current;
@@ -91,23 +134,51 @@ namespace ONI_Together.Networking.OxySync.Components
 
         private void OnTimeBeforeSpawnChanged(float oldValue, float newValue)
         {
+            if (WorldImmigration.ApplyHost(_worldId, newValue, null, null)) return;
             if (Immigration.Instance != null)
                 Immigration.Instance.timeBeforeSpawn = newValue;
+        }
+
+        private void OnPrintablesAvailableChanged(bool oldValue, bool newValue)
+        {
+            WorldImmigration.ApplyHost(_worldId, null, newValue, null);
+        }
+
+        private void OnPrintIndexChanged(int oldValue, int newValue)
+        {
+            WorldImmigration.ApplyHost(_worldId, null, null, newValue);
+        }
+
+        /// <summary>The world a command is for: this pod's own (the sender looked the syncer up from the same pod).</summary>
+        private int CommandWorld(int worldIndex, string command)
+        {
+            if (_worldId < 0) return worldIndex;
+            if (worldIndex != _worldId)
+                DebugConsole.LogWarning($"[PrintingPodSync] {command} for w{worldIndex} arrived at the pod of w{_worldId}; using w{_worldId}");
+            return _worldId;
         }
 
         [Command(SendMode = (int)PacketSendMode.ReliableImmediate)]
         private void CmdBroadcastOptions(byte[] optionsBlob, int worldIndex)
         {
-            if (ImmigrantScreenPatch.OptionsLocked) return;
-            if (Immigration.Instance == null || !Immigration.Instance.ImmigrantsAvailable) return;
+            int world = CommandWorld(worldIndex, nameof(CmdBroadcastOptions));
+            if (Immigration.Instance == null || !WorldImmigration.IsAvailable(world)) return;
+
+            var locked = ImmigrantScreenPatch.GetOptions(world);
+            if (locked != null)
+            {
+                // Lost the first-opener race (or reloaded and forgot the set): tell everyone the winning set again, so
+                // the late opener's screen switches to it (clients that already have it ignore the repeat).
+                CallClientRpc(nameof(RpcOptionsReceived), SerializeOptionsBlob(locked));
+                return;
+            }
 
             var options = DeserializeOptionsBlob(optionsBlob);
             if (options == null || options.Count == 0) return;
 
-            ImmigrantScreenPatch.AvailableOptions = options;
-            ImmigrantScreenPatch.OptionsLocked = true;
+            ImmigrantScreenPatch.LockOptions(world, options);
 
-            DebugConsole.Log($"[PrintingPodSync] Server: Locked options, broadcasting {options.Count} options to clients");
+            DebugConsole.Log($"[PrintingPodSync] Server: Locked options for w{world}, broadcasting {options.Count} options to clients");
 
             // A client may have opened the pod first. In that case the host is still showing
             // its own locally generated cards and must switch to the winning set.
@@ -115,7 +186,7 @@ namespace ONI_Together.Networking.OxySync.Components
             if (screen != null
                 && screen.gameObject.activeInHierarchy
                 && screen.Telepad != null
-                && screen.Telepad.GetMyWorldId() == worldIndex
+                && screen.Telepad.GetMyWorldId() == world
                 && !ImmigrantScreenPatch.ScreenPopulatedByPatch
                 && !ImmigrantScreenPatch.ScreenMatchesOptions(screen, options))
             {
@@ -125,23 +196,33 @@ namespace ONI_Together.Networking.OxySync.Components
             CallClientRpc(nameof(RpcOptionsReceived), optionsBlob);
         }
 
+        /// <summary>
+        /// Vanilla immigration checks the client's own (locally ticked) printables; per-world clients trust the host, whose
+        /// availability SyncVar may arrive after this reliable call.
+        /// </summary>
+        private bool ClientAcceptsOptions()
+        {
+            if (WorldImmigration.IsPerWorld) return true;
+            return Immigration.Instance != null && Immigration.Instance.ImmigrantsAvailable;
+        }
+
         [ClientRpc(InterestGroup = -1, SendMode = (int)PacketSendMode.Reliable)]
         private void RpcOptionsReceived(byte[] optionsBlob)
         {
-            if (ImmigrantScreenPatch.OptionsLocked) return;
-            if (Immigration.Instance == null || !Immigration.Instance.ImmigrantsAvailable) return;
+            if (ImmigrantScreenPatch.IsLocked(_worldId)) return;
+            if (!ClientAcceptsOptions()) return;
 
             var options = DeserializeOptionsBlob(optionsBlob);
             if (options == null || options.Count == 0) return;
 
-            ImmigrantScreenPatch.AvailableOptions = options;
-            ImmigrantScreenPatch.OptionsLocked = true;
+            ImmigrantScreenPatch.LockOptions(_worldId, options);
 
-            DebugConsole.Log($"[PrintingPodSync] Client: Received {options.Count} options, applying to screen");
+            DebugConsole.Log($"[PrintingPodSync] Client: Received {options.Count} options for w{_worldId}, applying to screen");
 
             var screen = ImmigrantScreen.instance;
             if (screen != null
                 && screen.gameObject.activeInHierarchy
+                && ImmigrantScreenPatch.ScreenShowsWorld(screen, _worldId)
                 && !ImmigrantScreenPatch.ScreenPopulatedByPatch
                 && !ImmigrantScreenPatch.ScreenMatchesOptions(screen, options))
             {
@@ -152,30 +233,31 @@ namespace ONI_Together.Networking.OxySync.Components
         [Command(SendMode = (int)PacketSendMode.ReliableImmediate)]
         private void CmdRefreshOptions(byte[] optionsBlob, int worldIndex)
         {
-            if (Immigration.Instance == null || !Immigration.Instance.ImmigrantsAvailable) return;
-            ApplyRefreshedOptions(optionsBlob, worldIndex, applyOnHost: true);
+            int world = CommandWorld(worldIndex, nameof(CmdRefreshOptions));
+            if (Immigration.Instance == null || !WorldImmigration.IsAvailable(world)) return;
+            ApplyRefreshedOptions(optionsBlob, world, applyOnHost: true);
         }
 
         [ClientRpc(InterestGroup = -1, SendMode = (int)PacketSendMode.Reliable)]
         private void RpcOptionsRefreshed(byte[] optionsBlob)
         {
-            if (Immigration.Instance == null || !Immigration.Instance.ImmigrantsAvailable) return;
+            if (!ClientAcceptsOptions()) return;
 
             var options = DeserializeOptionsBlob(optionsBlob);
             if (options == null || options.Count == 0) return;
 
-            ImmigrantScreenPatch.AvailableOptions = options;
-            ImmigrantScreenPatch.OptionsLocked = true;
+            ImmigrantScreenPatch.LockOptions(_worldId, options);
 
             var screen = ImmigrantScreen.instance;
             if (screen != null
                 && screen.gameObject.activeInHierarchy
+                && ImmigrantScreenPatch.ScreenShowsWorld(screen, _worldId)
                 && !ImmigrantScreenPatch.ScreenMatchesOptions(screen, options))
             {
                 ImmigrantScreenPatch.ApplyOptionsToScreen(screen);
             }
 
-            DebugConsole.Log($"[PrintingPodSync] Client: Refreshed {options.Count} options after reshuffle");
+            DebugConsole.Log($"[PrintingPodSync] Client: Refreshed {options.Count} options for w{_worldId} after reshuffle");
         }
 
         private void ApplyRefreshedOptions(byte[] optionsBlob, int worldIndex, bool applyOnHost)
@@ -183,10 +265,9 @@ namespace ONI_Together.Networking.OxySync.Components
             var options = DeserializeOptionsBlob(optionsBlob);
             if (options == null || options.Count == 0) return;
 
-            ImmigrantScreenPatch.AvailableOptions = options;
-            ImmigrantScreenPatch.OptionsLocked = true;
+            ImmigrantScreenPatch.LockOptions(worldIndex, options);
 
-            DebugConsole.Log($"[PrintingPodSync] Server: Refreshed {options.Count} options after reshuffle");
+            DebugConsole.Log($"[PrintingPodSync] Server: Refreshed {options.Count} options for w{worldIndex} after reshuffle");
 
             if (applyOnHost)
             {
@@ -207,50 +288,62 @@ namespace ONI_Together.Networking.OxySync.Components
         [Command(SendMode = (int)PacketSendMode.ReliableImmediate)]
         private void CmdMakeSelection(byte[] selectionBlob, int worldIndex)
         {
-            if (Immigration.Instance == null || !Immigration.Instance.ImmigrantsAvailable) return;
+            int world = CommandWorld(worldIndex, nameof(CmdMakeSelection));
+            if (Immigration.Instance == null || !WorldImmigration.IsAvailable(world)) return;
 
             var opt = DeserializeSelectionBlob(selectionBlob);
             if (opt.EntryType < 0) return;
 
-            Telepad telepad = FindTelepad(worldIndex);
+            Telepad telepad = FindTelepad(world);
             if (telepad == null) return;
 
             var deliverable = opt.ToGameDeliverable();
             if (deliverable == null) return;
 
+            // Ends only this pod's printables when they are per world (WorldImmigrationPatches scope the call).
             telepad.OnAcceptDelivery(deliverable);
 
-            ImmigrantScreenPatch.ClearOptionsLock();
-            CloseHostScreen();
+            ImmigrantScreenPatch.ClearOptionsLock(world);
+            CloseHostScreen(world);
             CallClientRpc(nameof(RpcCloseScreen), 0);
         }
 
         [Command(SendMode = (int)PacketSendMode.ReliableImmediate)]
         private void CmdRejectAll(int worldIndex)
         {
-            if (Immigration.Instance == null || !Immigration.Instance.ImmigrantsAvailable) return;
+            int world = CommandWorld(worldIndex, nameof(CmdRejectAll));
+            if (Immigration.Instance == null || !WorldImmigration.IsAvailable(world)) return;
 
-            Telepad telepad = FindTelepad(worldIndex);
+            Telepad telepad = FindTelepad(world);
             if (telepad == null) return;
 
             telepad.RejectAll();
 
-            ImmigrantScreenPatch.ClearOptionsLock();
-            CloseHostScreen();
+            ImmigrantScreenPatch.ClearOptionsLock(world);
+            CloseHostScreen(world);
             CallClientRpc(nameof(RpcCloseScreen), -1);
         }
 
         // IncludeHost so every peer, including the host, runs the same close/cleanup path.
-        // The EndImmigration guard keeps a host that already delivered/rejected from advancing
-        // the cycle a second time.
+        // Vanilla immigration: the EndImmigration guard keeps a host that already delivered/rejected from
+        // advancing the cycle a second time. Per-world: the host already ended this world; a client applies
+        // the host's result (no printables here) and gets the new time and print count through the SyncVars.
         [ClientRpc(InterestGroup = -1, SendMode = (int)PacketSendMode.Reliable, IncludeHost = true)]
         private void RpcCloseScreen(int reason)
         {
-            ImmigrantScreenPatch.ClearOptionsLock();
+            ImmigrantScreenPatch.ClearOptionsLock(_worldId);
 
-            if (ImmigrantScreen.instance != null
-                && ImmigrantScreen.instance.gameObject.activeInHierarchy)
-                ImmigrantScreen.instance.Deactivate();
+            var screen = ImmigrantScreen.instance;
+            if (screen != null
+                && screen.gameObject.activeInHierarchy
+                && (_worldId < 0 || ImmigrantScreenPatch.ScreenShowsWorld(screen, _worldId)))
+                screen.Deactivate();
+
+            if (WorldImmigration.IsPerWorld)
+            {
+                WorldImmigration.ApplyHost(_worldId, null, false, null);
+                return;
+            }
 
             if (Immigration.Instance != null && Immigration.Instance.ImmigrantsAvailable)
                 Immigration.Instance.EndImmigration();
@@ -264,10 +357,10 @@ namespace ONI_Together.Networking.OxySync.Components
             return null;
         }
 
-        private static void CloseHostScreen()
+        private static void CloseHostScreen(int worldIndex)
         {
             var screen = ImmigrantScreen.instance;
-            if (screen != null && screen.gameObject.activeInHierarchy)
+            if (screen != null && screen.gameObject.activeInHierarchy && ImmigrantScreenPatch.ScreenShowsWorld(screen, worldIndex))
                 screen.Deactivate();
         }
 

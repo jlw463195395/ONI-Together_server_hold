@@ -193,6 +193,7 @@ namespace ONI_Together.DebugTools
 		///  log TEXT | status | xy CELL | dumpc NAME CELL RADIUS | items CELL | universe | quit
 		///  claims [NAME] | claim WORLD|first [random] | save [PATH]  (shared-universe claim flow)
 		///  picker [state NAME|open|menu|close|select W|crew|claim|later|reroll I|confirm|back|shot NAME]  (home picker UI)
+		///  immigration [NAME|time WORLD SECS|open WORLD|cards|pick I|reject|close]  (per-world printing pods)
 		/// </summary>
 		private static string PauseStatus()
 		{
@@ -219,6 +220,8 @@ namespace ONI_Together.DebugTools
 					return ONI_Together.SharedUniverse.SharedUniverseCommands.Save(a);
 				case "picker":
 					return ONI_Together.SharedUniverse.SharedUniverseCommands.Picker(a, WriteJson);
+				case "immigration":
+					return ONI_Together.SharedUniverse.WorldImmigrationCommands.Run(a, WriteJson);
 				case "xy":
 				{
 					int cell = ParseCell(a[1]);

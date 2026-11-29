@@ -25,6 +25,26 @@ namespace ONI_Together.SharedUniverse
 			}
 		}
 
-		public static string Describe() => $"dedicated={IsDedicatedServer} stories={StoryTraits}";
+		public const string PerWorldImmigrationEnv = "ONI_TOGETHER_PER_WORLD_IMMIGRATION";
+
+		/// <summary>
+		/// Per-world printing pods in a shared universe (default), or vanilla's one timer for every pod. Applied when a save
+		/// loads on a host or offline game (clients follow the host's save). <c>Host.Server.PerWorldImmigration</c>, or
+		/// <c>ONI_TOGETHER_PER_WORLD_IMMIGRATION</c> = 1/true/per-world or 0/false/shared.
+		/// </summary>
+		public static bool PerWorldImmigration
+		{
+			get
+			{
+				string env = System.Environment.GetEnvironmentVariable(PerWorldImmigrationEnv)?.Trim().ToLowerInvariant();
+				if (env == "1" || env == "true" || env == "per-world")
+					return true;
+				if (env == "0" || env == "false" || env == "shared")
+					return false;
+				return Configuration.Instance?.Host?.Server?.PerWorldImmigration ?? true;
+			}
+		}
+
+		public static string Describe() => $"dedicated={IsDedicatedServer} stories={StoryTraits} immigration={(PerWorldImmigration ? "per-world" : "shared")}";
 	}
 }

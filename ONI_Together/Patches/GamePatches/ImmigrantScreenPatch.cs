@@ -4,6 +4,7 @@ using ONI_Together.DebugTools;
 using ONI_Together.Networking;
 using ONI_Together.Networking.OxySync.Components;
 using ONI_Together.Networking.Packets.Social;
+using ONI_Together.SharedUniverse;
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
@@ -17,55 +18,134 @@ namespace ONI_Together.Patches.GamePatches
 
 	public static class ImmigrantScreenPatch
 	{
-		public static List<ImmigrantOptionEntry> AvailableOptions;
+		// Options locked for the current cycle (first opener wins), keyed by the printing pod's world when the shared
+		// universe runs per-world printing pods; vanilla's shared immigration keeps one set for every pod (SharedOptionsKey).
+		private static readonly Dictionary<int, List<ImmigrantOptionEntry>> LockedOptions = new Dictionary<int, List<ImmigrantOptionEntry>>();
 
-		// Flag to prevent re-syncing once options are locked for this cycle
-		public static bool OptionsLocked = false;
+		public const int SharedOptionsKey = -1;
+
+		public static int OptionsKey(int worldId) => WorldImmigration.IsPerWorld ? worldId : SharedOptionsKey;
+
+		public static bool IsLocked(int worldId) => LockedOptions.ContainsKey(OptionsKey(worldId));
+
+		public static List<ImmigrantOptionEntry> GetOptions(int worldId) =>
+			LockedOptions.TryGetValue(OptionsKey(worldId), out var options) ? options : null;
+
+		public static void LockOptions(int worldId, List<ImmigrantOptionEntry> options)
+		{
+			if (options == null || options.Count == 0) return;
+			LockedOptions[OptionsKey(worldId)] = options;
+		}
+
+		/// <summary>World of the pod whose cards the screen holds (-1 before it was opened).</summary>
+		public static int ScreenWorld(ImmigrantScreen screen) =>
+			screen != null && screen.Telepad != null ? screen.Telepad.GetMyWorldId() : -1;
+
+		/// <summary>The screen holds the cards of <paramref name="worldId"/>'s printables (always true with shared immigration).</summary>
+		public static bool ScreenShowsWorld(ImmigrantScreen screen, int worldId) =>
+			screen != null && screen.Telepad != null && OptionsKey(ScreenWorld(screen)) == OptionsKey(worldId);
+
+		// Single-set view for the legacy ImmigrantOptionsPacket: the options of the world the screen shows.
+		public static List<ImmigrantOptionEntry> AvailableOptions
+		{
+			get => GetOptions(ScreenWorld(ImmigrantScreen.instance));
+			set
+			{
+				if (value == null) LockedOptions.Remove(OptionsKey(ScreenWorld(ImmigrantScreen.instance)));
+				else LockedOptions[OptionsKey(ScreenWorld(ImmigrantScreen.instance))] = value;
+			}
+		}
+
+		public static bool OptionsLocked
+		{
+			get => IsLocked(ScreenWorld(ImmigrantScreen.instance));
+			set { if (!value) LockedOptions.Remove(OptionsKey(ScreenWorld(ImmigrantScreen.instance))); }
+		}
 
 		// Flag to skip ApplyOptionsToScreen when InitializeContainers has already created containers
 		public static bool ContainersCreatedByPatch = false;
 
-		// True while the screen's current cards were created from AvailableOptions.
+		// True while the screen's current cards were created from the screen world's locked options.
 		// Prevents rebuilding the same cards when a delayed capture or RPC races with an apply.
 		public static bool ScreenPopulatedByPatch = false;
 
-		// Clear the lock when the screen closes or duplicant is printed.
+		// Clear every lock when the screen closes or duplicant is printed with shared immigration.
 		// Also destroys the current cards: vanilla only cleans them up in ImmigrantScreen.OnProceed,
 		// which the client route skips, otherwise the next cycle reuses the previous cards.
 		public static void ClearOptionsLock()
 		{
 			using var _ = Profiler.Scope();
 
-			OptionsLocked = false;
+			LockedOptions.Clear();
+			DestroyScreenCards(ImmigrantScreen.instance);
+
+			DebugConsole.Log("[ImmigrantScreen] Options lock cleared");
+		}
+
+		/// <summary>
+		/// One world's cycle ended (print, rejection, host result): forget its locked options and drop the screen's cards if
+		/// they are that world's. Another world's cards stay, so a second player's open screen is not disturbed.
+		/// </summary>
+		public static void ClearOptionsLock(int worldId)
+		{
+			using var _ = Profiler.Scope();
+
+			int key = OptionsKey(worldId);
+			LockedOptions.Remove(key);
+			var screen = ImmigrantScreen.instance;
+			if (key == SharedOptionsKey || ScreenShowsWorld(screen, worldId))
+				DestroyScreenCards(screen);
+
+			DebugConsole.Log($"[ImmigrantScreen] Options lock cleared for {(key == SharedOptionsKey ? "every pod" : "w" + worldId)}");
+		}
+
+		/// <summary>ImmigrationEndPatch: the ended world on the per-world host, nothing on a per-world client (it never ends locally), everything otherwise.</summary>
+		public static void OnImmigrationEnded()
+		{
+			if (!WorldImmigration.TryGet(out var state))
+			{
+				ClearOptionsLock();
+				return;
+			}
+			if (state.IsAuthority)
+				ClearOptionsLock(WorldImmigration.CurrentWorld(state));
+		}
+
+		/// <summary>A save loads: options locked for the previous save's pods must not reach this one's.</summary>
+		public static void ResetForNewSave()
+		{
+			LockedOptions.Clear();
 			ContainersCreatedByPatch = false;
 			ScreenPopulatedByPatch = false;
-			AvailableOptions = null;
+		}
 
-			// Clear the cards and selectedDeliverables to prevent stale options from being
-			// broadcast on the next cycle and "add beyond limit" errors on reopen.
+		// Clear the cards and selectedDeliverables to prevent stale options from being
+		// broadcast on the next cycle and "add beyond limit" errors on reopen.
+		public static void DestroyScreenCards(ImmigrantScreen screen)
+		{
+			ContainersCreatedByPatch = false;
+			ScreenPopulatedByPatch = false;
 			try
 			{
-				if (ImmigrantScreen.instance != null)
+				if (screen != null)
 				{
-					if (ImmigrantScreen.instance.containers != null)
+					if (screen.containers != null)
 					{
-						foreach (var container in ImmigrantScreen.instance.containers)
+						foreach (var container in screen.containers)
 						{
 							if (container == null) continue;
 							var go = container.GetGameObject();
 							if (go != null)
 								UnityEngine.Object.Destroy(go);
 						}
-						ImmigrantScreen.instance.containers.Clear();
+						screen.containers.Clear();
 					}
 
-					if (ImmigrantScreen.instance.selectedDeliverables != null)
-						ImmigrantScreen.instance.selectedDeliverables.Clear();
+					if (screen.selectedDeliverables != null)
+						screen.selectedDeliverables.Clear();
 				}
 			}
 			catch { }
-
-			DebugConsole.Log("[ImmigrantScreen] Options lock cleared");
 		}
 
 		/// <summary>
@@ -157,11 +237,18 @@ namespace ONI_Together.Patches.GamePatches
 		{
 			using var _ = Profiler.Scope();
 
-			if (!MultiplayerSession.InActiveSession) return;
-			if (Immigration.Instance == null || !Immigration.Instance.ImmigrantsAvailable) return;
-
 			var screen = ImmigrantScreen.instance;
 			if (screen == null || !screen.gameObject.activeInHierarchy || screen.Telepad == null) return;
+
+			int world = screen.Telepad.GetMyWorldId();
+			if (!MultiplayerSession.InActiveSession)
+			{
+				// Offline per-world game: the reopened screen must show the reshuffled cards of this pod.
+				if (WorldImmigration.IsPerWorld && IsLocked(world))
+					LockOptions(world, BuildOptionsFromScreen(screen));
+				return;
+			}
+			if (!WorldImmigration.IsAvailable(world)) return;
 
 			var options = BuildOptionsFromScreen(screen);
 			if (options.Count == 0) return;
@@ -216,9 +303,10 @@ namespace ONI_Together.Patches.GamePatches
 
             if (instance == null || instance.Telepad == null) return;
 
-            if (AvailableOptions == null || AvailableOptions.Count == 0)
+			var options = GetOptions(instance.Telepad.GetMyWorldId());
+            if (options == null || options.Count == 0)
 			{
-				DebugConsole.LogWarning($"[ImmigrantScreen] ApplyOptionsToScreen: Cannot apply - Options:{AvailableOptions?.Count ?? 0}, Screen:{(instance != null ? "valid" : "null")}");
+				DebugConsole.LogWarning($"[ImmigrantScreen] ApplyOptionsToScreen: Cannot apply - Options:{options?.Count ?? 0}, Screen:{(instance != null ? "valid" : "null")}");
 				return;
 			}
 
@@ -239,11 +327,11 @@ namespace ONI_Together.Patches.GamePatches
 			});
 			instance.containers.Clear();
 
-			DebugConsole.Log($"[ImmigrantScreen] ApplyOptionsToScreen: Applying {AvailableOptions.Count} options");
+			DebugConsole.Log($"[ImmigrantScreen] ApplyOptionsToScreen: Applying {options.Count} options");
 
 			instance.selectedDeliverables.Clear();
 
-			foreach (var option in AvailableOptions)
+			foreach (var option in options)
 			{
 				DebugConsole.Log($"[ImmigrantScreen]   Type={option.EntryType}, Id={(option.GetId())}");
 				var deliverable = option.ToGameDeliverable();
@@ -273,21 +361,37 @@ namespace ONI_Together.Patches.GamePatches
 	[HarmonyPatch(typeof(ImmigrantScreen), nameof(ImmigrantScreen.Initialize))]
 	public static class ImmigrantScreenInitializePatch
 	{
+		// Per-world printing pods: the one screen keeps the last pod's cards until a print clears them (vanilla only
+		// rolls when it has none), so opening another world's pod must not show them.
+		public static void Prefix(ImmigrantScreen __instance, Telepad telepad)
+		{
+			using var _ = Profiler.Scope();
+
+			if (telepad == null || __instance.Telepad == null || !WorldImmigration.IsPerWorld) return;
+			if (__instance.Telepad.GetMyWorldId() == telepad.GetMyWorldId()) return;
+
+			DebugConsole.Log($"[ImmigrantScreen] Pod of w{telepad.GetMyWorldId()} opened; dropping the cards of w{__instance.Telepad.GetMyWorldId()}");
+			ImmigrantScreenPatch.DestroyScreenCards(__instance);
+		}
+
 		public static void Postfix(ImmigrantScreen __instance)
 		{
 			using var _ = Profiler.Scope();
 
-			if (!MultiplayerSession.InActiveSession) return;
+			// Offline per-world games keep each pod's cards here too (vanilla keeps the only pod's cards on the screen).
+			if (!MultiplayerSession.InActiveSession && !WorldImmigration.IsPerWorld) return;
+			if (__instance.Telepad == null) return;
 
 			DebugConsole.Log("[ImmigrantScreen] Initialize postfix triggered");
 
 			// If options are already locked but the screen doesn't show them yet, apply them
-			if (ImmigrantScreenPatch.OptionsLocked && ImmigrantScreenPatch.AvailableOptions != null && ImmigrantScreenPatch.AvailableOptions.Count > 0)
+			var locked = ImmigrantScreenPatch.GetOptions(__instance.Telepad.GetMyWorldId());
+			if (locked != null && locked.Count > 0)
 			{
 				if (!ImmigrantScreenPatch.ScreenPopulatedByPatch
-				    && !ImmigrantScreenPatch.ScreenMatchesOptions(__instance, ImmigrantScreenPatch.AvailableOptions))
+				    && !ImmigrantScreenPatch.ScreenMatchesOptions(__instance, locked))
 				{
-					DebugConsole.Log($"[ImmigrantScreen] Options already locked, applying {ImmigrantScreenPatch.AvailableOptions.Count} cached options");
+					DebugConsole.Log($"[ImmigrantScreen] Options already locked, applying {locked.Count} cached options");
 					ImmigrantScreenPatch.ApplyOptionsToScreen(__instance);
 				}
 				return;
@@ -307,13 +411,14 @@ namespace ONI_Together.Patches.GamePatches
 			yield return null;
 
 			// Check again if locked (in case another player's packet arrived)
-			if (ImmigrantScreenPatch.OptionsLocked)
+			if (screen == null || screen.Telepad == null) yield break;
+			var locked = ImmigrantScreenPatch.GetOptions(screen.Telepad.GetMyWorldId());
+			if (locked != null)
 			{
 				DebugConsole.Log("[ImmigrantScreen] Options locked during delay, applying cached options");
 				if (!ImmigrantScreenPatch.ScreenPopulatedByPatch
-				    && ImmigrantScreenPatch.AvailableOptions != null
-				    && ImmigrantScreenPatch.AvailableOptions.Count > 0
-				    && !ImmigrantScreenPatch.ScreenMatchesOptions(screen, ImmigrantScreenPatch.AvailableOptions))
+				    && locked.Count > 0
+				    && !ImmigrantScreenPatch.ScreenMatchesOptions(screen, locked))
 				{
 					ImmigrantScreenPatch.ApplyOptionsToScreen(screen);
 				}
@@ -338,9 +443,16 @@ namespace ONI_Together.Patches.GamePatches
 
 			if (options.Count > 0)
 			{
-				DebugConsole.Log($"[ImmigrantScreen] {role}: Broadcasting {options.Count} options (first-opener-wins)");
-
 				int worldIndex = __instance.Telepad.GetMyWorldId();
+				if (!MultiplayerSession.InActiveSession)
+				{
+					// Offline per-world game: this pod's cards stay until its print, like the only pod's cards in vanilla.
+					ImmigrantScreenPatch.LockOptions(worldIndex, options);
+					return;
+				}
+
+				DebugConsole.Log($"[ImmigrantScreen] {role}: Broadcasting {options.Count} options for w{worldIndex} (first-opener-wins)");
+
 				var blob = PrintingPodSyncer.SerializeOptionsBlob(options);
 
 				var component = PrintingPodSyncer.GetFor(__instance.Telepad);
@@ -376,7 +488,7 @@ namespace ONI_Together.Patches.GamePatches
 
 				PrintingPodSyncer.GetFor(__instance.Telepad)?.RequestMakeSelection(blob, worldIndex);
 
-				ImmigrantScreenPatch.ClearOptionsLock();
+				ImmigrantScreenPatch.ClearOptionsLock(worldIndex);
 				__instance.Deactivate();
 				return false;
 			}
@@ -394,7 +506,7 @@ namespace ONI_Together.Patches.GamePatches
 				DebugConsole.Log("[ImmigrantScreen] Host: Selection made via screen, notifying clients to close");
 
 				PrintingPodSyncer.GetFor(__instance.Telepad)?.BroadcastCloseScreen(0);
-				ImmigrantScreenPatch.ClearOptionsLock();
+				ImmigrantScreenPatch.ClearOptionsLock(ImmigrantScreenPatch.ScreenWorld(__instance));
 			}
 		}
 	}
@@ -420,7 +532,7 @@ namespace ONI_Together.Patches.GamePatches
 
 				PrintingPodSyncer.GetFor(__instance.Telepad)?.RequestRejectAll(worldIndex);
 
-				ImmigrantScreenPatch.ClearOptionsLock();
+				ImmigrantScreenPatch.ClearOptionsLock(worldIndex);
 				if (ImmigrantScreen.instance != null)
 					ImmigrantScreen.instance.Deactivate();
 
@@ -448,7 +560,7 @@ namespace ONI_Together.Patches.GamePatches
 			DebugConsole.Log("[ImmigrantScreen] Host: Reject All confirmed, notifying clients");
 
 			PrintingPodSyncer.GetFor(__instance.Telepad)?.BroadcastCloseScreen(-1);
-			ImmigrantScreenPatch.ClearOptionsLock();
+			ImmigrantScreenPatch.ClearOptionsLock(ImmigrantScreenPatch.ScreenWorld(__instance));
 		}
 	}
 

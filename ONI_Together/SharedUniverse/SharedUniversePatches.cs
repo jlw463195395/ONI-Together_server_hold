@@ -6,8 +6,9 @@ namespace ONI_Together.SharedUniverse
 	internal static class SharedUniversePatches
 	{
 		/// <summary>
-		/// Attach the saved universe state to every SaveGame (vanilla adds its own save components the same way in
-		/// <c>SaveGame.OnPrefabInit</c>). Empty for ordinary colonies apart from the remembered player names.
+		/// Attach the saved universe state and the per-world printing pod timers to every SaveGame (vanilla adds its own save
+		/// components the same way in <c>SaveGame.OnPrefabInit</c>). Empty for ordinary colonies apart from the remembered
+		/// player names and the (unused) shared-immigration mode.
 		/// </summary>
 		[HarmonyPatch(typeof(SaveGame), nameof(SaveGame.OnPrefabInit))]
 		internal static class SaveGame_OnPrefabInit_Patch
@@ -15,6 +16,7 @@ namespace ONI_Together.SharedUniverse
 			public static void Postfix(SaveGame __instance)
 			{
 				__instance.gameObject.AddOrGet<SharedUniverseState>();
+				__instance.gameObject.AddOrGet<WorldImmigrationState>();
 			}
 		}
 
