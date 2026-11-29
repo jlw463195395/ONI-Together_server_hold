@@ -57,6 +57,7 @@ namespace ONI_Together.SharedUniverse
 			}
 
 			int opened = 0;
+			var placed = new List<GameObject>();
 			foreach (var world in cluster.WorldContainers)
 			{
 				if (world == null || world.IsModuleInterior || !SharedUniverseLayout.IsHomeWorld(world.worldName))
@@ -69,14 +70,44 @@ namespace ONI_Together.SharedUniverse
 				foreach (int i in selected)
 				{
 					if (pending[i].Id == HomeBaseRules.PrintingPodId) pod = $"{pending[i].X},{pending[i].Y}";
-					if (Spawn(spawnables[i])) spawned++;
+					GameObject go = Spawn(spawnables[i]);
+					if (go != null) { spawned++; placed.Add(go); }
 					else failed++;
 				}
 				opened++;
 				DebugConsole.Log($"[SharedUniverse] Opened the base of w{world.id} {world.worldName}: {spawned} entities within {HomeBaseRules.BaseRadius} cells of the printing pod at {pod}"
 					+ (failed > 0 ? $", {failed} placed nothing" : string.Empty) + ".");
 			}
+			if (placed.Count > 0)
+				SharedUniverseRunner.Ensure().StartCoroutine(FinishWorldGenBranches(placed));
 			return opened;
+		}
+
+		/// <summary>
+		/// Trees of a worldgen spawn go to PlantBranchGrower's worldgen state and grow their branches on render ticks
+		/// (WorldGenUpdate), which had not happened yet when the host, paused for the first join, wrote the save that client
+		/// loaded; both sides then grew their own (188: 24 ForestTreeBranch at the same spots with different NetIds). Grow
+		/// them now, the way WorldGenUpdate does, once the trunks have started (realtime: the game may be paused).
+		/// </summary>
+		private static System.Collections.IEnumerator FinishWorldGenBranches(List<GameObject> placed)
+		{
+			yield return null;
+			yield return null;
+			int trees = 0, branches = 0;
+			foreach (var go in placed)
+			{
+				if (go == null)
+					continue;
+				var smi = go.GetSMI<PlantBranchGrower.Instance>();
+				if (smi == null || !smi.IsInsideState(smi.sm.worldgen))
+					continue;
+				trees++;
+				for (int i = 0; i < 64 && smi.SpawnRandomBranch(UnityEngine.Random.Range(0f, 1f)); i++)
+					branches++;
+				smi.GoTo(smi.sm.defaultState);
+			}
+			if (trees > 0)
+				DebugConsole.Log($"[SharedUniverse] Grew the worldgen branches of {trees} home-base trees now: {branches} branches.");
 		}
 
 		/// <summary>Printing pods worldgen still holds back on a world (TestHarness "worlds"; 0 once a home is opened).</summary>
@@ -100,7 +131,7 @@ namespace ONI_Together.SharedUniverse
 		}
 
 		/// <summary>WorldGenSpawner.Spawnable.Spawn (private): place through the type's callback, activate, announce, free.</summary>
-		private static bool Spawn(WorldGenSpawner.Spawnable s)
+		private static GameObject Spawn(WorldGenSpawner.Spawnable s)
 		{
 			GameObject go = WorldGenSpawner.Spawnable.GetSpawnableCallback(s.spawnInfo.type)(s.spawnInfo, 0);
 			if (go != null && (bool)go)
@@ -109,7 +140,7 @@ namespace ONI_Together.SharedUniverse
 				go.Trigger(WorldGenSpawnedEvent, s.spawnInfo);
 			}
 			s.FreeResources();
-			return go != null;
+			return go != null && (bool)go ? go : null;
 		}
 	}
 }

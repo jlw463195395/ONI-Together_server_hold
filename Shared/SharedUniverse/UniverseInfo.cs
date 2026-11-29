@@ -117,6 +117,18 @@ namespace Shared.SharedUniverse
             return null;
         }
 
+        /// <summary>
+        /// A crew printed this frame is not counted by the game yet (duplicants register when they spawn, a frame later),
+        /// so the snapshot inside a claim result would show the new home with 0 duplicants and no colony (188).
+        /// Raises the home's count to at least <paramref name="arrived"/>; never lowers it.
+        /// </summary>
+        public void NoteArrivals(int worldId, int arrived)
+        {
+            var home = Find(worldId);
+            if (home != null && arrived > home.LiveDuplicants)
+                home.LiveDuplicants = arrived;
+        }
+
         /// <summary>The home owned by <paramref name="rawKey"/>, or null.</summary>
         public HomeWorldInfo? FindHomeOf(string? rawKey)
         {

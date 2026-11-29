@@ -39,6 +39,7 @@ static class ClaimFlowTests
         ("new universe auto value rejects bad fields", NewUniverseRejects),
         ("new universe retries the next seed and wraps at the top", NewUniverseNextSeed),
         ("home bases open in the start world's reveal circle around their pending pod", HomeBaseCircle),
+        ("claim snapshots count the crew printed this frame", SnapshotCountsArrivals),
         ("claim, broadcast, save and reload keep the home", EndToEnd),
     };
 
@@ -655,6 +656,26 @@ static class ClaimFlowTests
         Equal(0, HomeBaseRules.SelectBase(pending, 4).Count); // no pending pod there: nothing (the start world, or opened before)
         Equal(0, HomeBaseRules.SelectBase(new List<PendingSpawn>(), 3).Count);
         Equal("", new PendingSpawn(null!, 0, 0, 0, false).Id);
+    }
+
+    static void SnapshotCountsArrivals()
+    {
+        // 188: the result snapshot of a fresh claim said dupes=0 / no colony; the host's next info said 3 / colony.
+        var claims = Claims();
+        claims.TryClaim(KeyA, 2);
+        var facts = Facts();
+        facts[1] = new HomeWorldFacts(2, "expansion1::worlds/ForestMoonlet", "Forest", false, true, 0, true, true);
+        var info = UniverseInfo.Build(true, claims, null, facts);
+        False(info.Find(2)!.HasColony);
+        info.NoteArrivals(2, 3);
+        True(info.Find(2)!.LiveDuplicants == 3 && info.Find(2)!.HasColony, "arrivals counted");
+        info.NoteArrivals(2, 1); // never lowers
+        Equal(3, info.Find(2)!.LiveDuplicants);
+        info.NoteArrivals(9, 3); // not a home: nothing
+        Equal(4, info.Homes.Count);
+        // The wire copy carries the corrected count.
+        var back = RoundTrip(w => info.Write(w), UniverseInfo.Read);
+        True(back.Find(2)!.HasColony, "round trip");
     }
 
     // ---- end to end (pure parts) --------------------------------------------------------------

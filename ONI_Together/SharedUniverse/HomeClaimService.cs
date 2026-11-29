@@ -357,6 +357,8 @@ namespace ONI_Together.SharedUniverse
 			if (string.IsNullOrEmpty(result.Message))
 				result.Message = ClaimOutcomes.Describe(result.Outcome);
 			result.Snapshot = BuildInfo();
+			if (result.CrewSpawned > 0)
+				result.Snapshot.NoteArrivals(result.WorldId, result.CrewSpawned);
 			string line = result.Describe();
 			if (ClaimOutcomes.IsAccepted(result.Outcome))
 			{
