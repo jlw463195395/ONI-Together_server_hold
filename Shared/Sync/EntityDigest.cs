@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Shared.OxySync;
 
 namespace Shared.Sync
 {
@@ -23,9 +24,16 @@ namespace Shared.Sync
         public override int GetHashCode() => Hash.GetHashCode() ^ Count;
     }
 
-    /// <summary>What goes into a chunk digest, shared by host and client.</summary>
+    /// <summary>
+    /// What goes into a chunk digest, shared by host and client. Chunks are the 16x16 squares of ONI's
+    /// global grid (aligned to cell 0, not to each world's offset), the same squares as the chunk interest
+    /// groups: reconciliation chunk (cx, cy) holds the objects of the groups (w, cx, cy) of every world w
+    /// with cells in it (<see cref="InterestGroupIds"/>, <c>WorldChunkHelper</c>). A chunk can straddle two
+    /// worlds; its digest then covers both, while each world keeps its own interest group.
+    /// </summary>
     public static class EntityDigest
     {
+        /// <summary>Also the chunk size of the interest groups (<c>WorldChunkHelper.ChunkSize</c> defaults to it).</summary>
         public const int ChunkSize = 16;
 
         public static int ChunksPerRow(int gridWidth) => (gridWidth + ChunkSize - 1) / ChunkSize;
@@ -33,7 +41,19 @@ namespace Shared.Sync
         public static int ChunkCount(int gridWidth, int gridHeight) => ChunksPerRow(gridWidth) * ((gridHeight + ChunkSize - 1) / ChunkSize);
 
         public static int ChunkOf(int cell, int gridWidth) =>
-            cell < 0 || gridWidth <= 0 ? -1 : cell / gridWidth / ChunkSize * ChunksPerRow(gridWidth) + cell % gridWidth / ChunkSize;
+            cell < 0 || gridWidth <= 0 ? -1
+                : ChunkIndex(InterestGroupIds.ChunkOf(cell % gridWidth, ChunkSize), InterestGroupIds.ChunkOf(cell / gridWidth, ChunkSize), gridWidth);
+
+        /// <summary>Row-major index of global chunk (cx, cy).</summary>
+        public static int ChunkIndex(int chunkX, int chunkY, int gridWidth) => chunkY * ChunksPerRow(gridWidth) + chunkX;
+
+        /// <summary>Global chunk coordinates of a chunk index, as used by the interest groups (inverse of <see cref="ChunkIndex"/>).</summary>
+        public static void ChunkXY(int chunk, int gridWidth, out int chunkX, out int chunkY)
+        {
+            int perRow = Math.Max(1, ChunksPerRow(gridWidth));
+            chunkX = chunk % perRow;
+            chunkY = chunk / perRow;
+        }
 
         /// <summary>A completed building: anchor cell, prefab tag hash, orientation and object layer.</summary>
         public static ulong Building(int cell, int prefabHash, int orientation, int layer) =>

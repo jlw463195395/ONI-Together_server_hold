@@ -133,7 +133,10 @@ namespace ONI_Together.Networking.Synchronization
 
 			Built += built; Removed += removed; Spawned += spawned; Moved += moved;
 			if (built + removed + spawned + moved > 0)
-				DebugConsole.Log($"[EntityReconciler] chunk {state.Chunk}: built {built}, removed {removed} ({string.Join(",", removedNames.Take(6))}), spawned {spawned}, moved {moved}");
+			{
+				EntityDigest.ChunkXY(state.Chunk, width, out int cx, out int cy); // same x,y as the overlay's "wN chunk x,y"
+				DebugConsole.Log($"[EntityReconciler] chunk {state.Chunk} ({cx},{cy}): built {built}, removed {removed} ({string.Join(",", removedNames.Take(6))}), spawned {spawned}, moved {moved}");
+			}
 		}
 	}
 

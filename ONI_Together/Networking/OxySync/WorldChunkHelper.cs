@@ -8,10 +8,12 @@ namespace ONI_Together.Networking.OxySync
 	/// Maps cells to chunk interest groups. The id packing lives in <see cref="InterestGroupIds"/>
 	/// (pure, covered by core tests): world in the high bits, 10 bits per chunk axis, so ids stay unique
 	/// across ONI's whole global grid (the old (world+1)*10000 + cy*100 + cx formula collided past 1600 cells).
+	/// Chunk coordinates are those of the global grid, shared with the entity reconciliation's digests
+	/// (<see cref="Shared.Sync.EntityDigest"/>): group (w, cx, cy) is world w's part of reconciliation chunk (cx, cy).
 	/// </summary>
 	public static class WorldChunkHelper
 	{
-		public static int ChunkSize { get; set; } = 16;
+		public static int ChunkSize { get; set; } = Shared.Sync.EntityDigest.ChunkSize;
 
 		public static (int cx, int cy) CellToChunk(int cell)
 		{

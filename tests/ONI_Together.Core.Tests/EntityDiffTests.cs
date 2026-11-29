@@ -215,6 +215,7 @@ static class EntityDigestTests
         ("chunk digest does not depend on order", DigestIsOrderIndependent),
         ("chunk digest changes when an item moves or its mass step changes", DigestSeesMovesAndMass),
         ("cells map to 16x16 chunks", CellsMapToChunks),
+        ("reconciliation chunks are the interest-group chunks of every world", ChunksMatchInterestGroups),
         ("digest schedule puts settled changes first and walks the rest", ScheduleOrder),
         ("resync planner caps requests and waits out the cooldown", PlannerCapsAndCoolsDown),
         ("a matching digest cancels a pending resync", MatchCancelsRequest),
@@ -244,6 +245,32 @@ static class EntityDigestTests
         Check(Shared.Sync.EntityDigest.ChunkCount(736, 304) == 46 * 19);
         Check(Shared.Sync.EntityDigest.ChunkOf(134 * 736 + 53, 736) == 8 * 46 + 3);
         Check(Shared.Sync.EntityDigest.ChunkOf(-1, 736) == -1);
+    }
+
+    private static void ChunksMatchInterestGroups()
+    {
+        // Same 16x16 squares of the global grid on both sides: the cell's digest chunk decodes to the chunk
+        // coordinates of its interest group, whatever world the cell belongs to (warehouse save, planned universe).
+        foreach (var (width, height) in new[] { (736, 304), (1850, 306), (1851, 307) })
+        {
+            int count = Shared.Sync.EntityDigest.ChunkCount(width, height);
+            var used = new bool[count];
+            for (int y = 0; y < height; y++)
+                for (int x = 0; x < width; x++)
+                {
+                    int chunk = Shared.Sync.EntityDigest.ChunkOf(y * width + x, width);
+                    Check(chunk >= 0 && chunk < count);
+                    used[chunk] = true;
+                    Shared.Sync.EntityDigest.ChunkXY(chunk, width, out int cx, out int cy);
+                    Check(Shared.Sync.EntityDigest.ChunkIndex(cx, cy, width) == chunk);
+                    foreach (int world in new[] { 0, 5, 15 })
+                    {
+                        int group = Shared.OxySync.InterestGroupIds.ForCell(world, x, y, Shared.Sync.EntityDigest.ChunkSize);
+                        Check(Shared.OxySync.InterestGroupIds.TryUnpack(group, out int w, out int gx, out int gy) && w == world && gx == cx && gy == cy);
+                    }
+                }
+            Check(Array.TrueForAll(used, u => u));
+        }
     }
 
     private static void ScheduleOrder()
