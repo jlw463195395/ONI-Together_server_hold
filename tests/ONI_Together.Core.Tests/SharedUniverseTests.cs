@@ -347,8 +347,13 @@ static class SharedUniverseTests
         var c = NewClaims();
         c.TryClaim(KeyA, 3);
         True(c.Release(KeyA, out int released) && released == 3, "release");
-        False(c.TryGetHome(KeyA, out _));
-        False(c.Release(KeyA, out _));
+        // A miss reports -1, not 0 (world 0 is the start world; the "universe" harness line printed home=0).
+        False(c.TryGetHome(KeyA, out int none));
+        Equal(-1, none);
+        False(c.Release(KeyA, out int notReleased));
+        Equal(-1, notReleased);
+        False(c.TryGetHome(KeyB, out int never));
+        Equal(-1, never);
         Equal(ClaimResult.Claimed, c.TryClaim(KeyB, 3));
         Equal(ClaimResult.Claimed, c.TryClaim(KeyA, 0));
     }
