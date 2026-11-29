@@ -3,7 +3,7 @@
 - 分支：`m4/immigration`（基于 `m4/claim-ui` @ `28043e29`），只推送到 fork。
 - 计划：`docs/plans/2026-11-30-server-mode-shared-universe.md` §2.4（移民/打印舱）、§6 D4；前置：`2026-11-30-m4-claim-flow.md`、`2026-11-30-m4-claim-ui.md`。
 - 状态：8ka 编译 0 错误、警告 530 条/去重 265（与基线相同，改动和新增文件没有新警告），核心测试 132/132（claim-ui 110 + 新增 22）。**没有做任何实机运行**（188 由另一个任务占用、本机不启动游戏）；§5 列出 188 上要确认的项目，`tools/runtime-harness/scenario_immigration.ps1` 已备好（只做了语法解析）。
-- 线格式有变化（§6）：打印舱同步组件多两个 SyncVar；没有新包、包注册指纹不变。协议版本按约定在合并时提升。
+- 线格式有变化（§6）：打印舱同步组件多两个 SyncVar；没有新包、包注册指纹不变。协议版本在合并时提升（预计 7，§7）。
 
 ## 1. 设计
 
@@ -13,6 +13,7 @@
 - **谁的计时在走**（`ImmigrationRules.Participates` + `IsRunning`）：已被认领的母星；监听服务器上的起始世界（算作主机的母星，即使旧存档里还没有认领记录）。未认领的母星、专用服务器上无人认领的起始世界**停表**。停表按世界判断：该世界自己的打印舱有 `Operational` 且可运行才走（原版是"所有打印舱都不能运行才停"）。
 - **新认领**：认领时打印了新的初始复制人（`Claimed` 且打印人数 > 0）→ 该星计时从原版首个间隔重新开始（打印次数 0）。接手已有殖民地（`ClaimedExistingColony`，例如专用服务器上第一个人认领起始世界）→ 继续该星原有计时；这颗星无人认领期间一直停表，所以新宇宙里效果同样是"从认领时刻按首个间隔开始"，旧存档里则保留那个殖民地的打印历史。这是对任务描述的一处细化，理由：接手殖民地不是新开局，重置会白送一次短间隔。
 - 新出现的母星（打印舱后生成、后认领）在打印舱生成时（`Telepad.OnSpawn`）或主机每约 5 s 的扫描中加入，初值为首个间隔。
+- **打印舱什么时候存在**（orchestrator 提供的 188 运行时事实，已按此设计）：世界生成把五颗非起始母星的基地留在 `WorldGenSpawner` 里，世界被打开前没有打印舱；liweijin `7de16bc7`（`HomeBaseSpawner`）让主机在开服前生成所有母星的基地。本分支不假设读档时每颗母星都有打印舱：模式和起始世界的迁移只需要起始世界的打印舱；其余母星在自己的打印舱生成时登记（`Telepad.OnSpawn` 后缀）或被 5 s 扫描补上。worldgen 实体只由主机生成（liweijin `9f448434`），客户端从主机存档读到这些打印舱；万一某个打印舱之后才经同步出现在客户端，客户端在收到它第一个 SyncVar 时登记该星。母星只按 `SharedUniverseState` 的可认领世界 ID 取，不写死世界名或数量（布局 v2，liweijin `98beccd7`，换掉了外围世界；脚本同样从主机的 `claims` 数据读母星）。
 
 ### 1.2 存档与迁移
 
@@ -70,7 +71,7 @@
 | `PrintingPodSyncer.cs`（上游） | 两个新 SyncVar、按世界的 Update/钩子、Cmd 用本舱世界并检查本星可打印、Rpc 按世界锁定和关界面、已锁定时重播、`All` 列表、时间精度 1 s |
 | `ImmigrantScreenPatch.cs`（上游） | 按世界的选项字典（保留 `AvailableOptions`/`OptionsLocked` 作为"界面所显示世界"的兼容属性，旧 `ImmigrantOptionsPacket` 不用改）、`ClearOptionsLock(world)`、`OnImmigrationEnded`、`ResetForNewSave`、`Initialize` 前缀、单机按世界保存 |
 | `ImmigrationPatch.cs`（上游） | 三个后缀改为按世界清除选项 |
-| claim-flow/claim-ui 文件 | `HomeClaimService` 2 处钩子（就绪重发、认领后重启计时）；`SharedUniversePatches` 多加一个组件；`SharedUniverseSettings.PerWorldImmigration` |
+| claim-flow/claim-ui 文件 | `HomeClaimService` 2 行（各自独立新增，不改原有行）：`OnClientReady` 的 `Sent universe info` 日志之后 `WorldImmigrationState.OnClientReady();`；`Process` 里 `if (IsAccepted) StartingCrewSpawner.MarkDiscovered(...)` 之后 `WorldImmigrationState.OnHomeClaimed(c.WorldId, result.Outcome, result.CrewSpawned);`（是否接受由被调方判断）。`SharedUniversePatches` 多一行 `AddOrGet<WorldImmigrationState>()`；`SharedUniverseSettings.PerWorldImmigration` 与 `Describe()` 末尾。`StartingCrewSpawner`、`SharedUniverseCommands` 没有改（命令在新文件里，TestHarness 直接分派） |
 | 热点文件 | `Configuration.cs` +3 行（属性+注释）；`TestHarness.cs` +3 行（1 个 case、1 行注释）；`tests/.../Program.cs` 1 行（`.Concat(ImmigrationTests.All)`）；`tools/runtime-harness/README.md` +2 行 |
 
 未改：旧的 `ImmigrantSelectionPacket` / `ImmigrantOptionsPacket`（已注册，但没有任何代码发出，只在自己的 `OnDispatched` 里回发；其中没有世界作用域的 `EndImmigration` 在每星独立模式下落到活动/起始世界并记警告）。
@@ -83,7 +84,7 @@
 
 ### 2.2 `tools/runtime-harness/scenario_immigration.ps1 [-Seed] [-Colony] [-WorldGenTimeoutSec] [-Server] [-SharedImmigration] [-SkipReload]`
 
-新建宇宙 → 检查 6 颗母星各有计时和打印舱、起始世界已迁移且（监听）在走/（`-Server`）停表、其他母星停在首个间隔、全局字段镜像起始世界 → 客户端带 `ONI_TOGETHER_AUTO_CLAIM=first,random` 加入 → 暂停后核对客户端母星重新计时、客户端模式来自存档、客户端每颗星的值与主机一致 → 3 倍速 8 s：两颗在走的星减少、未认领的不变 → 只给客户端母星出可打印项（监听模式先把起始世界推到 100000 s）→ 起始世界的按钮不可点、客户端打开自己的打印舱、主机锁定的正是客户端的卡 →（监听）主机同时打开起始世界：两套选项、客户端收到起始世界那套、客户端界面仍在自己母星 → 客户端打印：只消耗客户端母星（次数 1、下一间隔、锁清空）、主机的起始世界仍可打印且界面开着、客户端界面关闭、两边该星复制人 +1（第一张是护理包时只记 INFO）→ 主机打印起始世界：只动起始世界 → 客户端全部拒绝：次数 2 → `save` → 双方退出 → 主机读档：每星独立、未再次迁移、每颗星的值与存档前一致 → 退出、恢复 `mods.json`。`-SharedImmigration`：模式为共用，客户端打印一次后全局可打印消失、所有打印舱都不可点。
+新建宇宙 → 从主机 `claims` 读母星（不写死名字和数量），检查每颗都有打印舱、每颗有打印舱的都有计时、起始世界已迁移且（监听）在走/（`-Server`）停表、其他母星停在首个间隔、全局字段镜像起始世界 → 客户端带 `ONI_TOGETHER_AUTO_CLAIM=first,random` 加入 → 暂停后核对客户端母星重新计时、客户端模式来自存档、客户端每颗星的值与主机一致 → 3 倍速 8 s：两颗在走的星减少、未认领的不变 → 只给客户端母星出可打印项（监听模式先把起始世界推到 100000 s）→ 起始世界的按钮不可点、客户端打开自己的打印舱、主机锁定的正是客户端的卡 →（监听）主机同时打开起始世界：两套选项、客户端收到起始世界那套、客户端界面仍在自己母星 → 客户端打印：只消耗客户端母星（次数 1、下一间隔、锁清空）、主机的起始世界仍可打印且界面开着、客户端界面关闭、两边该星复制人 +1（第一张是护理包时只记 INFO）→ 主机打印起始世界：只动起始世界 → 客户端全部拒绝：次数 2 → `save` → 双方退出 → 主机读档：每星独立、未再次迁移、每颗星的值与存档前一致 → 退出、恢复 `mods.json`。`-SharedImmigration`：模式为共用，客户端打印一次后全局可打印消失、所有打印舱都不可点。
 
 ## 3. 用到的游戏 API（8ka 只读反编译 U60-764961，`~/.dotnet/tools/ilspycmd` 8.2 + `DOTNET_ROLL_FORWARD=Major`，整库输出在 `/tmp/m4-decomp/acs`，结束后已删除，未进仓库）
 
@@ -103,14 +104,14 @@
 
 脚本 `oni_build_test_8ka_m4c.sh`（控制机 `colab/data/oni-worktrees/m4-bundles/`，不在仓库里），分支参数 `m4/immigration`。命令：`git bundle create m4i-N.bundle origin/m4/claim-ui..m4/immigration` → `scp` 到 `8ka:/tmp/` → `bash /tmp/oni_build_test_8ka_m4c.sh /tmp/m4i-N.bundle m4/immigration`。
 
-最后一个代码提交（`3d2cf252`；之后只有本文档）：
+最后一个代码提交（`da098afb`；之后只有本文档）：
 
 ```text
-head=3d2cf252 harness: scenario_immigration waits for the client's own shared timer
+head=da098afb fix(universe): one-line claim hook; scenario reads homes from the claim data
 warnings=530 unique=265
 new-file warnings:
 BUILD_EXIT=0
-758992b3ea0703405826aa3bd5d537feed0a7993944df36f9b6abb2ce6394180  /home/jlw/oni-build/mod-output-m4/ONI_Together_dev/ONI_Together.dll
+f9e8cf92ead26b0332c777f8f67970faa779a97388ed3b41fd3129b22c3abeb1  /home/jlw/oni-build/mod-output-m4/ONI_Together_dev/ONI_Together.dll
 minimumSupportedBuild: 764025
 version: 0.8.1-alpha
 APIVersion: 2
@@ -130,7 +131,7 @@ TESTS_EXIT=0
 
 ## 5. 需要在 188 上实机验证
 
-**前提**：在 claim-ui 本身上，非起始母星的打印舱要等区域被揭开才生成（188 第一次新宇宙只有 w0 有打印舱）；另一个任务的 `merge/m4-claim-flow` 上的 `7de16bc7`（`HomeBaseSpawner`，主机在 `WorldGenSpawner.OnSpawn` 时打开所有母星的基地）解决这个问题。所以 `scenario_immigration.ps1` 要在合并结果（liweijin + claim-flow 修复 + claim-ui + 本分支）上跑；只用本分支跑时"六颗母星都有打印舱"那一项会失败，其余步骤只覆盖起始世界和客户端母星（认领会被拒）。本分支在打印舱任何时候生成时都会登记该母星（`Telepad.OnSpawn`），两种情况都能工作。
+**前提**：在 claim-ui 本身上，非起始母星的打印舱要等世界被打开才生成（188 第一次新宇宙只有 w0 有打印舱），认领会因没有打印舱被拒；liweijin 已合并的 `7de16bc7`（`HomeBaseSpawner`，主机开服前打开所有母星的基地）解决这个问题。所以 `scenario_immigration.ps1` 要在合并结果（liweijin `ca37b898` 之后 + claim-ui + 本分支）上跑；只用本分支跑时第一项 `every home has a printing pod` 会失败（脚本会把缺打印舱的母星列出来）。本分支在打印舱任何时候生成时都会登记该母星，两种情况都能工作。
 
 1. 跑 `scenario_immigration.ps1`（默认监听 + `-Server` + `-SharedImmigration` 三种）；看 `results.txt` 里 `immigration` 各行和 `Player.log` 的 `[SharedUniverse] Printing pod...` 日志。
 2. 记录 `SCHEDULE initial=... intervals=[...]`（原版间隔表只在运行时可见），确认客户端母星在认领后从 `initial` 开始。
@@ -144,7 +145,7 @@ TESTS_EXIT=0
 10. 原版打印舱调试工具（DevTools → Printing Pod）"Activate now" 让当前活动母星可打印。
 11. 故事特质 `-StoryTraits` 含 Hijacked Headquarters 时：Printerceptor 拦截只消耗所在母星（外围星球上：活动/起始世界）的可打印项。
 
-## 6. 线格式与存档格式变化（协议版本在合并时提升）
+## 6. 线格式与存档格式变化（协议版本在合并时提升，预计 7）
 
 - `PrintingPodSyncer`（每个打印舱一个，BehaviourId 不变）新增 SyncVar `_printablesAvailable`（bool，Reliable）和 `_printIndex`（int，Reliable），即 `SyncVarPacket` / `SyncVarBatchPacket` 里出现两个新的字段哈希；旧版本对端找不到哈希会静默忽略（不会崩，但不会按世界显示）。
 - 每星独立模式下 `_timeBeforeSpawn` 的含义改为"本舱所在世界的剩余时间"；Epsilon 0.01 → 1（只影响发送频率）。
@@ -155,16 +156,19 @@ TESTS_EXIT=0
 
 ## 7. 合并说明（相对 `m4/claim-ui` 和 `liweijin`）
 
-- **协议版本**：本分支没有改 `ProtocolCompatibility`（仍是 4）。claim-flow 合并后 liweijin 为 5，claim-ui 合并时计划 6；本分支合并时再 +1（若与 claim-ui 一起合并，一次提升即可，但线格式变化来自本分支）。
-- **`m4/claim-ui`**：本分支直接基于它，无冲突。
-- **`liweijin` / `merge/m4-claim-flow`**（只读查看，未改动）：
-  - `tests/.../Program.cs`：同一行 `Concat`；全部保留（liweijin 的 `EntityDiffTests` + claim-flow/claim-ui 的 + `ImmigrationTests`）。
-  - `TestHarness.cs`：本分支在 claim-ui 的 `case "picker"` 后加 `case "immigration"`、命令注释在 `picker` 那行后加一行；liweijin 和 merge 分支也改了同一注释块和 case 列表，全部保留。
-  - `tools/runtime-harness/README.md`：merge 分支改了场景表和命令块，本分支各加一行，全部保留。
-  - `HomeClaimService.cs`：merge 分支只改了 `Finish`（`NoteArrivals`），本分支改 `OnClientReady` 和 `Process`，预计无冲突。
-  - `PrintingPodSyncer.cs`、`ImmigrantScreenPatch.cs`、`ImmigrationPatch.cs`：liweijin 自 foundations 以来没有改过这三个文件；以后与上游合并时，上游对这几个文件的修改要按"按世界的键"重新落一遍（结构和方法名保持原样，便于对照）。
-  - merge 分支的 `HomeBaseSpawner`（主机在开局打开所有母星基地）与本分支配合：那些打印舱生成时触发 `Telepad.OnSpawn` 登记母星；客户端从主机存档读到它们。`WorldGenSpawnSyncPatch`（客户端不 TrySpawn）不影响打印舱。
-  - `scenario_universe.ps1` 在 merge 分支上大改过，本分支没有动它，新场景是单独文件。
+- **协议版本**：本分支没有改 `ProtocolCompatibility`（仍是 claim-ui 的 4）。liweijin 合并 claim-flow 后为 5（`ca37b898`），claim-ui 正在以 6 合并，**本分支合并时为 7**。
+- **`m4/claim-ui`**：本分支直接基于它（`28043e29`），无冲突。没有 rebase 或合并 liweijin（按要求）。
+- **本分支对已有文件的全部挂钩**（合并时逐条核对）：
+  - `HomeClaimService.cs`：2 行新增（§2 表格里的位置），没有改原有行；`StartingCrewSpawner.cs`、`SharedUniverseCommands.cs` 未改。
+  - `SharedUniversePatches.cs`：`SaveGame_OnPrefabInit_Patch.Postfix` 里多一行 `AddOrGet<WorldImmigrationState>()`（+ 注释）。
+  - `SharedUniverseSettings.cs`：新属性 `PerWorldImmigration` / 常量，`Describe()` 末尾加 `immigration=`。
+  - `Configuration.cs`：`ServerSettings` 在 `SharedUniverseStoryTraits` 后加 `PerWorldImmigration`（+2 行注释）。
+  - `TestHarness.cs`：`case "picker"` 后加 `case "immigration"`（2 行），命令注释在 `picker` 那行后加 1 行。
+  - `tests/.../Program.cs`：`Concat` 那一行末尾 `.Concat(ImmigrationTests.All)`；`tools/runtime-harness/README.md`：场景表和命令块各 1 行。
+  - 上游文件 `PrintingPodSyncer.cs`、`ImmigrantScreenPatch.cs`、`ImmigrationPatch.cs`（§2）：liweijin 自 foundations 以来没有改过；以后与上游合并时，上游对它们的修改要按"按世界的键"重新落一遍（结构和方法名保持原样，便于对照）。
+- **预计冲突**（对照 liweijin `ca37b898`，只读查看）：`Program.cs` 同一行（全部 `Concat` 保留：liweijin 的 `EntityDiffTests` + claim-flow/claim-ui + `ImmigrationTests`）；`TestHarness.cs` 的命令注释块和 case 列表（全部保留）；`README.md` 场景表（全部保留）；`HomeClaimService.cs` 只在 claim-ui 的合并结果与本分支两行的上下文不同时才会冲突，两行原样放回即可（`OnClientReady` 里放在发送宇宙信息之后；`Process` 里放在 `MarkDiscovered` 之后、仍在"认领已提交"分支内）。
+- liweijin 的 `HomeBaseSpawner` 与本分支配合：那些打印舱生成时触发 `Telepad.OnSpawn` 登记母星；客户端从主机存档读到它们。`WorldGenSpawnSyncPatch`（客户端不 TrySpawn）不影响打印舱。
+- `scenario_universe.ps1` 在 liweijin 上大改过，本分支没有动它，新场景是单独文件。
 - 合并后在 8ka 对合并结果重跑编译和核心测试；`AGENTS.md` 基线里的协议版本按最终值更新；根目录 `PROGRESS.md` 记一条（本分支没有改它）。
 
 ## 8. 已知限制与下一步
