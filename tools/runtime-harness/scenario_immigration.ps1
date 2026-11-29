@@ -267,8 +267,13 @@ try {
         Check 'reject ends the client home cycle' $h8.Ok (Show-Pod (Get-Pod $h8.Json $clientHome))
     } else {
         # --- 3S. vanilla shared immigration: one print for every pod -----------------------------------------
-        $g3 = New-Printables $clientHome 'g3'
-        Check 'shared printables' ($g3.Ok -and $g3.Json.global.available) ("global avail={0} idx={1}" -f $g3.Json.global.available, $g3.Json.global.spawnIdx)
+        # Vanilla clients tick their own copy of the global timer, so keep running until the client has them too.
+        "TIME " + (Invoke-Oni host "immigration time $clientHome 1" 20)
+        Set-HostPaused $false | Out-Null
+        $g3 = Wait-Pods host 'g3' { param($j) $j.global.available } 60
+        $g3c = Wait-Pods client 'g3c' { param($j) $j.global.available } 30
+        Set-HostPaused $true | Out-Null
+        Check 'shared printables on both sides' ($g3.Ok -and $g3c.Ok) ("host avail={0} idx={1} client avail={2}" -f $g3.Json.global.available, $g3.Json.global.spawnIdx, $g3c.Json.global.available)
         $idx = [int]$g3.Json.global.spawnIdx
         $o = Invoke-Oni client "immigration open $clientHome" 20
         Check 'client opens its pod' ($o -match "opened w$clientHome") $o
