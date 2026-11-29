@@ -18,6 +18,7 @@
 | `scenario_smoke.ps1` | 加入 → 3 倍速运行 → 暂停稳定 → 对比时钟和实体清单 → 退出 → 恢复 `mods.json` |
 | `scenario_pause.ps1` | 暂停策略：加入后主机自动恢复、主机和客户端各一次 `toggle` 暂停/恢复、对比时钟和清单、客户端退出后（`-Server`）主机自动暂停 |
 | `scenario_universe.ps1` | 共享宇宙认领：主机无点击新建宇宙（`ONI_TOGETHER_AUTO=new\|种子\|ip\|端口\|殖民地名`）→ 客户端加入并自动认领第一颗空母星（`ONI_TOGETHER_AUTO_CLAIM=first`，客户端自己掷初始复制人）→ 主机用 `claim first random` 认领另一颗 → 两边 `claims`/`dupes` 核对归属、复制人所在世界、已发现 → `save` → 退出 → 主机读档、客户端重进，认领和复制人仍在 |
+| `scenario_immigration.ps1` | 每颗母星独立打印舱（`immigration` 命令）：新建宇宙 → 客户端认领 → 各母星计时独立、未认领的停表、客户端照抄主机 → 只给客户端母星出可打印项 → 客户端和主机同时在两颗星上开打印界面、两套选项 → 客户端打印只消耗自己母星 → 主机打印起始世界 → 客户端全部拒绝 → `save` 读档后计时仍在；`-SharedImmigration` 检查原版共用计时 |
 
 路径按测试机 188 写死（游戏在 `D:\steam\steamapps\common\OxygenNotIncluded`，测试副本在 `D:\oni-test`），换机器时修改脚本顶部的变量。
 
@@ -31,6 +32,7 @@ ssh $H 'powershell -NoProfile -ExecutionPolicy Bypass -File D:\oni-test\scripts\
 ssh $H 'powershell -NoProfile -ExecutionPolicy Bypass -File D:\oni-test\scripts\scenario_smoke.ps1 -RunSeconds 45'
 ssh $H 'powershell -NoProfile -ExecutionPolicy Bypass -File D:\oni-test\scripts\scenario_pause.ps1 -Server -RunSeconds 20'
 ssh $H 'powershell -NoProfile -ExecutionPolicy Bypass -File D:\oni-test\scripts\scenario_universe.ps1 -Seed 424242'   # 新建宇宙（世界生成可能要几分钟）
+ssh $H 'powershell -NoProfile -ExecutionPolicy Bypass -File D:\oni-test\scripts\scenario_immigration.ps1'   # 每颗母星独立打印舱；-Server、-SharedImmigration、-SkipReload
 ```
 
 更新构建：8ka 的 `mod-output/ONI_Together_dev` 经控制机中转，`scp -r` 到测试机的 `D:/oni-test/deploy/<commit>/`，再运行 `deploy_mod.ps1 -Source D:\oni-test\deploy\<commit>\ONI_Together_dev -Expected <sha256>`。

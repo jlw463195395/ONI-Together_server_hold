@@ -47,6 +47,27 @@ namespace ONI_Together.SharedUniverse
 		/// <summary>Opens a scope for <paramref name="worldId"/> when per-world mode runs; returns the value for <see cref="ExitScope"/>.</summary>
 		public static int EnterIfPerWorld(int worldId) => IsPerWorld ? EnterScope(worldId) : NoScope;
 
+		/// <summary>Like <see cref="EnterIfPerWorld"/>, but a world without a timer reads as global UI (active or start world).</summary>
+		public static int EnterIfTracked(int worldId)
+		{
+			if (!TryGet(out var state))
+				return NoScope;
+			return EnterScope(state.Model.IsTracked(worldId) ? worldId : -1);
+		}
+
+		/// <summary>
+		/// World whose printables a Printerceptor intercept consumes, -1 outside one. Vanilla's Intercept also calls
+		/// ImmigrantScreen.ClearRejectedShuffleState, which rejects the screen's last pod: that must hit the same world.
+		/// </summary>
+		public static int InterceptWorld { get; private set; } = -1;
+
+		public static void BeginIntercept()
+		{
+			InterceptWorld = TryGet(out var state) ? CurrentWorld(state) : -1;
+		}
+
+		public static void EndIntercept() => InterceptWorld = -1;
+
 		public static int CurrentWorld(WorldImmigrationState state)
 		{
 			var cluster = ClusterManager.Instance;
@@ -167,7 +188,12 @@ namespace ONI_Together.SharedUniverse
 		[HarmonyPatch(typeof(Telepad), nameof(Telepad.RejectAll))]
 		internal static class Telepad_RejectAll_Scope
 		{
-			public static void Prefix(Telepad __instance, out int __state) => __state = WorldImmigration.EnterIfPerWorld(__instance.GetMyWorldId());
+			public static void Prefix(Telepad __instance, out int __state)
+			{
+				int intercept = WorldImmigration.InterceptWorld;
+				__state = WorldImmigration.EnterIfPerWorld(intercept >= 0 ? intercept : __instance.GetMyWorldId());
+			}
+
 			public static void Finalizer(int __state) => WorldImmigration.ExitScope(__state);
 		}
 
@@ -205,12 +231,27 @@ namespace ONI_Together.SharedUniverse
 			public static void Finalizer(int __state) => WorldImmigration.ExitScope(__state);
 		}
 
-		/// <summary>Hijacked Headquarters story trait: intercepting consumes the printables of the Printerceptor's own world.</summary>
+		/// <summary>
+		/// Hijacked Headquarters story trait: an intercept consumes the printables of the Printerceptor's own world when that is
+		/// a home, else (an outer world) those of the active or start world, like vanilla's one pod. Its idle/intercept
+		/// animation reads Immigration from state-machine callbacks without a scope (active or start world).
+		/// </summary>
 		[HarmonyPatch(typeof(HijackedHeadquarters.Instance), nameof(HijackedHeadquarters.Instance.Intercept))]
 		internal static class HijackedHeadquarters_Intercept_Scope
 		{
-			public static void Prefix(HijackedHeadquarters.Instance __instance, out int __state) => __state = WorldImmigration.EnterIfPerWorld(__instance.GetMyWorldId());
-			public static void Finalizer(int __state) => WorldImmigration.ExitScope(__state);
+			public static void Prefix(HijackedHeadquarters.Instance __instance, out int __state)
+			{
+				__state = WorldImmigration.EnterIfTracked(__instance.GetMyWorldId());
+				if (__state != WorldImmigration.NoScope)
+					WorldImmigration.BeginIntercept();
+			}
+
+			public static void Finalizer(int __state)
+			{
+				if (__state != WorldImmigration.NoScope)
+					WorldImmigration.EndIntercept();
+				WorldImmigration.ExitScope(__state);
+			}
 		}
 
 		[HarmonyPatch(typeof(PrinterceptorSideScreen), "RefreshDisplay")]
@@ -219,7 +260,7 @@ namespace ONI_Together.SharedUniverse
 			public static void Prefix(PrinterceptorSideScreen __instance, out int __state)
 			{
 				var target = __instance.target;
-				__state = target != null ? WorldImmigration.EnterIfPerWorld(target.GetMyWorldId()) : WorldImmigration.NoScope;
+				__state = target != null ? WorldImmigration.EnterIfTracked(target.GetMyWorldId()) : WorldImmigration.NoScope;
 			}
 
 			public static void Finalizer(int __state) => WorldImmigration.ExitScope(__state);

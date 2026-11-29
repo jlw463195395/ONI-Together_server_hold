@@ -25,7 +25,9 @@ namespace ONI_Together.Patches.GamePatches
     {
         public static void Postfix(Telepad __instance)
         {
-            ImmigrantScreenPatch.ClearOptionsLock(__instance.GetMyWorldId());
+            // A Printerceptor intercept rejects through the printables screen's last pod; the intercepted world ends.
+            int intercept = ONI_Together.SharedUniverse.WorldImmigration.InterceptWorld;
+            ImmigrantScreenPatch.ClearOptionsLock(intercept >= 0 ? intercept : __instance.GetMyWorldId());
         }
     }
 }
