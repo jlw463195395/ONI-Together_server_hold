@@ -2,6 +2,7 @@ using HarmonyLib;
 using ONI_Together.DebugTools;
 using ONI_Together.Networking;
 using ONI_Together.Networking.OxySync.Components;
+using ONI_Together.Patches;
 using Shared.ServerMode;
 
 namespace ONI_Together.ServerMode
@@ -170,11 +171,24 @@ namespace ONI_Together.ServerMode
 			int before = PauseCount(screen);
 			PauseHold.Apply(action, new ScreenCounter(screen, false));
 			DebugConsole.Log($"[PauseHold] {why}: {action} (pauses {before} -> {PauseCount(screen)}, reasons={DescribeReasons()})");
+		}
 
-			// Unpause reaching zero calls SetSpeed, whose patch broadcasts the speed; Pause does not,
-			// and clients would run on until the next 2 s rebroadcast.
-			if (action == PauseHoldAction.Pause && screen.IsPaused)
-				GameSpeedSyncer.Instance?.RequestSetSpeed((int)GameSpeedSyncer.SpeedState.Paused);
+		/// <summary>
+		/// The host's game just paused (Pause took the counter from 0 to 1). Unpause reaching zero calls
+		/// SetSpeed, whose patch broadcasts at once, and so does a toggle; any other pause (the hold, the
+		/// ESC menu, ONI's sequences) reached clients only with the 2 s rebroadcast, and at triple speed a
+		/// client ran up to 6 s of game time ahead. Clients keep their local pauses to themselves.
+		/// </summary>
+		internal static void OnPaused(SpeedControlScreen screen)
+		{
+			if (screen == null || !screen.IsPaused || !MultiplayerSession.IsHost || !MultiplayerSession.InActiveSession)
+				return;
+
+			// GameSpeedSyncer is applying a state itself and broadcasts it.
+			if (SpeedControlScreen_SendSpeedPacketPatch.IsSyncing)
+				return;
+
+			GameSpeedSyncer.Instance?.RequestSetSpeed((int)GameSpeedSyncer.SpeedState.Paused);
 		}
 
 		private static AccessTools.FieldRef<SpeedControlScreen, int> CreatePauseCountRef()
@@ -231,6 +245,31 @@ namespace ONI_Together.ServerMode
 			catch (System.Exception ex)
 			{
 				DebugConsole.LogError($"[PauseHold] TogglePause postfix failed: {ex}", false);
+			}
+		}
+	}
+
+	/// <summary>Broadcasts every pause on the host right away (see MultiplayerPauseHold.OnPaused).</summary>
+	[HarmonyPatch(typeof(SpeedControlScreen), nameof(SpeedControlScreen.Pause))]
+	internal static class SpeedControlScreen_Pause_PauseHoldPatch
+	{
+		[HarmonyPrefix]
+		private static void Prefix(SpeedControlScreen __instance, out bool __state)
+		{
+			__state = __instance.IsPaused;
+		}
+
+		[HarmonyPostfix]
+		private static void Postfix(SpeedControlScreen __instance, bool __state)
+		{
+			try
+			{
+				if (!__state)
+					MultiplayerPauseHold.OnPaused(__instance);
+			}
+			catch (System.Exception ex)
+			{
+				DebugConsole.LogError($"[PauseHold] Pause postfix failed: {ex}", false);
 			}
 		}
 	}
