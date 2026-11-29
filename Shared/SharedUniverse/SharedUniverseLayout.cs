@@ -37,8 +37,32 @@ namespace Shared.SharedUniverse
             "dlc2::worlds/CeresSpacedOutAsteroid",
         };
 
+        /// <summary>Biome and difficulty of each home (plan §2.5), same order as <see cref="HomeWorlds"/>; shown by the home picker.</summary>
+        public static readonly IReadOnlyList<HomeWorldProfile> HomeProfiles = new[]
+        {
+            new HomeWorldProfile("expansion1::worlds/TerraMoonlet", HomeBiome.Terra, HomeDifficulty.Easy),
+            new HomeWorldProfile("expansion1::worlds/ForestMoonlet", HomeBiome.Forest, HomeDifficulty.Easy),
+            new HomeWorldProfile("expansion1::worlds/SwampMoonlet", HomeBiome.Swamp, HomeDifficulty.Medium),
+            new HomeWorldProfile("dlc4::worlds/PrehistoricSpacedOutAsteroid", HomeBiome.Prehistoric, HomeDifficulty.Medium),
+            new HomeWorldProfile("dlc5::worlds/AquaticSpacedOutAsteroid", HomeBiome.Aquatic, HomeDifficulty.Medium),
+            new HomeWorldProfile("dlc2::worlds/CeresSpacedOutAsteroid", HomeBiome.Frozen, HomeDifficulty.Hard),
+        };
+
         /// <summary>DLC ids the cluster requires (homes come from Spaced Out, Frosty, Prehistoric and Aquatic).</summary>
         public static readonly IReadOnlyList<string> RequiredDlcIds = new[] { "EXPANSION1_ID", "DLC2_ID", "DLC4_ID", "DLC5_ID" };
+
+        /// <summary>The profile of a home by its <c>WorldContainer.worldName</c>; an unknown biome and difficulty for other worlds.</summary>
+        public static HomeWorldProfile FindHomeProfile(string? worldName)
+        {
+            if (!string.IsNullOrWhiteSpace(worldName))
+            {
+                string name = Normalize(worldName!);
+                foreach (var profile in HomeProfiles)
+                    if (string.Equals(name, profile.WorldName, StringComparison.OrdinalIgnoreCase))
+                        return profile;
+            }
+            return new HomeWorldProfile(worldName ?? string.Empty, HomeBiome.Unknown, HomeDifficulty.Unknown);
+        }
 
         public static bool IsSharedUniverseCluster(string? clusterId)
         {
@@ -69,5 +93,39 @@ namespace Shared.SharedUniverse
         }
 
         private static string Normalize(string path) => path.Trim().Replace('\\', '/');
+    }
+
+    public enum HomeBiome : byte
+    {
+        Unknown = 0,
+        Terra,
+        Forest,
+        Swamp,
+        Prehistoric,
+        Aquatic,
+        /// <summary>Ceres (Frosty Planet Pack).</summary>
+        Frozen,
+    }
+
+    public enum HomeDifficulty : byte
+    {
+        Unknown = 0,
+        Easy,
+        Medium,
+        Hard,
+    }
+
+    public readonly struct HomeWorldProfile
+    {
+        public HomeWorldProfile(string worldName, HomeBiome biome, HomeDifficulty difficulty)
+        {
+            WorldName = worldName ?? string.Empty;
+            Biome = biome;
+            Difficulty = difficulty;
+        }
+
+        public string WorldName { get; }
+        public HomeBiome Biome { get; }
+        public HomeDifficulty Difficulty { get; }
     }
 }

@@ -40,7 +40,7 @@ var tests = new (string Name, System.Action Run)[]
     ("resume stops at the step limit", HoldResumeIsBounded),
 };
 
-tests = tests.Concat(SharedUniverseTests.All).Concat(ClaimFlowTests.All).ToArray();
+tests = tests.Concat(SharedUniverseTests.All).Concat(ClaimFlowTests.All).Concat(HomePickerTests.All).ToArray();
 
 var failures = 0;
 foreach (var test in tests)
