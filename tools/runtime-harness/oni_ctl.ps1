@@ -32,6 +32,7 @@ function Invoke-Oni([string]$Instance, [string]$Command, [int]$TimeoutSec = 30) 
 # Fail fast: true once the harness of $Instance has started (its mod loaded), false after $TimeoutSec.
 function Wait-OniReady([string]$Instance, [int]$TimeoutSec = 90) {
     $line = Wait-OniResult $Instance 'harness ready' 0 $TimeoutSec
+    Assert-OniSingle
     return -not ($line -like 'TIMEOUT*')
 }
 
@@ -45,8 +46,40 @@ function Stop-OniTest([string]$Why) {
             Get-Content $log -Tail 25 | ForEach-Object { $_.Substring(0, [Math]::Min(300, $_.Length)) }
         }
     }
-    Get-Process OxygenNotIncluded -ErrorAction SilentlyContinue | ForEach-Object { "force stopping pid=$($_.Id)"; Stop-Process -Id $_.Id -Force }
+    Stop-OniProcesses
     & "$script:OniRoot\scripts\oni_mods.ps1" -Mode restore
+}
+
+# Kill pending Restarter.exe first: once its game exits it starts a new instance with the same harness settings.
+function Stop-OniProcesses {
+    foreach ($name in 'Restarter', 'OxygenNotIncluded') {
+        Get-Process $name -ErrorAction SilentlyContinue | ForEach-Object { "force stopping $name pid=$($_.Id)"; Stop-Process -Id $_.Id -Force }
+    }
+}
+
+# Start of every scenario: leftover instances, pending Restarters and other scenario scripts
+# (a script whose SSH session dropped keeps running and writes into the next run's commands.txt).
+function Clear-OniTest {
+    Stop-OniProcesses
+    Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" |
+        Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -match 'scenario_\w+\.ps1' } |
+        ForEach-Object { "stopping stray scenario pid=$($_.ProcessId)"; Stop-Process -Id $_.ProcessId -Force }
+}
+
+# Enable only the dev mod right before each launch (the other instance's boot may have rewritten
+# mods.json), then start exactly one instance in the desktop session.
+function Start-OniInstance([string]$Instance, [switch]$Server) {
+    & "$script:OniRoot\scripts\oni_mods.ps1" -Mode enable | Select-String 'mod_load_in_progress|ONI_Together_dev'
+    if ($Server) { & "$script:OniRoot\scripts\oni_task.ps1" -Instance $Instance -Server }
+    else { & "$script:OniRoot\scripts\oni_task.ps1" -Instance $Instance }
+}
+
+# Throws when two game processes share an exe path: something restarted an instance.
+function Assert-OniSingle {
+    $groups = @(Get-Process OxygenNotIncluded -ErrorAction SilentlyContinue | Group-Object Path | Where-Object { $_.Count -gt 1 })
+    if ($groups.Count -gt 0) {
+        throw ("second instance of {0}: pids {1}" -f $groups[0].Name, (($groups[0].Group | ForEach-Object { $_.Id }) -join ','))
+    }
 }
 
 function Get-OniJson([string]$Instance, [string]$Name) {

@@ -12,6 +12,6 @@ while ((Get-Date) -lt $deadline) {
 }
 "dev registered=$found"
 Start-Sleep -Seconds 20
-Get-Process OxygenNotIncluded -ErrorAction SilentlyContinue | ForEach-Object { "stopping pid=$($_.Id) session=$($_.SessionId)"; Stop-Process -Id $_.Id -Force }
+Get-Process Restarter, OxygenNotIncluded -ErrorAction SilentlyContinue | ForEach-Object { "stopping $($_.Name) pid=$($_.Id) session=$($_.SessionId)"; Stop-Process -Id $_.Id -Force }
 Start-Sleep -Seconds 3
 "still running=" + [bool](Get-Process OxygenNotIncluded -ErrorAction SilentlyContinue)

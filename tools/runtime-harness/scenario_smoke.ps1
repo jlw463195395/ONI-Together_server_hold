@@ -4,60 +4,71 @@ $ErrorActionPreference = 'Continue'
 . D:\oni-test\scripts\oni_ctl.ps1
 function Get-Field([string]$Line, [string]$Name) { if ($Line -match "$Name=(\S+)") { return $Matches[1] }; return '' }
 
-& D:\oni-test\scripts\oni_mods.ps1 -Mode enable | Select-String 'Together'
+$aborted = $false
+Clear-OniTest
 Remove-Item D:\oni-test\host\harness\*, D:\oni-test\client\harness\* -Force -ErrorAction SilentlyContinue
+try {
+    Start-OniInstance host
+    if (-not (Wait-OniReady host 90)) { throw 'host harness not ready within 90 s (dev mod not loaded?)' }
+    $t0 = Get-Date
+    $deadline = $t0.AddSeconds(300); $s = ''
+    while ((Get-Date) -lt $deadline) { Start-Sleep -Seconds 4; Assert-OniSingle; $s = Invoke-Oni host 'status' 20; if ($s -match 'inGame=True' -and $s -match 'inSession=True') { break } }
+    "HOST READY after {0:N0}s: {1}" -f ((Get-Date) - $t0).TotalSeconds, $s
+    if (-not ($s -match 'inGame=True' -and $s -match 'inSession=True')) { throw 'host did not load the save and start the server' }
 
-& D:\oni-test\scripts\oni_task.ps1 -Instance host
-if (-not (Wait-OniReady host 90)) { Stop-OniTest 'host harness not ready within 90 s (dev mod not loaded?)'; exit 1 }
-$t0 = Get-Date
-$deadline = $t0.AddSeconds(300); $s = ''
-while ((Get-Date) -lt $deadline) { Start-Sleep -Seconds 4; $s = Invoke-Oni host 'status' 20; if ($s -match 'inGame=True' -and $s -match 'inSession=True') { break } }
-"HOST READY after {0:N0}s: {1}" -f ((Get-Date) - $t0).TotalSeconds, $s
-if (-not ($s -match 'inGame=True' -and $s -match 'inSession=True')) { Stop-OniTest 'host did not load the save and start the server'; exit 1 }
+    Start-OniInstance client
+    if (-not (Wait-OniReady client 90)) { throw 'client harness not ready within 90 s (dev mod not loaded?)' }
+    $t0 = Get-Date
+    $deadline = $t0.AddSeconds(300); $c = ''
+    while ((Get-Date) -lt $deadline) { Start-Sleep -Seconds 4; Assert-OniSingle; $c = Invoke-Oni client 'status' 20; if ($c -match 'client=InGame') { break } }
+    "CLIENT READY after {0:N0}s: {1}" -f ((Get-Date) - $t0).TotalSeconds, $c
+    if (-not ($c -match 'client=InGame')) { throw 'client did not get into the game' }
 
-& D:\oni-test\scripts\oni_task.ps1 -Instance client
-if (-not (Wait-OniReady client 90)) { Stop-OniTest 'client harness not ready within 90 s (dev mod not loaded?)'; exit 1 }
-$t0 = Get-Date
-$deadline = $t0.AddSeconds(300); $c = ''
-while ((Get-Date) -lt $deadline) { Start-Sleep -Seconds 4; $c = Invoke-Oni client 'status' 20; if ($c -match 'client=InGame') { break } }
-"CLIENT READY after {0:N0}s: {1}" -f ((Get-Date) - $t0).TotalSeconds, $c
-if (-not ($c -match 'client=InGame')) { Stop-OniTest 'client did not get into the game'; exit 1 }
-
-# The host gives its own pause back once the client is ready; count raw unpauses still needed after that.
-Start-Sleep -Seconds 3
-$s = Invoke-Oni host 'status' 20
-"HOST AFTER JOIN: $s"
-$unpauses = 0
-while ($unpauses -lt 5 -and $s -match 'paused=True') {
-    Invoke-Oni host 'unpause' 20 | Out-Null; $unpauses++
-    Start-Sleep -Milliseconds 700
+    # The host gives its own pause back once the client is ready; count raw unpauses still needed after that.
+    Start-Sleep -Seconds 3
     $s = Invoke-Oni host 'status' 20
-}
-"UNPAUSE commands needed: $unpauses"
-Invoke-Oni host 'speed 2' 20 | Out-Null
-Start-Sleep -Seconds $RunSeconds
-Get-Process OxygenNotIncluded | ForEach-Object { "  proc pid={0} cpu_s={1:N0} ws_mb={2:N0}" -f $_.Id, $_.CPU, ($_.WorkingSet64 / 1MB) }
-Invoke-Oni host 'pause' 20 | Out-Null
-Start-Sleep -Seconds 8
-$hs = Invoke-Oni host 'status' 20
-$cs = Invoke-Oni client 'status' 20
-"CLOCK host={0} client={1} paused host={2} client={3}" -f (Get-Field $hs 'time'), (Get-Field $cs 'time'), (Get-Field $hs 'paused'), (Get-Field $cs 'paused')
+    "HOST AFTER JOIN: $s"
+    $unpauses = 0
+    while ($unpauses -lt 5 -and $s -match 'paused=True') {
+        Invoke-Oni host 'unpause' 20 | Out-Null; $unpauses++
+        Start-Sleep -Milliseconds 700
+        $s = Invoke-Oni host 'status' 20
+    }
+    "UNPAUSE commands needed: $unpauses"
+    Invoke-Oni host 'speed 2' 20 | Out-Null
+    Start-Sleep -Seconds $RunSeconds
+    Assert-OniSingle
+    Get-Process OxygenNotIncluded | ForEach-Object { "  proc pid={0} cpu_s={1:N0} ws_mb={2:N0}" -f $_.Id, $_.CPU, ($_.WorkingSet64 / 1MB) }
+    Invoke-Oni host 'pause' 20 | Out-Null
+    Start-Sleep -Seconds 8
+    $hs = Invoke-Oni host 'status' 20
+    $cs = Invoke-Oni client 'status' 20
+    "CLOCK host={0} client={1} paused host={2} client={3}" -f (Get-Field $hs 'time'), (Get-Field $cs 'time'), (Get-Field $hs 'paused'), (Get-Field $cs 'paused')
 
-Invoke-Oni host 'census h' 30 | Out-Null
-Invoke-Oni client 'census c' 30 | Out-Null
-$h = Get-OniJson host 'census_h'; $k = Get-OniJson client 'census_c'
-"CENSUS ids host=$($h.ids) client=$($k.ids)"
-$names = @($h.prefabs.PSObject.Properties.Name) + @($k.prefabs.PSObject.Properties.Name) | Sort-Object -Unique
-foreach ($n in $names) {
-    $hv = 0; $kv = 0
-    if ($h.prefabs.$n) { $hv = $h.prefabs.$n[0] }
-    if ($k.prefabs.$n) { $kv = $k.prefabs.$n[0] }
-    if ($hv -ne $kv) { "  DIFF {0} host={1} client={2}" -f $n, $hv, $kv }
+    Invoke-Oni host 'census h' 30 | Out-Null
+    Invoke-Oni client 'census c' 30 | Out-Null
+    $h = Get-OniJson host 'census_h'; $k = Get-OniJson client 'census_c'
+    "CENSUS ids host=$($h.ids) client=$($k.ids)"
+    $names = @($h.prefabs.PSObject.Properties.Name) + @($k.prefabs.PSObject.Properties.Name) | Sort-Object -Unique
+    foreach ($n in $names) {
+        $hv = 0; $kv = 0
+        if ($h.prefabs.$n) { $hv = $h.prefabs.$n[0] }
+        if ($k.prefabs.$n) { $kv = $k.prefabs.$n[0] }
+        if ($hv -ne $kv) { "  DIFF {0} host={1} client={2}" -f $n, $hv, $kv }
+    }
 }
-
-Invoke-Oni client 'quit' 15 | Out-Null
-Invoke-Oni host 'quit' 15 | Out-Null
-$deadline = (Get-Date).AddSeconds(60)
-while ((Get-Date) -lt $deadline -and (Get-Process OxygenNotIncluded -ErrorAction SilentlyContinue)) { Start-Sleep -Seconds 2 }
-Get-Process OxygenNotIncluded -ErrorAction SilentlyContinue | ForEach-Object { "force stopping pid=$($_.Id)"; Stop-Process -Id $_.Id -Force }
-& D:\oni-test\scripts\oni_mods.ps1 -Mode restore
+catch {
+    $aborted = $true
+    Stop-OniTest $_.Exception.Message
+}
+finally {
+    if (-not $aborted) {
+        Invoke-Oni client 'quit' 15 | Out-Null
+        Invoke-Oni host 'quit' 15 | Out-Null
+        $deadline = (Get-Date).AddSeconds(60)
+        while ((Get-Date) -lt $deadline -and (Get-Process OxygenNotIncluded -ErrorAction SilentlyContinue)) { Start-Sleep -Seconds 2 }
+        Stop-OniProcesses
+        & D:\oni-test\scripts\oni_mods.ps1 -Mode restore
+    }
+    "RESULT aborted=$aborted"
+}

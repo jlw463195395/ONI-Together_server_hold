@@ -27,7 +27,9 @@ if ($Mode -eq 'enable') {
     foreach ($mod in $json.mods) {
         $isDev = $mod.label.id -eq 'ONI_Together_dev' -and $mod.label.distribution_platform -eq 4
         if ($isDev) { $mod.enabled = $true; $mod.enabledForDlc = @('', 'EXPANSION1_ID'); $mod.crash_count = 0 }
-        elseif ($mod.label.title -match 'Multiplayer|Together') { $mod.enabled = $false; $mod.enabledForDlc = @() }
+        # Every other mod stays off during tests: Mod Updater updates workshop mods at boot and
+        # restarts the game through Restarter.exe, which spawned extra instances and safe-mode dialogs.
+        else { $mod.enabled = $false; $mod.enabledForDlc = @() }
     }
     $json.mod_load_in_progress = $false
     [IO.File]::WriteAllText($path, ($json | ConvertTo-Json -Depth 20), (New-Object Text.UTF8Encoding($false)))

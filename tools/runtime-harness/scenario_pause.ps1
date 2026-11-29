@@ -13,6 +13,7 @@ function Check([string]$Name, [bool]$Ok, [string]$Detail) {
 function Wait-Status([string]$Instance, [string]$Pattern, [int]$TimeoutSec) {
     $t0 = Get-Date; $deadline = $t0.AddSeconds($TimeoutSec); $s = ''
     while ((Get-Date) -lt $deadline) {
+        Assert-OniSingle
         $s = Invoke-Oni $Instance 'status' 20
         if ($s -match $Pattern) { break }
         Start-Sleep -Milliseconds 500
@@ -23,21 +24,21 @@ function Wait-Status([string]$Instance, [string]$Pattern, [int]$TimeoutSec) {
 "MODE server=$Server run=${RunSeconds}s"
 $clientQuit = $false
 $aborted = $false
-& D:\oni-test\scripts\oni_mods.ps1 -Mode enable | Select-String 'Together'
+Clear-OniTest
 Remove-Item D:\oni-test\host\harness\*, D:\oni-test\client\harness\* -Force -ErrorAction SilentlyContinue
 try {
-    if ($Server) { & D:\oni-test\scripts\oni_task.ps1 -Instance host -Server } else { & D:\oni-test\scripts\oni_task.ps1 -Instance host }
-    if (-not (Wait-OniReady host 90)) { $aborted = $true; Stop-OniTest 'host harness not ready within 90 s (dev mod not loaded?)'; return }
+    Start-OniInstance host -Server:$Server
+    if (-not (Wait-OniReady host 90)) { throw 'host harness not ready within 90 s (dev mod not loaded?)' }
     $r = Wait-Status host 'inSession=True.*inGame=True' 300
     "HOST READY after {0:N0}s: {1}" -f $r.Seconds, $r.Status
-    if (-not $r.Ok) { $aborted = $true; Stop-OniTest 'host did not load the save and start the server'; return }
+    if (-not $r.Ok) { throw 'host did not load the save and start the server' }
     Check 'host holds the world before anyone joins' ((Get-Field $r.Status 'paused') -eq 'True') (Get-Pause $r.Status)
 
-    & D:\oni-test\scripts\oni_task.ps1 -Instance client
-    if (-not (Wait-OniReady client 90)) { $aborted = $true; Stop-OniTest 'client harness not ready within 90 s (dev mod not loaded?)'; return }
+    Start-OniInstance client
+    if (-not (Wait-OniReady client 90)) { throw 'client harness not ready within 90 s (dev mod not loaded?)' }
     $c = Wait-Status client 'client=InGame' 300
     "CLIENT READY after {0:N0}s: {1}" -f $c.Seconds, $c.Status
-    if (-not $c.Ok) { $aborted = $true; Stop-OniTest 'client did not get into the game'; return }
+    if (-not $c.Ok) { throw 'client did not get into the game' }
 
     $h = Wait-Status host 'paused=False' 30
     Check 'host resumes after the join without an unpause' $h.Ok ("+{0:N1}s {1}" -f $h.Seconds, (Get-Pause $h.Status))
@@ -62,6 +63,7 @@ try {
 
     Invoke-Oni host 'speed 2' 20 | Out-Null
     Start-Sleep -Seconds $RunSeconds
+    Assert-OniSingle
     Get-Process OxygenNotIncluded | ForEach-Object { "  proc pid={0} cpu_s={1:N0} ws_mb={2:N0}" -f $_.Id, $_.CPU, ($_.WorkingSet64 / 1MB) }
     Invoke-Oni host 'toggle' 20 | Out-Null
     Start-Sleep -Seconds 8
@@ -89,6 +91,10 @@ try {
         Check 'listen host keeps running after the client left' ($s -match 'paused=False') (Get-Pause $s)
     }
 }
+catch {
+    $aborted = $true
+    Stop-OniTest $_.Exception.Message
+}
 finally {
     if ($aborted) {
         $script:Failures++
@@ -97,7 +103,7 @@ finally {
         Invoke-Oni host 'quit' 15 | Out-Null
         $deadline = (Get-Date).AddSeconds(60)
         while ((Get-Date) -lt $deadline -and (Get-Process OxygenNotIncluded -ErrorAction SilentlyContinue)) { Start-Sleep -Seconds 2 }
-        Get-Process OxygenNotIncluded -ErrorAction SilentlyContinue | ForEach-Object { "force stopping pid=$($_.Id)"; Stop-Process -Id $_.Id -Force }
+        Stop-OniProcesses
         & D:\oni-test\scripts\oni_mods.ps1 -Mode restore
     }
     "RESULT failures=$script:Failures aborted=$aborted"
