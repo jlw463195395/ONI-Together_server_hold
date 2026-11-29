@@ -58,8 +58,11 @@ namespace ONI_Together.SharedUniverse
 				TryAutoClaim();
 		}
 
-		/// <summary>Sends a claim for <paramref name="worldId"/> (<see cref="AutoClaimSpec.First"/> = lowest fresh home).</summary>
-		public static string RequestClaim(int worldId, bool randomCrew)
+		/// <summary>
+		/// Sends a claim for <paramref name="worldId"/> (<see cref="AutoClaimSpec.First"/> = lowest fresh home).
+		/// <paramref name="force"/> skips the local checks so the host's refusal can be tested (TestHarness "claim ... force").
+		/// </summary>
+		public static string RequestClaim(int worldId, bool randomCrew, bool force = false)
 		{
 			if (!MultiplayerSession.IsClient)
 				return "not connected as a client";
@@ -69,7 +72,7 @@ namespace ONI_Together.SharedUniverse
 				if (worldId < 0)
 					return "not sent: no fresh home offered (" + State.Describe() + ")";
 			}
-			if (!State.TryBeginRequest(worldId, Now, out int requestId, out string error))
+			if (!State.TryBeginRequest(worldId, Now, out int requestId, out string error, force))
 				return "not sent: " + error;
 
 			var crew = new List<ImmigrantOptionEntry>();

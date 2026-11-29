@@ -196,7 +196,8 @@ namespace ONI_Together.DebugTools
 		///  log TEXT | status | xy CELL | dumpc NAME CELL RADIUS | items CELL | universe | quit
 		///  entities NAME (every live networked object + the entity journal, see EntityDump)
 		///  entdiff HOST_JSON CLIENT_JSON NAME [DETAIL] (per-object diff of two entity dumps)
-		///  claims [NAME] | claim WORLD|first [random] | save [PATH]  (shared-universe claim flow)
+		///  claims [NAME] | claim WORLD|first [random] [force] | save [PATH]  (shared-universe claim flow)
+		///  worlds [NAME] (every world: start, discovered, printing pods, duplicants)
 		/// </summary>
 		private static string PauseStatus()
 		{
@@ -219,6 +220,8 @@ namespace ONI_Together.DebugTools
 					return ONI_Together.SharedUniverse.SharedUniverseCommands.Claims(a, WriteJson);
 				case "claim":
 					return ONI_Together.SharedUniverse.SharedUniverseCommands.Claim(a);
+				case "worlds":
+					return ONI_Together.SharedUniverse.SharedUniverseCommands.Worlds(a, WriteJson);
 				case "save":
 					return ONI_Together.SharedUniverse.SharedUniverseCommands.Save(a);
 				case "xy":

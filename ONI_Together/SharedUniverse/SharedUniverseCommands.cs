@@ -1,4 +1,6 @@
+using System.Collections.Generic;
 using System.Globalization;
+using System.Text;
 using ONI_Together.Networking;
 using Shared.SharedUniverse;
 
@@ -20,20 +22,95 @@ namespace ONI_Together.SharedUniverse
 			return line;
 		}
 
-		/// <summary>claim WORLD|first [random]: a client sends a request; the host (or an offline game) claims for itself.</summary>
+		/// <summary>
+		/// claim WORLD|first [random] [force]: a client sends a request; the host (or an offline game) claims for itself.
+		/// "force" makes a client send what its local checks would refuse, to test the host's refusal (the host's own claims
+		/// never had local checks: they go straight to <see cref="HomeClaimRules"/>).
+		/// </summary>
 		public static string Claim(string[] a)
 		{
 			if (a.Length < 2)
-				return "usage: claim <worldId>|first [random]";
+				return "usage: claim <worldId>|first [random] [force]";
 			int worldId;
 			if (string.Equals(a[1], "first", System.StringComparison.OrdinalIgnoreCase))
 				worldId = AutoClaimSpec.First;
 			else if (!int.TryParse(a[1], NumberStyles.None, CultureInfo.InvariantCulture, out worldId))
 				return $"bad world id '{a[1]}'";
-			bool random = a.Length > 2 && string.Equals(a[2], "random", System.StringComparison.OrdinalIgnoreCase);
+			bool random = false, force = false;
+			for (int i = 2; i < a.Length; i++)
+			{
+				if (string.Equals(a[i], "random", System.StringComparison.OrdinalIgnoreCase)) random = true;
+				else if (string.Equals(a[i], "force", System.StringComparison.OrdinalIgnoreCase)) force = true;
+				else return $"unknown option '{a[i]}' (random, force)";
+			}
 			return MultiplayerSession.IsClient
-				? HomeClaimClient.RequestClaim(worldId, random)
+				? HomeClaimClient.RequestClaim(worldId, random, force)
 				: HomeClaimService.ClaimForLocalHost(worldId, random);
+		}
+
+		/// <summary>
+		/// worlds [NAME]: every world of the cluster as this instance sees it (start, discovered, printing pods, live
+		/// duplicants, size), so host and client can be compared; NAME also writes worlds_NAME.json.
+		/// "w3:Forest+p1d3" = world 3, discovered (+, else -), one printing pod, three duplicants; "*" marks the start world.
+		/// </summary>
+		public static string Worlds(string[] a, System.Func<string, object, string> writeJson)
+		{
+			var cluster = ClusterManager.Instance;
+			if (cluster == null)
+				return "no ClusterManager (not in a game)";
+			var pods = new Dictionary<int, List<int>>();
+			foreach (var telepad in global::Components.Telepads.Items)
+			{
+				if (telepad == null)
+					continue;
+				int world = telepad.GetMyWorldId();
+				if (!pods.TryGetValue(world, out var cells))
+					pods[world] = cells = new List<int>();
+				cells.Add(Grid.PosToCell(telepad));
+			}
+
+			var list = new List<object>();
+			var line = new StringBuilder();
+			int discovered = 0, podCount = 0, dupeCount = 0;
+			foreach (var world in cluster.WorldContainers)
+			{
+				if (world == null)
+					continue;
+				pods.TryGetValue(world.id, out var podCells);
+				podCells ??= new List<int>();
+				int dupes = global::Components.LiveMinionIdentities.GetWorldItems(world.id).Count;
+				if (world.IsDiscovered) discovered++;
+				podCount += podCells.Count;
+				dupeCount += dupes;
+				var entity = world.GetComponent<ClusterGridEntity>();
+				list.Add(new Dictionary<string, object>
+				{
+					["world"] = world.id,
+					["worldName"] = world.worldName,
+					["name"] = entity != null ? entity.Name : string.Empty,
+					["start"] = world.IsStartWorld,
+					["discovered"] = world.IsDiscovered,
+					["dupeVisited"] = world.IsDupeVisited,
+					["interior"] = world.IsModuleInterior,
+					["pods"] = podCells.Count,
+					["podCells"] = podCells,
+					["dupes"] = dupes,
+					["offset"] = $"{world.WorldOffset.x},{world.WorldOffset.y}",
+					["size"] = $"{world.WorldSize.x}x{world.WorldSize.y}",
+				});
+				line.Append(' ').Append('w').Append(world.id).Append(':').Append(UniverseInfo.ShortWorldName(world.worldName))
+					.Append(world.IsStartWorld ? "*" : string.Empty).Append(world.IsDiscovered ? '+' : '-')
+					.Append('p').Append(podCells.Count).Append('d').Append(dupes);
+			}
+			string summary = $"worlds={list.Count} discovered={discovered} pods={podCount} dupes={dupeCount} grid={Grid.WidthInCells}x{Grid.HeightInCells}{line}";
+			if (a.Length > 1)
+				summary = writeJson("worlds_" + a[1], new Dictionary<string, object>
+				{
+					["host"] = MultiplayerSession.IsHost,
+					["grid"] = $"{Grid.WidthInCells}x{Grid.HeightInCells}",
+					["worlds"] = list,
+				}) + " " + summary;
+			return summary;
 		}
 
 		/// <summary>save [PATH]: SaveLoader.Save to the active save file (or PATH), so a scenario can reload the colony.</summary>

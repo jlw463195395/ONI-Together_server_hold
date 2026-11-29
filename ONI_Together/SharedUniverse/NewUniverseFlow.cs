@@ -28,6 +28,8 @@ namespace ONI_Together.SharedUniverse
 	/// </list>
 	/// Story traits are switched off (the destination screen picks five at random) so a seed always gives the same universe;
 	/// the result line carries the settings coordinate that reproduces it in the game's own UI.
+	/// A seed whose worldgen fails (the game's "not all seeds germinate" dialog) is confirmed like a player would, and the
+	/// next seed is tried, up to <see cref="MaxSeedAttempts"/> seeds (not for clusters with a fixed coordinate).
 	/// Every step that is unavailable or times out reports "auto new FAILED at &lt;step&gt;" and stops; the instance stays up.
 	/// </summary>
 	internal static class NewUniverseFlow
@@ -38,6 +40,11 @@ namespace ONI_Together.SharedUniverse
 		private const float StepTimeoutSeconds = 180f;
 		/// <summary>Loading the generated worlds into the game scene can take minutes on a slow machine.</summary>
 		private const float LoadTimeoutSeconds = 600f;
+		/// <summary>
+		/// Seeds tried in a row (seed, seed + 1, ...) when worldgen fails ("not all seeds germinate": a guaranteed template
+		/// found no room, e.g. seed 424242 on dlc4 PrehistoricSpacedOutAsteroid), as a player would retry in the game's UI.
+		/// </summary>
+		public const int MaxSeedAttempts = 5;
 
 		public static void Start(NewUniverseRequest request, System.Action<string> report)
 		{
@@ -53,29 +60,67 @@ namespace ONI_Together.SharedUniverse
 		private static IEnumerator Run(NewUniverseRequest request, System.Action<string> report)
 		{
 			float started = Time.realtimeSinceStartup;
-			string step = "settings";
-			string error = Guard(() => ApplySettings(request, report));
-			if (error != null) { Fail(report, step, error); yield break; }
-
-			step = "worldgen";
-			error = Guard(() => StartWorldGen());
-			if (error != null) { Fail(report, step, error); yield break; }
-
-			float deadline = Time.realtimeSinceStartup + WorldGenTimeoutSeconds;
-			float nextProgress = Time.realtimeSinceStartup + 30f;
-			while (!Utils.IsInGame())
+			string step;
+			string error;
+			float deadline;
+			int seed = request.Seed;
+			int attempt = 1;
+			while (true)
 			{
-				error = Guard(() => WorldGenErrors());
+				step = "settings";
+				bool fixedSeed = false;
+				error = Guard(() => ApplySettings(request, seed, report, out fixedSeed));
 				if (error != null) { Fail(report, step, error); yield break; }
-				if (Time.realtimeSinceStartup > deadline) { Fail(report, step, $"no game scene after {WorldGenTimeoutSeconds:F0} s"); yield break; }
-				if (Time.realtimeSinceStartup > nextProgress)
+
+				step = "worldgen";
+				float attemptStarted = Time.realtimeSinceStartup;
+				error = Guard(() => StartWorldGen());
+				if (error != null) { Fail(report, step, error); yield break; }
+
+				deadline = Time.realtimeSinceStartup + WorldGenTimeoutSeconds;
+				float nextProgress = Time.realtimeSinceStartup + 30f;
+				string genError = null;
+				while (!Utils.IsInGame())
 				{
-					nextProgress = Time.realtimeSinceStartup + 30f;
-					report($"auto new: worldgen {WorldGenProgress()} after {Time.realtimeSinceStartup - started:F0} s");
+					genError = Guard(() => WorldGenErrors());
+					if (genError != null) break;
+					if (Time.realtimeSinceStartup > deadline) { Fail(report, step, $"no game scene after {WorldGenTimeoutSeconds:F0} s"); yield break; }
+					if (Time.realtimeSinceStartup > nextProgress)
+					{
+						nextProgress = Time.realtimeSinceStartup + 30f;
+						report($"auto new: worldgen {WorldGenProgress()} after {Time.realtimeSinceStartup - started:F0} s");
+					}
+					yield return new WaitForSecondsRealtime(0.5f);
 				}
-				yield return new WaitForSecondsRealtime(0.5f);
+				if (genError == null)
+					break;
+				if (fixedSeed || attempt >= MaxSeedAttempts) { Fail(report, step, $"{genError} (seed {seed}, attempt {attempt}/{MaxSeedAttempts})"); yield break; }
+				report($"auto new: worldgen failed for seed {seed} after {Time.realtimeSinceStartup - attemptStarted:F0} s; retrying with seed {NewUniverseRequest.NextSeed(seed)} (attempt {attempt + 1}/{MaxSeedAttempts}): {genError}");
+
+				// Back to the main menu the way the error dialog's OK does (OfflineWorldGen.OnConfirmExit loads the frontend).
+				step = "worldgen retry";
+				MainMenu oldMenu = MainMenu.Instance;
+				bool confirmed = false;
+				float confirmAfter = Time.realtimeSinceStartup + 3f; // a moment for the worldgen thread to wind down, as a player would take
+				float confirmBy = confirmAfter + 10f;
+				deadline = Time.realtimeSinceStartup + StepTimeoutSeconds;
+				while (!confirmed || MainMenu.Instance == null || MainMenu.Instance == oldMenu || WorldGenScreen.Instance != null)
+				{
+					if (!confirmed && Time.realtimeSinceStartup > confirmAfter)
+					{
+						var dialog = UnityEngine.Object.FindFirstObjectByType<ConfirmDialogScreen>();
+						if (dialog != null) { error = Guard(() => { dialog.OnSelect_OK(); return null; }); confirmed = true; }
+						else if (Time.realtimeSinceStartup > confirmBy) { error = Guard(() => { App.LoadScene("frontend"); return null; }); confirmed = true; }
+						if (error != null) { Fail(report, step, "leaving the failed worldgen: " + error); yield break; }
+					}
+					if (Time.realtimeSinceStartup > deadline) { Fail(report, step, "no main menu after the failed worldgen"); yield break; }
+					yield return new WaitForSecondsRealtime(0.5f);
+				}
+				yield return new WaitForSecondsRealtime(2f); // as at boot: MainMenu.OnSpawn has finished
+				seed = NewUniverseRequest.NextSeed(seed);
+				attempt++;
 			}
-			report($"auto new: worldgen done after {Time.realtimeSinceStartup - started:F0} s, loading the game");
+			report($"auto new: worldgen done after {Time.realtimeSinceStartup - started:F0} s (seed {seed}, attempt {attempt}), loading the game");
 
 			step = "starting duplicants";
 			MinionSelectScreen screen = null;
@@ -138,12 +183,13 @@ namespace ONI_Together.SharedUniverse
 
 			string summary = null;
 			Guard(() => { summary = Summary(); return null; });
-			report($"auto new: hosting {request.Ip}:{request.Port} after {Time.realtimeSinceStartup - started:F0} s; save={savePath} {summary}");
+			report($"auto new: hosting {request.Ip}:{request.Port} after {Time.realtimeSinceStartup - started:F0} s; seedAttempts={attempt} save={savePath} {summary}");
 			Running = false;
 		}
 
-		private static string ApplySettings(NewUniverseRequest request, System.Action<string> report)
+		private static string ApplySettings(NewUniverseRequest request, int requestedSeed, System.Action<string> report, out bool fixedSeed)
 		{
+			fixedSeed = false;
 			if (MainMenu.Instance == null) return "not on the main menu";
 			var settings = CustomGameSettings.Instance;
 			if (settings == null) return "no CustomGameSettings";
@@ -165,7 +211,8 @@ namespace ONI_Together.SharedUniverse
 			settings.SetSurvivalDefaults();
 			DestinationSelectPanel.ChosenClusterCategorySetting = (int)layout.clusterCategory;
 			settings.SetQualitySetting(CustomGameSettingConfigs.ClusterLayout, request.ClusterId);
-			int seed = layout.fixedCoordinate != -1 ? layout.fixedCoordinate : request.Seed;
+			fixedSeed = layout.fixedCoordinate != -1;
+			int seed = fixedSeed ? layout.fixedCoordinate : requestedSeed;
 			settings.SetQualitySetting(CustomGameSettingConfigs.WorldgenSeed, seed.ToString(System.Globalization.CultureInfo.InvariantCulture));
 			// Saves must stay in the (redirected) local save folder, not Steam cloud.
 			settings.SetQualitySetting(CustomGameSettingConfigs.SaveToCloud, "Disabled");

@@ -80,6 +80,9 @@ namespace Shared.SharedUniverse
             return true;
         }
 
+        /// <summary>The seed tried after <paramref name="seed"/> failed worldgen; seeds are non-negative, so the last one wraps to 0.</summary>
+        public static int NextSeed(int seed) => seed < 0 || seed == int.MaxValue ? 0 : seed + 1;
+
         /// <summary>The colony name becomes a save folder, so only a conservative character set is accepted.</summary>
         public static bool IsValidColonyName(string? name)
         {

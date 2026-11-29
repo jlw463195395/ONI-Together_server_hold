@@ -51,8 +51,13 @@ namespace Shared.SharedUniverse
             Recompute();
         }
 
-        /// <summary>Validates locally and moves to <see cref="ClaimClientPhase.Requested"/>; the caller sends the packet.</summary>
-        public bool TryBeginRequest(int worldId, double now, out int requestId, out string error)
+        /// <summary>
+        /// Validates locally and moves to <see cref="ClaimClientPhase.Requested"/>; the caller sends the packet.
+        /// <paramref name="skipLocalChecks"/> (TestHarness "claim ... force") still needs the info, a persistent key and no
+        /// pending request, but sends what the host is expected to refuse (a second home, someone else's or an unknown world),
+        /// so the host's own refusal and its answer can be tested; the phase is recomputed from the answer's snapshot.
+        /// </summary>
+        public bool TryBeginRequest(int worldId, double now, out int requestId, out string error, bool skipLocalChecks = false)
         {
             requestId = 0;
             error = string.Empty;
@@ -64,7 +69,7 @@ namespace Shared.SharedUniverse
                 case ClaimClientPhase.NotSharedUniverse:
                     error = "not a shared universe";
                     return false;
-                case ClaimClientPhase.HasHome:
+                case ClaimClientPhase.HasHome when !skipLocalChecks:
                     error = $"already own home w{HomeWorldId}";
                     return false;
                 case ClaimClientPhase.Requested:
@@ -78,12 +83,12 @@ namespace Shared.SharedUniverse
             }
 
             var target = Info!.Find(worldId);
-            if (target == null)
+            if (target == null && !skipLocalChecks)
             {
                 error = $"w{worldId} is not a home world";
                 return false;
             }
-            if (!target.IsOffered)
+            if (target != null && !target.IsOffered && !skipLocalChecks)
             {
                 error = target.IsClaimed ? $"w{worldId} belongs to {target.OwnerName}" : $"w{worldId} has no printing pod";
                 return false;

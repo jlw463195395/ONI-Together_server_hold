@@ -1,9 +1,15 @@
-# Shared universe on 188: the host generates a new universe without clicks (ONI_TOGETHER_AUTO=new|...), the client
-# joins and claims the first fresh home with a crew it rolled itself (ONI_TOGETHER_AUTO_CLAIM=first), the host claims
-# another home with a random crew; both sides must show the crews on those worlds and the worlds discovered. Then the
-# host saves, both quit, the host reloads the save (and the client rejoins): claims, crews and discovery must survive.
-# Ends by quitting both instances and restoring mods.json.
-param([int]$Seed = 424242, [string]$Colony = 'OTUniverseTest', [int]$WorldGenTimeoutSec = 1800, [switch]$Server, [switch]$SkipReload)
+# Shared universe on 188, end to end. The host generates a new universe without clicks (ONI_TOGETHER_AUTO=new|...; a seed
+# whose worldgen fails is retried with the next one) and hosts it; `worlds` must show 16 worlds, one printing pod on each of
+# the six homes and the first crew only on the start world. The client joins and claims the first fresh home with a crew it
+# rolled itself (ONI_TOGETHER_AUTO_CLAIM=first); the host claims another home with a random crew. Both sides must show the
+# crews at their homes' pods (same NetIds), the homes discovered and the same claims, with a per-entity diff of 0.
+# Refusals: the client's local checks, the host's answers to forced client requests (`claim ... force`) and the host's own
+# claims of a taken world and of a second home. Then the host saves, both quit, the host reloads and the client rejoins:
+# claims, homes and crews persist and nobody is printed twice. Finally both run -RunMinutes at speed 3 with crews on three
+# worlds, then clocks, census, per-entity diff (all worlds) and pause/resume from both sides.
+# Ends by quitting both instances and restoring mods.json; harness folders and Player.logs go to D:\oni-test\runs\<time>.
+param([int]$Seed = 424242, [string]$Colony = 'OTUniverseTest', [int]$WorldGenTimeoutSec = 1800, [int]$RunMinutes = 3,
+    [switch]$Server, [switch]$SkipReload)
 $ErrorActionPreference = 'Continue'
 . D:\oni-test\scripts\oni_ctl.ps1
 function Get-Field([string]$Line, [string]$Name) { if ($Line -match "$Name=(\S+)") { return $Matches[1] }; return '' }
@@ -49,9 +55,103 @@ function Get-Dupes([string]$Instance, [string]$Name) {
     return @($json)
 }
 function Get-WorldDupes($Dupes, [int]$World) { return @($Dupes | Where-Object { $null -ne $_ -and $_.world -eq $World }) }
-function Show-Home($Entry) { if ($null -eq $Entry) { return 'missing' }; "w{0} {1} pod={2} dupes={3} discovered={4} owner={5}" -f $Entry.world, $Entry.worldName, $Entry.pod, $Entry.dupes, $Entry.discovered, $Entry.owner }
+function Get-NetIds($Dupes) { return ((@($Dupes | ForEach-Object { $_.netId }) | Sort-Object) -join ',') }
+function Show-Home($Entry) { if ($null -eq $Entry) { return 'missing' }; "w{0} {1} pod={2} dupes={3} discovered={4} founded={5} owner={6}" -f $Entry.world, $Entry.worldName, $Entry.pod, $Entry.dupes, $Entry.discovered, $Entry.founded, $Entry.owner }
+# "worlds NAME": the summary line and the per-world list (world, start, discovered, pods, podCells, dupes, size, ...).
+function Get-Worlds([string]$Instance, [string]$Name) {
+    $line = Invoke-Oni $Instance "worlds $Name" 30
+    $json = Get-OniJson $Instance "worlds_$Name"
+    $width = if ($null -ne $json -and $json.grid -match '^(\d+)x') { [int]$Matches[1] } else { 0 }
+    return @{ Line = ($line -replace '^.*=> \S+ ', ''); List = @(if ($null -ne $json) { $json.worlds }); Width = $width }
+}
+function Get-World($List, [int]$World) { return @($List | Where-Object { $_.world -eq $World }) | Select-Object -First 1 }
+function Get-Discovered($List) { return ((@($List | Where-Object { $_.discovered } | ForEach-Object { [int]$_.world }) | Sort-Object) -join ',') }
+# The client's homes are the host's last snapshot: owner, discovered, pod, founded and colony must agree.
+function Compare-Claims($HostJson, $ClientJson) {
+    $diffs = @()
+    foreach ($h in @($HostJson.homes)) {
+        $c = Get-Home $ClientJson ([int]$h.world)
+        if ($null -eq $c) { $diffs += "w$($h.world) missing on the client"; continue }
+        foreach ($f in 'owner', 'discovered', 'pod', 'founded', 'colony') { if ("$($h.$f)" -ne "$($c.$f)") { $diffs += "w$($h.world).$f host=$($h.$f) client=$($c.$f)" } }
+    }
+    if (@($ClientJson.homes).Count -ne @($HostJson.homes).Count) { $diffs += "homes host=$(@($HostJson.homes).Count) client=$(@($ClientJson.homes).Count)" }
+    return $diffs
+}
+function Get-XY([int]$Cell, [int]$Width) { return @(($Cell % $Width), [int][Math]::Floor($Cell / $Width)) }
+# NewBaseScreen-style arrival is (pod x + i + 1, pod y); the crew may have taken a few steps since.
+function Test-NearPod($Dupes, $WorldEntry, [int]$Width, [int]$Dx = 8, [int]$Dy = 4) {
+    if ($Width -le 0 -or $null -eq $WorldEntry -or @($WorldEntry.podCells).Count -eq 0 -or @($Dupes).Count -eq 0) { return $false }
+    $pod = Get-XY ([int]@($WorldEntry.podCells)[0]) $Width
+    foreach ($d in $Dupes) {
+        $p = Get-XY ([int]$d.cell) $Width
+        if ([Math]::Abs($p[0] - $pod[0]) -gt $Dx -or [Math]::Abs($p[1] - $pod[1]) -gt $Dy) { return $false }
+    }
+    return $true
+}
+function Show-Spots($Dupes, $WorldEntry, [int]$Width) {
+    if ($Width -le 0) { return 'no grid width' }
+    $pod = if ($null -ne $WorldEntry -and @($WorldEntry.podCells).Count -gt 0) { (Get-XY ([int]@($WorldEntry.podCells)[0]) $Width) -join ',' } else { '?' }
+    "pod=$pod " + ((@($Dupes) | ForEach-Object { "$($_.name)#$($_.netId)@" + ((Get-XY ([int]$_.cell) $Width) -join ',') }) -join ' ')
+}
+# Dumps every networked object on both sides (paused) and diffs them; Divergent = -1 when the report is missing.
+function Invoke-EntDiff([string]$Tag) {
+    $he = Invoke-Oni host "entities h$Tag" 120
+    $ce = Invoke-Oni client "entities c$Tag" 120
+    Invoke-Oni client "entdiff D:\oni-test\host\harness\entities_h$Tag.json D:\oni-test\client\harness\entities_c$Tag.json hc$Tag 150" 180 | Out-Null
+    $report = "D:\oni-test\client\harness\entdiff_hc$Tag.txt"
+    $out = @("ENTITIES host: " + ($he -replace '^.*=> ', ''), "ENTITIES client: " + ($ce -replace '^.*=> ', ''))
+    if (-not (Test-Path $report)) { return @{ Divergent = -1; Lines = $out + "ENTDIFF $Tag missing" } }
+    $lines = @(Get-Content $report)
+    $out += @($lines | Where-Object { $_ -match '^(ENTDIFF|  PREFAB)' } | Select-Object -First 16)
+    $divergent = if ($lines.Count -gt 0 -and $lines[0] -match 'divergent=(\d+)') { [int]$Matches[1] } else { -1 }
+    return @{ Divergent = $divergent; Lines = $out }
+}
+# Census of both sides by prefab (like scenario_smoke.ps1).
+function Compare-Census([string]$Tag) {
+    Invoke-Oni host "census h$Tag" 30 | Out-Null
+    Invoke-Oni client "census c$Tag" 30 | Out-Null
+    $h = Get-OniJson host "census_h$Tag"; $k = Get-OniJson client "census_c$Tag"
+    $out = @("CENSUS $Tag ids host=$($h.ids) client=$($k.ids)")
+    $names = @($h.prefabs.PSObject.Properties.Name) + @($k.prefabs.PSObject.Properties.Name) | Sort-Object -Unique
+    foreach ($n in $names) {
+        $hv = 0; $kv = 0
+        if ($h.prefabs.$n) { $hv = $h.prefabs.$n[0] }
+        if ($k.prefabs.$n) { $kv = $k.prefabs.$n[0] }
+        if ($hv -ne $kv) { $out += "  DIFF {0} host={1} client={2}" -f $n, $hv, $kv }
+    }
+    return $out
+}
+# "toggle" on $Who (the space bar); both sides must report paused=$Expect within 10 s.
+function Test-Toggle([string]$Who, [string]$Expect) {
+    $t0 = Get-Date
+    Invoke-Oni $Who 'toggle' 20 | Out-Null
+    $deadline = $t0.AddSeconds(10); $hs = ''; $cs = ''
+    while ((Get-Date) -lt $deadline) {
+        $hs = Invoke-Oni host 'status' 20; $cs = Invoke-Oni client 'status' 20
+        if ((Get-Field $hs 'paused') -eq $Expect -and (Get-Field $cs 'paused') -eq $Expect) { break }
+        Start-Sleep -Milliseconds 300
+    }
+    $ok = (Get-Field $hs 'paused') -eq $Expect -and (Get-Field $cs 'paused') -eq $Expect
+    return @{ Ok = $ok; Detail = ("{0} toggle -> paused={1}: +{2:N1}s host paused={3} pauses={4} hold={5} client paused={6} pauses={7}" -f $Who, $Expect, ((Get-Date) - $t0).TotalSeconds, (Get-Field $hs 'paused'), (Get-Field $hs 'pauses'), (Get-Field $hs 'hold'), (Get-Field $cs 'paused'), (Get-Field $cs 'pauses')) }
+}
+function Count-Log([string]$Instance, [string]$Pattern) {
+    return @(Select-String -Path "$script:OniRoot\$Instance\Player.log" -Pattern $Pattern -ErrorAction SilentlyContinue).Count
+}
+# Both harness folders and Player.logs of a phase (every launch rewrites Player.log) into this run's folder.
+function Save-Phase([string]$Phase) {
+    foreach ($instance in 'host', 'client') {
+        Copy-Item "$script:OniRoot\$instance\harness" "$run\$Phase-$instance-harness" -Recurse -ErrorAction SilentlyContinue
+        Copy-Item "$script:OniRoot\$instance\Player.log" "$run\$Phase-$instance-Player.log" -ErrorAction SilentlyContinue
+    }
+}
+function Show-LogLines([string]$Instance, [string]$Pattern, [int]$Max) {
+    @(Select-String -Path "$script:OniRoot\$Instance\Player.log" -Pattern $Pattern -ErrorAction SilentlyContinue | Select-Object -First $Max) |
+        ForEach-Object { $t = $_.Line.Trim(); "  LOG {0}: {1}" -f $Instance, $t.Substring(0, [Math]::Min(230, $t.Length)) }
+}
 
-"MODE seed=$Seed colony=$Colony server=$Server reload=$(-not $SkipReload)"
+"MODE seed=$Seed colony=$Colony server=$Server reload=$(-not $SkipReload) runMinutes=$RunMinutes"
+$run = "$script:OniRoot\runs\" + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-universe'
+New-Item -ItemType Directory -Force $run | Out-Null
 $aborted = $false
 $quitDone = $false
 $saveFiles = "$script:OniRoot\host\klei\OxygenNotIncluded\save_files"
@@ -70,21 +170,32 @@ try {
     $savePath = if ($hosting -match 'save=(.+?\.sav)') { $Matches[1] } else { '' }
     "HOST HOSTING after {0:N0}s save=$savePath" -f ((Get-Date) - $t0).TotalSeconds
     Check 'new universe saved' ($savePath -ne '' -and (Test-Path $savePath)) $savePath
+    "WORLDGEN LOG: failures={0} template={1} spacePOI={2} errors={3} exceptions={4}" -f (Count-Log host 'Worldgen Failure'), (Count-Log host 'TemplateSpawning|Could not place'), (Count-Log host 'no room for a Space POI'), (Count-Log host '\[ERROR\]'), (Count-Log host 'Exception')
+    Show-LogLines host 'Worldgen Failure|WorldgenException|TemplateSpawning:|no room for a Space POI|\[ERROR\]' 14
     "UNIVERSE " + (Invoke-Oni host 'universe' 20)
     "SEED " + (Invoke-Oni host 'seed' 20)
+    "STATUS " + (Invoke-Oni host 'status' 20)
 
+    $w0 = Get-Worlds host 'h0'
+    "WORLDS host: " + $w0.Line
+    $homesW = @($w0.List | Where-Object { $_.pods -gt 0 })
+    Check 'sixteen worlds' ($w0.List.Count -eq 16) "worlds=$($w0.List.Count)"
+    Check 'one printing pod on each of six worlds' ($homesW.Count -eq 6 -and @($w0.List | Where-Object { $_.pods -gt 1 }).Count -eq 0) (($w0.List | ForEach-Object { "w$($_.world)=$($_.pods)" }) -join ' ')
+    Check 'first crew only on the start world' (@($w0.List | Where-Object { $_.dupes -gt 0 -and -not $_.start }).Count -eq 0 -and @($w0.List | Where-Object { $_.start -and $_.dupes -ge 1 }).Count -eq 1) (($w0.List | Where-Object { $_.dupes -gt 0 } | ForEach-Object { "w$($_.world)=$($_.dupes)" }) -join ' ')
+    "INFO discovered worlds before any claim: " + (Get-Discovered $w0.List)
     $h0 = Wait-Claims host 'h0' { param($j) $j.shared } 30
     "HOST CLAIMS " + $h0.Line
     $homes = @($h0.Json.homes)
     $hostKey = $h0.Json.localKey
     Check 'shared universe with six claimable homes' ($h0.Ok -and $homes.Count -eq 6) ("homes={0}" -f $homes.Count)
+    Check 'the pods are on the six homes' ((((@($homesW | ForEach-Object { [int]$_.world }) | Sort-Object) -join ',') -eq ((@($homes | ForEach-Object { [int]$_.world }) | Sort-Object) -join ','))) ("pods on {0}; homes {1}" -f ((@($homesW | ForEach-Object { $_.world }) | Sort-Object) -join ','), ((@($homes | ForEach-Object { $_.world }) | Sort-Object) -join ','))
     Check 'every home has a printing pod' (@($homes | Where-Object { -not $_.pod }).Count -eq 0) (($homes | ForEach-Object { "w$($_.world)=$($_.pod)" }) -join ' ')
     $start = @($homes | Where-Object { $_.start }) | Select-Object -First 1
     Check 'start world holds the first crew and is discovered' ($null -ne $start -and $start.dupes -ge 1 -and $start.discovered) (Show-Home $start)
     Check 'other homes start without duplicants' (@($homes | Where-Object { -not $_.start -and $_.dupes -gt 0 }).Count -eq 0) (($homes | ForEach-Object { Show-Home $_ }) -join '; ')
-    # Informational: a home inside the start's revealed starmap radius may already be discovered.
     "INFO homes discovered before any claim: " + ((@($homes | Where-Object { $_.discovered }) | ForEach-Object { "w$($_.world)" }) -join ',')
     Check 'nothing claimed yet' ($h0.Json.claimed -eq 0) "claimed=$($h0.Json.claimed)"
+    $startDupes = @(Get-WorldDupes (Get-Dupes host 'h0') $start.world)
 
     # --- 2. client joins and claims the first fresh home with its own crew ---------------------------
     Set-OniEnv client @{ ONI_TOGETHER_AUTO_CLAIM = 'first' }
@@ -99,25 +210,39 @@ try {
     $clientHome = [int]$c1.Json.home
     Check 'client claimed a home by itself' $c1.Ok ("phase={0} home={1} last={2} '{3}'" -f $c1.Json.phase, $clientHome, $c1.Json.last, $c1.Json.lastMessage)
     Check 'client claimed a fresh non-start home' ($c1.Ok -and $null -ne $start -and $clientHome -ne $start.world) "home=$clientHome start=$($start.world)"
+    Show-LogLines host 'Sent universe info|Claim request|Holding claim|\] Claim ' 6
 
-    $h1 = Wait-Claims host 'h1' { param($j) (Get-Home $j $clientHome).dupes -ge 1 } 30
+    $h1 = Wait-Claims host 'h1' { param($j) (Get-Home $j $clientHome).dupes -ge 3 } 30
     $hh = Get-Home $h1.Json $clientHome
     Check 'host records the client as owner' ($null -ne $hh -and $hh.owner -eq $clientKey) (Show-Home $hh)
     Check 'client home is discovered on the host' ($null -ne $hh -and $hh.discovered) (Show-Home $hh)
     Check 'client crew is on its home (host)' ($null -ne $hh -and $hh.dupes -eq 3) (Show-Home $hh)
-    $ch = Get-Home $c1.Json $clientHome
-    Check 'client sees its own claim' ($null -ne $ch -and $ch.owner -eq $clientKey) (Show-Home $ch)
-
-    Start-Sleep -Seconds 3
     $hd = Get-Dupes host 'h1'; $cd = Get-Dupes client 'c1'
+    $wh1 = Get-Worlds host 'h1'; $wc1 = Get-Worlds client 'c1'
+    "WORLDS host: " + $wh1.Line
+    "WORLDS client: " + $wc1.Line
     $hw = Get-WorldDupes $hd $clientHome; $cw = Get-WorldDupes $cd $clientHome
-    "DUPES host total={0} on w{1}: {2}" -f $hd.Count, $clientHome, (($hw | ForEach-Object { "$($_.name)#$($_.netId)" }) -join ', ')
-    "DUPES client total={0} on w{1}: {2}" -f $cd.Count, $clientHome, (($cw | ForEach-Object { "$($_.name)#$($_.netId)" }) -join ', ')
+    "DUPES host total={0} on w{1}: {2}" -f $hd.Count, $clientHome, (Show-Spots $hw (Get-World $wh1.List $clientHome) $wh1.Width)
+    "DUPES client total={0} on w{1}: {2}" -f $cd.Count, $clientHome, (Show-Spots $cw (Get-World $wc1.List $clientHome) $wc1.Width)
     Check 'host dump: three duplicants on the client home' ($hw.Count -eq 3) "count=$($hw.Count)"
-    Check 'client dump: the same duplicants on its home' ($cw.Count -eq 3 -and ((@($hw | ForEach-Object { $_.netId }) | Sort-Object) -join ',') -eq ((@($cw | ForEach-Object { $_.netId }) | Sort-Object) -join ',')) ("host={0} client={1}" -f ((@($hw | ForEach-Object { $_.netId }) | Sort-Object) -join ','), ((@($cw | ForEach-Object { $_.netId }) | Sort-Object) -join ','))
-    Check 'total duplicants agree' ($hd.Count -eq $cd.Count) "host=$($hd.Count) client=$($cd.Count)"
+    Check 'client dump: the same duplicants on its home' ($cw.Count -eq 3 -and (Get-NetIds $hw) -eq (Get-NetIds $cw)) ("host={0} client={1}" -f (Get-NetIds $hw), (Get-NetIds $cw))
+    Check 'the crew arrived at the home pod (both sides)' ((Test-NearPod $hw (Get-World $wh1.List $clientHome) $wh1.Width) -and (Test-NearPod $cw (Get-World $wc1.List $clientHome) $wc1.Width)) 'within 8 cells across, 4 up or down'
+    Check 'total duplicants agree' ($hd.Count -eq $cd.Count -and $hd.Count -eq $startDupes.Count + 3) "host=$($hd.Count) client=$($cd.Count) start=$($startDupes.Count)"
+    Check 'client home is discovered on the client' ((Get-World $wc1.List $clientHome).discovered -eq $true) ("client discovered: " + (Get-Discovered $wc1.List))
+    Check 'same discovered worlds on both sides' ((Get-Discovered $wh1.List) -eq (Get-Discovered $wc1.List)) ("host={0} client={1}" -f (Get-Discovered $wh1.List), (Get-Discovered $wc1.List))
+    $cc1 = Wait-Claims client 'c1b' { param($j) $true } 5
+    $diffs = @(Compare-Claims $h1.Json $cc1.Json)
+    Check 'claims match on host and client' ($diffs.Count -eq 0) ($(if ($diffs.Count -eq 0) { "homes=$(@($h1.Json.homes).Count) claimed=$($h1.Json.claimed)" } else { $diffs -join '; ' }))
 
-    # --- 3. the listen-server host claims another home with a random crew ------------------------------
+    $p = Test-Toggle host 'True'
+    Check 'host pauses for the claim diff' $p.Ok $p.Detail
+    Start-Sleep -Seconds 8
+    $e = Invoke-EntDiff 'claim'
+    $e.Lines
+    Check 'per-entity diff 0 after the client claim' ($e.Divergent -eq 0) "divergent=$($e.Divergent)"
+    $p = Test-Toggle host 'False'
+    Check 'host resumes after the claim diff' $p.Ok $p.Detail
+    # --- 3. the listen-server host claims another home with a random crew; refusals ------------------------
     $r = Invoke-Oni host 'claim first random' 30
     "HOST CLAIM $r"
     $hostHome = if ($r -match ' w(\d+) Claimed') { [int]$Matches[1] } else { -1 }
@@ -129,14 +254,41 @@ try {
     Check 'client learns the host claim from the broadcast' $c2.Ok (Show-Home (Get-Home $c2.Json $hostHome))
     $deadline = (Get-Date).AddSeconds(30)
     do { Start-Sleep -Seconds 2; $cw2 = Get-WorldDupes (Get-Dupes client 'c2') $hostHome } while ($cw2.Count -lt 3 -and (Get-Date) -lt $deadline)
-    Check 'client dump: the host crew arrived' ($cw2.Count -eq 3) "count=$($cw2.Count)"
+    $hw2 = Get-WorldDupes (Get-Dupes host 'h2') $hostHome
+    $wh2 = Get-Worlds host 'h2'; $wc2 = Get-Worlds client 'c2'
+    "DUPES host on w{0}: {1}" -f $hostHome, (Show-Spots $hw2 (Get-World $wh2.List $hostHome) $wh2.Width)
+    "DUPES client on w{0}: {1}" -f $hostHome, (Show-Spots $cw2 (Get-World $wc2.List $hostHome) $wc2.Width)
+    Check 'client dump: the host crew arrived' ($cw2.Count -eq 3 -and (Get-NetIds $cw2) -eq (Get-NetIds $hw2)) ("host={0} client={1}" -f (Get-NetIds $hw2), (Get-NetIds $cw2))
+    Check 'host crew at its pod (both sides)' ((Test-NearPod $hw2 (Get-World $wh2.List $hostHome) $wh2.Width) -and (Test-NearPod $cw2 (Get-World $wc2.List $hostHome) $wc2.Width)) 'within 8 cells across, 4 up or down'
+    Check 'host home discovered on both sides' ((Get-World $wh2.List $hostHome).discovered -eq $true -and (Get-World $wc2.List $hostHome).discovered -eq $true) ("host={0} client={1}" -f (Get-Discovered $wh2.List), (Get-Discovered $wc2.List))
 
+    # Refused before sending (client-side checks).
     $deny = Invoke-Oni client "claim $hostHome" 20
-    Check 'client cannot claim the host home' ($deny -match 'not sent: ') $deny
+    Check 'client cannot claim the host home (local check)' ($deny -match 'not sent: ') $deny
     $deny2 = Invoke-Oni client 'claim first' 20
-    Check 'client cannot claim a second home' ($deny2 -match 'not sent: (already own|no fresh home)') $deny2
-
-    # --- 4. save, quit, reload -------------------------------------------------------------------------
+    Check 'client cannot claim a second home (local check)' ($deny2 -match 'not sent: (already own|no fresh home)') $deny2
+    # Refused by the host: forced client requests and the host's own claims.
+    $refusedBefore = Count-Log host 'Claim refused'
+    $f1 = Invoke-Oni client "claim $hostHome force" 20
+    $cf1 = Wait-Claims client 'cf1' { param($j) $j.last -eq 'TakenByOther' } 30
+    Check 'host refuses the client a taken world' ($f1 -match 'sent request' -and $cf1.Ok -and $cf1.Json.phase -eq 'HasHome' -and [int]$cf1.Json.home -eq $clientHome) ("{0} -> phase={1} home={2} last={3} '{4}'" -f ($f1 -replace '^.*=> ', ''), $cf1.Json.phase, $cf1.Json.home, $cf1.Json.last, $cf1.Json.lastMessage)
+    $f2 = Invoke-Oni client 'claim first force' 20
+    $cf2 = Wait-Claims client 'cf2' { param($j) $j.last -eq 'AlreadyHasHome' } 30
+    Check 'host refuses the client a second home' ($f2 -match 'sent request' -and $cf2.Ok -and $cf2.Json.phase -eq 'HasHome' -and [int]$cf2.Json.home -eq $clientHome) ("{0} -> phase={1} home={2} last={3} '{4}'" -f ($f2 -replace '^.*=> ', ''), $cf2.Json.phase, $cf2.Json.home, $cf2.Json.last, $cf2.Json.lastMessage)
+    $hr1 = Invoke-Oni host "claim $clientHome" 30
+    Check 'host cannot claim the client home' ($hr1 -match 'TakenByOther') ($hr1 -replace '^.*=> ', '')
+    $hr2 = Invoke-Oni host 'claim first' 30
+    Check 'host cannot claim a second home' ($hr2 -match 'AlreadyHasHome') ($hr2 -replace '^.*=> ', '')
+    Start-Sleep -Seconds 2
+    "INFO host 'Claim refused' lines: {0} -> {1}" -f $refusedBefore, (Count-Log host 'Claim refused')
+    $hd2 = Get-Dupes host 'h2r'; $cd2 = Get-Dupes client 'c2r'
+    Check 'refusals printed nobody' ($hd2.Count -eq $startDupes.Count + 6 -and $cd2.Count -eq $hd2.Count) "host=$($hd2.Count) client=$($cd2.Count)"
+    $hc2 = Wait-Claims host 'h2b' { param($j) $true } 5
+    $cc2 = Wait-Claims client 'c2b' { param($j) $true } 5
+    $diffs = @(Compare-Claims $hc2.Json $cc2.Json)
+    Check 'claims still match after the refusals' ($diffs.Count -eq 0 -and $hc2.Json.claimed -eq 2) ($(if ($diffs.Count -eq 0) { "claimed=$($hc2.Json.claimed)" } else { $diffs -join '; ' }))
+    # --- 4. save, quit, reload, rejoin -------------------------------------------------------------------
+    $allIds = Get-NetIds $hd2
     $s = Invoke-Oni host 'save' 180
     "SAVE $s"
     Check 'host saved the colony' ($s -match 'saved .*claims=2') $s
@@ -146,30 +298,89 @@ try {
     while ((Get-Date) -lt $deadline -and (Get-Process OxygenNotIncluded -ErrorAction SilentlyContinue)) { Start-Sleep -Seconds 2 }
     Stop-OniProcesses
     $quitDone = $true
+    Save-Phase 'p1'
 
     if (-not $SkipReload) {
         Clear-OniHarness host; Clear-OniHarness client
         Set-OniEnv host @{ ONI_TOGETHER_AUTO = "host|$savePath|127.0.0.1|8090" }
+        $t3 = Get-Date
         Start-OniInstance host -Server:$Server
         $quitDone = $false
         if (-not (Wait-OniReady host 90)) { throw 'host harness not ready after the reload' }
         $r3 = Wait-Status host 'inSession=True.*inGame=True' 600
-        "HOST RELOADED after {0:N0}s: {1}" -f $r3.Seconds, $r3.Status
+        "HOST RELOADED after {0:N0}s (from launch {1:N0}s): {2}" -f $r3.Seconds, ((Get-Date) - $t3).TotalSeconds, $r3.Status
         if (-not $r3.Ok) { throw 'host did not reload the universe save' }
         "UNIVERSE " + (Invoke-Oni host 'universe' 20)
+        Show-LogLines host 'Loaded .* known players|\[SharedUniverse\] Save data' 4
         $h3 = Wait-Claims host 'h3' { param($j) $j.shared } 30
         $a = Get-Home $h3.Json $clientHome; $b = Get-Home $h3.Json $hostHome
-        Check 'client claim persisted' ($null -ne $a -and $a.owner -eq $clientKey -and $a.discovered -and $a.dupes -eq 3) (Show-Home $a)
-        Check 'host claim persisted' ($null -ne $b -and $b.owner -eq $hostKey -and $b.discovered -and $b.dupes -eq 3) (Show-Home $b)
+        Check 'client claim persisted' ($null -ne $a -and $a.owner -eq $clientKey -and $a.discovered -and $a.dupes -eq 3 -and $a.founded) (Show-Home $a)
+        Check 'host claim persisted' ($null -ne $b -and $b.owner -eq $hostKey -and $b.discovered -and $b.dupes -eq 3 -and $b.founded) (Show-Home $b)
         $hd3 = Get-Dupes host 'h3'
-        Check 'reloaded dump: crews on their homes' ((Get-WorldDupes $hd3 $clientHome).Count -eq 3 -and (Get-WorldDupes $hd3 $hostHome).Count -eq 3) ("w{0}={1} w{2}={3}" -f $clientHome, (Get-WorldDupes $hd3 $clientHome).Count, $hostHome, (Get-WorldDupes $hd3 $hostHome).Count)
+        $wh3 = Get-Worlds host 'h3'
+        "WORLDS host after reload: " + $wh3.Line
+        Check 'reloaded dump: crews on their homes, nobody twice' ((Get-WorldDupes $hd3 $clientHome).Count -eq 3 -and (Get-WorldDupes $hd3 $hostHome).Count -eq 3 -and (Get-NetIds $hd3) -eq $allIds) ("w{0}={1} w{2}={3} total={4} ids same={5}" -f $clientHome, (Get-WorldDupes $hd3 $clientHome).Count, $hostHome, (Get-WorldDupes $hd3 $hostHome).Count, $hd3.Count, ((Get-NetIds $hd3) -eq $allIds))
+        Check 'reloaded worlds: three homes discovered' ((Get-World $wh3.List $clientHome).discovered -eq $true -and (Get-World $wh3.List $hostHome).discovered -eq $true -and (Get-World $wh3.List $start.world).discovered -eq $true) ("discovered=" + (Get-Discovered $wh3.List))
 
+        # Auto claim stays on for the rejoin: a client that already has a home must not claim again.
+        Set-OniEnv client @{ ONI_TOGETHER_AUTO_CLAIM = 'first' }
         Start-OniInstance client
         if (-not (Wait-OniReady client 90)) { throw 'client harness not ready for the rejoin' }
         $c3s = Wait-Status client 'client=InGame' 600
+        "CLIENT REJOINED after {0:N0}s: {1}" -f $c3s.Seconds, $c3s.Status
         if (-not $c3s.Ok) { throw 'client did not rejoin' }
         $c3 = Wait-Claims client 'c3' { param($j) $j.phase -eq 'HasHome' } 60
-        Check 'rejoined client still owns its home' ($c3.Ok -and [int]$c3.Json.home -eq $clientHome -and $c3.Json.localKey -eq $clientKey) ("phase={0} home={1}" -f $c3.Json.phase, $c3.Json.home)
+        Check 'rejoined client still owns its home' ($c3.Ok -and [int]$c3.Json.home -eq $clientHome -and $c3.Json.localKey -eq $clientKey) ("phase={0} home={1} auto attempts: {2}" -f $c3.Json.phase, $c3.Json.home, ($c3.Line -replace '^.*auto=', ''))
+        Start-Sleep -Seconds 3
+        $hd4 = Get-Dupes host 'h4'; $cd4 = Get-Dupes client 'c4'
+        Check 'rejoin: same duplicants on both sides, nobody printed twice' ((Get-NetIds $hd4) -eq $allIds -and (Get-NetIds $cd4) -eq $allIds) ("host={0} client={1} expected={2}" -f $hd4.Count, $cd4.Count, @($allIds -split ',').Count)
+        Check 'rejoin: no claim was processed again' ((Count-Log host '\] Claim ') -eq 0 -and (Count-Log client 'Auto claim') -eq 0) ("host claim lines={0} client auto-claim lines={1}" -f (Count-Log host '\] Claim '), (Count-Log client 'Auto claim'))
+        $wc4 = Get-Worlds client 'c4'
+        Check 'rejoin: same discovered worlds on both sides' ((Get-Discovered $wh3.List) -eq (Get-Discovered $wc4.List)) ("host={0} client={1}" -f (Get-Discovered $wh3.List), (Get-Discovered $wc4.List))
+        $diffs = @(Compare-Claims (Wait-Claims host 'h4' { param($j) $true } 5).Json $c3.Json)
+        Check 'rejoin: claims match on host and client' ($diffs.Count -eq 0) ($diffs -join '; ')
+
+        # --- 5. both run at speed 3 with crews on three worlds, then compare -----------------------------
+        $s5 = Invoke-Oni host 'status' 20
+        if ((Get-Field $s5 'paused') -eq 'True') { $p = Test-Toggle host 'False'; "RESUME before the run: " + $p.Detail }
+        Invoke-Oni host 'speed 2' 20 | Out-Null
+        $s5 = Invoke-Oni host 'status' 20
+        $runStart = Get-Date; $time0 = [double](Get-Field $s5 'time')
+        "RUN {0} min at speed 3 from game time {1} (paused={2})" -f $RunMinutes, $time0, (Get-Field $s5 'paused')
+        $runEnd = $runStart.AddMinutes($RunMinutes); $nextReport = $runStart.AddSeconds(60)
+        while ((Get-Date) -lt $runEnd) {
+            Start-Sleep -Seconds 5
+            Assert-OniSingle
+            if ((Get-Date) -ge $nextReport) {
+                $nextReport = $nextReport.AddSeconds(60)
+                $hs = Invoke-Oni host 'status' 20; $cs = Invoke-Oni client 'status' 20
+                "  t+{0:N0}s host time={1} speed={2} paused={3} ids={4} | client time={5} paused={6} ids={7}" -f ((Get-Date) - $runStart).TotalSeconds, (Get-Field $hs 'time'), (Get-Field $hs 'speed'), (Get-Field $hs 'paused'), (Get-Field $hs 'ids'), (Get-Field $cs 'time'), (Get-Field $cs 'paused'), (Get-Field $cs 'ids')
+            }
+        }
+        $hs = Invoke-Oni host 'status' 20
+        $wall = ((Get-Date) - $runStart).TotalSeconds
+        "RATE host game seconds per wall second: {0:N2} ({1:N1} game s in {2:N0} s; 3.00 = full speed 3)" -f (([double](Get-Field $hs 'time') - $time0) / $wall), ([double](Get-Field $hs 'time') - $time0), $wall
+        Get-Process OxygenNotIncluded | ForEach-Object { "  proc pid={0} cpu_s={1:N0} ws_mb={2:N0} path={3}" -f $_.Id, $_.CPU, ($_.WorkingSet64 / 1MB), $_.Path }
+        $p = Test-Toggle host 'True'
+        Check 'host pauses after the run' $p.Ok $p.Detail
+        Start-Sleep -Seconds 8
+        $hs = Invoke-Oni host 'status' 20; $cs = Invoke-Oni client 'status' 20
+        "CLOCK host={0} client={1} cycle host={2} client={3}" -f (Get-Field $hs 'time'), (Get-Field $cs 'time'), (Get-Field $hs 'cycle'), (Get-Field $cs 'cycle')
+        Check 'clocks agree after the run' ([Math]::Abs([double](Get-Field $hs 'time') - [double](Get-Field $cs 'time')) -lt 1.0) ("host={0} client={1}" -f (Get-Field $hs 'time'), (Get-Field $cs 'time'))
+        Compare-Census 'run' | Select-Object -First 30
+        "RECON host: " + ((Invoke-Oni host 'recon' 20) -replace '^.*=> ', '')
+        "RECON client: " + ((Invoke-Oni client 'recon' 20) -replace '^.*=> ', '')
+        $e = Invoke-EntDiff 'run'
+        $e.Lines
+        Check 'per-entity diff 0 after the run (all worlds)' ($e.Divergent -eq 0) "divergent=$($e.Divergent)"
+        $hd5 = Get-Dupes host 'h5'; $cd5 = Get-Dupes client 'c5'
+        $perWorld = foreach ($wid in @($start.world, $clientHome, $hostHome)) { "w{0}: host={1} client={2} same={3}" -f $wid, (Get-WorldDupes $hd5 $wid).Count, (Get-WorldDupes $cd5 $wid).Count, ((Get-NetIds (Get-WorldDupes $hd5 $wid)) -eq (Get-NetIds (Get-WorldDupes $cd5 $wid))) }
+        Check 'after the run: same crews on the same worlds' ((Get-NetIds $hd5) -eq $allIds -and (Get-NetIds $cd5) -eq $allIds -and @($perWorld | Where-Object { $_ -match 'same=False' }).Count -eq 0) ($perWorld -join '; ')
+        foreach ($step in @(@('host', 'False'), @('client', 'True'), @('client', 'False'), @('host', 'True'))) {
+            $p = Test-Toggle $step[0] $step[1]
+            Check "pause/resume: $($step[0]) toggles to paused=$($step[1])" $p.Ok $p.Detail
+            Start-Sleep -Seconds 2
+        }
     }
 }
 catch {
@@ -190,6 +401,7 @@ finally {
         & D:\oni-test\scripts\oni_mods.ps1 -Mode restore
     }
     Remove-Item "$script:OniRoot\host\env.txt", "$script:OniRoot\client\env.txt" -Force -ErrorAction SilentlyContinue
-    if (Get-Command Save-OniArtifacts -ErrorAction SilentlyContinue) { Save-OniArtifacts }
+    Save-Phase 'final'
+    "ARTIFACTS $run"
     "RESULT failures=$script:Failures aborted=$aborted"
 }

@@ -31,11 +31,13 @@ static class ClaimFlowTests
         ("client returns to choosing after a refusal", ClientRefused),
         ("client request times out and recovers from a late result", ClientTimeout),
         ("client sees non-shared and exhausted universes", ClientOtherPhases),
+        ("forced request skips the local checks and recovers from the host's refusal", ClientForcedRequest),
         ("auto claim values parse and choose a fresh home", AutoClaim),
         ("held claims queue in order, newest per player", QueueOrder),
         ("held claims expire, drop by connection and stay bounded", QueueExpiry),
         ("new universe auto value parses with defaults", NewUniverseParse),
         ("new universe auto value rejects bad fields", NewUniverseRejects),
+        ("new universe retries the next seed and wraps at the top", NewUniverseNextSeed),
         ("claim, broadcast, save and reload keep the home", EndToEnd),
     };
 
@@ -486,6 +488,41 @@ static class ClaimFlowTests
         False(client.TryBeginRequest(5, 0, out _, out _));
     }
 
+    static void ClientForcedRequest()
+    {
+        var claims = Claims();
+        claims.TryClaim(KeyB, 3);
+        var client = new ClaimClientState(KeyA);
+        // Forcing still needs the host's info.
+        True(!client.TryBeginRequest(3, 0, out _, out string waiting, skipLocalChecks: true) && waiting.Contains("no universe info"), waiting);
+        client.OnInfo(Info(claims));
+
+        // Someone else's home: refused locally, sent when forced; the host's refusal answers it and the client chooses again.
+        True(!client.TryBeginRequest(3, 0, out _, out string taken) && taken.Contains("belongs to"), taken);
+        True(client.TryBeginRequest(3, 1, out int forced, out _, skipLocalChecks: true), "forced taken world");
+        True(!client.TryBeginRequest(2, 2, out _, out string busy, skipLocalChecks: true) && busy.Contains("pending"), busy);
+        Equal(ClaimOutcome.TakenByOther, HomeClaimRules.Evaluate(true, claims, KeyA, 3, FactsOf(3), true, 0).Outcome);
+        True(client.OnResult(ResultFor(KeyA, forced, 3, ClaimOutcome.TakenByOther, Info(claims))), "answer");
+        True(client.Phase == ClaimClientPhase.Choosing && client.LastOutcome == ClaimOutcome.TakenByOther, client.Describe());
+
+        // A second home: refused locally once the client has one, sent when forced, and the client keeps its home.
+        claims.TryClaim(KeyA, 2);
+        client.OnInfo(Info(claims));
+        Equal(ClaimClientPhase.HasHome, client.Phase);
+        True(!client.TryBeginRequest(5, 3, out _, out string own) && own.Contains("already own"), own);
+        True(client.TryBeginRequest(5, 4, out int second, out _, skipLocalChecks: true) && second == forced + 1, "forced second home");
+        Equal(ClaimClientPhase.Requested, client.Phase);
+        Equal(ClaimOutcome.AlreadyHasHome, HomeClaimRules.Evaluate(true, claims, KeyA, 0, FactsOf(0), true, 0).Outcome);
+        True(client.OnResult(ResultFor(KeyA, second, 5, ClaimOutcome.AlreadyHasHome, Info(claims))), "answer");
+        True(client.Phase == ClaimClientPhase.HasHome && client.HomeWorldId == 2 && client.LastOutcome == ClaimOutcome.AlreadyHasHome, client.Describe());
+
+        // Unknown worlds go to the host too (it answers NotClaimable); a persistent key is still required.
+        True(client.TryBeginRequest(9, 5, out _, out _, skipLocalChecks: true), "forced unknown world");
+        var session = new ClaimClientState("conn:9");
+        session.OnInfo(Info(Claims()));
+        True(!session.TryBeginRequest(2, 0, out _, out string key, skipLocalChecks: true) && key.Contains("persistent"), key);
+    }
+
     static void AutoClaim()
     {
         True(AutoClaimSpec.TryParse("first", out var first) && first.WorldId == AutoClaimSpec.First && !first.RandomCrew, "first");
@@ -584,6 +621,15 @@ static class ClaimFlowTests
         True(NewUniverseRequest.IsValidColonyName("共享宇宙"), "letters of any script");
         foreach (string? bad in new[] { null, "", " lead", "trail ", "a/b", "a\\b", "a.b", "a\tb" })
             False(NewUniverseRequest.IsValidColonyName(bad));
+    }
+
+    static void NewUniverseNextSeed()
+    {
+        // 188: seed 424242 fails worldgen (dlc4 PrehistoricSpacedOutAsteroid, guaranteed saltwater geyser); the flow goes on with 424243.
+        Equal(424243, NewUniverseRequest.NextSeed(424242));
+        Equal(1, NewUniverseRequest.NextSeed(0));
+        Equal(0, NewUniverseRequest.NextSeed(int.MaxValue));
+        Equal(0, NewUniverseRequest.NextSeed(-5));
     }
 
     // ---- end to end (pure parts) --------------------------------------------------------------
