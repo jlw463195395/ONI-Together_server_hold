@@ -5,7 +5,7 @@
 ## Project identity
 
 - Upstream: `https://github.com/Lyraedan/Oxygen_Not_Included_Together`
-- Fork: `https://github.com/jlw463195395/Oxygen_Not_Included_Together`
+- Fork: `https://github.com/jlw463195395/ONI-Together_server_hold` (renamed from `Oxygen_Not_Included_Together` on 2026-11-30; the local checkout keeps the old directory name)
 - Upstream mirror branch: `main`
 - Maintained branch: `liweijin`
 - Local source-reading workspace: `/home/jlw/projects/Oxygen_Not_Included_Together` (Windows Colab hub: `F:\jlw\some_code_for_use\colab\Oxygen_Not_Included_Together`)
@@ -54,6 +54,8 @@ git merge main
 ```
 
 Resolve and review the merge on the temporary branch. Build and test only on 8ka. Merge the temporary branch into `liweijin` only after remote verification.
+
+Since the 2026-11-30 scope change this fork diverges toward server mode, so upstream review is periodic (for example when upstream tags a release) and selective: merge or cherry-pick only what helps, and skip changes that conflict with the server-mode architecture.
 
 Do not automatically merge upstream directly into a release used by players. Pay special attention to:
 

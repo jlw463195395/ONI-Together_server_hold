@@ -8,7 +8,7 @@ This document is durable project-specific context for maintaining the `liweijin`
 ## Repository and branch model
 
 - Canonical upstream: `Lyraedan/Oxygen_Not_Included_Together`
-- Maintained fork: `jlw463195395/Oxygen_Not_Included_Together`
+- Maintained fork: `jlw463195395/ONI-Together_server_hold` (renamed from `Oxygen_Not_Included_Together` on 2026-11-30)
 - `main`: clean one-way mirror of `upstream/main`
 - `liweijin`: maintained branch for private fixes and releases
 - The `upstream` remote is fetch-only in practice; its push URL is set to `DISABLED` on maintained workspaces.
