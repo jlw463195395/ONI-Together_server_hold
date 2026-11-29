@@ -963,7 +963,7 @@ namespace ONI_Together.DebugTools
 
                     var groups = InterestGroupManager.GetGroupsPlayerIsIn(pid);
                     if (groups.Count > 0)
-                        ImGui.Text($"  Groups: {string.Join(", ", groups)}");
+                        ImGui.Text($"  Groups: {string.Join(", ", groups.ConvertAll(WorldChunkHelper.DescribeGroup))}");
                     else if (pid == MultiplayerSession.HostUserID)
                         ImGui.TextDisabled("  Host — no groups needed");
                     else
@@ -1118,7 +1118,7 @@ namespace ONI_Together.DebugTools
                     int interestGroup = first.InterestGroup;
 
                     string displayName = string.Format(global::STRINGS.UI.StripLinkFormatting(goName));
-                    string label = $"{displayName} ({count} behaviours) (NetID: {netId}, Group: {interestGroup})";
+                    string label = $"{displayName} ({count} behaviours) (NetID: {netId}, Group: {WorldChunkHelper.DescribeGroup(interestGroup)})";
                     bool isSelected = netId == _selectedNetId;
 
                     if (MultiplayerSession.IsHost)
@@ -1269,7 +1269,7 @@ namespace ONI_Together.DebugTools
 
             int ig = behaviour.InterestGroup;
             ImGui.TextColored(new Vector4(0.3f, 1f, 1f, 1f),
-                ig == -1 ? "Interest Group: -1 (broadcast)" : $"Interest Group: {ig}");
+                $"Interest Group: {WorldChunkHelper.DescribeGroup(ig)}");
             if (ig != -1 && MultiplayerSession.InActiveSession)
             {
                 ImGui.SameLine();
@@ -1667,7 +1667,7 @@ namespace ONI_Together.DebugTools
                     int interestGroup = first.InterestGroup;
 
                     string displayName = string.Format(global::STRINGS.UI.StripLinkFormatting(goName));
-                    string label = $"{displayName} ({groupCount} behaviours) (NetID: {netId}, Group: {interestGroup})";
+                    string label = $"{displayName} ({groupCount} behaviours) (NetID: {netId}, Group: {WorldChunkHelper.DescribeGroup(interestGroup)})";
                     bool isSelected = netId == _oxySyncForeignSelectedNetId;
 
                     if (MultiplayerSession.IsHost)
@@ -1790,7 +1790,7 @@ namespace ONI_Together.DebugTools
 
             int ig = behaviour.InterestGroup;
             ImGui.TextColored(new Vector4(0.3f, 1f, 1f, 1f),
-                ig == -1 ? "Interest Group: -1 (broadcast)" : $"Interest Group: {ig}");
+                $"Interest Group: {WorldChunkHelper.DescribeGroup(ig)}");
 
             ImGui.Separator();
 
