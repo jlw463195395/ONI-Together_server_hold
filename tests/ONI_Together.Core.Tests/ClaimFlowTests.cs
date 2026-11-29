@@ -38,6 +38,7 @@ static class ClaimFlowTests
         ("new universe auto value parses with defaults", NewUniverseParse),
         ("new universe auto value rejects bad fields", NewUniverseRejects),
         ("new universe retries the next seed and wraps at the top", NewUniverseNextSeed),
+        ("home bases open in the start world's reveal circle around their pending pod", HomeBaseCircle),
         ("claim, broadcast, save and reload keep the home", EndToEnd),
     };
 
@@ -630,6 +631,30 @@ static class ClaimFlowTests
         Equal(1, NewUniverseRequest.NextSeed(0));
         Equal(0, NewUniverseRequest.NextSeed(int.MaxValue));
         Equal(0, NewUniverseRequest.NextSeed(-5));
+    }
+
+    static void HomeBaseCircle()
+    {
+        // 188, first new universe: worldgen kept every base except the start world's pending, so only w0 had a printing pod.
+        True(HomeBaseRules.InBaseCircle(0, 0) && HomeBaseRules.InBaseCircle(17, 0) && HomeBaseRules.InBaseCircle(12, 12), "inside");
+        False(HomeBaseRules.InBaseCircle(18, 0));
+        False(HomeBaseRules.InBaseCircle(13, 13)); // 338 > 324
+        var pending = new List<PendingSpawn>
+        {
+            new PendingSpawn("Tile", 100, 49, 3, false),                     // 0: base floor
+            new PendingSpawn(HomeBaseRules.PrintingPodId, 100, 50, 3, false), // 1: the pod
+            new PendingSpawn("RationBox", 103, 50, 3, false),                // 2
+            new PendingSpawn("Hatch", 117, 50, 3, false),                    // 3: 17 cells away
+            new PendingSpawn("Hatch", 118, 50, 3, false),                    // 4: 18 cells away
+            new PendingSpawn("SandStone", 101, 45, 3, true),                 // 5: buried, waits for digging
+            new PendingSpawn("Tile", 100, 49, 4, false),                     // 6: another world
+            new PendingSpawn(HomeBaseRules.PrintingPodId, 300, 50, 5, false), // 7: w5's pod
+        };
+        Sequence(new[] { 0, 1, 2, 3 }, HomeBaseRules.SelectBase(pending, 3));
+        Sequence(new[] { 7 }, HomeBaseRules.SelectBase(pending, 5));
+        Equal(0, HomeBaseRules.SelectBase(pending, 4).Count); // no pending pod there: nothing (the start world, or opened before)
+        Equal(0, HomeBaseRules.SelectBase(new List<PendingSpawn>(), 3).Count);
+        Equal("", new PendingSpawn(null!, 0, 0, 0, false).Id);
     }
 
     // ---- end to end (pure parts) --------------------------------------------------------------

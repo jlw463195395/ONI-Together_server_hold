@@ -94,6 +94,7 @@ namespace ONI_Together.SharedUniverse
 					["interior"] = world.IsModuleInterior,
 					["pods"] = podCells.Count,
 					["podCells"] = podCells,
+					["pendingPods"] = HomeBaseSpawner.CountPendingPods(world.id),
 					["dupes"] = dupes,
 					["offset"] = $"{world.WorldOffset.x},{world.WorldOffset.y}",
 					["size"] = $"{world.WorldSize.x}x{world.WorldSize.y}",

@@ -105,7 +105,11 @@ namespace ONI_Together.SharedUniverse
 			return report;
 		}
 
-		/// <summary>The claimed home shows up in everyone's world selector; the arriving duplicants then reveal their surroundings.</summary>
+		/// <summary>
+		/// The claimed home shows up in everyone's world selector, and its base circle is revealed the way the start world's is
+		/// at the first load (WorldGenSpawner.DoReveal). Its entities were spawned by the host when the game loaded
+		/// (<see cref="HomeBaseSpawner"/>), so the reveal spawns nothing on either side.
+		/// </summary>
 		public static void MarkDiscovered(int worldId)
 		{
 			var cluster = ClusterManager.Instance;
@@ -114,6 +118,12 @@ namespace ONI_Together.SharedUniverse
 				return;
 			world.SetDiscovered();
 			world.SetDupeVisited();
+			GameObject pad = GameUtil.GetTelepad(worldId);
+			if (pad != null)
+			{
+				Grid.PosToXY(pad.transform.GetPosition(), out int x, out int y);
+				GridVisibility.Reveal(x, y, HomeBaseRules.BaseRadius, HomeBaseRules.BaseInnerRadius);
+			}
 		}
 
 		private static List<MinionStartingStats> ResolveCrew(List<ImmigrantOptionEntry> chosen, int worldId, out int replaced)

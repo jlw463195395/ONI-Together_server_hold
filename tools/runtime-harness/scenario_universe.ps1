@@ -172,6 +172,7 @@ try {
     Check 'new universe saved' ($savePath -ne '' -and (Test-Path $savePath)) $savePath
     "WORLDGEN LOG: failures={0} template={1} spacePOI={2} errors={3} exceptions={4}" -f (Count-Log host 'Worldgen Failure'), (Count-Log host 'TemplateSpawning|Could not place'), (Count-Log host 'no room for a Space POI'), (Count-Log host '\[ERROR\]'), (Count-Log host 'Exception')
     Show-LogLines host 'Worldgen Failure|WorldgenException|TemplateSpawning:|no room for a Space POI|\[ERROR\]' 14
+    Show-LogLines host 'Opened the base of' 8
     "UNIVERSE " + (Invoke-Oni host 'universe' 20)
     "SEED " + (Invoke-Oni host 'seed' 20)
     "STATUS " + (Invoke-Oni host 'status' 20)
@@ -181,6 +182,7 @@ try {
     $homesW = @($w0.List | Where-Object { $_.pods -gt 0 })
     Check 'sixteen worlds' ($w0.List.Count -eq 16) "worlds=$($w0.List.Count)"
     Check 'one printing pod on each of six worlds' ($homesW.Count -eq 6 -and @($w0.List | Where-Object { $_.pods -gt 1 }).Count -eq 0) (($w0.List | ForEach-Object { "w$($_.world)=$($_.pods)" }) -join ' ')
+    Check 'no printing pod left pending in worldgen' (@($w0.List | Where-Object { $_.pendingPods -gt 0 }).Count -eq 0) (($w0.List | Where-Object { $_.pendingPods -gt 0 } | ForEach-Object { "w$($_.world)=$($_.pendingPods)" }) -join ' ')
     Check 'first crew only on the start world' (@($w0.List | Where-Object { $_.dupes -gt 0 -and -not $_.start }).Count -eq 0 -and @($w0.List | Where-Object { $_.start -and $_.dupes -ge 1 }).Count -eq 1) (($w0.List | Where-Object { $_.dupes -gt 0 } | ForEach-Object { "w$($_.world)=$($_.dupes)" }) -join ' ')
     "INFO discovered worlds before any claim: " + (Get-Discovered $w0.List)
     $h0 = Wait-Claims host 'h0' { param($j) $j.shared } 30

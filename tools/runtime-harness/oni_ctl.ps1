@@ -93,8 +93,10 @@ function Save-OniArtifacts {
     "ARTIFACTS $run"
 }
 
+# The harness writes UTF-8 without a BOM; Windows PowerShell 5.1's Get-Content would read the ANSI code page and turn
+# Chinese world or duplicant names into invalid JSON.
 function Get-OniJson([string]$Instance, [string]$Name) {
     $path = "$script:OniRoot\$Instance\harness\$Name.json"
-    if (Test-Path $path) { return Get-Content $path -Raw | ConvertFrom-Json }
+    if (Test-Path $path) { return [IO.File]::ReadAllText($path, [Text.Encoding]::UTF8) | ConvertFrom-Json }
     return $null
 }

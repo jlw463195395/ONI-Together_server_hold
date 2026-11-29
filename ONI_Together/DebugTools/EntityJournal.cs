@@ -70,7 +70,8 @@ namespace ONI_Together.DebugTools
 			int patched = 0;
 			foreach (var type in AccessTools.GetTypesFromAssembly(self.Assembly))
 			{
-				if (type.IsAbstract || type.IsInterface || !typeof(IPacket).IsAssignableFrom(type)) continue;
+				// Open generics (ModApiPacket<T>) cannot be patched; Harmony threw and left every later packet type unhooked.
+				if (type.IsAbstract || type.IsInterface || type.ContainsGenericParameters || !typeof(IPacket).IsAssignableFrom(type)) continue;
 				var method = AccessTools.DeclaredMethod(type, nameof(IPacket.OnDispatched));
 				if (method == null || method.IsAbstract || method.GetMethodBody() == null) continue;
 				harmony.Patch(method, prefix: Hook(nameof(DispatchPrefix)), finalizer: Hook(nameof(DispatchFinalizer)));
