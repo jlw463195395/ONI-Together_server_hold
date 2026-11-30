@@ -16,6 +16,10 @@
     <Compile Include="../../Shared/Sync/CellGatedQueue.cs" Link="Production/CellGatedQueue.cs" />
     <Compile Include="../../Shared/Sync/EntityDigest.cs" Link="Production/EntityDigest.cs" />
     <Compile Include="../../Shared/Sync/PlantBranchSlots.cs" Link="Production/PlantBranchSlots.cs" />
+    <Compile Include="../../Shared/Sync/TrafficCounters.cs" Link="Production/TrafficCounters.cs" />
+    <Compile Include="../../Shared/Sync/CellDigest.cs" Link="Production/CellDigest.cs" />
+    <Compile Include="../../Shared/Sync/CellSyncPlanner.cs" Link="Production/CellSyncPlanner.cs" />
+    <Compile Include="../../Shared/Sync/RateTiers.cs" Link="Production/RateTiers.cs" />
     <Compile Include="../../Shared/OxySync/InterestGroupIds.cs" Link="Production/InterestGroupIds.cs" />
     <Compile Include="../../Shared/SharedUniverse/*.cs" LinkBase="Production/SharedUniverse" />
     <Compile Include="../../Shared/Commands/*.cs" LinkBase="Production/Commands" />

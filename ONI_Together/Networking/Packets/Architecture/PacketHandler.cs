@@ -44,6 +44,8 @@ namespace ONI_Together.Networking.Packets.Architecture
 		{
 			using var _ = Profiler.Scope();
 
+			NetStats.RecordReceived(data);
+
 			if (!_readyToProcess)
 			{
 				if (Time.unscaledTime - _notReadySince > NOT_READY_TIMEOUT)

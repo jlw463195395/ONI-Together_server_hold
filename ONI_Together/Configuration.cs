@@ -323,6 +323,24 @@ namespace ONI_Together
         // ONI_TOGETHER_COMMAND_PIPELINE=0/1 overrides it.
         [JsonProperty] public bool CommandPipeline { get; set; } = true;
 
+        // M5 high-tick sync (host side; HighTickSettings clamps them; the TestHarness command "synccfg" changes them live).
+        // Each switch keeps the old behaviour selectable so one build can be measured before and after.
+        // Duplicant positions and vitals at full rate only to players viewing that world; the others get a full
+        // snapshot at DupeOffWorldHz (vitals every 5 s). false = broadcast to everyone (before M5).
+        [JsonProperty] public bool DupeWorldInterest { get; set; } = true;
+        [JsonProperty] public float DupeOffWorldHz { get; set; } = 4f;
+        // Per-player cell deltas by interest: viewport chunks, then the rest of the viewed world, then other worlds,
+        // under a byte budget per player. false = the 1.5 s broadcast scan of the viewports (before M5).
+        [JsonProperty] public bool CellInterestSync { get; set; } = true;
+        [JsonProperty] public int CellViewportIntervalMs { get; set; } = 250;
+        [JsonProperty] public int CellViewedWorldIntervalMs { get; set; } = 500;
+        [JsonProperty] public int CellOtherWorldIntervalMs { get; set; } = 5000;
+        [JsonProperty] public int CellBudgetBytesPerSecond { get; set; } = 48 * 1024;
+        // A temperature change alone is sent above this many kelvin (0 = never, as before M5).
+        [JsonProperty] public float CellTemperatureThresholdK { get; set; } = 1f;
+        // Mass changes below this share of the cell's mass are noise (the 10 g floor always applies; 0 = floor only, as before M5).
+        [JsonProperty] public float CellMassRelativeThreshold { get; set; } = 0.002f;
+
         public int GetHardSyncCycleInterval()
         {
             int value = HardSyncCycleInterval > 0

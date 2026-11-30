@@ -1,0 +1,217 @@
+# Network sync measurement on 188 (M5 high-tick sync): host + client with the chosen sync switches, -RunMinutes at
+# speed 3. Every -SampleSeconds both sides write "netstats" (traffic per packet type, channel and peer since the last
+# sample, RTT, age of position updates, the M5 state) and, unless -NoCellDiff, the game pauses for a cell drift sample
+# ("cells" on both sides, "celldiff" host vs client: chunks with other elements, mass and temperature error, worst
+# chunks). Prints bandwidth per packet type and the drift metrics; artifacts: D:\oni-test\runs\<time>-netsync\.
+# Switches (host, live through "synccfg", nothing saved): -Legacy (every M5 behaviour off: duplicants broadcast at
+# 30 Hz, the 1.5 s legacy cell scan), -NoDupeInterest, -NoCellInterest, -TempK, -MassRel, -Budget (bytes/s per player),
+# -ViewportMs, -WorldMs, -OtherMs, -DupeHz, -SyncCfg 'key=value ...' (passed as is).
+# World: the warehouse save; -ClientWorld N makes the client look at world N. -Universe generates the shared universe
+# (-Seed) instead; the client claims the first free home (ONI_TOGETHER_AUTO_CLAIM=first) and looks at it.
+param([int]$RunMinutes = 5, [int]$SampleSeconds = 60, [int]$Speed = 2, [int]$TopTypes = 12,
+    [switch]$Legacy, [switch]$NoDupeInterest, [switch]$NoCellInterest, [double]$TempK = -1, [double]$MassRel = -1,
+    [int]$Budget = 0, [int]$ViewportMs = 0, [int]$WorldMs = 0, [int]$OtherMs = 0, [double]$DupeHz = 0, [string]$SyncCfg = '',
+    [int]$ClientWorld = -1, [switch]$NoCellDiff,
+    [switch]$Universe, [int]$Seed = 424242, [string]$Colony = 'OTNetSync', [int]$WorldGenTimeoutSec = 1800, [switch]$Server)
+$ErrorActionPreference = 'Continue'
+. D:\oni-test\scripts\oni_ctl.ps1
+$inv = [Globalization.CultureInfo]::InvariantCulture
+function Wait-Status([string]$Instance, [string]$Pattern, [int]$TimeoutSec) {
+    $t0 = Get-Date; $deadline = $t0.AddSeconds($TimeoutSec); $s = ''
+    while ((Get-Date) -lt $deadline) {
+        Assert-OniSingle
+        $s = Invoke-Oni $Instance 'status' 20
+        if ($s -match $Pattern) { break }
+        Start-Sleep -Milliseconds 500
+    }
+    return @{ Status = $s; Seconds = ((Get-Date) - $t0).TotalSeconds; Ok = ($s -match $Pattern) }
+}
+function Set-OniEnv([string]$Instance, [hashtable]$Vars) {
+    $lines = @($Vars.GetEnumerator() | ForEach-Object { "{0}={1}" -f $_.Key, $_.Value })
+    [IO.File]::WriteAllLines("$script:OniRoot\$Instance\env.txt", $lines, (New-Object Text.UTF8Encoding($false)))
+}
+function Get-SyncArgs {
+    $parts = @()
+    if ($Legacy) { $parts += 'legacy' } else { $parts += 'm5' }
+    if ($NoDupeInterest) { $parts += 'dupeInterest=0' }
+    if ($NoCellInterest) { $parts += 'cellInterest=0' }
+    if ($TempK -ge 0) { $parts += ('tempK=' + $TempK.ToString($inv)) }
+    if ($MassRel -ge 0) { $parts += ('massRel=' + $MassRel.ToString($inv)) }
+    if ($Budget -gt 0) { $parts += "budget=$Budget" }
+    if ($ViewportMs -gt 0) { $parts += "viewportMs=$ViewportMs" }
+    if ($WorldMs -gt 0) { $parts += "worldMs=$WorldMs" }
+    if ($OtherMs -gt 0) { $parts += "otherMs=$OtherMs" }
+    if ($DupeHz -gt 0) { $parts += ('dupeHz=' + $DupeHz.ToString($inv)) }
+    if ($SyncCfg -ne '') { $parts += $SyncCfg }
+    return ($parts -join ' ')
+}
+# Totals over every window: "dir|channel|type" -> bytes, msgs; seconds per side.
+$script:Agg = @{ host = @{}; client = @{} }
+$script:AggSeconds = @{ host = 0.0; client = 0.0 }
+$script:Drift = @()
+function Add-Window([string]$Who, $J) {
+    if ($null -eq $J) { return }
+    $script:AggSeconds[$Who] += [double]$J.elapsed
+    foreach ($row in @($J.types)) {
+        $name = $row.type; if ($row.inner) { $name = "$name($($row.inner))" }
+        $key = "$($row.dir)|$($row.channel)|$name"
+        if (-not $script:Agg[$Who].ContainsKey($key)) { $script:Agg[$Who][$key] = @(0.0, 0.0) }
+        $script:Agg[$Who][$key][0] += [double]$row.bytes
+        $script:Agg[$Who][$key][1] += [double]$row.msgs
+    }
+}
+function Show-NetStats([string]$Who, $J) {
+    if ($null -eq $J) { "  $Who netstats missing"; return }
+    "  {0} {1:N1}s sent {2} msg/s {3} B/s | received {4} msg/s {5} B/s | fragments sent={6} received={7} transport in={8} out={9} B/s" -f $Who, [double]$J.elapsed, $J.sent.msgsPerSec, $J.sent.bytesPerSec, $J.received.msgsPerSec, $J.received.bytesPerSec, $J.fragments.sent.msgs, $J.fragments.received.msgs, $J.transportBytesPerSec.in, $J.transportBytesPerSec.out
+    foreach ($row in @($J.types | Select-Object -First $TopTypes)) {
+        $name = $row.type; if ($row.inner) { $name = "$name($($row.inner))" }
+        "    {0,-8} {1,-10} {2,-46} {3,9:N1} msg/s {4,11:N0} B/s avg {5} B" -f $row.dir, $row.channel, $name, [double]$row.msgsPerSec, [double]$row.bytesPerSec, $row.avgBytes
+    }
+    foreach ($p in @($J.peers)) { "    peer {0} {1,-8} {2,-10} {3,9:N1} msg/s {4,11:N0} B/s" -f $p.peer, $p.dir, $p.channel, [double]$p.msgsPerSec, [double]$p.bytesPerSec }
+    foreach ($l in @($J.links)) { "    link {0} rtt={1} ms loss={2}% world={3} reported={4}" -f $l.peer, $l.rttMs, $l.lossPct, $l.activeWorld, $l.worldReported }
+    $a = $J.positionAge
+    if ($a.count -gt 0) { "    position age: n={0} mean={1} p50={2} p95={3} p99={4} max={5} ms (negative={6})" -f $a.count, $a.mean, $a.p50, $a.p95, $a.p99, $a.max, $a.negative }
+    if ($J.host) {
+        $d = $J.dupeInterest
+        "    dupe interest: enabled={0} tracked={1} fullRate={2} skipped={3} snapshots={4} sends={5} switch={6}" -f $d.enabled, $d.tracked, $d.fullRateSends, $d.skippedSends, $d.snapshotsBuilt, $d.snapshotSends, $d.switchSends
+        $c = $J.cellSync
+        "    cell sync: mode={0} chunks={1} baselineAge={2}s errors={3} {4}; last scan cells={5} ms={6}" -f $c.mode, $c.chunks, $c.baselineAgeS, $c.errors, $c.lastError, $c.lastScan.cells, $c.lastScan.ms
+        foreach ($p in @($c.clients)) {
+            "      player {0} world={1} tiers={2} scanned={3} cells={4} reliable={5} unreliable={6} tempOnly={7} packets={8} estBytes={9} starved={10}/{11} backoff={12} fromBaseline={13}" -f $p.peer, $p.activeWorld, ($p.tierChunks -join '/'), ($p.scannedChunks -join '/'), $p.cells, $p.reliableUpdates, $p.unreliableUpdates, $p.temperatureOnly, $p.packets, $p.estimatedBytes, $p.starvedTicks, $p.ticks, $p.backoff, $p.fromBaseline
+        }
+    }
+}
+function Invoke-CellDiff([string]$Tag) {
+    Invoke-Oni host 'pause' 20 | Out-Null
+    Start-Sleep -Seconds 4
+    $hb = (Get-OniResultLines host).Count; $cb = (Get-OniResultLines client).Count
+    "    cells host: " + ((Invoke-Oni host "cells h$Tag" 20) -replace '^.*=> ', '')
+    "    cells client: " + ((Invoke-Oni client "cells c$Tag" 20) -replace '^.*=> ', '')
+    $hd = Wait-OniResult host "cells h$Tag (done|FAILED)" $hb 120
+    $cd = Wait-OniResult client "cells c$Tag (done|FAILED)" $cb 120
+    "    $hd"; "    $cd"
+    $diff = Invoke-Oni client "celldiff D:\oni-test\host\harness\cells_h$Tag.json D:\oni-test\client\harness\cells_c$Tag.json d$Tag 10" 120
+    "  DRIFT $Tag " + ($diff -replace '^.*=> ', '')
+    $j = Get-OniJson client "celldiff_d$Tag"
+    if ($null -ne $j) {
+        $script:Drift += $j
+        foreach ($w in @($j.worlds)) { "    world {0}: chunks={1} elementMismatch={2} ({3}%) solid={4} massErr={5}% tempErr={6} K" -f $w.world, $w.chunks, $w.elementMismatch, $w.elementMismatchPercent, $w.solidMismatch, $w.massErrorPercent, $w.temperatureErrorMeanK }
+        foreach ($m in @($j.worstMass | Select-Object -First 5)) { "    worst mass w{0} chunk {1},{2}: host={3:N1} client={4:N1} kg ({5:N1}%) elements={6}" -f $m.World, $m.ChunkX, $m.ChunkY, [double]$m.HostMass, [double]$m.ClientMass, [double]$m.MassErrorPercent, $m.ElementMatch }
+        foreach ($m in @($j.worstTemperature | Select-Object -First 5)) { "    worst temperature w{0} chunk {1},{2}: host={3:N2} client={4:N2} K" -f $m.World, $m.ChunkX, $m.ChunkY, [double]$m.HostTemperature, [double]$m.ClientTemperature }
+    }
+    Invoke-Oni host 'unpause' 20 | Out-Null
+}
+
+$aborted = $false
+Clear-OniTest
+foreach ($i in 'host', 'client') { Remove-Item "$script:OniRoot\$i\harness\*", "$script:OniRoot\$i\env.txt" -Force -ErrorAction SilentlyContinue }
+$syncArgs = Get-SyncArgs
+"NETSYNC run={0} min, sample every {1} s, speed {2}, universe={3}, synccfg: {4}" -f $RunMinutes, $SampleSeconds, $Speed, $Universe, $syncArgs
+try {
+    if ($Universe) {
+        $saveFiles = "$script:OniRoot\host\klei\OxygenNotIncluded\save_files"
+        Get-ChildItem $saveFiles -Directory -Filter "$Colony*" -ErrorAction SilentlyContinue | ForEach-Object { "removing old colony folder $($_.FullName)"; Remove-Item $_.FullName -Recurse -Force }
+        Set-OniEnv host @{ ONI_TOGETHER_AUTO = "new|$Seed|127.0.0.1|8090|$Colony" }
+    }
+    Start-OniInstance host -Server:$Server
+    if (-not (Wait-OniReady host 90)) { throw 'host harness not ready within 90 s (dev mod not loaded?)' }
+    if ($Universe) {
+        $hosting = Wait-OniResult host 'auto new: hosting|auto new FAILED' 0 $WorldGenTimeoutSec
+        if ($hosting -notmatch 'auto new: hosting') { throw "new universe failed: $hosting" }
+    }
+    $h = Wait-Status host 'inSession=True.*inGame=True' 300
+    "HOST READY after {0:N0}s: {1}" -f $h.Seconds, $h.Status
+    if (-not $h.Ok) { throw 'host did not load the save and start the server' }
+    "SYNCCFG " + ((Invoke-Oni host "synccfg $syncArgs" 20) -replace '^.*=> ', '')
+
+    if ($Universe) { Set-OniEnv client @{ ONI_TOGETHER_AUTO_CLAIM = 'first' } }
+    Start-OniInstance client
+    if (-not (Wait-OniReady client 90)) { throw 'client harness not ready within 90 s (dev mod not loaded?)' }
+    $c = Wait-Status client 'client=InGame' 600
+    "CLIENT READY after {0:N0}s: {1}" -f $c.Seconds, $c.Status
+    if (-not $c.Ok) { throw 'client did not get into the game' }
+
+    $view = $ClientWorld
+    if ($Universe -and $view -lt 0) {
+        $deadline = (Get-Date).AddSeconds(120)
+        while ((Get-Date) -lt $deadline) {
+            Invoke-Oni client 'claims c0' 20 | Out-Null
+            $claims = Get-OniJson client 'claims_c0'
+            if ($null -ne $claims -and $claims.phase -eq 'HasHome') { $view = [int]$claims.home; break }
+            Start-Sleep -Seconds 2
+        }
+        "CLIENT HOME w$view"
+    }
+    if ($view -ge 0) { "CLIENT VIEW " + ((Invoke-Oni client "world $view" 20) -replace '^.*=> ', '') }
+    "HOST VIEW " + ((Invoke-Oni host 'seed' 20) -replace '^.*=> ', '')
+
+    # The host gives its own pause back once the client is ready; count raw unpauses still needed after that.
+    Start-Sleep -Seconds 3
+    $s = Invoke-Oni host 'status' 20
+    $unpauses = 0
+    while ($unpauses -lt 5 -and $s -match 'paused=True') {
+        Invoke-Oni host 'unpause' 20 | Out-Null; $unpauses++
+        Start-Sleep -Milliseconds 700
+        $s = Invoke-Oni host 'status' 20
+    }
+    "UNPAUSE commands needed: $unpauses"
+    Invoke-Oni host "speed $Speed" 20 | Out-Null
+    Start-Sleep -Seconds 5
+    Invoke-Oni host 'netstats reset' 20 | Out-Null
+    Invoke-Oni client 'netstats reset' 20 | Out-Null
+
+    $samples = [Math]::Max(1, [int][Math]::Ceiling($RunMinutes * 60.0 / $SampleSeconds))
+    for ($n = 1; $n -le $samples; $n++) {
+        Start-Sleep -Seconds $SampleSeconds
+        Assert-OniSingle
+        "SAMPLE $n/$samples " + ((Invoke-Oni host 'status' 20) -replace '^.*=> ', '')
+        Invoke-Oni host "netstats h$n reset" 30 | Out-Null
+        Invoke-Oni client "netstats c$n reset" 30 | Out-Null
+        $hj = Get-OniJson host "netstats_h$n"
+        $cj = Get-OniJson client "netstats_c$n"
+        Add-Window 'host' $hj
+        Add-Window 'client' $cj
+        Show-NetStats 'host' $hj
+        Show-NetStats 'client' $cj
+        if (-not $NoCellDiff) {
+            Invoke-CellDiff "$n"
+            Invoke-Oni host 'netstats reset' 20 | Out-Null
+            Invoke-Oni client 'netstats reset' 20 | Out-Null
+        }
+    }
+
+    foreach ($who in 'host', 'client') {
+        $secs = [Math]::Max(1.0, $script:AggSeconds[$who])
+        "TOTAL $who over {0:N0} s of running (cell samples excluded):" -f $script:AggSeconds[$who]
+        $rows = @($script:Agg[$who].GetEnumerator() | Sort-Object { - $_.Value[0] } | Select-Object -First $TopTypes)
+        foreach ($r in $rows) { $k = $r.Key -split '\|'; "    {0,-8} {1,-10} {2,-46} {3,9:N1} msg/s {4,11:N0} B/s" -f $k[0], $k[1], $k[2], ($r.Value[1] / $secs), ($r.Value[0] / $secs) }
+        $sent = 0.0; $received = 0.0
+        foreach ($r in $script:Agg[$who].GetEnumerator()) { if ($r.Key.StartsWith('sent|')) { $sent += $r.Value[0] } else { $received += $r.Value[0] } }
+        "    all sent {0:N0} B/s, all received {1:N0} B/s" -f ($sent / $secs), ($received / $secs)
+    }
+    if ($script:Drift.Count -gt 0) {
+        "DRIFT per sample (elementMismatch % / massErr % / tempErrMean K / tempErrP95 K): " + (($script:Drift | ForEach-Object { "{0}/{1}/{2}/{3}" -f $_.elementMismatchPercent, $_.massErrorPercent, $_.temperatureErrorMeanK, $_.temperatureErrorP95K }) -join '  ')
+        "DRIFT last: " + $script:Drift[$script:Drift.Count - 1].summary
+    }
+}
+catch {
+    $aborted = $true
+    Stop-OniTest $_.Exception.Message
+}
+finally {
+    if (-not $aborted) {
+        Invoke-Oni client 'quit' 15 | Out-Null
+        Invoke-Oni host 'quit' 15 | Out-Null
+        $deadline = (Get-Date).AddSeconds(60)
+        while ((Get-Date) -lt $deadline -and (Get-Process OxygenNotIncluded -ErrorAction SilentlyContinue)) { Start-Sleep -Seconds 2 }
+        Stop-OniProcesses
+        & D:\oni-test\scripts\oni_mods.ps1 -Mode restore
+    }
+    $saved = Save-OniArtifacts
+    if ($saved -match '^ARTIFACTS (.+)$' -and (Test-Path $Matches[1])) {
+        $dir = $Matches[1]
+        Rename-Item $dir "$(Split-Path $dir -Leaf)-netsync" -ErrorAction SilentlyContinue
+        "ARTIFACTS $dir-netsync"
+    } else { $saved }
+    "RESULT aborted=$aborted synccfg=$syncArgs"
+}

@@ -226,6 +226,9 @@ namespace ONI_Together.DebugTools
 		///  immigration [NAME|time WORLD SECS|open WORLD|cards|pick I|reject|close]  (per-world printing pods)
 		///  commands [NAME] | commands mode on|off|config | commands obstacle add CELL.. | clear | list
 		///  commands obstacle build PREFAB CELL ELEMENT | commands setting CELL HASHNAME VALUE [NETID]  (command pipeline, see CommandHarness)
+		///  netstats [NAME [reset]] | netstats reset (traffic per packet type, channel and peer; RTT; position age; M5 state)
+		///  synccfg [legacy|m5] [key=value ...] (M5 switches, live) | world N (look at world N)
+		///  cells TAG (per-world, per-chunk cell digests) | celldiff HOST_JSON CLIENT_JSON NAME [WORST]
 		/// </summary>
 		private static string PauseStatus()
 		{
@@ -298,6 +301,37 @@ namespace ONI_Together.DebugTools
 						["prefabs"] = byPrefab,
 					});
 				}
+				case "netstats":
+				{
+					// netstats reset | netstats [NAME [reset]]: per packet type/channel/peer rates since the last reset (NetStats)
+					if (a.Length > 1 && a[1] == "reset")
+					{
+						NetStats.Reset();
+						return "netstats reset";
+					}
+					var report = NetStats.Report();
+					string path = WriteJson("netstats_" + (a.Length > 1 ? a[1] : "now"), report);
+					string summary = NetStats.Summary(report);
+					if (a.Length > 2 && a[2] == "reset") NetStats.Reset();
+					return summary + " -> " + path;
+				}
+				case "synccfg":
+					// synccfg [legacy|m5] [key=value ...]: the M5 switches, live, not saved (HighTickSettings.Apply)
+					return Networking.Synchronization.HighTickSettings.Apply(a, 1);
+				case "world":
+				{
+					// world N: look at world N (ClusterManager.SetActiveWorld), as a player clicking it in the world selector
+					int world = int.Parse(a[1]);
+					if (ClusterManager.Instance == null || ClusterManager.Instance.GetWorld(world) == null) return $"no world {world}";
+					ClusterManager.Instance.SetActiveWorld(world);
+					return $"activeWorld={ClusterManager.Instance.activeWorldId}";
+				}
+				case "cells":
+					// cells TAG: per-world, per-chunk cell digests over a few frames -> cells_TAG.json (result line "cells TAG done")
+					return CellDigestDump.Start(Path.Combine(Dir, "cells_" + a[1] + ".json"), a[1], Result);
+				case "celldiff":
+					// celldiff HOST_JSON CLIENT_JSON NAME [WORST]: host vs client cell digests -> celldiff_NAME.json
+					return CellDigestDump.Diff(a[1], a[2], Path.Combine(Dir, "celldiff_" + a[3] + ".json"), a.Length > 4 ? int.Parse(a[4]) : 10);
 				case "recon":
 					// recon on|off: the host's entity reconciliation (off measures the raw event loss)
 					if (a.Length > 1) Networking.Synchronization.EntityReconciler.Enabled = a[1] != "off";

@@ -135,6 +135,7 @@ namespace ONI_Together.Networking
 		{
 			InterestGroupManager.ClearPlayer(id);
 			ONI_Together.SharedUniverse.PlayerIdentityService.OnConnectionClosed(id);
+			ONI_Together.Networking.Synchronization.WorldViewRegistry.Forget(id);
 			return ConnectedPlayers.Remove(id);
 		}
 

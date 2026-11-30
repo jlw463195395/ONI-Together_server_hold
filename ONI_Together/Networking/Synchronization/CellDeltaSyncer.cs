@@ -1,0 +1,387 @@
+using System;
+using System.Collections.Generic;
+using ONI_Together.DebugTools;
+using ONI_Together.Networking.Components;
+using ONI_Together.Networking.Packets.World;
+using ONI_Together.Networking.States;
+using Shared.OxySync;
+using Shared.Sync;
+using UnityEngine;
+
+namespace ONI_Together.Networking.Synchronization
+{
+    /// <summary>
+    /// Host (M5 high-tick sync, CellInterestSync=true): gas / liquid / element cell deltas per player, replacing
+    /// the legacy 1.5 s scan that broadcast every change in any viewport to everyone.
+    /// <para>
+    /// Each ready player has its own shadow copy of what it was last sent (element, mass, temperature) and its own
+    /// chunk schedule (<see cref="CellChunkScheduler"/>, the 16x16 chunks of the interest groups): the chunks in its
+    /// viewport every CellViewportIntervalMs, the rest of the world it views every CellViewedWorldIntervalMs, every
+    /// other world every CellOtherWorldIntervalMs, under CellBudgetBytesPerSecond per player; when the lower tiers
+    /// fall behind their intervals stretch (back-off). A scanned cell is sent when its element changed (reliable),
+    /// its mass moved past the threshold (the 10 g floor or CellMassRelativeThreshold of the cell), or its
+    /// temperature alone moved more than CellTemperatureThresholdK (unreliable; never sent before M5).
+    /// </para>
+    /// <para>
+    /// A shadow starts from the grid as it was when the player's save was written (the join or hard-sync save,
+    /// <see cref="OnTransferSaveTaken"/>), so what changed while the player loaded goes out first; without a
+    /// baseline (older than 10 min, other grid) from the grid at ready time, as the legacy scan did.
+    /// </para>
+    /// </summary>
+    internal static class CellDeltaSyncer
+    {
+        private const float TickSeconds = 0.05f;
+        private const int MaxChunksPerTick = 64;
+        private const double BurstSeconds = 0.5;
+        /// <summary>A deflated WorldUpdatePacket.CellUpdate (19 bytes raw); NetStats has the real totals.</summary>
+        private const int BytesPerUpdate = 14;
+        private const int BytesPerPacket = 16;
+        private const float BaselineMaxAgeSeconds = 600f;
+        private const int ViewportMargin = 2;
+
+        private sealed class Client
+        {
+            public MultiplayerPlayer Player;
+            public ushort[] Element;
+            public float[] Mass;
+            public float[] Temperature;
+            public CellChunkScheduler Scheduler;
+            public ByteBudget Budget;
+            public bool FromBaseline;
+            public readonly List<WorldUpdatePacket.CellUpdate> Reliable = new List<WorldUpdatePacket.CellUpdate>();
+            public readonly List<WorldUpdatePacket.CellUpdate> Unreliable = new List<WorldUpdatePacket.CellUpdate>();
+            public long Chunks0, Chunks1, Chunks2, Cells, ReliableUpdates, UnreliableUpdates, TemperatureOnly, Packets, EstimatedBytes, StarvedTicks, Ticks;
+
+            public void ResetCounters() => Chunks0 = Chunks1 = Chunks2 = Cells = ReliableUpdates = UnreliableUpdates = TemperatureOnly = Packets = EstimatedBytes = StarvedTicks = Ticks = 0;
+        }
+
+        private static readonly Dictionary<ulong, Client> Clients = new Dictionary<ulong, Client>();
+        private static readonly List<ulong> Gone = new List<ulong>();
+        private static readonly double[] Intervals = new double[3];
+        private const float MapRefreshSeconds = 30f;
+        private static ChunkWorldMap _map;
+        private static int _mapWorlds = -1;
+        private static float _mapFilledAt;
+        private static float _nextTick;
+        private static ushort[] _baseElement;
+        private static float[] _baseMass;
+        private static float[] _baseTemperature;
+        private static float _baseAt = -1f;
+        private static long _errors;
+        private static string _lastError = "";
+
+        public static bool Enabled => HighTickSettings.CellInterestSync;
+
+        /// <summary>WorldStateSyncer.Update on the host, after the post-load grace period, while CellInterestSync is on.</summary>
+        public static void Tick()
+        {
+            float now = Time.unscaledTime;
+            if (now < _nextTick) return;
+            _nextTick = now + TickSeconds;
+            try
+            {
+                TickPlayers(now);
+            }
+            catch (Exception ex)
+            {
+                _errors++;
+                _lastError = ex.Message;
+                if (_errors <= 5 || _errors % 100 == 0)
+                    DebugConsole.LogError($"[CellDeltaSyncer] tick failed (#{_errors}): {ex}");
+            }
+        }
+
+        /// <summary>The legacy scan is active: drop the per-player shadows (a later switch back starts fresh).</summary>
+        public static void Release()
+        {
+            if (Clients.Count == 0 && _baseElement == null) return;
+            Clients.Clear();
+            _baseElement = null;
+            _baseMass = null;
+            _baseTemperature = null;
+            _baseAt = -1f;
+        }
+
+        /// <summary>SaveHelper.GetWorldSave: the save a joining or hard-synced player is going to load was just written.</summary>
+        public static void OnTransferSaveTaken()
+        {
+            try
+            {
+                if (!Enabled || !MultiplayerSession.IsHost) return;
+                int count = Grid.CellCount;
+                if (count <= 0) return;
+                if (_baseElement == null || _baseElement.Length != count)
+                {
+                    _baseElement = new ushort[count];
+                    _baseMass = new float[count];
+                    _baseTemperature = new float[count];
+                }
+                CopyGrid(_baseElement, _baseMass, _baseTemperature);
+                _baseAt = Time.unscaledTime;
+            }
+            catch (Exception ex)
+            {
+                _errors++;
+                _lastError = ex.Message;
+                _baseAt = -1f;
+            }
+        }
+
+        private static bool IsReady(MultiplayerPlayer player) =>
+            player != null && player.PlayerId != MultiplayerSession.HostUserID && player.Connection != null
+            && player.ProtocolVerified && player.readyState == ClientReadyState.Ready;
+
+        private static void TickPlayers(float now)
+        {
+            int width = Grid.WidthInCells, height = Grid.HeightInCells;
+            if (width <= 0 || height <= 0 || Grid.CellCount != width * height) return;
+            int worlds = ClusterManager.Instance?.WorldContainers?.Count ?? 0;
+            if (_map == null || _map.GridWidth != width || _map.GridHeight != height)
+            {
+                _map = new ChunkWorldMap(width, height);
+                FillMap(worlds, now);
+                Clients.Clear();
+            }
+            else if (worlds != _mapWorlds || now - _mapFilledAt > MapRefreshSeconds)
+            {
+                // Rocket interiors are created and removed inside the same grid: re-read which world owns each cell.
+                _map.Clear();
+                FillMap(worlds, now);
+                foreach (var client in Clients.Values) client.Scheduler.InvalidateView();
+            }
+
+            Gone.Clear();
+            foreach (var kv in Clients)
+            {
+                var player = MultiplayerSession.GetPlayer(kv.Key);
+                if (!ReferenceEquals(player, kv.Value.Player) || !IsReady(player))
+                    Gone.Add(kv.Key);
+            }
+            foreach (ulong id in Gone)
+                Clients.Remove(id);
+            foreach (var player in MultiplayerSession.ConnectedPlayers.Values)
+                if (IsReady(player) && !Clients.ContainsKey(player.PlayerId))
+                    Clients[player.PlayerId] = CreateClient(player, now);
+            if (Clients.Count == 0) return;
+
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            int tickChunks = 0, tickBytes = 0;
+            HighTickSettings.CellIntervals(Intervals);
+            var thresholds = HighTickSettings.CellThresholds;
+            int budget = HighTickSettings.CellBudgetBytesPerSecond;
+            bool lan = NetworkConfig.IsLanConfig();
+            foreach (var client in Clients.Values)
+            {
+                if (Math.Abs(client.Budget.RatePerSecond - budget) > 0.5)
+                    client.Budget.SetRate(budget, BurstSeconds);
+                UpdateView(client, now);
+                var c = client;
+                var result = client.Scheduler.Run(now, Intervals, client.Budget, MaxChunksPerTick, chunk => ScanChunk(c, chunk, thresholds));
+                client.Ticks++;
+                client.Chunks0 += result.Tier0;
+                client.Chunks1 += result.Tier1;
+                client.Chunks2 += result.Tier2;
+                if (result.Starved0 || result.Starved1 || result.Starved2) client.StarvedTicks++;
+                tickChunks += result.Chunks;
+                tickBytes += result.Bytes;
+                Flush(client, lan);
+            }
+            if (tickChunks > 0) // the dev menu's Gas/Liquid row: cells scanned and estimated bytes of this tick
+                SyncStats.RecordSync(SyncStats.Gas, tickChunks * EntityDigest.ChunkSize * EntityDigest.ChunkSize, tickBytes, (float)watch.Elapsed.TotalMilliseconds);
+        }
+
+        private static void FillMap(int worlds, float now)
+        {
+            int count = _map.GridWidth * _map.GridHeight;
+            for (int cell = 0; cell < count; cell++)
+            {
+                int world = Grid.WorldIdx[cell];
+                if (world != byte.MaxValue) _map.AddCell(cell, world);
+            }
+            _mapWorlds = worlds;
+            _mapFilledAt = now;
+        }
+
+        private static Client CreateClient(MultiplayerPlayer player, float now)
+        {
+            int count = Grid.CellCount;
+            var client = new Client
+            {
+                Player = player,
+                Element = new ushort[count],
+                Mass = new float[count],
+                Temperature = new float[count],
+            };
+            if (_baseElement != null && _baseElement.Length == count && _baseAt >= 0f && now - _baseAt <= BaselineMaxAgeSeconds)
+            {
+                Array.Copy(_baseElement, client.Element, count);
+                Array.Copy(_baseMass, client.Mass, count);
+                Array.Copy(_baseTemperature, client.Temperature, count);
+                client.FromBaseline = true;
+            }
+            else
+            {
+                CopyGrid(client.Element, client.Mass, client.Temperature);
+            }
+            client.Scheduler = new CellChunkScheduler(_map, now);
+            client.Budget = new ByteBudget(HighTickSettings.CellBudgetBytesPerSecond, BurstSeconds, now);
+            DebugConsole.Log($"[CellDeltaSyncer] player {player.PlayerId} ready: shadow from "
+                + (client.FromBaseline ? $"the save baseline ({now - _baseAt:F0} s old)" : "the current grid"));
+            return client;
+        }
+
+        private static void CopyGrid(ushort[] element, float[] mass, float[] temperature)
+        {
+            int count = Math.Min(element.Length, Grid.CellCount);
+            for (int cell = 0; cell < count; cell++)
+            {
+                element[cell] = Grid.ElementIdx[cell];
+                mass[cell] = Grid.Mass[cell];
+                temperature[cell] = Grid.Temperature[cell];
+            }
+        }
+
+        private static void UpdateView(Client client, float now)
+        {
+            ulong id = client.Player.PlayerId;
+            int x0 = 0, y0 = 0, x1 = -1, y1 = -1;
+            var syncer = WorldStateSyncer.Instance;
+            if (syncer != null && syncer.ClientViewports.TryGetValue(id, out var rect) && rect.width > 0 && rect.height > 0)
+            {
+                x0 = InterestGroupIds.ChunkOf(rect.xMin - ViewportMargin, EntityDigest.ChunkSize);
+                y0 = InterestGroupIds.ChunkOf(rect.yMin - ViewportMargin, EntityDigest.ChunkSize);
+                x1 = InterestGroupIds.ChunkOf(rect.xMax + ViewportMargin - 1, EntityDigest.ChunkSize);
+                y1 = InterestGroupIds.ChunkOf(rect.yMax + ViewportMargin - 1, EntityDigest.ChunkSize);
+            }
+            client.Scheduler.SetView(x0, y0, x1, y1, WorldViewRegistry.GetActiveWorld(id), now);
+        }
+
+        /// <summary>Scans one chunk against the player's shadow, queues its updates and returns their estimated bytes.</summary>
+        private static int ScanChunk(Client client, int chunk, CellDeltaThresholds t)
+        {
+            _map.CellRect(chunk, out int x0, out int y0, out int x1, out int y1);
+            int width = _map.GridWidth;
+            int queued = 0;
+            for (int y = y0; y < y1; y++)
+            {
+                int row = y * width;
+                for (int x = x0; x < x1; x++)
+                {
+                    int cell = row + x;
+                    ushort element = Grid.ElementIdx[cell];
+                    float mass = Grid.Mass[cell];
+                    float temperature = Grid.Temperature[cell];
+                    ushort oldElement = client.Element[cell];
+                    float oldMass = client.Mass[cell];
+                    var delta = CellDeltaRules.Classify(oldElement, oldMass, client.Temperature[cell], element, mass, temperature, t);
+                    if (delta == CellDelta.None) continue;
+
+                    client.Element[cell] = element;
+                    client.Mass[cell] = mass;
+                    client.Temperature[cell] = temperature;
+                    var update = new WorldUpdatePacket.CellUpdate
+                    {
+                        Cell = cell,
+                        ElementIdx = element,
+                        Mass = mass,
+                        Temperature = temperature,
+                        DiseaseIdx = Grid.DiseaseIdx[cell],
+                        DiseaseCount = Grid.DiseaseCount[cell],
+                    };
+                    if (delta == CellDelta.Reliable)
+                    {
+                        client.Reliable.Add(update);
+                        client.ReliableUpdates++;
+                    }
+                    else
+                    {
+                        client.Unreliable.Add(update);
+                        client.UnreliableUpdates++;
+                        float massLimit = Math.Max(t.MassKg, t.MassRelative * Math.Max(mass, oldMass));
+                        if (Math.Abs(mass - oldMass) <= massLimit) client.TemperatureOnly++;
+                    }
+                    queued++;
+                }
+            }
+            client.Cells += (long)(x1 - x0) * (y1 - y0);
+            return queued * BytesPerUpdate;
+        }
+
+        /// <summary>Sends the queued updates in the legacy batcher's MTU-safe packet sizes.</summary>
+        private static void Flush(Client client, bool lan)
+        {
+            int overhead = SendBatches(client, client.Reliable, lan ? 32 : 128, PacketSendMode.Reliable)
+                + SendBatches(client, client.Unreliable, lan ? 32 : 60, PacketSendMode.Unreliable);
+            client.Budget.Spend(overhead);
+        }
+
+        private static int SendBatches(Client client, List<WorldUpdatePacket.CellUpdate> updates, int perPacket, PacketSendMode mode)
+        {
+            if (updates.Count == 0) return 0;
+            int packets = 0;
+            for (int i = 0; i < updates.Count; i += perPacket)
+            {
+                int count = Math.Min(perPacket, updates.Count - i);
+                var packet = new WorldUpdatePacket();
+                for (int j = 0; j < count; j++)
+                    packet.Updates.Add(updates[i + j]);
+                PacketSender.SendToPlayer(client.Player.PlayerId, packet, mode);
+                packets++;
+            }
+            client.Packets += packets;
+            client.EstimatedBytes += (long)updates.Count * BytesPerUpdate + packets * BytesPerPacket;
+            updates.Clear();
+            return packets * BytesPerPacket;
+        }
+
+        public static void ResetCounters()
+        {
+            foreach (var client in Clients.Values) client.ResetCounters();
+            _errors = 0;
+        }
+
+        public static Dictionary<string, object> Describe()
+        {
+            var clients = new List<object>();
+            foreach (var kv in Clients)
+            {
+                var c = kv.Value;
+                var s = c.Scheduler;
+                clients.Add(new Dictionary<string, object>
+                {
+                    ["peer"] = kv.Key.ToString(),
+                    ["fromBaseline"] = c.FromBaseline,
+                    ["activeWorld"] = WorldViewRegistry.GetActiveWorld(kv.Key),
+                    ["tierChunks"] = new[] { s.CountInTier(CellTier.Viewport), s.CountInTier(CellTier.ViewedWorld), s.CountInTier(CellTier.OtherWorld) },
+                    ["scannedChunks"] = new[] { c.Chunks0, c.Chunks1, c.Chunks2 },
+                    ["cells"] = c.Cells,
+                    ["reliableUpdates"] = c.ReliableUpdates,
+                    ["unreliableUpdates"] = c.UnreliableUpdates,
+                    ["temperatureOnly"] = c.TemperatureOnly,
+                    ["packets"] = c.Packets,
+                    ["estimatedBytes"] = c.EstimatedBytes,
+                    ["ticks"] = c.Ticks,
+                    ["starvedTicks"] = c.StarvedTicks,
+                    ["backoff"] = Math.Round(s.LowerTierMultiplier, 3),
+                    ["budgetAvailable"] = Math.Round(c.Budget.Available),
+                });
+            }
+            return new Dictionary<string, object>
+            {
+                ["mode"] = Enabled ? "interest" : "legacy",
+                ["chunks"] = _map?.Count ?? 0,
+                ["clients"] = clients,
+                ["baselineAgeS"] = _baseAt >= 0f ? Math.Round(Time.unscaledTime - _baseAt, 1) : -1.0,
+                ["errors"] = _errors,
+                ["lastError"] = _lastError,
+                // SyncStats.Gas: the legacy scan's last run, or this syncer's last tick (all players)
+                ["lastScan"] = new Dictionary<string, object>
+                {
+                    ["cells"] = SyncStats.Gas.LastItemCount,
+                    ["estimatedBytes"] = SyncStats.Gas.LastPacketBytes,
+                    ["ms"] = Math.Round(SyncStats.Gas.LastDurationMs, 2),
+                },
+            };
+        }
+    }
+}

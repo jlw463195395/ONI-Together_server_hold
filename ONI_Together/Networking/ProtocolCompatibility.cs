@@ -33,7 +33,11 @@ namespace ONI_Together.Networking
 		// Shared/Commands/) change the packet registry, and BuildPacket / UtilityBuildPacket now place on
 		// any world, not only the host's active one. m5/high-tick had planned 8 and takes 9 when it merges,
 		// m4/rockets 10, m3/storage 11.
-		public const int CurrentProtocolVersion = 8;
+		// Version 9 is liweijin with m5/high-tick merged in: a new ClientViewPacket (client -> host, the
+		// world the player looks at) changes the packet registry; WorldUpdatePacket is sent per player
+		// (and may carry temperature-only changes), and players looking at another world receive the
+		// host's duplicants as low-rate SyncVarBatchPacket snapshots instead of 30 Hz deltas.
+		public const int CurrentProtocolVersion = 9;
 
 		private static int? _packetFingerprint;
 		private static string _modVersion;

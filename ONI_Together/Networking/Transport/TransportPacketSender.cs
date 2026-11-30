@@ -79,8 +79,14 @@ namespace ONI_Together.Networking.Transport
         /// </summary>
         protected bool SendChunkedIfNeeded(object conn, byte[] bytes, IPacket packet, PacketSendMode sendType, Func<object, byte[], IPacket, PacketSendMode, bool> sendRaw)
         {
+            bool reliable = (sendType & PacketSendMode.Reliable) != 0 && packet is not ILatencySensitivePacket
+                && (sendType & PacketSendMode.NoDelay) == 0;
             if (bytes.Length <= MAX_PAYLOAD_BYTES || packet is ChunkedPacket)
-                return sendRaw(conn, bytes, packet, sendType);
+            {
+                bool sent = sendRaw(conn, bytes, packet, sendType);
+                if (sent) DebugTools.NetStats.RecordSent(conn, packet, bytes.Length, reliable);
+                return sent;
+            }
 
             int chunkDataSize = MAX_PAYLOAD_BYTES - 20; // overhead for ChunkedPacket header
             int totalChunks = (bytes.Length + chunkDataSize - 1) / chunkDataSize;
@@ -104,8 +110,10 @@ namespace ONI_Together.Networking.Transport
                 byte[] chunkBytes = PacketSender.SerializePacketForSending(chunk);
                 if (!sendRaw(conn, chunkBytes, chunk, sendType))
                     return false;
+                DebugTools.NetStats.RecordSentFragment(chunkBytes.Length);
             }
 
+            DebugTools.NetStats.RecordSent(conn, packet, bytes.Length, reliable);
             return true;
         }
 

@@ -373,6 +373,8 @@ namespace ONI_Together.Networking.OxySync.Components
                 }
             }
 
+            DupeWorldInterest.Tick(now);
+
             if (totalChanges > 0)
             {
                 sw.Stop();
@@ -414,7 +416,7 @@ namespace ONI_Together.Networking.OxySync.Components
                 if (updates.Count == 1)
                 {
                     var update = updates[0];
-                    PacketSender.SendToGroup(groupId, new SyncVarPacket
+                    SendChanges(behaviour, groupId, new SyncVarPacket
                     {
                         NetId = netId,
                         BehaviourId = behaviourId,
@@ -429,7 +431,7 @@ namespace ONI_Together.Networking.OxySync.Components
                     {
                         Timestamp = timestamp,
                     };
-                    PacketSender.SendToGroup(groupId, batch, sendMode);
+                    SendChanges(behaviour, groupId, batch, sendMode);
                 }
             }
 
@@ -468,6 +470,14 @@ namespace ONI_Together.Networking.OxySync.Components
             }
 
             return changesCount;
+        }
+
+        /// <summary>Broadcast duplicant state may go by world interest instead (M5, <see cref="DupeWorldInterest"/>).</summary>
+        private static void SendChanges(ISyncBehaviour behaviour, int groupId, Networking.Packets.Architecture.IPacket packet, PacketSendMode sendMode)
+        {
+            if (groupId == -1 && DupeWorldInterest.TrySendDelta(behaviour, packet, sendMode))
+                return;
+            PacketSender.SendToGroup(groupId, packet, sendMode);
         }
 
         internal static void CollectChanges(NetworkBehaviour behaviour, ulong manualDirty, Dictionary<(int Group, PacketSendMode Mode), List<(int Hash, Variant Value)>> changes)

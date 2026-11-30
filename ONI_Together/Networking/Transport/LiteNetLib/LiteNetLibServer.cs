@@ -28,7 +28,7 @@ namespace ONI_Together.Networking.Transport.Lan
         private TcpFileTransferServer _tcpTransfer;
         private readonly Dictionary<ulong, NetPeer> _peersByClientId = new Dictionary<ulong, NetPeer>();
         private readonly Dictionary<int, ulong> _clientIdByPeerId = new Dictionary<int, ulong>();
-        private readonly ConcurrentQueue<(ulong clientId, byte[] data)> _incomingPackets = new ConcurrentQueue<(ulong, byte[])>();
+        private readonly ConcurrentQueue<(ulong clientId, byte[] data, bool reliable)> _incomingPackets = new ConcurrentQueue<(ulong, byte[], bool)>();
 
         public static NetManager ServerInstance => _server;
         public static ulong CLIENT_ID { get; private set; } = 1;
@@ -362,7 +362,7 @@ namespace ONI_Together.Networking.Transport.Lan
             if (_clientIdByPeerId.TryGetValue(peer.Id, out ulong clientId))
             {
                 byte[] rawData = reader.GetRemainingBytes();
-                _incomingPackets.Enqueue((clientId, rawData));
+                _incomingPackets.Enqueue((clientId, rawData, deliveryMethod != DeliveryMethod.Unreliable && deliveryMethod != DeliveryMethod.Sequenced));
             }
         }
 
@@ -434,6 +434,7 @@ namespace ONI_Together.Networking.Transport.Lan
             {
                 try
                 {
+                    NetStats.SetReceiveContext(packet.clientId, packet.reliable);
                     PacketHandler.HandleIncoming(packet.data);
                 }
                 catch (Exception ex)
