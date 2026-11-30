@@ -27,7 +27,7 @@ function Get-OniResultLines([string]$Instance) {
 function Wait-OniResult([string]$Instance, [string]$Pattern, [int]$After = 0, [int]$TimeoutSec = 60) {
     $deadline = (Get-Date).AddSeconds($TimeoutSec)
     while ((Get-Date) -lt $deadline) {
-        $lines = Get-OniResultLines $Instance
+        $lines = @(Get-OniResultLines $Instance)
         for ($i = $After; $i -lt $lines.Count; $i++) {
             if ($lines[$i] -match $Pattern) { return $lines[$i] }
         }
@@ -37,7 +37,7 @@ function Wait-OniResult([string]$Instance, [string]$Pattern, [int]$After = 0, [i
 }
 
 function Invoke-Oni([string]$Instance, [string]$Command, [int]$TimeoutSec = 30) {
-    $before = (Get-OniResultLines $Instance).Count
+    $before = @(Get-OniResultLines $Instance).Count
     $path = "$script:OniRoot\$Instance\harness\commands.txt"
     [IO.File]::AppendAllText($path, $Command + "`n", (New-Object Text.UTF8Encoding($false)))
     $escaped = [regex]::Escape($Command)

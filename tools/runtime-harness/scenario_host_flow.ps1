@@ -107,6 +107,8 @@ foreach ($root in @("$script:OniRoot\host\klei", "$env:USERPROFILE\Documents\Kle
 Get-ChildItem $saveFiles -Directory -Filter "$Colony*" -ErrorAction SilentlyContinue | ForEach-Object { "removing old colony folder $($_.FullName)"; Remove-Item $_.FullName -Recurse -Force }
 try {
     # --- 1. main menu -> Multiplayer -> Host shared universe ------------------------------------------
+    # launch_instance.ps1 defaults host to ONI_TOGETHER_AUTO=host|warehouse.sav; clear it so we stay on MainMenu.
+    Set-OniEnv host @{ ONI_TOGETHER_AUTO = '' }
     Start-OniInstance host
     if (-not (Wait-OniReady host 90)) { throw 'host harness not ready within 90 s (dev mod not loaded?)' }
     Start-Sleep -Seconds 5 # main menu settled
@@ -117,10 +119,16 @@ try {
         Start-Sleep -Seconds 2
         "OPENMENU_1024 " + (Invoke-Oni host 'hostui openmenu' 20)
         Start-Sleep -Seconds 1
+        "LAYOUT_MENU_1024 " + (Invoke-Oni host 'hostui layout menu_1024' 20)
+        $lm1024 = Get-OniJson host 'hostui_layout_menu_1024'
+        Check 'multiplayer menu hides Steam/Custom tabs at 1024x576' ($null -ne $lm1024 -and $lm1024.multiplayer.open -and $lm1024.multiplayer.steamTabsHidden) ("open=$($lm1024.multiplayer.open) steamHidden=$($lm1024.multiplayer.steamTabsHidden)")
         "SHOT_MENU_1024 " + (Invoke-Oni host 'hostui shot menu_1024' 20)
         Start-Sleep -Seconds 2
         "MENU_1024 " + (Invoke-Oni host 'hostui menu' 30)
         Start-Sleep -Seconds 1
+        "LAYOUT_HOST_1024 " + (Invoke-Oni host 'hostui layout host_1024' 20)
+        $lh1024 = Get-OniJson host 'hostui_layout_host_1024'
+        Check 'host dialog fits inside 1024x576 with scroll and visible Create/Cancel' ($null -ne $lh1024 -and $lh1024.dialogOpen -and $lh1024.scrollActive -and $lh1024.dialogRect.inScreen -and $lh1024.createRect.inScreen -and $lh1024.cancelRect.inScreen) ("screen=$($lh1024.screenW)x$($lh1024.screenH) scroll=$($lh1024.scrollActive) dialog=$($lh1024.dialogRect.width)x$($lh1024.dialogRect.height) inScreen=$($lh1024.dialogRect.inScreen) createIn=$($lh1024.createRect.inScreen) cancelIn=$($lh1024.cancelRect.inScreen)")
         "SHOT_HOST_1024 " + (Invoke-Oni host 'hostui shot host_1024' 20)
         Start-Sleep -Seconds 2
         "CLOSE_1024 " + (Invoke-Oni host 'hostui close' 20)
@@ -128,6 +136,10 @@ try {
         Start-Sleep -Seconds 2
         "OPENMENU_HI " + (Invoke-Oni host 'hostui openmenu' 20)
         Start-Sleep -Seconds 1
+        "LAYOUT_MENU_HI " + (Invoke-Oni host 'hostui layout menu_hi' 20)
+        $lmHi = Get-OniJson host 'hostui_layout_menu_hi'
+        $menuJoined = (@($lmHi.multiplayer.texts) -join ' | ')
+        Check 'multiplayer menu translated to Chinese without English Host/Join leftovers' ($menuJoined -match '新建共享宇宙' -and $menuJoined -notmatch '\b(Host Game|Join Game|Host shared universe|Play via Steam)\b') $menuJoined.Substring(0, [Math]::Min(180, $menuJoined.Length))
         "SHOT_MENU_HI " + (Invoke-Oni host 'hostui shot menu_hi' 20)
         Start-Sleep -Seconds 2
     }
@@ -139,6 +151,10 @@ try {
     if ($null -eq $s0.Json -or -not $s0.Json.open) { throw 'host dialog did not open' }
     if ($CaptureShots) {
         Start-Sleep -Seconds 1
+        "LAYOUT_HOST_HI " + (Invoke-Oni host 'hostui layout host_hi' 20)
+        $lhHi = Get-OniJson host 'hostui_layout_host_hi'
+        $hostJoined = (@($lhHi.dialogTexts) -join ' | ')
+        Check 'host dialog fits inside hi-res screen without scroll and with Chinese labels' ($null -ne $lhHi -and $lhHi.dialogOpen -and (-not $lhHi.scrollActive) -and $lhHi.dialogRect.inScreen -and $lhHi.createRect.inScreen -and $lhHi.cancelRect.inScreen -and ($hostJoined -match '创建并开服') -and ($hostJoined -notmatch '\b(Host shared universe|Story traits|Printing pods)\b')) ("screen=$($lhHi.screenW)x$($lhHi.screenH) scroll=$($lhHi.scrollActive) dialog=$($lhHi.dialogRect.width)x$($lhHi.dialogRect.height) inScreen=$($lhHi.dialogRect.inScreen) createIn=$($lhHi.createRect.inScreen)")
         "SHOT_HOST_HI " + (Invoke-Oni host 'hostui shot host_hi' 20)
         Start-Sleep -Seconds 2
     }
@@ -231,6 +247,7 @@ finally {
     if ($null -ne $savedBefore) { "SAVED AFTER " + (Get-HostUi 'end').Json.saved; "SAVED BEFORE $savedBefore" }
     if (Get-Command Save-OniArtifacts -ErrorAction SilentlyContinue) { Save-OniArtifacts 'host-flow' | Select-Object -Last 1 }
     Stop-OniTest
+    Start-Sleep -Seconds 2
     foreach ($f in $configBackups) { if (Test-Path "$f.m6bak") { Move-Item "$f.m6bak" $f -Force; "restored $f" } }
     if ($prefsSaved) { "SCREEN " + ((& "$script:OniRoot\scripts\screen_prefs.ps1" -Mode restore) -join ' | ') }
     Assert-OniLogClean

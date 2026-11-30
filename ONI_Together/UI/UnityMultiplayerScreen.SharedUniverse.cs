@@ -110,6 +110,41 @@ namespace ONI_Together.UI
 			return $"pressed (window without focus: ran the button's action; focused={KInputManager.isFocused})";
 		}
 
+		internal static Dictionary<string, object> LayoutSnapshot()
+		{
+			bool open = Instance != null && Instance.isActiveAndEnabled;
+			bool steamHidden = true;
+			var texts = new List<string>();
+			if (open)
+			{
+				GameObject[] hiddenTargets =
+				{
+					Instance.SteamTab,
+					Instance.JoinCustomTab,
+					Instance.HostSteamTab,
+					Instance.HostCustomTab,
+					Instance.transform.Find("MainMenu/JoinViaButtons")?.gameObject,
+					Instance.transform.Find("HostMenu/HostViaButtons")?.gameObject,
+				};
+				foreach (var go in hiddenTargets)
+				{
+					if (go != null && go.activeInHierarchy)
+						steamHidden = false;
+				}
+				foreach (var t in Instance.GetComponentsInChildren<TMPro.TMP_Text>(false))
+				{
+					if (t != null && t.gameObject.activeInHierarchy && !string.IsNullOrWhiteSpace(t.text))
+						texts.Add(t.text.Trim());
+				}
+			}
+			return new Dictionary<string, object>
+			{
+				["open"] = open,
+				["steamTabsHidden"] = steamHidden,
+				["texts"] = texts,
+			};
+		}
+
 		void ShowSharedUniverseSettings()
 		{
 			// Runs inside the button that opens the additional host settings: a throw would be a crash screen.

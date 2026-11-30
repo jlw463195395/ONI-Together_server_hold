@@ -505,6 +505,8 @@ namespace ONI_Together.SharedUniverse
 		private static void OnFlowReport(string line)
 		{
 			DebugConsole.Log("[SharedUniverse] " + line);
+			if (TestHarness.Enabled)
+				TestHarness.Result(line);
 			const string failed = "auto new FAILED at ";
 			if (line.StartsWith(failed))
 				ShowMessage(string.Format(HOST.FAILED, line.Substring(failed.Length)));
@@ -579,6 +581,66 @@ namespace ONI_Together.SharedUniverse
 			};
 		}
 
+		private static Dictionary<string, object> RectInfo(GameObject go)
+		{
+			if (go == null)
+				return null;
+			var rt = go.GetComponent<RectTransform>();
+			if (rt == null)
+				return null;
+			var corners = new Vector3[4];
+			rt.GetWorldCorners(corners);
+			float xMin = Mathf.Min(corners[0].x, corners[1].x, corners[2].x, corners[3].x);
+			float xMax = Mathf.Max(corners[0].x, corners[1].x, corners[2].x, corners[3].x);
+			float yMin = Mathf.Min(corners[0].y, corners[1].y, corners[2].y, corners[3].y);
+			float yMax = Mathf.Max(corners[0].y, corners[1].y, corners[2].y, corners[3].y);
+			bool inScreen = xMin >= -2f && yMin >= -2f && xMax <= Screen.width + 2f && yMax <= Screen.height + 2f && (xMax - xMin) > 1f && (yMax - yMin) > 1f;
+			return new Dictionary<string, object>
+			{
+				["xMin"] = Mathf.RoundToInt(xMin),
+				["yMin"] = Mathf.RoundToInt(yMin),
+				["xMax"] = Mathf.RoundToInt(xMax),
+				["yMax"] = Mathf.RoundToInt(yMax),
+				["width"] = Mathf.RoundToInt(xMax - xMin),
+				["height"] = Mathf.RoundToInt(yMax - yMin),
+				["inScreen"] = inScreen,
+			};
+		}
+
+		private static object LayoutSnapshot()
+		{
+			var dialogTexts = new List<string>();
+			bool scrollActive = false;
+			if (_dialog != null)
+			{
+				Canvas.ForceUpdateCanvases();
+				foreach (var t in _dialog.GetComponentsInChildren<TMPro.TMP_Text>(false))
+				{
+					if (t != null && t.gameObject.activeInHierarchy && !string.IsNullOrWhiteSpace(t.text))
+						dialogTexts.Add(t.text.Trim());
+				}
+				foreach (var sr in _dialog.GetComponentsInChildren<UnityEngine.UI.ScrollRect>(false))
+				{
+					if (sr != null && sr.gameObject.activeInHierarchy)
+						scrollActive = true;
+				}
+			}
+			Buttons.TryGetValue("create", out var createGo);
+			Buttons.TryGetValue("cancel", out var cancelGo);
+			return new Dictionary<string, object>
+			{
+				["screenW"] = Screen.width,
+				["screenH"] = Screen.height,
+				["multiplayer"] = ONI_Together.UI.UnityMultiplayerScreen.LayoutSnapshot(),
+				["dialogOpen"] = IsOpen,
+				["scrollActive"] = scrollActive,
+				["dialogRect"] = RectInfo(_dialog),
+				["createRect"] = RectInfo(createGo),
+				["cancelRect"] = RectInfo(cancelGo),
+				["dialogTexts"] = dialogTexts,
+			};
+		}
+
 		private static bool Enabled(GameObject go)
 		{
 			var button = go != null ? go.GetComponent<KButton>() : null;
@@ -614,6 +676,11 @@ namespace ONI_Together.SharedUniverse
 					ONI_Together.UI.UnityMultiplayerScreen.OpenFromMainMenu();
 					result = "openmenu: opened";
 					break;
+				case "layout":
+				{
+					if (a.Length < 3) return "usage: hostui layout NAME";
+					return writeJson("hostui_layout_" + a[2], LayoutSnapshot()) + " " + Describe();
+				}
 				case "shot":
 				{
 					string shotName = a.Length > 2 ? a[2] : "hostui";

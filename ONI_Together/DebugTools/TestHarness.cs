@@ -204,7 +204,7 @@ namespace ONI_Together.DebugTools
 			}
 		}
 
-		private static void Result(string text)
+		internal static void Result(string text)
 		{
 			string line = $"[{System.DateTime.UtcNow:HH:mm:ss.fff}] {text}";
 			DebugConsole.Log("[TestHarness] " + text);
