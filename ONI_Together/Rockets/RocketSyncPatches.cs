@@ -242,7 +242,18 @@ namespace ONI_Together.Rockets
 		[HarmonyPatch(typeof(ClusterManager), nameof(ClusterManager.DestoryRocketInteriorWorld))]
 		internal static class ClusterManager_DestoryRocketInteriorWorld_Patch
 		{
-			public static void Prefix(int world_id, ClustercraftExteriorDoor door) => RocketInteriorSync.OnHostDestroying(world_id, door);
+			/// <summary>
+			/// Host: announce. Client: a habitat whose interior never came (removed before the announcement, or a door the
+			/// guard above caught) has nothing to destroy; the game's LogError for that is a crash dialog, so skip it.
+			/// </summary>
+			public static bool Prefix(int world_id, ClustercraftExteriorDoor door)
+			{
+				RocketInteriorSync.OnHostDestroying(world_id, door);
+				if (!MultiplayerSession.IsClient || ClusterManager.Instance == null)
+					return true;
+				var world = ClusterManager.Instance.GetWorld(world_id);
+				return world != null && world.IsModuleInterior;
+			}
 		}
 
 		// --- interior teardown on clients: the host's results arrive as entities ---
@@ -277,6 +288,79 @@ namespace ONI_Together.Rockets
 				RocketInteriorSync.DeleteBuildingsWithoutRefund(__instance);
 				return false;
 			}
+		}
+
+		// --- client crash guards: a habitat whose interior is not here (yet) is "not boarded", not an exception ---
+		// Rocket conditions are evaluated every second on every machine (RocketProcessConditionDisplayTarget.Sim1000ms,
+		// CraftModuleInterface.Sim4000ms) and any exception or logged error opens ONI's crash dialog. Without a paired
+		// interior door ClustercraftExteriorDoor.TargetCell() throws; without an interior the control-station condition does.
+
+		[HarmonyPatch(typeof(PassengerRocketModule), nameof(PassengerRocketModule.CheckPilotBoarded))]
+		internal static class PassengerRocketModule_CheckPilotBoarded_Patch
+		{
+			public static bool Prefix(PassengerRocketModule __instance, ref bool __result) => NotBoardedWithoutInterior(__instance, ref __result);
+		}
+
+		[HarmonyPatch(typeof(PassengerRocketModule), nameof(PassengerRocketModule.CheckPassengersBoarded))]
+		internal static class PassengerRocketModule_CheckPassengersBoarded_Patch
+		{
+			public static bool Prefix(PassengerRocketModule __instance, ref bool __result) => NotBoardedWithoutInterior(__instance, ref __result);
+		}
+
+		[HarmonyPatch(typeof(PassengerRocketModule), nameof(PassengerRocketModule.CheckExtraPassengers))]
+		internal static class PassengerRocketModule_CheckExtraPassengers_Patch
+		{
+			public static bool Prefix(PassengerRocketModule __instance, ref bool __result) => NotBoardedWithoutInterior(__instance, ref __result);
+		}
+
+		[HarmonyPatch(typeof(PassengerRocketModule), nameof(PassengerRocketModule.GetCrewBoardedFraction))]
+		internal static class PassengerRocketModule_GetCrewBoardedFraction_Patch
+		{
+			public static bool Prefix(PassengerRocketModule __instance, ref System.Tuple<int, int> __result)
+			{
+				if (!InteriorMissingOnClient(__instance))
+					return true;
+				__result = new System.Tuple<int, int>(0, 0);
+				return false;
+			}
+		}
+
+		/// <summary>Crew move orders and door permissions are the host's (duplicant AI); on clients they only threw.</summary>
+		[HarmonyPatch(typeof(PassengerRocketModule), nameof(PassengerRocketModule.RefreshOrders))]
+		internal static class PassengerRocketModule_RefreshOrders_Patch
+		{
+			public static bool Prefix() => !MultiplayerSession.IsClient;
+		}
+
+		[HarmonyPatch(typeof(ConditionHasControlStation), nameof(ConditionHasControlStation.EvaluateCondition))]
+		internal static class ConditionHasControlStation_EvaluateCondition_Patch
+		{
+			public static bool Prefix(ConditionHasControlStation __instance, ref ProcessCondition.Status __result)
+			{
+				if (!MultiplayerSession.IsClient)
+					return true;
+				var craft = __instance.module != null ? __instance.module.CraftInterface : null;
+				if (craft != null && craft.GetComponent<WorldContainer>() != null)
+					return true;
+				__result = ProcessCondition.Status.Failure;
+				return false;
+			}
+		}
+
+		private static bool InteriorMissingOnClient(PassengerRocketModule module)
+		{
+			if (!MultiplayerSession.IsClient || module == null)
+				return false;
+			var door = module.GetComponent<ClustercraftExteriorDoor>();
+			return door == null || !door.HasTargetWorld();
+		}
+
+		private static bool NotBoardedWithoutInterior(PassengerRocketModule module, ref bool result)
+		{
+			if (!InteriorMissingOnClient(module))
+				return true;
+			result = false;
+			return false;
 		}
 
 		private static bool SkipOnClient()
