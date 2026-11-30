@@ -147,8 +147,9 @@ function Wait-Settled([int]$TimeoutSec = 40) {
 }
 function Get-Distance([int]$A, [int]$B) { $w = $script:Width; return [Math]::Abs(($A % $w) - ($B % $w)) + [Math]::Abs([Math]::Floor($A / $w) - [Math]::Floor($B / $w)) }
 # Steps 2-6 around $Pod ($Tag names the dumps). -HostWire: the host also builds one wire cell over the legacy packets.
-function Invoke-Battery([int]$Pod, [string]$Tag, [switch]$HostWire) {
-    Send host "camera $Pod"
+# -HostView W: the host keeps viewing world W (its camera stays put: moving it to the pod would switch its active world).
+function Invoke-Battery([int]$Pod, [string]$Tag, [switch]$HostWire, [int]$HostView = -1) {
+    if ($HostView -lt 0) { Send host "camera $Pod" }
     Send client "camera $Pod"
     # A built-up base may have no natural rock near the pod: the region grows (twice its radius, up to 40) until there is.
     $R = $Radius
@@ -180,8 +181,8 @@ function Invoke-Battery([int]$Pod, [string]$Tag, [switch]$HostWire) {
                 if ($null -ne $p.harvest) { $harvestable += [int]$c.cell } elseif ($ground -and $ground.solid -and (Test-Empty $ground)) { $plants += [int]$c.cell }
             }
         }
-        # an uproot drag needs a plant on free ground; a harvestable one does too if no other plant is around
-        if ($plants.Count -eq 0 -and $harvestable.Count -gt 2) { $plants = @($harvestable[$harvestable.Count - 1]); $harvestable = @($harvestable[0..($harvestable.Count - 2)]) }
+        # an uproot drag wants a plant on free ground; else the last harvestable one (also used for the harvest check if alone)
+        if ($plants.Count -eq 0 -and $harvestable.Count -gt 0) { $plants = @($harvestable[$harvestable.Count - 1]); if ($harvestable.Count -gt 2) { $harvestable = @($harvestable[0..($harvestable.Count - 2)]) } }
         "CELLS ${Tag}: solid=$($solid.Count) open=$($open.Count) liquid=$($liquid.Count) buildings=$($buildings.Count) storage=$($storage.Count) plants=$($plants.Count) harvestable=$($harvestable.Count)"
         if (($solid.Count -ge $Burst + 5 -and $open.Count -ge $Burst + 14) -or $R -ge 40) { break }
         $R = [Math]::Min(40, $R * 2)
@@ -191,8 +192,8 @@ function Invoke-Battery([int]$Pod, [string]$Tag, [switch]$HostWire) {
     $openSet = @{}; foreach ($x in $open) { $openSet[$x] = $true }
     $used = @{}
     $uproot = if ($plants.Count -gt 0) { $plants[0] } else { -1 }
-    $uprootGround = if ($uproot -ge 0) { $uproot - $script:Width } else { -1 }
-    if ($uprootGround -ge 0) { $used[$uprootGround] = $true }
+    $uprootGround = -1
+    if ($uproot -ge 0) { $g = $byCell[$uproot - $script:Width]; if ($g -and $g.solid -and (Test-Empty $g) -and -not $skip.ContainsKey([int]$g.cell)) { $uprootGround = [int]$g.cell; $used[$uprootGround] = $true } }
     $harvestCells = @($harvestable | Select-Object -First 2)
     $path = @()
     foreach ($x in $open) { if ($openSet.ContainsKey($x + 1) -and $openSet.ContainsKey($x + 2)) { $path = @($x, ($x + 1), ($x + 2)); break } }
@@ -221,13 +222,18 @@ function Invoke-Battery([int]$Pod, [string]$Tag, [switch]$HostWire) {
     Send-Burst client @("cancel $($digCells[$digCells.Count - 1])") 'cancel own dig'
     Send-Burst client @($harvestCells | ForEach-Object { "commands tool harvest $_ off" }) 'harvest off'
     if ($harvestCells.Count -gt 1) { Send-Burst client @("commands tool harvest $($harvestCells[1]) on") 'harvest on' }
-    if ($uproot -ge 0) { Send-Burst client @("commands tool dig $uproot", "commands tool dig $uprootGround") 'dig drag over a plant' }
+    if ($uproot -ge 0) { Send-Burst client @("commands tool dig $uproot", $(if ($uprootGround -ge 0) { "commands tool dig $uprootGround" })) 'dig drag over a plant' }
     $settings = @()
     if ($storage.Count -gt 0) { $settings += @("commands setting $($storage[0]) StorageFilterAdd Water", "commands setting $($storage[0]) Capacity 12345", "commands setting $($storage[0]) StorageSweepOnly 1") }
     $settings += "commands setting $empty Threshold 25"
     if ($buildings.Count -gt 0) { $settings += "commands setting $($buildings[0]) NoSuchSetting 1" }
     Send-Burst client $settings 'settings'
     Send client 'commands flush'
+    if ($HostView -ge 0) {
+        Invoke-Oni host "immigration hv$Tag" 20 | Out-Null
+        $view = [int](Get-OniJson host "immigration_hv$Tag").activeWorld
+        Check "$Tag host still views w$HostView after the bursts" ($view -eq $HostView) "activeWorld=$view"
+    }
 
     # --- 4. every command answered, nothing lost ---
     $cs = Wait-Settled 40
@@ -392,7 +398,7 @@ try {
         Invoke-Oni host 'immigration hv' 20 | Out-Null
         $hostView = [int](Get-OniJson host 'immigration_hv').activeWorld
         Check 'host views another world than the client home' ($hostView -ne $clientHome) "host activeWorld=$hostView client home=$clientHome"
-        Invoke-Battery ([int]$homeWorld.podCells[0]) 'u'
+        Invoke-Battery ([int]$homeWorld.podCells[0]) 'u' -HostView $hostView
         Invoke-Oni host 'immigration hv2' 20 | Out-Null
         $hostView2 = [int](Get-OniJson host 'immigration_hv2').activeWorld
         Check 'host view unchanged by the commands' ($hostView2 -eq $hostView) "activeWorld=$hostView2"
