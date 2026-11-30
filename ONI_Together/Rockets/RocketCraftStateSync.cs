@@ -287,6 +287,9 @@ namespace ONI_Together.Rockets
 				{
 					RocketCraftStateSync.Reset();
 					RocketInteriorSync.Reset();
+					RocketFlightSync.Reset();
+					SpaceStateSync.Reset();
+					InteriorCellResync.Reset();
 				}
 				_wasActive = false;
 				return;
@@ -306,6 +309,7 @@ namespace ONI_Together.Rockets
 					RocketInteriorSync.Tick();
 					RocketCraftStateSync.ClientTick();
 					RocketFlightSync.ClientTick();
+					InteriorCellResync.ClientTick();
 				}
 			}
 			catch (System.Exception ex)

@@ -7,7 +7,18 @@
 #  4. host save, both quit, host reloads, client rejoins -> crafts and interiors still identical (saved craft NetIds)
 #  5. host removes the habitat -> the interior world goes on both sides, no fallback deletion, no conflicts
 # Every step compares rockets_<name>.json of both sides. Not run yet (written with slice 1; parse-checked only).
-param([int]$World = -1, [string]$Engine = 'KeroseneEngineClusterSmall', [string]$Habitat = 'HabitatModuleSmall', [string]$Cargo = 'SolidCargoBaySmall', [switch]$SkipReload)
+#
+# -Flight (slice 2, parse-checked only): a new shared universe (ONI_TOGETHER_AUTO=new), the client claims a fresh home B,
+# the host (home A) builds a pad on A and on B, a rocket on A (engine, -Extra modules, habitat), fuels it and loads cargo:
+#  1. host assigns its A duplicants as crew and summons them; waits until one is inside the interior (both sides agree)
+#  2. client asks for destination B and B's pad, then launches (force: the game's debug launch) -> host Launching/InFlight,
+#     the client plays the same launch from the host's state (launches>=1); flight, fog and POIs identical in flight
+#  3. host fast-forwards the flight (rocketfly ff) -> lands on B's pad -> both Grounded on B's pad, interior parent = B
+#  4. crew released on B; every crew duplicant is on the same world on both sides (and whether one stepped onto B)
+#  5. client camera on B's pad; cargo, fog, POIs identical; rockets compare; per-entity diff 0
+param([int]$World = -1, [string]$Engine = 'KeroseneEngineClusterSmall', [string]$Habitat = 'HabitatModuleSmall', [string]$Cargo = 'SolidCargoBaySmall', [switch]$SkipReload,
+    [switch]$Flight, [int]$Seed = 424242, [string]$Colony = 'OTRocketFlight', [string]$Extra = 'SmallOxidizerTank,SolidCargoBaySmall',
+    [string]$CargoItem = 'Iron', [int]$CargoKg = 200, [int]$BoardSeconds = 240, [int]$WorldGenTimeoutSec = 1800)
 $ErrorActionPreference = 'Continue'
 . D:\oni-test\scripts\oni_ctl.ps1
 function Get-Field([string]$Line, [string]$Name) { if ($Line -match "$Name=(\S+)") { return $Matches[1] }; return '' }
@@ -76,6 +87,178 @@ function Compare-Rockets([string]$Stage, $R) {
 }
 function Find-Craft($Json, [int]$NetId) { return @($Json.crafts | Where-Object { $_.netId -eq $NetId }) | Select-Object -First 1 }
 
+# --- slice 2: flight between two homes ------------------------------------------------------------------------
+function Set-OniEnv([string]$Instance, [hashtable]$Vars) {
+    $lines = @($Vars.GetEnumerator() | ForEach-Object { "{0}={1}" -f $_.Key, $_.Value })
+    [IO.File]::WriteAllLines("$script:OniRoot\$Instance\env.txt", $lines, (New-Object Text.UTF8Encoding($false)))
+}
+function Get-Fly([string]$Name) {
+    $hl = Invoke-Oni host "rocketfly list h$Name" 30
+    $cl = Invoke-Oni client "rocketfly list c$Name" 30
+    return @{ Host = (Get-OniJson host "rocketfly_h$Name"); Client = (Get-OniJson client "rocketfly_c$Name"); HostLine = $hl; ClientLine = $cl }
+}
+function Find-Fly($Json, [int]$NetId) { return @($Json.crafts | Where-Object { $_.netId -eq $NetId }) | Select-Object -First 1 }
+# Polls both sides until the craft's flightKey matches $Pattern on both.
+function Wait-Flight([int]$Craft, [string]$Pattern, [int]$TimeoutSec, [string]$Tag) {
+    $deadline = (Get-Date).AddSeconds($TimeoutSec); $i = 0
+    while ($true) {
+        Assert-OniSingle
+        $i++; $f = Get-Fly "$Tag$i"
+        $h = Find-Fly $f.Host $Craft; $c = Find-Fly $f.Client $Craft
+        $ok = $null -ne $h -and $null -ne $c -and $h.flightKey -match $Pattern -and $c.flightKey -match $Pattern
+        if ($ok -or (Get-Date) -gt $deadline) { return @{ Ok = $ok; F = $f; H = $h; C = $c } }
+        Start-Sleep -Seconds 2
+    }
+}
+function Compare-Fly([string]$Stage, $W, [switch]$WithCargo) {
+    Check "$Stage flight identical" ($null -ne $W.H -and $null -ne $W.C -and $W.H.flightKey -eq $W.C.flightKey) ("host='{0}' client='{1}'" -f $W.H.flightKey, $W.C.flightKey)
+    if ($WithCargo) { Check "$Stage cargo identical" ($W.H.cargo -eq $W.C.cargo) ("host='{0}' client='{1}'" -f $W.H.cargo, $W.C.cargo) }
+    Check "$Stage fog identical" ($W.F.Host.fogDigest -eq $W.F.Client.fogDigest) ("host={0} client={1}" -f $W.F.Host.fog, $W.F.Client.fog)
+    Check "$Stage space POIs identical" ($W.F.Host.space -eq $W.F.Client.space) ("host={0} client={1} pois={2}" -f $W.F.Host.space, $W.F.Client.space, (@($W.F.Host.pois).Count))
+    Check "$Stage client flight counters clean" (($W.F.ClientLine -match 'flightConflicts=0 ') -and ($W.F.ClientLine -match 'noPad=0 ')) ((Get-Field $W.F.ClientLine 'flightConflicts') + ' noPad=' + (Get-Field $W.F.ClientLine 'noPad') + ' ' + (Get-Field $W.F.ClientLine 'lastConflict'))
+}
+# NetId -> world id of every duplicant (rocketfly dupes: "NetId:name@wWORLD/CELL").
+function Get-DupeWorlds([string]$Instance) {
+    $map = @{}
+    foreach ($tok in ((Invoke-Oni $Instance 'rocketfly dupes' 30) -split ' ')) { if ($tok -match '^(\d+):.*@w(-?\d+)/') { $map[[int]$Matches[1]] = [int]$Matches[2] } }
+    return $map
+}
+function Invoke-EntDiff([string]$Tag) {
+    Invoke-Oni host "entities h$Tag" 120 | Out-Null
+    Invoke-Oni client "entities c$Tag" 120 | Out-Null
+    Invoke-Oni client "entdiff D:\oni-test\host\harness\entities_h$Tag.json D:\oni-test\client\harness\entities_c$Tag.json hc$Tag 150" 180 | Out-Null
+    $report = "D:\oni-test\client\harness\entdiff_hc$Tag.txt"
+    if (-not (Test-Path $report)) { return @{ Divergent = -1; Lines = @("ENTDIFF $Tag missing") } }
+    $lines = @(Get-Content $report)
+    $divergent = if ($lines.Count -gt 0 -and $lines[0] -match 'divergent=(\d+)') { [int]$Matches[1] } else { -1 }
+    return @{ Divergent = $divergent; Lines = @($lines | Where-Object { $_ -match '^(ENTDIFF|  PREFAB)' } | Select-Object -First 16) }
+}
+function Invoke-FlightScenario {
+    $saveFiles = "$script:OniRoot\host\klei\OxygenNotIncluded\save_files"
+    Get-ChildItem $saveFiles -Directory -Filter "$Colony*" -ErrorAction SilentlyContinue | ForEach-Object { Remove-Item $_.FullName -Recurse -Force }
+    Remove-Item "$script:OniRoot\host\harness\*", "$script:OniRoot\client\harness\*" -Recurse -Force -ErrorAction SilentlyContinue
+    Set-OniEnv host @{ ONI_TOGETHER_AUTO = "new|$Seed|127.0.0.1|8090|$Colony" }
+    Start-OniInstance host
+    if (-not (Wait-OniReady host 90)) { throw 'host harness not ready within 90 s' }
+    $hosting = Wait-OniResult host 'auto new: hosting|auto new FAILED' 0 $WorldGenTimeoutSec
+    if ($hosting -notmatch 'auto new: hosting') { throw "new universe failed: $hosting" }
+    Set-OniEnv client @{ ONI_TOGETHER_AUTO_CLAIM = 'first' }
+    Start-OniInstance client
+    if (-not (Wait-OniReady client 90)) { throw 'client harness not ready within 90 s' }
+    $c = Wait-Status client 'client=InGame' 600
+    if (-not $c.Ok) { throw 'client did not get into the game' }
+    $deadline = (Get-Date).AddSeconds(120); $homeB = -1
+    while ((Get-Date) -lt $deadline -and $homeB -lt 0) {
+        Invoke-Oni client 'claims cf' 20 | Out-Null
+        $j = Get-OniJson client 'claims_cf'
+        if ($null -ne $j -and $j.phase -eq 'HasHome') { $homeB = [int]$j.home } else { Start-Sleep -Seconds 2 }
+    }
+    Invoke-Oni host 'claims hf' 20 | Out-Null
+    $hj = Get-OniJson host 'claims_hf'
+    $homeA = [int](@($hj.homes | Where-Object { $_.owner -eq $hj.localKey }) | Select-Object -First 1).world
+    Check 'two homes: host A and client B' ($homeB -ge 0 -and $homeA -ge 0 -and $homeA -ne $homeB) "A=$homeA B=$homeB"
+    if ($homeB -lt 0) { throw 'client has no home' }
+    Invoke-Oni host 'pause' 20 | Out-Null
+    "WORLDS " + (Invoke-Oni host 'rocketfly worlds' 30)
+
+    # pads on A and B, rocket on A
+    $padA = Get-Field (Invoke-Oni host "rocketbuild findpad $homeA" 60) 'padcell'
+    $padB = Get-Field (Invoke-Oni host "rocketbuild findpad $homeB" 60) 'padcell'
+    if (-not $padA -or -not $padB) { throw "no pad location A=$padA B=$padB" }
+    $pa = Invoke-Oni host "rocketbuild pad $padA" 30
+    $pb = Invoke-Oni host "rocketbuild pad $padB" 30
+    Check 'pads built on A and B' (($pa -match '^pad=') -and ($pb -match '^pad=')) "$pa | $pb"
+    $padBNetId = if ($pb -match '^pad=(-?\d+)@') { $Matches[1] } else { "cell:$padB" }
+    Start-Sleep -Seconds 2
+    $built = Invoke-Oni host "rocketbuild cell:$padA $Engine $Habitat $Extra" 30
+    Check 'rocket built on A' (($built -match '^built craft=') -and ($built -notmatch 'FAILED')) $built
+    $craft = [int](Get-Field $built 'craft')
+    Start-Sleep -Seconds 4
+    "FUEL " + (Invoke-Oni host "rocketfly fuel $craft" 30)
+    $load = Invoke-Oni host "rocketfly cargo $craft $CargoItem $CargoKg" 30
+    Check 'cargo loaded on the host' ($load -match '^stored') $load
+    Compare-Rockets 'flight built' (Get-Rockets 'f1')
+
+    # 1. crew
+    $crew = Invoke-Oni host "rocketfly crew $craft all in" 30
+    Check 'host assigned crew' ($crew -match '^done crew in x[1-9]') $crew
+    Invoke-Oni host "rocketfly board $craft request" 30 | Out-Null
+    $w = Wait-Flight $craft 'crewReq=1 crew=\d' 20 'fc'
+    Compare-Fly 'crew assigned' $w
+    $interior = [int](Find-Craft (Get-Rockets 'f2').Host $craft).interior
+    Invoke-Oni host 'speed 3' 20 | Out-Null
+    Invoke-Oni host 'unpause' 20 | Out-Null
+    $boarded = $false; $deadline = (Get-Date).AddSeconds($BoardSeconds)
+    while ((Get-Date) -lt $deadline -and -not $boarded) {
+        Start-Sleep -Seconds 5
+        $hw = Get-DupeWorlds host
+        $boarded = @($hw.Values | Where-Object { $_ -eq $interior }).Count -gt 0
+    }
+    Invoke-Oni host 'pause' 20 | Out-Null
+    Start-Sleep -Seconds 2
+    $hw = Get-DupeWorlds host; $cw = Get-DupeWorlds client
+    $inside = @($hw.Keys | Where-Object { $hw[$_] -eq $interior })
+    Check 'a crew duplicant boarded (host)' $boarded "interior=w$interior inside=$($inside -join ',')"
+    Check 'boarded duplicants are inside on the client too' (@($inside | Where-Object { $cw[$_] -ne $interior }).Count -eq 0) (($inside | ForEach-Object { "$_ host=w$($hw[$_]) client=w$($cw[$_])" }) -join '; ')
+
+    # 2. client: destination B, B's pad, launch
+    $d = Invoke-Oni client "rocketfly dest $craft world:$homeB" 30
+    Check 'client destination is a request' ($d -match '^requested') $d
+    Start-Sleep -Seconds 2
+    $p = Invoke-Oni client "rocketfly pad $craft $padBNetId" 30
+    Check 'client landing pad is a request' ($p -match '^requested') $p
+    Start-Sleep -Seconds 2
+    $w = Wait-Flight $craft 'Grounded@.*pads=\d+:' 20 'fd'
+    Compare-Fly 'destination set' $w
+    $l = Invoke-Oni client "rocketfly launch $craft force" 30
+    Check 'client launch is a request' ($l -match '^requested') $l
+    Invoke-Oni host 'unpause' 20 | Out-Null
+    $w = Wait-Flight $craft '^InFlight@' 90 'fl'
+    Check 'both sides in flight' $w.Ok ("host='{0}' client='{1}'" -f $w.H.flightKey, $w.C.flightKey)
+    Check 'the client played the host launch' ([int](Get-Field $w.F.ClientLine 'launches') -ge 1) ('launches=' + (Get-Field $w.F.ClientLine 'launches') + ' blocked=' + (Get-Field $w.F.ClientLine 'blocked'))
+    Invoke-Oni host 'pause' 20 | Out-Null
+    Start-Sleep -Seconds 3
+    $w = Wait-Flight $craft '^InFlight@' 10 'fm'
+    Compare-Fly 'in flight' $w
+    Check 'client interpolates progress below the next hex' ([double]$w.C.progress -lt 600) "host=$($w.H.progress) client=$($w.C.progress)"
+
+    # 3. fast-forward to B and land on its pad
+    "FF " + (Invoke-Oni host "rocketfly ff $craft" 60)
+    Invoke-Oni host 'unpause' 20 | Out-Null
+    $w = Wait-Flight $craft "^Grounded@.* pad=$padBNetId " 120 'fg'
+    Invoke-Oni host 'pause' 20 | Out-Null
+    Check 'landed on the pad of B on both sides' $w.Ok ("host='{0}' client='{1}'" -f $w.H.flightKey, $w.C.flightKey)
+    Check 'the client played the host landing' ([int](Get-Field $w.F.ClientLine 'landings') -ge 1) ('landings=' + (Get-Field $w.F.ClientLine 'landings') + ' forced=' + (Get-Field $w.F.ClientLine 'forced'))
+    $r = Get-Rockets 'f3'
+    Compare-Rockets 'landed on B' $r
+    $iw = @($r.Host.worlds | Where-Object { $_.id -eq $interior }) | Select-Object -First 1
+    Check 'interior parent is B' ($null -ne $iw -and [int]$iw.parent -eq $homeB) ("interior=w$interior parent=" + $iw.parent)
+
+    # 4. crew released on B
+    Invoke-Oni host "rocketfly board $craft release" 30 | Out-Null
+    Invoke-Oni host 'unpause' 20 | Out-Null
+    $onB = $false; $deadline = (Get-Date).AddSeconds($BoardSeconds)
+    while ((Get-Date) -lt $deadline -and -not $onB) {
+        Start-Sleep -Seconds 5
+        $hw = Get-DupeWorlds host
+        $onB = @($inside | Where-Object { $hw[$_] -eq $homeB }).Count -gt 0
+    }
+    Invoke-Oni host 'pause' 20 | Out-Null
+    Start-Sleep -Seconds 3
+    $hw = Get-DupeWorlds host; $cw = Get-DupeWorlds client
+    "INFO crew stepped onto B (host): $onB"
+    Check 'crew duplicants on the same world on both sides' (@($inside | Where-Object { $hw[$_] -ne $cw[$_] }).Count -eq 0) (($inside | ForEach-Object { "$_ host=w$($hw[$_]) client=w$($cw[$_])" }) -join '; ')
+
+    # 5. cargo (the client looks at B's pad so its chunk subscription carries the storages), fog, POIs, entities
+    Invoke-Oni client "camera $padB 30" 20 | Out-Null
+    Start-Sleep -Seconds 5
+    $w = Wait-Flight $craft '^Grounded@' 10 'fz'
+    Compare-Fly 'on B' $w -WithCargo
+    $e = Invoke-EntDiff 'f'
+    $e.Lines | ForEach-Object { "  $_" }
+    Check 'per-entity diff 0 after the flight' ($e.Divergent -eq 0) "divergent=$($e.Divergent)"
+}
+
 "MODE world=$World engine=$Engine habitat=$Habitat cargo=$Cargo reload=$(-not $SkipReload)"
 $aborted = $false
 Clear-OniTest
@@ -85,6 +268,7 @@ New-Item -ItemType Directory -Force $script:Run | Out-Null
 $saveFile = 'D:\oni-test\host\klei\OxygenNotIncluded\save_files\warehouse\warehouse.sav'
 Copy-Item $saveFile "$script:Run\warehouse.sav.before"
 try {
+    if ($Flight) { Invoke-FlightScenario; return }
     Start-Pair 'JOIN'
     Invoke-Oni host 'pause' 20 | Out-Null
     Compare-Rockets 'save' (Get-Rockets '0')

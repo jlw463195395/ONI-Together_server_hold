@@ -74,10 +74,43 @@ namespace ONI_Together.Rockets
 			}
 		}
 
+		/// <summary>
+		/// The launch button. CraftModuleInterface.TriggerLaunch / CancelLaunch are one-line forwards Mono may inline into
+		/// this handler, so the Clustercraft methods behind them also turn into the request while the button runs.
+		/// </summary>
+		[HarmonyPatch(typeof(LaunchButtonSideScreen), nameof(LaunchButtonSideScreen.TriggerLaunch))]
+		internal static class LaunchButtonSideScreen_TriggerLaunch_Patch
+		{
+			public static void Prefix(out bool __state)
+			{
+				__state = MultiplayerSession.IsClient;
+				if (__state)
+					UiScope++;
+			}
+
+			public static System.Exception Finalizer(bool __state, System.Exception __exception)
+			{
+				if (__state)
+					UiScope--;
+				return __exception;
+			}
+		}
+
+		/// <summary>Client: inside a rocket side-screen handler whose game calls become requests.</summary>
+		internal static int UiScope;
+
 		[HarmonyPatch(typeof(Clustercraft), nameof(Clustercraft.RequestLaunch))]
 		internal static class Clustercraft_RequestLaunch_Patch
 		{
-			public static bool Prefix() => Skip();
+			public static bool Prefix(Clustercraft __instance, bool automated)
+			{
+				if (RocketFlightSync.ClientMustNotRun && UiScope > 0 && !automated && LogicScope == 0)
+				{
+					RocketFlightOps.Request(FlightOpKind.Launch, __instance);
+					return false;
+				}
+				return Skip();
+			}
 		}
 
 		[HarmonyPatch(typeof(Clustercraft), nameof(Clustercraft.Launch))]
@@ -89,7 +122,15 @@ namespace ONI_Together.Rockets
 		[HarmonyPatch(typeof(Clustercraft), nameof(Clustercraft.CancelLaunch))]
 		internal static class Clustercraft_CancelLaunch_Patch
 		{
-			public static bool Prefix() => Skip();
+			public static bool Prefix(Clustercraft __instance)
+			{
+				if (RocketFlightSync.ClientMustNotRun && UiScope > 0 && LogicScope == 0)
+				{
+					RocketFlightOps.Request(FlightOpKind.CancelLaunch, __instance);
+					return false;
+				}
+				return Skip();
+			}
 		}
 
 		// --- flight: travel, arrival, fuel, world damage ---
@@ -175,6 +216,21 @@ namespace ONI_Together.Rockets
 				if (!RocketFlightSync.ClientMustNotRun)
 					return true;
 				RocketFlightOps.Request(FlightOpKind.SetRepeat, __instance.GetComponent<Clustercraft>(), op => op.Flag = value);
+				return false;
+			}
+		}
+
+		/// <summary>The round-trip button (the Repeat setter is a one-line property Mono may inline here).</summary>
+		[HarmonyPatch(typeof(ClusterDestinationSideScreen), nameof(ClusterDestinationSideScreen.OnRepeatClicked))]
+		internal static class ClusterDestinationSideScreen_OnRepeatClicked_Patch
+		{
+			public static bool Prefix(ClusterDestinationSideScreen __instance)
+			{
+				var selector = __instance.targetRocketSelector;
+				if (!RocketFlightSync.ClientMustNotRun || selector == null)
+					return true;
+				bool wanted = !selector.Repeat;
+				RocketFlightOps.Request(FlightOpKind.SetRepeat, selector.GetComponent<Clustercraft>(), op => op.Flag = wanted);
 				return false;
 			}
 		}

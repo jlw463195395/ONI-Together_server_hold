@@ -277,6 +277,7 @@ namespace ONI_Together.Rockets
 			}
 			DebugConsole.Log($"[Rockets] Created the host's interior {spec}{(inPlace ? " in the door's spawn" : string.Empty)}");
 			RocketCraftStateSync.NoteLocalChange();
+			InteriorCellResync.Schedule(world.id);
 		}
 
 		/// <summary>

@@ -77,7 +77,7 @@ namespace ONI_Together.Rockets
 					["size"] = $"{world.WorldSize.x}x{world.WorldSize.y}",
 				});
 			}
-			string counters = $"{RocketAssemblySync.Describe()} | {RocketInteriorSync.Describe()} | {RocketCraftStateSync.Describe()} | {RocketFlightSync.Describe()} | {RocketFlightOps.Describe()} | {SpaceStateSync.Describe()} | {SpaceStateSync.FogSummary(out _, out _)}";
+			string counters = $"{RocketAssemblySync.Describe()} | {RocketInteriorSync.Describe()} | {RocketCraftStateSync.Describe()} | {RocketFlightSync.Describe()} | {RocketFlightOps.Describe()} | {SpaceStateSync.Describe()} | {InteriorCellResync.Describe()} | {SpaceStateSync.FogSummary(out _, out _)}";
 			string summary = $"crafts={crafts.Count} worlds={worlds.Count} interiors={interiors} grid={Grid.WidthInCells}x{Grid.HeightInCells} pending={RocketInteriorSync.PendingCount}/{RocketInteriorSync.DeferredCount}{line} | {counters}";
 			if (a.Length > 1)
 			{
@@ -101,7 +101,8 @@ namespace ONI_Together.Rockets
 		/// calls), so the ops reach clients exactly like a player's.
 		///   rocketbuild findpad [WORLD]          a cell of WORLD (default: the active one) where a launch pad fits with room above
 		///   rocketbuild pad CELL|find [WORLD]    builds a LaunchPad there (clients get it as BuildCompletePacket)
-		///   rocketbuild PAD [ENGINE] [HABITAT]   engine + habitat on PAD (NetId, cell, "first"); defaults KeroseneEngineClusterSmall, HabitatModuleSmall
+		///   rocketbuild PAD [ENGINE] [HABITAT] [EXTRA,EXTRA]   engine + habitat on PAD (NetId, cell, "first"); defaults KeroseneEngineClusterSmall,
+		///                                       HabitatModuleSmall; extras (tanks, cargo bays) are added above the engine in order
 		/// </summary>
 		public static string Build(string[] a)
 		{
@@ -110,7 +111,7 @@ namespace ONI_Together.Rockets
 			if (MultiplayerSession.IsClient)
 				return "host only (clients: rocketop, which asks the host)";
 			if (a.Length < 2)
-				return "usage: rocketbuild findpad [world] | pad <cell|find> [world] | <pad netId|cell|first> [engine] [habitat]";
+				return "usage: rocketbuild findpad [world] | pad <cell|find> [world] | <pad netId|cell|first> [engine] [habitat] [extra,extra]";
 			string sub = a[1].ToLowerInvariant();
 			if (sub == "findpad")
 			{
@@ -142,8 +143,21 @@ namespace ONI_Together.Rockets
 				var habitat = engine.GetComponent<ReorderableBuilding>().AddModule(habitatDef, habitatDef.DefaultElements());
 				if (habitat == null)
 					return "the game did not build the habitat";
+				// Extra modules (comma list, slice 2: tanks, cargo bays) go right above the engine, in the given order.
+				var extras = new List<string>();
+				GameObject below = engine;
+				if (a.Length > 4)
+					foreach (string prefab in a[4].Split(','))
+					{
+						var def = Assets.GetBuildingDef(prefab);
+						var added = def != null ? below.GetComponent<ReorderableBuilding>().AddModule(def, def.DefaultElements()) : null;
+						extras.Add(added != null ? $"{prefab}={RocketAssemblySync.NetIdOf(added)}@{Grid.PosToCell(added)}" : $"{prefab}=FAILED");
+						if (added != null)
+							below = added;
+					}
 				var craft = RocketAssemblySync.CraftOf(habitat) ?? RocketAssemblySync.CraftOf(engine);
-				return $"built craft={(craft != null ? RocketAssemblySync.NetIdOf(craft.gameObject) : 0)} '{(craft != null ? craft.Name : string.Empty)}' engine={RocketAssemblySync.NetIdOf(engine)}@{Grid.PosToCell(engine)} habitat={RocketAssemblySync.NetIdOf(habitat)}@{Grid.PosToCell(habitat)}";
+				return $"built craft={(craft != null ? RocketAssemblySync.NetIdOf(craft.gameObject) : 0)} '{(craft != null ? craft.Name : string.Empty)}' engine={RocketAssemblySync.NetIdOf(engine)}@{Grid.PosToCell(engine)} habitat={RocketAssemblySync.NetIdOf(habitat)}@{Grid.PosToCell(habitat)}"
+					+ (extras.Count > 0 ? " extras=" + string.Join(",", extras) : string.Empty);
 			}
 			finally
 			{
