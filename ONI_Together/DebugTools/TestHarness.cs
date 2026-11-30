@@ -223,6 +223,7 @@ namespace ONI_Together.DebugTools
 		///  worlds [NAME] (every world: start, discovered, printing pods, duplicants) | stories (story traits of the game)
 		///  dialogs [close] (the game's confirm dialogs; close presses their OK) | resolution [W H] (windowed size)
 		///  picker [state NAME|open|menu|close|select W|crew|claim|later|reroll I|rename I NAME|confirm|back|esc|shot NAME]  (home picker UI)
+		///  immigration [NAME|time WORLD SECS|open WORLD|cards|pick I|reject|close]  (per-world printing pods)
 		/// </summary>
 		private static string PauseStatus()
 		{
@@ -257,6 +258,8 @@ namespace ONI_Together.DebugTools
 					return ONI_Together.SharedUniverse.SharedUniverseCommands.Resolution(a);
 				case "picker":
 					return ONI_Together.SharedUniverse.SharedUniverseCommands.Picker(a, WriteJson);
+				case "immigration":
+					return ONI_Together.SharedUniverse.WorldImmigrationCommands.Run(a, WriteJson);
 				case "xy":
 				{
 					int cell = ParseCell(a[1]);

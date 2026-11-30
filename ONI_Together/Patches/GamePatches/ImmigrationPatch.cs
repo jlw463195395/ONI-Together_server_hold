@@ -7,25 +7,27 @@ namespace ONI_Together.Patches.GamePatches
     {
         public static void Postfix()
         {
-            ImmigrantScreenPatch.ClearOptionsLock();
+            ImmigrantScreenPatch.OnImmigrationEnded();
         }
     }
 
     [HarmonyPatch(typeof(Telepad), nameof(Telepad.OnAcceptDelivery))]
     public static class TelepadAcceptDeliveryPatch
     {
-        public static void Postfix()
+        public static void Postfix(Telepad __instance)
         {
-            ImmigrantScreenPatch.ClearOptionsLock();
+            ImmigrantScreenPatch.ClearOptionsLock(__instance.GetMyWorldId());
         }
     }
 
     [HarmonyPatch(typeof(Telepad), nameof(Telepad.RejectAll))]
     public static class TelepadRejectAllPatch
     {
-        public static void Postfix()
+        public static void Postfix(Telepad __instance)
         {
-            ImmigrantScreenPatch.ClearOptionsLock();
+            // A Printerceptor intercept rejects through the printables screen's last pod; the intercepted world ends.
+            int intercept = ONI_Together.SharedUniverse.WorldImmigration.InterceptWorld;
+            ImmigrantScreenPatch.ClearOptionsLock(intercept >= 0 ? intercept : __instance.GetMyWorldId());
         }
     }
 }

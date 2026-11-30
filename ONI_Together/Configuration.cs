@@ -315,6 +315,9 @@ namespace ONI_Together
         // Story traits of a new shared universe: "none", "random" (five, as the new-game screen picks them), "all", or
         // story ids separated by commas. ONI_TOGETHER_STORY_TRAITS overrides it.
         [JsonProperty] public string SharedUniverseStoryTraits { get; set; } = "none";
+        // Shared universe: every claimed home's printing pod has its own timer and printables (false: vanilla's one timer
+        // for every pod). Read when a save loads. ONI_TOGETHER_PER_WORLD_IMMIGRATION=0/1 overrides it.
+        [JsonProperty] public bool PerWorldImmigration { get; set; } = true;
 
         public int GetHardSyncCycleInterval()
         {

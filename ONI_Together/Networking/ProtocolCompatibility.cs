@@ -23,7 +23,11 @@ namespace ONI_Together.Networking
 		// Version 6 is liweijin with m4/claim-ui merged in. The wire format is that of version 5, but the
 		// behaviour differs: a listen-server host claims the start world itself and homeless clients
 		// get the home picker, so neither a version-5 peer nor an m4/claim-ui (version 4) peer may join.
-		public const int CurrentProtocolVersion = 6;
+		// Version 7 is liweijin with m4/immigration merged in: every claimed home has its own printing
+		// timer. PrintingPodSyncer gains two reliable SyncVars (_printablesAvailable, _printIndex) and
+		// _timeBeforeSpawn now carries the pod's own world; a version-6 peer would tick the global
+		// timer itself and overwrite it with every pod's time, so it must not join.
+		public const int CurrentProtocolVersion = 7;
 
 		private static int? _packetFingerprint;
 		private static string _modVersion;
