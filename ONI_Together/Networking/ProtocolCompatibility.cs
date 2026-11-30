@@ -57,10 +57,13 @@ namespace ONI_Together.Networking
 		//   that an older client cannot load;
 		// - integration: SyncFeatureFlagsPacket (host -> client: the runtime feature switches, FeatureFlags); a rocket
 		//   interior's cell resend goes through chunk resync when it is on.
-		// Version 14 is hotfix/friends-1 with duplicant death sync (new DuplicantDeathPacket). 11-13 are taken
-		// by integration/20261130b, m6/per-player and m6/pod-mail; the next merge takes the highest number + 1.
+		// Version 12 is m6/per-player (per-player research and schedules): PlayerResearchStatePacket,
+		// PlayerResearchRequestPacket, ScheduleOwnershipPacket, and ScheduleAddPacket appends OwnerKey.
+		// Version 13 is m6/pod-mail (printing-pod mail): PodMailStatePacket, PodMailArrivalPacket, and pod outbox/transit storages.
+		// Version 14 is hotfix/friends-1 with duplicant death sync (new DuplicantDeathPacket).
 		// Version 15 is integration/20261130b (11) with hotfix/friends-1 (14: duplicant death sync) merged in.
-		public const int CurrentProtocolVersion = 15;
+		// Version 16 is integration (15) + CritterRemovedPacket + m6/per-player (12) + m6/pod-mail (13).
+		public const int CurrentProtocolVersion = 16;
 
 		private static int? _packetFingerprint;
 		private static string _modVersion;

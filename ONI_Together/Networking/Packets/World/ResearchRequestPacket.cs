@@ -30,6 +30,12 @@ namespace ONI_Together.Networking.Packets.World
 			using var _ = Profiler.Scope();
 
 			if (!MultiplayerSession.IsHost) return;
+			// M6 per-player research: clients send PlayerResearchRequestPacket instead (this one names no player).
+			if (ONI_Together.SharedUniverse.PlayerResearchState.Active)
+			{
+				DebugConsole.LogWarning($"[ResearchRequestPacket] Global research request for '{TechId}' ignored: per-player research is on.");
+				return;
+			}
 
 			// Host received request from client
 			if (!string.IsNullOrEmpty(TechId))

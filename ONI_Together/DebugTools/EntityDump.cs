@@ -100,7 +100,8 @@ namespace ONI_Together.DebugTools
 					record.Holder = holder != null ? holder.NetId : 0;
 					record.HolderPrefab = PrefabOf(storage.gameObject);
 					record.HolderMirrored = storage.GetComponent<ONI_Together.Networking.OxySync.Components.StorageSyncer>() != null
-						|| storage.GetComponent<ONI_Together.Networking.Components.StructureStateSyncers.StorageStateSyncer>() != null;
+						|| storage.GetComponent<ONI_Together.Networking.Components.StructureStateSyncers.StorageStateSyncer>() != null
+						|| storage.GetComponent<ONI_Together.SharedUniverse.PodMailbox>() != null; // outbox and transit: PodMailStatePacket
 					record.StorageIndex = System.Array.IndexOf(storage.gameObject.GetComponents<Storage>(), storage);
 					record.Cell = Grid.PosToCell(storage.gameObject);
 				}

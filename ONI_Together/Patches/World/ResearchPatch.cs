@@ -18,6 +18,9 @@ namespace ONI_Together.Patches.World
 			// Don't send packets if we're applying state from a received packet (prevents loop)
 			if (ResearchStatePacket.IsApplying) return;
 
+			// M6 per-player research: every player has their own queue; PlayerResearchState sends it.
+			if (ONI_Together.SharedUniverse.PlayerResearchState.Active) return;
+
 			string activeTechId = tech != null ? tech.Id : string.Empty;
 
 			// Build complete packet with queue info

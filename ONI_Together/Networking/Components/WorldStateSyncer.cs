@@ -576,6 +576,14 @@ namespace ONI_Together.Networking.Components
 
 			if (Research.Instance == null) return;
 
+			// M6 per-player research: every player's tech with exact points per research type.
+			var perPlayer = ONI_Together.SharedUniverse.PlayerResearchState.Instance;
+			if (perPlayer != null && perPlayer.IsPerPlayer)
+			{
+				perPlayer.Broadcast(reliable: false);
+				return;
+			}
+
 			var sw = System.Diagnostics.Stopwatch.StartNew();
 			try
 			{

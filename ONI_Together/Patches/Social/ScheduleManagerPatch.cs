@@ -46,6 +46,9 @@ namespace ONI_Together.Patches.Social
 			{
 				using var _ = Profiler.Scope();
 
+				// M6: every peer records the new schedule's owner (from the packet, or the viewed player for the screen's button).
+				string owner = ONI_Together.SharedUniverse.PlayerScheduleState.Instance?.OnScheduleAdded(__result) ?? string.Empty;
+
 				if (!MultiplayerSession.InActiveSession) return;
 				if (ScheduleAddPacket.IsApplying) return;
 
@@ -54,7 +57,8 @@ namespace ONI_Together.Patches.Social
 					Name = __result.name,
 					Blocks = __result.blocks,
 					AlarmActivated = __result.alarmActivated,
-					Duplicated = false
+					Duplicated = false,
+					OwnerKey = owner
 				};
 
                 PacketSender.SendToAllOtherPeers(packet);
@@ -68,6 +72,8 @@ namespace ONI_Together.Patches.Social
             {
 	            using var _ = Profiler.Scope();
 
+                string owner = ONI_Together.SharedUniverse.PlayerScheduleState.Instance?.OnScheduleAdded(__result) ?? string.Empty;
+
                 if (!MultiplayerSession.InActiveSession) return;
 				if (ScheduleAddPacket.IsApplying) return;
 
@@ -76,7 +82,8 @@ namespace ONI_Together.Patches.Social
                     Name = __result.name,
                     Blocks = __result.blocks,
                     AlarmActivated = __result.alarmActivated,
-                    Duplicated = true
+                    Duplicated = true,
+                    OwnerKey = owner
                 };
 
 				PacketSender.SendToAllOtherPeers(packet);

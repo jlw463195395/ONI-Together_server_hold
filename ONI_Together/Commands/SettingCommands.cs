@@ -275,6 +275,10 @@ namespace ONI_Together.Commands
 					int index = targets != null ? targets.FindIndex(pair => pair.Key is Component c && c.gameObject == go) : -1;
 					return index >= 0 ? Value(hash, BuildingConfigType.Boolean, toggleable.IsToggleQueued(index) ? 1f : 0f) : System.Array.Empty<byte>();
 				}
+				// Pod mail destination / auto-send (send-now has no state to read back).
+				float? mail = ONI_Together.SharedUniverse.PodMailConfigHandler.ReadBack(go, hash);
+				if (mail.HasValue)
+					return Value(hash, packet.ConfigType, mail.Value);
 			}
 			catch (System.Exception ex)
 			{

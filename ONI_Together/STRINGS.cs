@@ -1100,6 +1100,47 @@ namespace ONI_Together
 					public static LocString LIST_AND = " and ";
 				}
 			}
+
+			public class PER_PLAYER
+			{
+				public static LocString UNOWNED = "Nobody";
+				public static LocString RESEARCH_YOURS = "Your research: {0}";
+				public static LocString RESEARCH_TARGET_FORMAT = "{0} (now: {1} {2}%)";
+				public static LocString RESEARCH_NONE = "nothing selected";
+				public static LocString RESEARCH_OTHERS = "Other players: {0}";
+				public static LocString RESEARCH_OTHERS_NONE = "Other players: nothing selected";
+				public static LocString RESEARCH_ROUTING = "Research stations on your home work on your queue; stations on unclaimed worlds help {0}.";
+				public static LocString SCHEDULE_VIEW = "Schedules of {0}";
+				public static LocString SCHEDULE_VIEW_ALL = "Schedules of everybody";
+				public static LocString SCHEDULE_VIEW_TOOLTIP = "Click to show the next player's schedules. Anyone may edit any schedule.";
+				public static LocString SCHEDULE_NAME_FORMAT = "{0}'s Schedule";
+				public static LocString SCHEDULE_COPY_FORMAT = "{1} ({0})";
+			}
+
+			public class POD_MAIL
+			{
+				public static LocString TITLE = "Printing Pod Mail";
+				public static LocString STATUS = "Outbox: {0} of {1}";
+				public static LocString READY = "Ready to send.";
+				public static LocString HOME_FORMAT = "{0} ({1})";
+				public static LocString DESTINATION = "Send to: {0}";
+				public static LocString DESTINATION_NONE = "Send to: choose a home";
+				public static LocString DESTINATION_TOOLTIP = "Click to pick the next home. Only other players' claimed homes can receive mail.";
+				public static LocString AUTO_ON = "Auto-send when full: on";
+				public static LocString AUTO_OFF = "Auto-send when full: off";
+				public static LocString AUTO_TOOLTIP = "When on, the outbox leaves by itself as soon as it reaches its capacity.";
+				public static LocString SEND_NOW = "Send now";
+				public static LocString SEND_NOW_TOOLTIP = "Send everything in the outbox now. Items keep their mass, temperature, germs and freshness.";
+				public static LocString SHIPMENT_TO = "To {0}: {1}, arrives in {2}";
+				public static LocString SHIPMENT_FROM = "From {0}: {1}, arrives in {2}";
+				public static LocString NO_SHIPMENTS = "No mail in transit.";
+				public static LocString REFUSED_DISABLED = "Pod mail is off on this server.";
+				public static LocString REFUSED_NOT_CLAIMED = "Only a claimed home's pod can send mail.";
+				public static LocString REFUSED_NO_DESTINATION = "Choose a destination first.";
+				public static LocString REFUSED_BAD_DESTINATION = "The destination is no longer another player's home.";
+				public static LocString REFUSED_EMPTY = "The outbox is empty.";
+				public static LocString ARRIVED_POPUP = "Mail from {0}: {1}";
+			}
 		}
 	}
 }

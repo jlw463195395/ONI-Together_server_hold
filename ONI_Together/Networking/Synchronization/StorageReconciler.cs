@@ -96,6 +96,7 @@ namespace ONI_Together.Networking.Synchronization
 			var go = storage.gameObject;
 			if (go == null || !go.activeInHierarchy) return false;
 			if (go.GetComponent<MinionIdentity>() != null || go.GetComponent<Equippable>() != null || go.GetComponent<LiquidPumpingStation>() != null) return false;
+			if (storage.storageID == ONI_Together.SharedUniverse.PodMailbox.OutboxStorageId || storage.storageID == ONI_Together.SharedUniverse.PodMailbox.TransitStorageId) return false;
 			if (go.TryGetComponent<Pickupable>(out var held) && held.storage != null) return false;
 			var identity = go.GetExistingNetIdentity();
 			if (identity == null || identity.NetId == 0 || !EntityReconciler.InReplicatedWorld(go)) return false;

@@ -81,6 +81,13 @@ namespace ONI_Together.Networking.Packets.World
 
 			if (Research.Instance == null) return;
 
+			// M6 per-player research: the queue is this player's own (PlayerResearchStatePacket); only take the unlocks.
+			if (ONI_Together.SharedUniverse.PlayerResearchState.Active)
+			{
+				activeTechId = null;
+				queuedIds = new List<string>();
+			}
+
 			try
 			{
 				// Get the ResearchScreen for visual updates (use Traverse since field is not public)
@@ -96,7 +103,7 @@ namespace ONI_Together.Networking.Packets.World
 				try
 				{
 					var queueField = HarmonyLib.AccessTools.Field(typeof(Research), "queuedTech");
-					if (queueField != null)
+					if (queueField != null && !ONI_Together.SharedUniverse.PlayerResearchState.Active)
 					{
 						var localQueue = queueField.GetValue(Research.Instance) as System.Collections.IList;
 						if (localQueue != null && localQueue.Count > 0)

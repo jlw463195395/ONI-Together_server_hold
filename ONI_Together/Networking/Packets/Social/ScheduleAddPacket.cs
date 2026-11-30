@@ -15,6 +15,11 @@ namespace ONI_Together.Networking.Packets.Social
         public List<ScheduleBlock> Blocks = new List<ScheduleBlock>();
         public bool AlarmActivated;
         public bool Duplicated;
+        /// <summary>M6: owner key of the new schedule ("" = shared). Appended to the wire format (protocol 12).</summary>
+        public string OwnerKey = string.Empty;
+
+        /// <summary>M6: the owner of the schedule being added by <see cref="Apply"/> (read by the AddSchedule/DuplicateSchedule postfix).</summary>
+        public static string ApplyingOwner;
 
         public void Serialize(BinaryWriter writer)
         {
@@ -29,6 +34,7 @@ namespace ONI_Together.Networking.Packets.Social
             }
             writer.Write(AlarmActivated);
             writer.Write(Duplicated);
+            writer.Write(OwnerKey ?? string.Empty);
         }
 
         public void Deserialize(BinaryReader reader)
@@ -47,6 +53,7 @@ namespace ONI_Together.Networking.Packets.Social
             }
             AlarmActivated = reader.ReadBoolean();
             Duplicated = reader.ReadBoolean();
+            OwnerKey = reader.ReadString();
         }
 
         public void OnDispatched()
@@ -66,6 +73,7 @@ namespace ONI_Together.Networking.Packets.Social
             try
             {
                 IsApplying = true;
+                ApplyingOwner = OwnerKey;
                 if (Duplicated)
                 {
                     DuplicateSchedule();
@@ -77,6 +85,7 @@ namespace ONI_Together.Networking.Packets.Social
             } finally
             {
                 IsApplying = false;
+                ApplyingOwner = null;
             }
         }
 
@@ -92,7 +101,13 @@ namespace ONI_Together.Networking.Packets.Social
             using var _ = Profiler.Scope();
 
             Schedule source = new Schedule(Name, Blocks, AlarmActivated);
-            ScheduleManager.Instance.DuplicateSchedule(source);
+            Schedule created = ScheduleManager.Instance.DuplicateSchedule(source);
+            // DuplicateSchedule prefixes "Copy of" to the source's name, but Name already is the sender's final name.
+            if (created != null && created.name != Name)
+            {
+                created.name = Name;
+                ONI_Together.SharedUniverse.PlayerScheduleState.RaiseSchedulesChanged();
+            }
         }
 
         public static bool IsApplying = false;

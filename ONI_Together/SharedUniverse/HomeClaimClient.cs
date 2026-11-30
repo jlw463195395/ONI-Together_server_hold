@@ -132,6 +132,7 @@ namespace ONI_Together.SharedUniverse
 			_hintShown = false;
 			_pickerRequestId = 0;
 			HomePickerScreen.Reset();
+			ScheduleUi.Reset();
 		}
 
 		public static string Describe()

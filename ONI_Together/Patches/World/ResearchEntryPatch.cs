@@ -14,6 +14,8 @@ namespace ONI_Together.Patches.World
 
 			if (!MultiplayerSession.InActiveSession) return true; // Offline, operate normally
 			if (MultiplayerSession.IsHost) return true; // Host operates normally
+			// M6 per-player research: the click sets this player's own queue locally; PlayerResearchPatches sends it to the host.
+			if (ONI_Together.SharedUniverse.PlayerResearchState.Active) return true;
 
 			// Client: Send Request
 			var targetTech = __instance.targetTech;
