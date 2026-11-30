@@ -152,6 +152,23 @@ namespace ONI_Together.Rockets
 			public static bool Prefix(ClusterTraveler __instance) => !MultiplayerSession.IsClient || __instance.GetComponent<Clustercraft>() == null;
 		}
 
+		/// <summary>
+		/// With stopAndNotifyWhenPathChanges (rockets) a changed path sets the destination back to the craft's hex; on a
+		/// client that would ask the host to stop the rocket. The client's path is display only.
+		/// </summary>
+		[HarmonyPatch(typeof(ClusterTraveler), nameof(ClusterTraveler.RevalidatePath))]
+		internal static class ClusterTraveler_RevalidatePath_Patch
+		{
+			public static bool Prefix(ClusterTraveler __instance) => !MultiplayerSession.IsClient || __instance.GetComponent<Clustercraft>() == null;
+		}
+
+		/// <summary>The engine's exhaust (SimMessages.EmitMass, heat, pad germs) during launch and landing: cells come from the host.</summary>
+		[HarmonyPatch(typeof(RocketEngineCluster.StatesInstance), nameof(RocketEngineCluster.StatesInstance.DoBurn))]
+		internal static class RocketEngineCluster_DoBurn_Patch
+		{
+			public static bool Prefix() => !MultiplayerSession.IsClient;
+		}
+
 		/// <summary>Arrival lands the rocket (Land, FindValidLandingPad on local cells): host only, also when applying its hex.</summary>
 		[HarmonyPatch(typeof(Clustercraft), nameof(Clustercraft.OnClusterDestinationReached))]
 		internal static class Clustercraft_OnClusterDestinationReached_Patch

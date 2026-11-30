@@ -210,14 +210,22 @@ namespace ONI_Together.Rockets
 			try
 			{
 				// What RevealLocation / EarnRevealPointsForLocation announce (the map, travelers' paths, "world detected").
+				// Each event redraws the whole starmap (ClusterMapScreen), so hexes without an asteroid share one event;
+				// an asteroid's own hex gets its event (AsteroidGridEntity compares the hex: "world detected").
+				bool shared = false;
 				int events = 0;
 				foreach (var hex in revealed)
 				{
 					bool asteroid = ClusterGrid.Instance != null && ClusterGrid.Instance.GetAsteroidAtCell(hex) != null;
-					if (events < MaxRevealEvents || asteroid)
+					if (asteroid && events < MaxRevealEvents)
 					{
 						Game.Instance.BoxingTrigger(-1991583975, hex);
 						events++;
+					}
+					else if (!asteroid && !shared)
+					{
+						Game.Instance.BoxingTrigger(-1991583975, hex);
+						shared = true;
 					}
 				}
 				if (ClusterManager.Instance != null)
@@ -318,7 +326,7 @@ namespace ONI_Together.Rockets
 				inventory.Trigger((int)GameHashes.OnStorageChange, null);
 				InventoryUpdates++;
 			}
-			foreach (var entry in StarmapHexCellInventory.AllInventories)
+			foreach (var entry in StarmapHexCellInventory.AllInventories.ToList())
 			{
 				if (entry.Value == null || entry.Value.Items == null || entry.Value.Items.Count == 0 || hostKeys.Contains(Hex.Key(entry.Key.Q, entry.Key.R)))
 					continue;

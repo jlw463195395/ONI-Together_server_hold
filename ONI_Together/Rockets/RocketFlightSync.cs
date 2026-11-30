@@ -27,7 +27,7 @@ namespace ONI_Together.Rockets
 		internal static int HostDirected;
 
 		internal static int StatesSent, RostersSent, StatesReceived, Unknown, MirrorLaunches, MirrorLandings, ForcedInFlight, ForcedGrounded,
-			Conflicts, NoPad, LocationMoves, DestinationFixes, PadFixes, CrewFixes, CrewErrors, Blocked;
+			Conflicts, NoPad, LocationMoves, DestinationFixes, PadFixes, CrewFixes, CrewErrors, Blocked, Relocations, Stalls;
 		internal static string LastConflict = string.Empty;
 
 		// host
@@ -40,7 +40,14 @@ namespace ONI_Together.Rockets
 		private static readonly Dictionary<int, CraftFlightState> LastHost = new Dictionary<int, CraftFlightState>();
 		private static readonly Dictionary<int, float> MismatchSince = new Dictionary<int, float>();
 		private static readonly Dictionary<int, Clustercraft> Crafts = new Dictionary<int, Clustercraft>();
+		private static readonly HashSet<int> PendingFull = new HashSet<int>();
+		private static readonly Dictionary<int, int> MissingRechecks = new Dictionary<int, int>();
 		private static float _recheckAt;
+		private static int _warnings;
+		private const int MaxMissingRechecks = 30;
+
+		// host: last progress / hex per craft and since when it has not moved
+		private static readonly Dictionary<int, (float Potential, int Q, int R, float Since)> Motion = new Dictionary<int, (float, int, int, float)>();
 
 		/// <summary>A client's own call of a host-only flight method: blocked.</summary>
 		internal static bool ClientMustNotRun => MultiplayerSession.IsClient && HostDirected == 0 && RocketAssemblySync.HostDirected == 0;
@@ -48,7 +55,7 @@ namespace ONI_Together.Rockets
 		internal static string Describe() =>
 			$"flight sent={StatesSent} rosters={RostersSent} received={StatesReceived} unknown={Unknown} launches={MirrorLaunches} landings={MirrorLandings} "
 			+ $"forced={ForcedInFlight}/{ForcedGrounded} flightConflicts={Conflicts} noPad={NoPad} moves={LocationMoves} destFixes={DestinationFixes} padFixes={PadFixes} "
-			+ $"crewFixes={CrewFixes} crewErrors={CrewErrors} blocked={Blocked} interpolated={LastHost.Count}" + (LastConflict.Length > 0 ? $" lastConflict='{LastConflict}'" : string.Empty);
+			+ $"crewFixes={CrewFixes} crewErrors={CrewErrors} blocked={Blocked} relocations={Relocations} stalls={Stalls} interpolated={LastHost.Count}" + (LastConflict.Length > 0 ? $" lastConflict='{LastConflict}'" : string.Empty);
 
 		internal static void Reset()
 		{
@@ -58,6 +65,9 @@ namespace ONI_Together.Rockets
 			LastHost.Clear();
 			MismatchSince.Clear();
 			Crafts.Clear();
+			PendingFull.Clear();
+			MissingRechecks.Clear();
+			Motion.Clear();
 		}
 
 		/// <summary>The host's last state of a craft on this client (null on the host or before any).</summary>
@@ -102,6 +112,8 @@ namespace ONI_Together.Rockets
 					continue;
 				alive.Add(netId);
 				var state = StateOf(craft);
+				if (state.Status == CraftStatusCode.InFlight && Stalled(netId, state, now))
+					state.Speed = 0f; // out of fuel, a refused hex or paused: clients stop interpolating
 				LastSent.TryGetValue(netId, out var last);
 				SentAt.TryGetValue(netId, out float at);
 				bool urgent = Urgent.Contains(netId);
@@ -119,11 +131,26 @@ namespace ONI_Together.Rockets
 				{
 					LastSent.Remove(gone);
 					SentAt.Remove(gone);
+					Motion.Remove(gone);
 				}
 			if (batch == null)
 				return;
 			PacketSender.SendToAllClients(new RocketFlightStatePacket { Crafts = batch });
 			StatesSent++;
+		}
+
+		/// <summary>
+		/// Host: the craft has neither gained progress nor changed hex for a second. ClusterTraveler stops accumulating when
+		/// the craft cannot travel (no fuel) and parks at 600 when the next hex refuses it, while Speed ignores both.
+		/// </summary>
+		private static bool Stalled(int netId, CraftFlightState state, float now)
+		{
+			if (!Motion.TryGetValue(netId, out var last) || System.Math.Abs(last.Potential - state.MovePotential) > 0.01f || last.Q != state.Q || last.R != state.R)
+			{
+				Motion[netId] = (state.MovePotential, state.Q, state.R, now);
+				return false;
+			}
+			return now - last.Since > 1f;
 		}
 
 		internal static CraftFlightState StateOf(Clustercraft craft)
@@ -243,9 +270,14 @@ namespace ONI_Together.Rockets
 			if (craft == null || craft.ModuleInterface == null)
 			{
 				if (full)
-					Unknown++; // the craft roster (NetIds) has not lined it up yet; the next update or recheck tries again
+				{
+					Unknown++; // the craft roster (NetIds) has not lined it up yet; the recheck applies it in full once it has
+					PendingFull.Add(state.NetId);
+				}
 				return;
 			}
+			if (full)
+				PendingFull.Remove(state.NetId);
 			HostDirected++;
 			try
 			{
@@ -259,6 +291,11 @@ namespace ONI_Together.Rockets
 				var action = ApplyStatus(craft, traveler, state);
 				if (!full)
 					return;
+				if (action == FlightAction.Conflict && (craft.Status == Clustercraft.CraftStatus.Grounded || craft.Status == Clustercraft.CraftStatus.Landing))
+				{
+					ApplyCrew(craft, state); // a parked craft the host has elsewhere stays where it is (no hex, no destination)
+					return;
+				}
 				var location = new AxialI(state.R, state.Q);
 				if (action != FlightAction.MirrorLand && craft.Location != location)
 				{
@@ -287,7 +324,8 @@ namespace ONI_Together.Rockets
 			{
 				Conflicts++;
 				LastConflict = $"c{state.NetId}: {ex.GetType().Name} {ex.Message}";
-				DebugConsole.LogWarning($"[Rockets] Applying the host's flight of c{state.NetId} failed: {ex}");
+				if (_warnings++ < 20)
+					DebugConsole.LogWarning($"[Rockets] Applying the host's flight of c{state.NetId} failed: {ex}");
 			}
 			finally
 			{
@@ -307,12 +345,15 @@ namespace ONI_Together.Rockets
 			}
 			if (selector != null)
 			{
+				bool repeatChanged = selector.m_repeat != state.Repeat;
 				selector.m_repeat = state.Repeat;
 				selector.isHarvesting = state.Harvesting;
 				selector.m_prevDestination = new AxialI(state.PrevDestR, state.PrevDestQ);
 				if (selector.m_prevLaunchPad == null)
 					selector.m_prevLaunchPad = new Ref<LaunchPad>();
 				selector.m_prevLaunchPad.Set(ResolvePad(state.PrevPadNetId, state.PrevPadCell));
+				if (repeatChanged)
+					NotifyDestinationChanged(selector); // the round-trip button and labels refresh on it
 			}
 			var passenger = craft.ModuleInterface.GetPassengerModule();
 			if (passenger != null && state.CrewRequest != 255 && (byte)passenger.passengersRequested != state.CrewRequest)
@@ -372,6 +413,15 @@ namespace ONI_Together.Rockets
 				MismatchSince.Remove(state.NetId);
 				return FlightAction.None;
 			}
+			if (local == CraftStatusCode.Grounded && (state.Status == CraftStatusCode.Grounded || state.Status == CraftStatusCode.Landing))
+			{
+				// Same status, other pad: a launch whose first step reached the destination lands within the same frame
+				// (Clustercraft.Launch -> AdvancePathOneStep -> arrival -> Land), so the host's poll never saw it fly.
+				var hostPad = ResolvePad(state.PadNetId, state.PadCell);
+				var localPad = craft.ModuleInterface.CurrentPad;
+				if (hostPad != null && localPad != null && hostPad != localPad)
+					return Relocate(craft, traveler, state, hostPad);
+			}
 			if (!MismatchSince.TryGetValue(state.NetId, out float since))
 				MismatchSince[state.NetId] = since = now;
 			var action = FlightPlanner.Plan(state.Status, local, now - since);
@@ -397,19 +447,13 @@ namespace ONI_Together.Rockets
 						NoPad++;
 						return FlightAction.Conflict;
 					}
-					craft.Location = pad.GetMyWorldLocation();
-					if (traveler != null)
-						traveler.m_cachedPath = null;
-					craft.SetCraftStatus(Clustercraft.CraftStatus.Landing);
-					craft.ModuleInterface.DoLand(pad); // modules to the pad, DoReturnRocket: the landing state machine starts
-					craft.UpdateStatusItem();
-					MirrorLandings++;
+					LandOn(craft, traveler, pad);
 					DebugConsole.Log($"[Rockets] Landing of c{state.NetId} on pad {state.PadNetId}@{state.PadCell} from the host");
 					break;
 				case FlightAction.ForceInFlight:
 				case FlightAction.ForceGrounded:
-					var launchable = craft.ModuleInterface.FindLaunchableRocket();
-					if (launchable == null || launchable.smi == null)
+					var launchable = LaunchableOf(craft);
+					if (launchable == null)
 					{
 						Conflict(state, "no launch state machine");
 						return FlightAction.Conflict;
@@ -421,7 +465,7 @@ namespace ONI_Together.Rockets
 					}
 					else
 					{
-						launchable.smi.GoTo(launchable.smi.sm.grounded);
+						launchable.smi.GoTo(launchable.smi.sm.not_grounded.land); // touchdown events, ports, passengers, then grounded
 						ForcedGrounded++;
 					}
 					MismatchSince.Remove(state.NetId);
@@ -437,8 +481,59 @@ namespace ONI_Together.Rockets
 		private static void Conflict(CraftFlightState state, string what)
 		{
 			Conflicts++;
-			LastConflict = $"c{state.NetId}: {what}";
-			DebugConsole.LogWarning($"[Rockets] Flight conflict {LastConflict}");
+			string text = $"c{state.NetId}: {what}";
+			if (text != LastConflict)
+				DebugConsole.LogWarning($"[Rockets] Flight conflict {text}");
+			LastConflict = text;
+		}
+
+		/// <summary>Client: what Clustercraft.Land does to the craft, minus its pad check and fuel burn.</summary>
+		private static void LandOn(Clustercraft craft, ClusterTraveler traveler, LaunchPad pad)
+		{
+			craft.Location = pad.GetMyWorldLocation();
+			if (traveler != null)
+			{
+				traveler.m_cachedPath = null;
+				traveler.UpdateAnimationTags(); // recomputes the path through CurrentPath
+			}
+			craft.SetCraftStatus(Clustercraft.CraftStatus.Landing);
+			craft.ModuleInterface.DoLand(pad); // modules to the pad, DoReturnRocket: the landing state machine starts
+			craft.UpdateStatusItem();
+			MirrorLandings++;
+		}
+
+		/// <summary>
+		/// Client: the craft stands on another pad than on the host. It leaves its pad the way a finished launch does
+		/// (ports removed, FinalizeLaunch: modules to space, InFlight) and lands on the host's pad.
+		/// </summary>
+		private static FlightAction Relocate(Clustercraft craft, ClusterTraveler traveler, CraftFlightState state, LaunchPad pad)
+		{
+			var launchable = LaunchableOf(craft);
+			if (launchable == null)
+			{
+				Conflict(state, "on another pad, no launch state machine");
+				return FlightAction.Conflict;
+			}
+			LaunchableRocketCluster.States.UpdateLogicPorts(launchable.smi, remove: true);
+			craft.SetCraftStatus(Clustercraft.CraftStatus.InFlight);
+			launchable.smi.GoTo(launchable.smi.sm.not_grounded.space);
+			LandOn(craft, traveler, pad);
+			Relocations++;
+			DebugConsole.LogWarning($"[Rockets] c{state.NetId} stood on another pad; moved to the host's pad {state.PadNetId}@{state.PadCell}");
+			return FlightAction.MirrorLand;
+		}
+
+		/// <summary>The craft's launch state machine (CraftModuleInterface.FindLaunchableRocket only answers while Grounded).</summary>
+		private static LaunchableRocketCluster LaunchableOf(Clustercraft craft)
+		{
+			foreach (var reference in craft.ModuleInterface.ClusterModules)
+			{
+				var module = reference != null ? reference.Get() : null;
+				var launchable = module != null ? module.GetComponent<LaunchableRocketCluster>() : null;
+				if (launchable != null && launchable.smi != null)
+					return launchable;
+			}
+			return null;
 		}
 
 		private static void ApplyCrew(Clustercraft craft, CraftFlightState state)
@@ -478,7 +573,7 @@ namespace ONI_Together.Rockets
 				return false;
 			var minion = go.GetComponent<MinionIdentity>();
 			var proxy = minion != null && minion.assignableProxy != null ? minion.assignableProxy.Get() : null;
-			if (proxy == null)
+			if (proxy == null || string.IsNullOrEmpty(group.AssignmentGroupID) || !Game.Instance.assignmentManager.assignment_groups.ContainsKey(group.AssignmentGroupID))
 				return false;
 			group.SetMember(proxy, allowed);
 			return true;
@@ -510,8 +605,23 @@ namespace ONI_Together.Rockets
 			{
 				var craft = FindCraft(state.NetId);
 				if (craft == null)
+				{
+					// Gone here (deleted, or never lined up): stop looking after a while.
+					MissingRechecks.TryGetValue(state.NetId, out int misses);
+					if (++misses > MaxMissingRechecks)
+					{
+						LastHost.Remove(state.NetId);
+						PendingFull.Remove(state.NetId);
+						MissingRechecks.Remove(state.NetId);
+					}
+					else
+						MissingRechecks[state.NetId] = misses;
 					continue;
-				if ((byte)craft.Status != state.Status)
+				}
+				MissingRechecks.Remove(state.NetId);
+				if (PendingFull.Contains(state.NetId))
+					Apply(state, full: true);
+				else if ((byte)craft.Status != state.Status)
 					Apply(state, full: false);
 			}
 		}
