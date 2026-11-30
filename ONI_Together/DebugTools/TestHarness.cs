@@ -94,7 +94,7 @@ namespace ONI_Together.DebugTools
 				var info = new FileInfo(CommandsPath);
 				if (!info.Exists)
 					return 0;
-				DateTime started = System.Diagnostics.Process.GetCurrentProcess().StartTime;
+				System.DateTime started = System.Diagnostics.Process.GetCurrentProcess().StartTime;
 				return info.LastWriteTime < started ? info.Length : 0;
 			}
 			catch (Exception ex)
