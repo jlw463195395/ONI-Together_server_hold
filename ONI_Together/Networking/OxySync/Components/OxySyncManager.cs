@@ -391,6 +391,28 @@ namespace ONI_Together.Networking.OxySync.Components
             behaviour.LastSyncTime = now;
             behaviour.RefreshSyncVars();
 
+            // Reindex moving/relocated behaviours (such as landed rocket modules) BEFORE checking
+            // for SyncVar deltas: a storage whose mass stopped changing before landing would otherwise
+            // early-return forever while still indexed in its departure asteroid's interest group.
+            if (behaviour.InterestGroup != -1 && !_explicitGroupTypes.Contains(behaviour.UnderlyingType))
+            {
+                int currentWorld = behaviour.GetMyWorldId();
+                if (currentWorld >= 0 && behaviour.GameObject != null)
+                {
+                    // Entities in transit (rocket interiors, teleports) can sit outside the grid for a
+                    // frame; keep their current group instead of hashing an invalid cell.
+                    int cell = Grid.PosToCell(behaviour.GameObject.transform.position);
+                    int newGroup = Grid.IsValidCell(cell) ? WorldChunkHelper.GetGroupId(currentWorld, cell) : behaviour.InterestGroup;
+                    if (newGroup != behaviour.InterestGroup)
+                    {
+                        RemoveBehaviourFromGroupIndex(behaviour, behaviour.InterestGroup);
+                        behaviour.InterestGroup = newGroup;
+                        AddBehaviourToGroupIndex(behaviour, newGroup);
+                        behaviour.MarkAllDirty();
+                    }
+                }
+            }
+
             ulong manualDirty = behaviour.GetAndClearDirtyBits();
 
             _changedByGroup.Clear();
@@ -450,25 +472,6 @@ namespace ONI_Together.Networking.OxySync.Components
                 behaviour.LastActiveSyncTime = now;
 
             behaviour.SyncLastSentValues();
-
-            if (behaviour.InterestGroup != -1 && !_explicitGroupTypes.Contains(behaviour.UnderlyingType))
-            {
-                int currentWorld = behaviour.GetMyWorldId();
-                if (currentWorld >= 0 && behaviour.GameObject != null)
-                {
-                    // Entities in transit (rocket interiors, teleports) can sit outside the grid for a
-                    // frame; keep their current group instead of hashing an invalid cell.
-                    int cell = Grid.PosToCell(behaviour.GameObject.transform.position);
-                    int newGroup = Grid.IsValidCell(cell) ? WorldChunkHelper.GetGroupId(currentWorld, cell) : behaviour.InterestGroup;
-                    if (newGroup != behaviour.InterestGroup)
-                    {
-                        RemoveBehaviourFromGroupIndex(behaviour, behaviour.InterestGroup);
-                        behaviour.InterestGroup = newGroup;
-                        AddBehaviourToGroupIndex(behaviour, newGroup);
-                        behaviour.MarkAllDirty();
-                    }
-                }
-            }
 
             return changesCount;
         }
