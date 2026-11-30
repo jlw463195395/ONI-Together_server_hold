@@ -44,7 +44,7 @@ namespace ONI_Together.Networking.Synchronization
         /// <summary>Chunk resync (CellResyncHost.cs); needs the per-player shadows of CellInterestSync.</summary>
         public static bool CellResync => (Server?.CellResync ?? false) && CellInterestSync;
 
-        public static float CellResyncIntervalSeconds => Mathf.Clamp(Server?.CellResyncIntervalMs ?? 400, 50, 60000) / 1000f;
+        public static float CellResyncIntervalSeconds => Mathf.Clamp(Server?.CellResyncIntervalMs ?? 1000, 50, 60000) / 1000f;
 
         public static int CellResyncBatchSize => Mathf.Clamp(Server?.CellResyncBatchSize ?? 12, 1, 64);
 

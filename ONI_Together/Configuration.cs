@@ -334,7 +334,7 @@ namespace ONI_Together
         // whether the liquids / gases present must agree. Escalation: CellResyncEscalationPercent of a world's chunks
         // mismatched for CellResyncEscalationRounds rounds is logged; CellResyncWorldEscalation=true then resends the world.
         [JsonProperty] public bool CellResync { get; set; } = true;
-        [JsonProperty] public int CellResyncIntervalMs { get; set; } = 400;
+        [JsonProperty] public int CellResyncIntervalMs { get; set; } = 1000;
         [JsonProperty] public int CellResyncBatchSize { get; set; } = 12;
         [JsonProperty] public int CellResyncRecheckMs { get; set; } = 5000;
         [JsonProperty] public float CellResyncMassTolerance { get; set; } = 0.05f;
