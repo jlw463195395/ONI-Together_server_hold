@@ -18,6 +18,7 @@ static class HighTickSyncTests
         ("scheduler: viewport first, budget stops it, lower tiers still move", SchedulerPriorityAndBudget),
         ("scheduler: intervals, promotion and cursor resume", SchedulerIntervals),
         ("scheduler: lower tiers back off when starved and recover", SchedulerBackoff),
+        ("scheduler: lower tiers overdraw at most one chunk a second each", SchedulerBoundedOverdraft),
         ("byte budget refills to capacity and carries debt", BudgetRefill),
         ("off-world schedule: phase, slots, skipped slots", OffWorldSlots),
         ("viewer tier: full rate on the same or an unknown world", ViewerTierRule),
@@ -319,10 +320,29 @@ static class HighTickSyncTests
         var empty = new ByteBudget(1, 0.05, 0);
         empty.Spend(1000);
         walk.Run(0, Intervals, empty, 64, c => { seen.Add(c); return 0; });
-        walk.Run(0, Intervals, empty, 64, c => { seen.Add(c); return 0; });
-        walk.SetView(0, 0, -1, -1, 6, 0);
-        walk.Run(0, Intervals, empty, 64, c => { seen.Add(c); return 0; });
+        walk.Run(1, Intervals, empty, 64, c => { seen.Add(c); return 0; });
+        walk.SetView(0, 0, -1, -1, 6, 1);
+        walk.Run(2, Intervals, empty, 64, c => { seen.Add(c); return 0; });
         Equal("0,1,2", string.Join(",", seen));
+    }
+
+    static void SchedulerBoundedOverdraft()
+    {
+        var s = new CellChunkScheduler(TwoWorlds(), 0);
+        s.SetView(0, 0, 0, 0, 0, 0);
+        var broke = new ByteBudget(1, 0.05, 0);
+        broke.Spend(1_000_000);
+        int lower = 0;
+        for (int i = 0; i < 20; i++) // 20 ticks of 50 ms: one second
+        {
+            var r = s.Run(i * 0.05, Intervals, broke, 64, _ => 3000);
+            Equal(0, r.Tier0);
+            lower += r.Tier1 + r.Tier2;
+        }
+        Equal(2, lower); // one chunk of each lower tier in that second, not one per tick
+        var r2 = s.Run(1.0, Intervals, broke, 64, _ => 3000);
+        Equal(1, r2.Tier1);
+        Equal(1, r2.Tier2);
     }
 
     static void SchedulerBackoff()

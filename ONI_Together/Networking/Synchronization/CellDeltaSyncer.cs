@@ -152,6 +152,8 @@ namespace ONI_Together.Networking.Synchronization
                     Clients[player.PlayerId] = CreateClient(player, now);
             if (Clients.Count == 0) return;
 
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            int tickChunks = 0, tickBytes = 0;
             HighTickSettings.CellIntervals(Intervals);
             var thresholds = HighTickSettings.CellThresholds;
             int budget = HighTickSettings.CellBudgetBytesPerSecond;
@@ -168,8 +170,12 @@ namespace ONI_Together.Networking.Synchronization
                 client.Chunks1 += result.Tier1;
                 client.Chunks2 += result.Tier2;
                 if (result.Starved0 || result.Starved1 || result.Starved2) client.StarvedTicks++;
+                tickChunks += result.Chunks;
+                tickBytes += result.Bytes;
                 Flush(client, lan);
             }
+            if (tickChunks > 0) // the dev menu's Gas/Liquid row: cells scanned and estimated bytes of this tick
+                SyncStats.RecordSync(SyncStats.Gas, tickChunks * EntityDigest.ChunkSize * EntityDigest.ChunkSize, tickBytes, (float)watch.Elapsed.TotalMilliseconds);
         }
 
         private static void BuildMap(int width, int height)
@@ -356,7 +362,8 @@ namespace ONI_Together.Networking.Synchronization
                 ["baselineAgeS"] = _baseAt >= 0f ? Math.Round(Time.unscaledTime - _baseAt, 1) : -1.0,
                 ["errors"] = _errors,
                 ["lastError"] = _lastError,
-                ["legacyLastScan"] = new Dictionary<string, object>
+                // SyncStats.Gas: the legacy scan's last run, or this syncer's last tick (all players)
+                ["lastScan"] = new Dictionary<string, object>
                 {
                     ["cells"] = SyncStats.Gas.LastItemCount,
                     ["estimatedBytes"] = SyncStats.Gas.LastPacketBytes,

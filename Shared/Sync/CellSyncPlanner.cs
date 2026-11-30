@@ -152,8 +152,9 @@ namespace Shared.Sync
     /// Per client: which chunks to scan next. Chunks in the client's viewport (tier 0) come first, then the
     /// rest of the world it views (tier 1), then every other world (tier 2); inside a tier the chunk that has
     /// waited longest goes first (a round-robin cursor over chunks with one interval). Scans stop when the
-    /// byte budget or the chunk cap runs out, but every tick still takes one due chunk of tiers 1 and 2, so
-    /// nothing starves. When tiers 1-2 fall behind, their intervals stretch (x1.5 per starved second, up to
+    /// byte budget or the chunk cap runs out, but tiers 1 and 2 may each overdraw the budget by one chunk every
+    /// <see cref="MinProgressSeconds"/>, so nothing starves and the overdraft stays bounded (two chunks a second).
+    /// When tiers 1-2 fall behind, their intervals stretch (x1.5 per starved second, up to
     /// <see cref="MaxMultiplier"/>) and come back (/1.5 after three calm seconds): the adaptive back-off.
     /// Tier 0 is never stretched; only the budget delays it.
     /// </summary>
@@ -164,6 +165,7 @@ namespace Shared.Sync
         private readonly CellTier[] _tier;
         private readonly List<int>[] _lists = { new List<int>(), new List<int>(), new List<int>() };
         private readonly int[] _cursor = new int[3];
+        private readonly double[] _lastForced = { double.NegativeInfinity, double.NegativeInfinity, double.NegativeInfinity };
         private int _vx0 = 0, _vy0 = 0, _vx1 = -1, _vy1 = -1, _vWorld = int.MinValue;
         private bool _initialized;
         private double _windowStart;
@@ -171,6 +173,7 @@ namespace Shared.Sync
         private int _calmWindows;
 
         public double MaxMultiplier { get; set; } = 8.0;
+        public double MinProgressSeconds { get; set; } = 1.0;
         public double LowerTierMultiplier { get; private set; } = 1.0;
 
         public CellChunkScheduler(ChunkWorldMap map, double now)
@@ -251,8 +254,9 @@ namespace Shared.Sync
                     if (result.Chunks >= maxChunks) { starved = true; break; }
                     if (!budget.CanSpend)
                     {
-                        if (t == 0 || forced) { starved = true; break; }
+                        if (t == 0 || forced || now - _lastForced[t] < MinProgressSeconds) { starved = true; break; }
                         forced = true;
+                        _lastForced[t] = now;
                     }
                     int bytes = Math.Max(0, scan(chunk));
                     budget.Spend(bytes);
