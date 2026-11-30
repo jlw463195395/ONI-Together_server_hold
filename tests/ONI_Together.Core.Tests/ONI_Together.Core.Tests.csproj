@@ -19,6 +19,9 @@
     <Compile Include="../../Shared/Sync/CellDigest.cs" Link="Production/CellDigest.cs" />
     <Compile Include="../../Shared/Sync/CellSyncPlanner.cs" Link="Production/CellSyncPlanner.cs" />
     <Compile Include="../../Shared/Sync/RateTiers.cs" Link="Production/RateTiers.cs" />
+    <Compile Include="../../Shared/Sync/CellResyncDigest.cs" Link="Production/CellResyncDigest.cs" />
+    <Compile Include="../../Shared/Sync/CellResyncCompare.cs" Link="Production/CellResyncCompare.cs" />
+    <Compile Include="../../Shared/Sync/CellResyncPlanner.cs" Link="Production/CellResyncPlanner.cs" />
     <Compile Include="../../Shared/OxySync/InterestGroupIds.cs" Link="Production/InterestGroupIds.cs" />
     <Compile Include="../../Shared/SharedUniverse/*.cs" LinkBase="Production/SharedUniverse" />
   </ItemGroup>
