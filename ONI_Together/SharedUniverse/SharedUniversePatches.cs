@@ -17,6 +17,8 @@ namespace ONI_Together.SharedUniverse
 			{
 				__instance.gameObject.AddOrGet<SharedUniverseState>();
 				__instance.gameObject.AddOrGet<WorldImmigrationState>();
+				__instance.gameObject.AddOrGet<PlayerResearchState>();
+				__instance.gameObject.AddOrGet<PlayerScheduleState>();
 			}
 		}
 

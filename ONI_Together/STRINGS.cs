@@ -995,6 +995,22 @@ namespace ONI_Together
 					public static LocString REFUSED = "Claim refused: {0}";
 				}
 			}
+
+			public class PER_PLAYER
+			{
+				public static LocString UNOWNED = "Nobody";
+				public static LocString RESEARCH_YOURS = "Your research: {0}";
+				public static LocString RESEARCH_TARGET_FORMAT = "{0} (now: {1} {2}%)";
+				public static LocString RESEARCH_NONE = "nothing selected";
+				public static LocString RESEARCH_OTHERS = "Other players: {0}";
+				public static LocString RESEARCH_OTHERS_NONE = "Other players: nothing selected";
+				public static LocString RESEARCH_ROUTING = "Research stations on your home work on your queue; stations on unclaimed worlds help {0}.";
+				public static LocString SCHEDULE_VIEW = "Schedules of {0}";
+				public static LocString SCHEDULE_VIEW_ALL = "Schedules of everybody";
+				public static LocString SCHEDULE_VIEW_TOOLTIP = "Click to show the next player's schedules. Anyone may edit any schedule.";
+				public static LocString SCHEDULE_NAME_FORMAT = "{0}'s Schedule";
+				public static LocString SCHEDULE_COPY_FORMAT = "{1} ({0})";
+			}
 		}
 	}
 }

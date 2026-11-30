@@ -40,6 +40,8 @@ namespace ONI_Together.Networking.Packets.World
 			if (MultiplayerSession.IsHost) return;
 			if (Research.Instance == null) return;
 			if (string.IsNullOrEmpty(TechId)) return;
+			// M6 per-player research: exact points of every player's tech arrive with PlayerResearchStatePacket.
+			if (ONI_Together.SharedUniverse.PlayerResearchState.Active) return;
 
 			var tech = Db.Get().Techs.TryGet(TechId);
 			if (tech == null) return;

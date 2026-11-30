@@ -40,7 +40,12 @@ namespace ONI_Together.Networking
 		// Version 10 is fix/playtest-1 (play test 2026-11-30): DiagnosticPacket carries the world id and the
 		// diagnostic's own id (world int32 first, then id, opinion, message), so a version-9 peer would read
 		// it misaligned. m4/rockets and m3/storage, which had planned 10 and 11, move to 11 and 12.
-		public const int CurrentProtocolVersion = 10;
+		// Version 12 is m6/per-player (per-player research and schedules, based on the friends' play-test build,
+		// protocol 10): three new packets (PlayerResearchStatePacket, PlayerResearchRequestPacket,
+		// ScheduleOwnershipPacket; payloads in Shared/SharedUniverse/PlayerResearch.cs and PlayerSchedules.cs) change the
+		// packet registry, and ScheduleAddPacket appends the new schedule's owner key. The integration branch
+		// (integration/20261130b) is on 11; when m6 merges there the result keeps 12, and m3/storage (planned 12) moves on.
+		public const int CurrentProtocolVersion = 12;
 
 		private static int? _packetFingerprint;
 		private static string _modVersion;

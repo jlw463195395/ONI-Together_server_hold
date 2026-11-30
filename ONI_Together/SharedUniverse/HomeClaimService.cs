@@ -105,6 +105,8 @@ namespace ONI_Together.SharedUniverse
 			PacketSender.SendToPlayer(connectionId, new SharedUniverseInfoPacket { Info = info });
 			DebugConsole.Log($"[SharedUniverse] Sent universe info to {connectionId}: {info.Describe()}");
 			WorldImmigrationState.OnClientReady();
+			PlayerResearchState.OnClientReady(connectionId);
+			PlayerScheduleState.OnClientReady(connectionId);
 			ProcessQueue();
 		}
 
@@ -329,6 +331,8 @@ namespace ONI_Together.SharedUniverse
 					if (ClaimOutcomes.IsAccepted(result.Outcome))
 						StartingCrewSpawner.MarkDiscovered(c.WorldId);
 					WorldImmigrationState.OnHomeClaimed(c.WorldId, result.Outcome, result.CrewSpawned);
+					PlayerResearchState.OnHomeClaimed(c.WorldId, decision.Key, result.Outcome);
+					PlayerScheduleState.OnHomeClaimed(c.WorldId, decision.Key, result.Outcome);
 				}
 			}
 			return Finish(result);

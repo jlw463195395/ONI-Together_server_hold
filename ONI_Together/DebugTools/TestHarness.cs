@@ -224,6 +224,8 @@ namespace ONI_Together.DebugTools
 		///  dialogs [close] (the game's confirm dialogs; close presses their OK) | resolution [W H] (windowed size)
 		///  picker [state NAME|open|menu|close|select W|crew|claim|later|reroll I|rename I NAME|confirm|back|esc|shot NAME]  (home picker UI)
 		///  immigration [NAME|time WORLD SECS|open WORLD|cards|pick I|reject|close]  (per-world printing pods)
+		///  research [NAME|set WHO TECH|clear WHO|points WHO TYPE N|route WORLD|avail [N]]  (M6 per-player research, see PerPlayerCommands)
+		///  schedules [NAME|view me|all|next|WHO|own INDEX WHO|none|migrate|screen]  (M6 per-player schedules)
 		///  commands [NAME] | commands mode on|off|config | commands obstacle add CELL.. | clear | list
 		///  commands obstacle build PREFAB CELL ELEMENT | commands setting CELL HASHNAME VALUE [NETID]  (command pipeline, see CommandHarness)
 		///  netstats [NAME [reset]] | netstats reset (traffic per packet type, channel and peer; RTT; position age; M5 state)
@@ -267,6 +269,10 @@ namespace ONI_Together.DebugTools
 					return ONI_Together.SharedUniverse.WorldImmigrationCommands.Run(a, WriteJson);
 				case "commands":
 					return ONI_Together.Commands.CommandHarness.Execute(a, WriteJson);
+				case "research":
+					return ONI_Together.SharedUniverse.PerPlayerCommands.Research(a, WriteJson);
+				case "schedules":
+					return ONI_Together.SharedUniverse.PerPlayerCommands.Schedules(a, WriteJson);
 				case "xy":
 				{
 					int cell = ParseCell(a[1]);

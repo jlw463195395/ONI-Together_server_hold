@@ -45,6 +45,34 @@ namespace ONI_Together.SharedUniverse
 			}
 		}
 
-		public static string Describe() => $"dedicated={IsDedicatedServer} stories={StoryTraits} immigration={(PerWorldImmigration ? "per-world" : "shared")}";
+		public const string PerPlayerResearchEnv = "ONI_TOGETHER_PER_PLAYER_RESEARCH";
+
+		/// <summary>
+		/// M6: every player picks their own research target in a shared universe (default); false = vanilla's one global
+		/// queue. Applied when a save loads on a host or offline game. <c>Host.Server.PerPlayerResearch</c>, or
+		/// <c>ONI_TOGETHER_PER_PLAYER_RESEARCH</c> = 1/true/per-player or 0/false/global.
+		/// </summary>
+		public static bool PerPlayerResearch => ReadSwitch(PerPlayerResearchEnv, "per-player", "global", Configuration.Instance?.Host?.Server?.PerPlayerResearch ?? true);
+
+		public const string PerPlayerSchedulesEnv = "ONI_TOGETHER_PER_PLAYER_SCHEDULES";
+
+		/// <summary>
+		/// M6: schedules have owners and the schedule screen shows the viewed player's (default); false = vanilla, everybody
+		/// sees every schedule. <c>Host.Server.PerPlayerSchedules</c>, or <c>ONI_TOGETHER_PER_PLAYER_SCHEDULES</c> =
+		/// 1/true/per-player or 0/false/shared.
+		/// </summary>
+		public static bool PerPlayerSchedules => ReadSwitch(PerPlayerSchedulesEnv, "per-player", "shared", Configuration.Instance?.Host?.Server?.PerPlayerSchedules ?? true);
+
+		private static bool ReadSwitch(string variable, string onWord, string offWord, bool fallback)
+		{
+			string env = System.Environment.GetEnvironmentVariable(variable)?.Trim().ToLowerInvariant();
+			if (env == "1" || env == "true" || env == onWord)
+				return true;
+			if (env == "0" || env == "false" || env == offWord)
+				return false;
+			return fallback;
+		}
+
+		public static string Describe() => $"dedicated={IsDedicatedServer} stories={StoryTraits} immigration={(PerWorldImmigration ? "per-world" : "shared")} research={(PerPlayerResearch ? "per-player" : "global")} schedules={(PerPlayerSchedules ? "per-player" : "shared")}";
 	}
 }

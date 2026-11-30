@@ -318,6 +318,14 @@ namespace ONI_Together
         // Shared universe: every claimed home's printing pod has its own timer and printables (false: vanilla's one timer
         // for every pod). Read when a save loads. ONI_TOGETHER_PER_WORLD_IMMIGRATION=0/1 overrides it.
         [JsonProperty] public bool PerWorldImmigration { get; set; } = true;
+        // Shared universe (M6): every player picks their own research target; a research station's points go to the owner
+        // of its world (unclaimed worlds: the listen host, or the first claimer). Unlocked techs stay shared. False: vanilla's
+        // one global queue. Read when a save loads. ONI_TOGETHER_PER_PLAYER_RESEARCH=0/1 overrides it.
+        [JsonProperty] public bool PerPlayerResearch { get; set; } = true;
+        // Shared universe (M6): schedules belong to players; the schedule screen shows the viewed player's schedules (a button
+        // switches players) and a new home gets its own schedule. False: everybody sees every schedule.
+        // ONI_TOGETHER_PER_PLAYER_SCHEDULES=0/1 overrides it.
+        [JsonProperty] public bool PerPlayerSchedules { get; set; } = true;
         // M3 command pipeline: clients send their tool actions and side-screen changes as sequenced commands the host
         // acknowledges (accepted / partial / rejected, rejected cells are reverted). False: the legacy packets.
         // ONI_TOGETHER_COMMAND_PIPELINE=0/1 overrides it.
