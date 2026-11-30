@@ -24,7 +24,47 @@ static class HighTickSyncTests
         ("off-world schedule: phase, slots, skipped slots", OffWorldSlots),
         ("off-world schedule: a slot sends only after a change", OffWorldOnlyChanges),
         ("viewer tier: full rate on the same or an unknown world", ViewerTierRule),
+        ("sync cadence: a 30 Hz behaviour sends at ~30 Hz whether ticks come at 31, 60 or 128 per second", SyncCadenceRates),
     };
+
+    // Sends of a behaviour with send interval `interval` over 10 s when the sync tick runs every `tick` seconds
+    // (OxySyncManager.ProcessBehaviourTick with float unscaled time, as in the game).
+    static int Sends(double tick, double interval, double tickSetting, bool oldRule)
+    {
+        int sends = 0;
+        float last = 0f;
+        for (int i = 1; i * tick <= 10.0 + 1e-9; i++)
+        {
+            float now = (float)(i * tick);
+            bool due = oldRule ? !(now - last < (float)interval) : SyncCadence.IsDue(now - last, (float)interval, (float)tickSetting);
+            if (!due) continue;
+            last = now;
+            sends++;
+        }
+        return sends;
+    }
+
+    static void SyncCadenceRates()
+    {
+        const double sixty = 1.0 / 60.0;
+        // Play test 1 / 188: 32 ms frames, one sync tick per frame. The old rule sent the 33 ms duplicant interval every
+        // other frame.
+        Equal(156, Sends(0.032, 0.033, sixty, oldRule: true));
+        Equal(312, Sends(0.032, 0.033, sixty, oldRule: false));
+        // 60 fps: 30 Hz, not 60.
+        int at60 = Sends(sixty, 0.033, sixty, oldRule: false);
+        True(at60 >= 295 && at60 <= 305);
+        // 128 TPS on a fast machine: close to 30 Hz.
+        int at128 = Sends(1.0 / 128, 0.033, 1.0 / 128, oldRule: false);
+        True(at128 >= 290 && at128 <= 330);
+        // Slow behaviours keep their rate (200 ms at 60 fps: 5 Hz).
+        int slow = Sends(sixty, 0.2, sixty, oldRule: false);
+        True(slow >= 49 && slow <= 51);
+        // Never faster than the tick, never sends twice in one tick.
+        True(Sends(0.05, 0.033, sixty, oldRule: false) == 200);
+        // A zero interval is due on every tick.
+        Equal(600, Sends(sixty, 0.0, sixty, oldRule: false));
+    }
 
     static void TrafficRowsAreSeparate()
     {

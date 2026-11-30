@@ -20,6 +20,7 @@
     <Compile Include="../../Shared/Sync/CellDigest.cs" Link="Production/CellDigest.cs" />
     <Compile Include="../../Shared/Sync/CellSyncPlanner.cs" Link="Production/CellSyncPlanner.cs" />
     <Compile Include="../../Shared/Sync/RateTiers.cs" Link="Production/RateTiers.cs" />
+    <Compile Include="../../Shared/Sync/SyncCadence.cs" Link="Production/SyncCadence.cs" />
     <Compile Include="../../Shared/OxySync/InterestGroupIds.cs" Link="Production/InterestGroupIds.cs" />
     <Compile Include="../../Shared/SharedUniverse/*.cs" LinkBase="Production/SharedUniverse" />
     <Compile Include="../../Shared/Commands/*.cs" LinkBase="Production/Commands" />
