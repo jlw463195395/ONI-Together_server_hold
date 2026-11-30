@@ -12,7 +12,7 @@ namespace ONI_Together.Rockets
 	internal static class RocketFlightCommands
 	{
 		private const string Usage = "usage: rocketfly [list [NAME]] | fuel C | cargo C ITEM KG | dest C Q R|world:W | pad C PAD|world:W | launch C [force] | cancel C | repeat C on|off"
-			+ " | board C request|release | crew C DUPE|all in|out | ff C [HEXES] | dupes [WORLD] | worlds   (C = craft NetId or first)";
+			+ " | board C request|release | crew C DUPE|all in|out | ff C [HEXES] | reveal W1 W2 | dupes [WORLD] | worlds   (C = craft NetId or first)";
 
 		public static string Fly(string[] a, System.Func<string, object, string> writeJson)
 		{
@@ -25,6 +25,8 @@ namespace ONI_Together.Rockets
 				return Dupes(a.Length > 2 ? ParseInt(a[2], -1) : -1);
 			if (sub == "worlds")
 				return Worlds();
+			if (sub == "reveal")
+				return MultiplayerSession.IsClient ? "host only" : (a.Length < 4 ? Usage : RevealCorridor(a[2], a[3]));
 			if (a.Length < 3)
 				return Usage;
 			var craft = ResolveCraft(a[2]);
@@ -346,6 +348,40 @@ namespace ONI_Together.Rockets
 				lines.Add($"{RocketAssemblySync.NetIdOf(minion.gameObject)}:{minion.GetProperName()}@w{id}/{cell}");
 			}
 			return $"dupes={lines.Count} " + string.Join(" ", lines);
+		}
+
+		private static string RevealCorridor(string tokenA, string tokenB)
+		{
+			var fog = SaveGame.Instance != null ? SaveGame.Instance.GetSMI<ClusterFogOfWarManager.Instance>() : null;
+			if (fog == null)
+				return "no ClusterFogOfWarManager";
+			int idA = ParseInt(tokenA.StartsWith("world:") ? tokenA.Substring(6) : tokenA, -1);
+			int idB = ParseInt(tokenB.StartsWith("world:") ? tokenB.Substring(6) : tokenB, -1);
+			var worldA = ClusterManager.Instance.GetWorld(idA);
+			var worldB = ClusterManager.Instance.GetWorld(idB);
+			var entA = worldA != null ? worldA.GetComponent<ClusterGridEntity>() : null;
+			var entB = worldB != null ? worldB.GetComponent<ClusterGridEntity>() : null;
+			if (entA == null || entB == null)
+				return $"unknown worlds {tokenA} / {tokenB}";
+			AxialI a = entA.Location;
+			AxialI b = entB.Location;
+			int dq = b.Q - a.Q;
+			int dr = b.R - a.R;
+			int steps = System.Math.Max(1, System.Math.Max(System.Math.Abs(dq), System.Math.Max(System.Math.Abs(dr), System.Math.Abs(dq + dr))));
+			int calls = 0;
+			for (int i = 0; i <= steps; i++)
+			{
+				float t = i / (float)steps;
+				int q = Mathf.RoundToInt(a.Q + dq * t);
+				int r = Mathf.RoundToInt(a.R + dr * t);
+				var hex = new AxialI(r, q);
+				if (ClusterGrid.Instance.IsValidCell(hex))
+				{
+					fog.RevealLocation(hex, radius: 1, peekRadius: 2);
+					calls++;
+				}
+			}
+			return $"revealed w{idA}@{a.Q},{a.R}->w{idB}@{b.Q},{b.R} steps={steps} calls={calls} {SpaceStateSync.FogSummary(out _, out _)}";
 		}
 
 		private static string Worlds()

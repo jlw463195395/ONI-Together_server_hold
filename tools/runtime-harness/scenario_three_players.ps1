@@ -322,6 +322,8 @@ try {
             foreach ($c in $clientList) { $cw = Get-DupeWorlds $c; Check "boarded duplicants inside on $c too" (@($inside | Where-Object { $cw[$_] -ne $interior }).Count -eq 0) (($inside | ForEach-Object { "$_ $c=w$($cw[$_])" }) -join '; ') }
         }
         # The owner of A asks for the flight (requests; the host decides).
+        "REVEAL " + (Invoke-Oni host "rocketfly reveal world:$homeA world:$homeB" 30)
+        Start-Sleep -Seconds 3
         $d = Invoke-Oni $owner "rocketfly dest $craft world:$homeB" 30
         Check "$owner destination B is a request" ($d -match '=> requested') $d
         Start-Sleep -Seconds 2

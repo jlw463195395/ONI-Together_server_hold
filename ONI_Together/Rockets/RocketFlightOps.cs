@@ -121,6 +121,9 @@ namespace ONI_Together.Rockets
 						return $"not on the ground ({craft.Status})";
 					if (selector == null || selector.IsAtDestination())
 						return "no destination";
+					var traveler = craft.GetComponent<ClusterTraveler>();
+					if (traveler == null || traveler.CurrentPath == null || traveler.CurrentPath.Count == 0)
+						return "no path to destination";
 					if (op.Flag)
 					{
 						// The game's debug launch: Clustercraft.RequestLaunch launches at once under DebugHandler.InstantBuildMode.

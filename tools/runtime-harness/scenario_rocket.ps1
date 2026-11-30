@@ -213,6 +213,8 @@ function Invoke-FlightScenario {
     }
 
     # 2. client: destination B, B's pad, launch
+    "REVEAL " + (Invoke-Oni host "rocketfly reveal world:$homeA world:$homeB" 30)
+    Start-Sleep -Seconds 3
     $d = Invoke-Oni client "rocketfly dest $craft world:$homeB" 30
     Check 'client destination is a request' ($d -match '=> requested') $d
     Start-Sleep -Seconds 2
