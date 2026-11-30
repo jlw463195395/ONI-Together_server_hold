@@ -30,7 +30,7 @@ namespace ONI_Together.Patches.ToolPatches.Cancel
 				return;
 			if (__state)
 			{
-				CommandClient.Capture(Shared.Commands.PlayerCommandKind.Cancel, CancelCommandHandler.Header(), cell, CancelCommandHandler.Core(cell), System.Array.Empty<byte>());
+				CommandClient.Capture(Shared.Commands.PlayerCommandKind.Cancel, CancelCommandHandler.Header(), cell, System.Array.Empty<byte>());
 				return;
 			}
 			PacketSender.SendToAllOtherPeers(new CancelPacket() { cell = cell, distFromOrigin = distFromOrigin });

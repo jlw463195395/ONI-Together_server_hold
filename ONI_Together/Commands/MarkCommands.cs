@@ -288,9 +288,7 @@ namespace ONI_Together.Commands
 				return;
 			var building = go.GetComponent<Building>();
 			var layer = building != null && building.Def != null ? building.Def.ObjectLayer : ObjectLayer.Building;
-			// The cancelled site is destroyed at the end of the frame, so it still exists here.
-			byte[] predicted = action == BuildingActionKind.CancelConstruct ? new byte[] { 0, 0 } : Core(go);
-			CommandClient.SendNow(PlayerCommandKind.BuildingAction, System.Array.Empty<byte>(), Grid.PosToCell(go), predicted, Data(netId, action, layer));
+			CommandClient.SendNow(PlayerCommandKind.BuildingAction, System.Array.Empty<byte>(), Grid.PosToCell(go), Data(netId, action, layer));
 		}
 
 		public static byte[] Data(int netId, BuildingActionKind action, ObjectLayer layer)

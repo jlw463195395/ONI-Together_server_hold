@@ -77,7 +77,7 @@ namespace ONI_Together.Patches.ToolPatches.Build
                         Priority = PlanScreen.Instance != null ? PlanScreen.Instance.GetBuildingPriority() : ToolScopes.CurrentToolPriority(),
                         Instant = instantBuild,
                     };
-                    CommandClient.Capture(Shared.Commands.PlayerCommandKind.Build, System.Array.Empty<byte>(), cell, BuildCommandHandler.Core(def, cell), order.ToBytes());
+                    CommandClient.Capture(Shared.Commands.PlayerCommandKind.Build, System.Array.Empty<byte>(), cell, order.ToBytes());
                     return;
                 }
                 var packet = new BuildPacket(

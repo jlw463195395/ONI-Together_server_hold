@@ -4,36 +4,43 @@ using Shared.Commands;
 
 namespace ONI_Together.Commands
 {
-	/// <summary>What the host collects while it applies one command.</summary>
+	/// <summary>
+	/// What the host keeps between applying a command (frame N) and judging it (frame N+1). Construction sites of
+	/// rotatable buildings claim their grid cells in OnSpawn and every removal goes through a deferred Object.Destroy,
+	/// so a cell's state is only read once the frame that changed it is over - on the client (prediction) as on the host.
+	/// </summary>
 	internal sealed class HostApplyContext
 	{
 		public CommandEnvelope Envelope;
 		public CellCommandPayload Payload;
 		public CommandResultBuilder Builder;
 
-		/// <summary>The entries other clients bring their cells to (everything the host did not refuse).</summary>
-		public readonly List<AppliedEntry> Forward = new List<AppliedEntry>();
+		/// <summary>Per entry: the cell's state before the command, and what applying it did.</summary>
+		public byte[][] Before;
+		public EntryApply[] Applied;
 
-		/// <summary>Objects created by the command whose NetId is read once they spawned (next frame).</summary>
-		public readonly List<PendingNetId> Spawned = new List<PendingNetId>();
+		/// <summary>Kind-specific state between the two phases.</summary>
+		public object Custom;
+
+		/// <summary>The entries other clients bring their cells to (the cells the command changed on the host).</summary>
+		public readonly List<AppliedEntry> Forward = new List<AppliedEntry>();
 
 		public bool IsObstacle(int cell) => CommandHost.IsObstacle(cell);
 	}
 
-	/// <summary>An entry whose host object was created this frame; its NetId is filled in before the result leaves.</summary>
-	internal sealed class PendingNetId
-	{
-		public CellOutcome Outcome;
-		public AppliedEntry Forwarded;
-		public UnityEngine.GameObject Object;
-	}
-
-	/// <summary>One command kind: how the host applies it and how a client brings a cell to the host's state.</summary>
+	/// <summary>One command kind: how the host applies and judges it, and how a client brings a cell to the host's state.</summary>
 	internal interface IPlayerCommandHandler
 	{
 		PlayerCommandKind Kind { get; }
 
+		/// <summary>Frame N: applies the command (the payload parsed, the builder ready).</summary>
 		void ApplyOnHost(HostApplyContext context);
+
+		/// <summary>Frame N+1: compares the host's state with the client's predictions and fills the builder and forwards.</summary>
+		void EvaluateOnHost(HostApplyContext context);
+
+		/// <summary>The cell's state as far as this kind is concerned (same encoding on host and clients).</summary>
+		byte[] ReadCore(int cell, byte[] header, byte[] data);
 
 		/// <summary>
 		/// Brings the cell to the host's state: <paramref name="state"/> / <paramref name="extra"/> as the host reported
@@ -71,9 +78,9 @@ namespace ONI_Together.Commands
 
 	/// <summary>
 	/// Commands made of independent cells (dig, mop, build, deconstruct, cancel, prioritize, harvest, building actions).
-	/// For every entry the host applies it, reads the cell's core state, compares it with the client's prediction and
-	/// reports the cells the client has to revert or correct; other clients receive the host's new state of every cell
-	/// the entry changed.
+	/// The host applies every entry, and a frame later reads each cell's core state, compares it with the client's
+	/// prediction and reports the cells the client has to revert or correct; other clients receive the host's new state
+	/// of every cell the command changed.
 	/// </summary>
 	internal abstract class CellCommandHandler : IPlayerCommandHandler
 	{
@@ -84,7 +91,6 @@ namespace ONI_Together.Commands
 
 		protected abstract EntryApply Apply(int cell, byte[] header, byte[] data);
 
-		/// <summary>The cell's state as far as this kind is concerned (same encoding on host and clients).</summary>
 		public abstract byte[] ReadCore(int cell, byte[] header, byte[] data);
 
 		/// <summary>Detail a client needs to recreate the host's state (construction sites); empty by default.</summary>
@@ -106,71 +112,77 @@ namespace ONI_Together.Commands
 		public virtual void ApplyOnHost(HostApplyContext context)
 		{
 			var payload = context.Payload;
+			int count = payload.Entries.Count;
+			context.Before = new byte[count][];
+			context.Applied = new EntryApply[count];
 			using (BeginHost(payload.Header))
 			{
-				for (int i = 0; i < payload.Entries.Count; i++)
+				for (int i = 0; i < count; i++)
 				{
 					var entry = payload.Entries[i];
 					int cell = entry.Cell;
 					if (!Grid.IsValidCell(cell))
 					{
-						context.Builder.Rejected(i, cell, CommandReason.InvalidLocation, "invalid cell", null);
+						context.Applied[i] = EntryApply.Refused(CommandReason.InvalidLocation, "invalid cell");
 						continue;
 					}
-
-					byte[] before = ReadCore(cell, payload.Header, entry.Data);
-					EntryApply applied;
+					context.Before[i] = ReadCore(cell, payload.Header, entry.Data);
 					if (context.IsObstacle(cell))
 					{
-						applied = EntryApply.Refused(CommandReason.Obstacle);
+						context.Applied[i] = EntryApply.Refused(CommandReason.Obstacle);
+						continue;
 					}
-					else
+					try
 					{
-						try
-						{
-							applied = Apply(cell, payload.Header, entry.Data);
-						}
-						catch (System.Exception ex)
-						{
-							DebugConsole.LogWarning($"[Commands] {Kind} at {cell} threw on the host: {ex}");
-							applied = EntryApply.Refused(CommandReason.Failed, ex.GetType().Name);
-						}
+						context.Applied[i] = Apply(cell, payload.Header, entry.Data);
 					}
-
-					byte[] core = ReadCore(cell, payload.Header, entry.Data);
-					int netId = applied.Created != null ? 0 : ReadNetId(cell, payload.Header, entry.Data);
-					bool equal = Blob.Equal(entry.Predicted, core);
-					CellResult kind = equal ? CellResult.Matched : Classify(entry.Predicted, core);
-					if (applied.Reason == CommandReason.Obstacle && kind != CellResult.Rejected)
-						kind = CellResult.Rejected; // an obstacle refuses the entry even when the cell already looked right
-					byte[] extra = kind == CellResult.Matched ? null : ReadExtra(cell, payload.Header, entry.Data, core);
-
-					bool created = applied.Created != null;
-					CellOutcome outcome;
-					switch (kind)
+					catch (System.Exception ex)
 					{
-						case CellResult.Matched:
-							outcome = context.Builder.Matched(i, cell, netId, list: created);
-							break;
-						case CellResult.Rejected:
-							CommandReason reason = applied.Reason != CommandReason.None ? applied.Reason : CommandReason.HostState;
-							outcome = context.Builder.Rejected(i, cell, reason, applied.Text, core, extra, netId);
-							break;
-						default:
-							outcome = context.Builder.Diverged(i, cell, core, extra, netId);
-							break;
+						DebugConsole.LogWarning($"[Commands] {Kind} at {cell} threw on the host: {ex}");
+						context.Applied[i] = EntryApply.Refused(CommandReason.Failed, ex.GetType().Name);
 					}
-
-					// Other clients only need the cells this entry changed on the host.
-					AppliedEntry forwarded = null;
-					if (!Blob.Equal(before, core))
-					{
-						forwarded = new AppliedEntry { Cell = cell, Data = entry.Data, State = core, Extra = extra ?? ReadExtra(cell, payload.Header, entry.Data, core), NetId = netId };
-						context.Forward.Add(forwarded);
-					}
-					if (created)
-						context.Spawned.Add(new PendingNetId { Outcome = outcome, Forwarded = forwarded, Object = applied.Created });
 				}
+			}
+		}
+
+		public virtual void EvaluateOnHost(HostApplyContext context)
+		{
+			var payload = context.Payload;
+			for (int i = 0; i < payload.Entries.Count; i++)
+			{
+				var entry = payload.Entries[i];
+				int cell = entry.Cell;
+				var applied = context.Applied[i];
+				if (!Grid.IsValidCell(cell))
+				{
+					context.Builder.Rejected(i, cell, applied.Reason, applied.Text, null);
+					continue;
+				}
+
+				byte[] core = ReadCore(cell, payload.Header, entry.Data);
+				int netId = applied.Created != null ? CommandHost.NetIdOf(applied.Created) : ReadNetId(cell, payload.Header, entry.Data);
+				CellResult kind = Blob.Equal(entry.Predicted, core) ? CellResult.Matched : Classify(entry.Predicted, core);
+				if (applied.Reason == CommandReason.Obstacle)
+					kind = CellResult.Rejected; // an obstacle refuses the entry even when the cell already looked right
+				byte[] extra = kind == CellResult.Matched ? null : ReadExtra(cell, payload.Header, entry.Data, core);
+
+				switch (kind)
+				{
+					case CellResult.Matched:
+						context.Builder.Matched(i, cell, netId);
+						break;
+					case CellResult.Rejected:
+						CommandReason reason = applied.Reason != CommandReason.None ? applied.Reason : CommandReason.HostState;
+						context.Builder.Rejected(i, cell, reason, applied.Text, core, extra, netId);
+						break;
+					default:
+						context.Builder.Diverged(i, cell, core, extra, netId);
+						break;
+				}
+
+				// Other clients only need the cells the command changed on the host.
+				if (!Blob.Equal(context.Before[i], core))
+					context.Forward.Add(new AppliedEntry { Cell = cell, Data = entry.Data, State = core, Extra = extra ?? ReadExtra(cell, payload.Header, entry.Data, core), NetId = netId });
 			}
 		}
 	}

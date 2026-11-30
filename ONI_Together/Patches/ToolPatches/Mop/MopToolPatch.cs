@@ -37,7 +37,7 @@ namespace ONI_Together.Patches.ToolPatches.Mop
 		public static void Postfix(int cell, bool __state)
 		{
 			if (__state)
-				CommandClient.Capture(Shared.Commands.PlayerCommandKind.Mop, MopCommandHandler.Header(ToolScopes.CurrentToolPriority()), cell, MopCommandHandler.Core(cell), System.Array.Empty<byte>());
+				CommandClient.Capture(Shared.Commands.PlayerCommandKind.Mop, MopCommandHandler.Header(ToolScopes.CurrentToolPriority()), cell, System.Array.Empty<byte>());
 		}
 
 		public static System.Exception Finalizer(System.Exception __exception, bool __state)

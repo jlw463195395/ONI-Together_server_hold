@@ -58,7 +58,7 @@ namespace ONI_Together.Patches.ToolPatches.Build
 			byte[] header = UtilityBuildCommandHandler.Header(packet);
 			CommandClient.Flush();
 			foreach (var node in __instance.path)
-				CommandClient.Capture(Shared.Commands.PlayerCommandKind.UtilityBuild, header, node.cell, UtilityBuildCommandHandler.Core(def, node.cell), System.Array.Empty<byte>());
+				CommandClient.Capture(Shared.Commands.PlayerCommandKind.UtilityBuild, header, node.cell, System.Array.Empty<byte>());
 			CommandClient.Flush();
 		}
 	}

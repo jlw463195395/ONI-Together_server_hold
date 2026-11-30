@@ -30,7 +30,7 @@ namespace ONI_Together.Patches.ToolPatches.Deconstruct
 				return;
 			if (__state)
 			{
-				CommandClient.Capture(Shared.Commands.PlayerCommandKind.Deconstruct, DeconstructCommandHandler.Header(), cell, DeconstructCommandHandler.Core(cell), System.Array.Empty<byte>());
+				CommandClient.Capture(Shared.Commands.PlayerCommandKind.Deconstruct, DeconstructCommandHandler.Header(), cell, System.Array.Empty<byte>());
 				return;
 			}
 			PacketSender.SendToAllOtherPeers(new DeconstructPacket() { cell = cell, distFromOrigin = distFromOrigin });

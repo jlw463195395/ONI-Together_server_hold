@@ -31,7 +31,7 @@ namespace ONI_Together.Patches.ToolPatches.Dig
             if (CommandClient.Routes)
             {
                 CommandClient.Capture(Shared.Commands.PlayerCommandKind.Dig, DigCommandHandler.Header(), cell,
-                    DigCommandHandler.Core(cell), DigCommandHandler.Data(animationDelay, ToolScopes.CurrentToolPriority()));
+                    DigCommandHandler.Data(animationDelay, ToolScopes.CurrentToolPriority()));
                 return;
             }
 

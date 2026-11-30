@@ -29,7 +29,7 @@ public class HarvestToolPatch
 
         if (__state)
         {
-            CommandClient.Capture(Shared.Commands.PlayerCommandKind.Harvest, HarvestCommandHandler.Header(), cell, HarvestCommandHandler.Core(cell), System.Array.Empty<byte>());
+            CommandClient.Capture(Shared.Commands.PlayerCommandKind.Harvest, HarvestCommandHandler.Header(), cell, System.Array.Empty<byte>());
             return;
         }
 

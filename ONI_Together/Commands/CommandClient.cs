@@ -9,10 +9,12 @@ namespace ONI_Together.Commands
 {
 	/// <summary>
 	/// Client side of the command pipeline. The tool patches still let the vanilla tool act locally (the player sees the
-	/// result at once) and hand the cell, the client's resulting state and the data the host needs to
-	/// <see cref="Capture"/>. Entries of one kind and header are batched for 100 ms and sent as one command with the next
-	/// sequence number; the pending table keeps it until the host's result arrives. Rejected and diverged cells are
-	/// brought to the host's state, unless a newer command of this client still waits for the same cell.
+	/// result at once) and hand the cell and the data the host needs to <see cref="Capture"/>. Entries of one kind and
+	/// header are batched for 100 ms and sent as one command with the next sequence number, at least a frame after the
+	/// last of them, when the client's resulting state of each cell is read as its prediction (sites of rotatable
+	/// buildings claim their cells in OnSpawn, removals are deferred destroys). The pending table keeps the command until
+	/// the host's result arrives. Rejected and diverged cells are brought to the host's state, unless a newer command of
+	/// this client still waits for the same cell.
 	/// </summary>
 	internal static class CommandClient
 	{
@@ -42,7 +44,14 @@ namespace ONI_Together.Commands
 		private static readonly PendingCommandTable _table = new PendingCommandTable(maxPending: 4096, keepRejections: 16);
 		private static readonly List<Link> _links = new List<Link>();
 		private static readonly System.Random _random = new System.Random();
-		private static CommandBatch _batch;
+		private sealed class Outbox
+		{
+			public CommandBatch Batch;
+			public int LastCaptureFrame;
+		}
+
+		private static Outbox _open;
+		private static readonly Queue<Outbox> _closed = new Queue<Outbox>();
 		private static bool _wasClient;
 
 		public static long Converged, ConvergeSkipped, ConvergeFailed, Replicated, ReplicaSkipped, Linked, Relinked, LinkMisses, TimedOutCommands;
@@ -77,32 +86,51 @@ namespace ONI_Together.Commands
 		}
 
 		/// <summary>Adds one cell to the open batch (a new batch when the kind or header differs).</summary>
-		public static void Capture(PlayerCommandKind kind, byte[] header, int cell, byte[] predicted, byte[] data)
+		public static void Capture(PlayerCommandKind kind, byte[] header, int cell, byte[] data)
 		{
 			CommandRunner.Ensure();
-			if (_batch != null && !_batch.Accepts(kind, header))
+			if (_open != null && !_open.Batch.Accepts(kind, header))
 				Flush();
-			if (_batch == null)
-				_batch = new CommandBatch(kind, header, Time.unscaledTime);
-			_batch.Add(cell, predicted, data);
-			if (_batch.Count >= MaxBatchEntries)
+			if (_open == null)
+				_open = new Outbox { Batch = new CommandBatch(kind, header, Time.unscaledTime) };
+			_open.Batch.Add(cell, null, data);
+			_open.LastCaptureFrame = Time.frameCount;
+			if (_open.Batch.Count >= MaxBatchEntries)
 				Flush();
 		}
 
-		/// <summary>A command of its own, sent at once (after the open batch, to keep the player's order).</summary>
-		public static void SendNow(PlayerCommandKind kind, byte[] header, int cell, byte[] predicted, byte[] data)
+		/// <summary>A command of its own: closed at once (behind the open batch, to keep the player's order), sent next frame.</summary>
+		public static void SendNow(PlayerCommandKind kind, byte[] header, int cell, byte[] data)
 		{
 			Flush();
-			Capture(kind, header, cell, predicted, data);
+			Capture(kind, header, cell, data);
 			Flush();
 		}
 
+		/// <summary>Closes the open batch; closed batches leave in order once a frame has passed since their last cell.</summary>
 		public static void Flush()
 		{
-			var batch = _batch;
-			_batch = null;
-			if (batch == null || batch.Count == 0 || !MultiplayerSession.IsClient)
+			if (_open != null && _open.Batch.Count > 0)
+				_closed.Enqueue(_open);
+			_open = null;
+		}
+
+		private static void Send(CommandBatch batch)
+		{
+			if (!CommandHandlers.TryGet(batch.Kind, out var handler))
 				return;
+			foreach (var entry in batch.Payload.Entries)
+			{
+				try
+				{
+					entry.Predicted = Grid.IsValidCell(entry.Cell) ? handler.ReadCore(entry.Cell, batch.Payload.Header, entry.Data) : System.Array.Empty<byte>();
+				}
+				catch (System.Exception ex)
+				{
+					entry.Predicted = System.Array.Empty<byte>();
+					DebugConsole.LogWarning($"[Commands] Reading the predicted state of cell {entry.Cell} ({batch.Kind}) failed: {ex.Message}");
+				}
+			}
 			uint sequence = _table.Allocate();
 			var envelope = new CommandEnvelope
 			{
@@ -122,7 +150,8 @@ namespace ONI_Together.Commands
 			{
 				if (_wasClient)
 				{
-					_batch = null;
+					_open = null;
+					_closed.Clear();
 					_links.Clear();
 					Enabled = false;
 					_wasClient = false;
@@ -131,8 +160,10 @@ namespace ONI_Together.Commands
 			}
 			_wasClient = true;
 			double now = Time.unscaledTime;
-			if (_batch != null && _batch.IsDue(now, BatchSeconds, MaxBatchEntries))
+			if (_open != null && _open.Batch.IsDue(now, BatchSeconds, MaxBatchEntries))
 				Flush();
+			while (_closed.Count > 0 && _closed.Peek().LastCaptureFrame < Time.frameCount)
+				Send(_closed.Dequeue().Batch);
 
 			foreach (var entry in _table.DueForResend(now, ResendSeconds, MaxSends))
 			{
@@ -330,7 +361,7 @@ namespace ONI_Together.Commands
 		{
 			var sb = new StringBuilder();
 			sb.Append($"client enabled={Enabled} ").Append(_table.Describe(Time.unscaledTime));
-			sb.Append($" batch={(_batch != null ? _batch.Count : 0)} converged={Converged} convergeSkipped={ConvergeSkipped} convergeFailed={ConvergeFailed}");
+			sb.Append($" batch={(_open != null ? _open.Batch.Count : 0)} closed={_closed.Count} converged={Converged} convergeSkipped={ConvergeSkipped} convergeFailed={ConvergeFailed}");
 			sb.Append($" replicated={Replicated} replicaSkipped={ReplicaSkipped} linked={Linked} relinked={Relinked} linkMisses={LinkMisses} pendingLinks={_links.Count}");
 			if (_table.Rejections.Count > 0)
 			{

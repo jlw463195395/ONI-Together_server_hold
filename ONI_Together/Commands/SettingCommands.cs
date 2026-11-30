@@ -49,8 +49,7 @@ namespace ONI_Together.Commands
 				return false;
 			var go = Resolve(packet);
 			int cell = Grid.IsValidCell(packet.Cell) ? packet.Cell : (go != null ? Grid.PosToCell(go) : 0);
-			byte[] predicted = go != null ? ReadBack(go, packet) : System.Array.Empty<byte>();
-			CommandClient.SendNow(PlayerCommandKind.Setting, System.Array.Empty<byte>(), cell, predicted, Blob.Of(packet.Serialize));
+			CommandClient.SendNow(PlayerCommandKind.Setting, System.Array.Empty<byte>(), cell, Blob.Of(packet.Serialize));
 			Routed++;
 			return true;
 		}
@@ -216,58 +215,85 @@ namespace ONI_Together.Commands
 			return System.Array.Empty<byte>();
 		}
 
+		private sealed class SettingApply
+		{
+			public BuildingConfigPacket Packet;
+			public GameObject Target;
+			public CommandReason Reason;
+			public string Text;
+		}
+
 		public override void ApplyOnHost(HostApplyContext context)
 		{
 			var payload = context.Payload;
+			var applied = new SettingApply[payload.Entries.Count];
+			context.Custom = applied;
 			for (int i = 0; i < payload.Entries.Count; i++)
 			{
 				var entry = payload.Entries[i];
-				BuildingConfigPacket packet;
+				var item = applied[i] = new SettingApply();
 				try
 				{
-					packet = Read(entry.Data);
+					item.Packet = Read(entry.Data);
 				}
 				catch (System.Exception ex)
 				{
-					context.Builder.Rejected(i, entry.Cell, CommandReason.Malformed, ex.Message, null);
+					item.Reason = CommandReason.Malformed;
+					item.Text = ex.Message;
 					continue;
 				}
-				var go = Resolve(packet);
-				if (go == null)
+				item.Target = Resolve(item.Packet);
+				if (item.Target == null)
 				{
-					context.Builder.Rejected(i, entry.Cell, CommandReason.TargetMissing, null, null);
+					item.Reason = CommandReason.TargetMissing;
 					continue;
 				}
-				int netId = CommandHost.NetIdOf(go);
 				if (context.IsObstacle(entry.Cell))
 				{
-					context.Builder.Rejected(i, entry.Cell, CommandReason.Obstacle, null, ReadBack(go, packet), null, netId);
+					item.Reason = CommandReason.Obstacle;
 					continue;
 				}
 				bool handled;
 				try
 				{
-					handled = ApplyConfig(go, packet);
+					handled = ApplyConfig(item.Target, item.Packet);
 				}
 				catch (System.Exception ex)
 				{
-					DebugConsole.LogWarning($"[Commands] Setting {packet.ConfigHash} on {go.name} threw on the host: {ex}");
-					context.Builder.Rejected(i, entry.Cell, CommandReason.Failed, ex.GetType().Name, ReadBack(go, packet), null, netId);
+					DebugConsole.LogWarning($"[Commands] Setting {item.Packet.ConfigHash} on {item.Target.name} threw on the host: {ex}");
+					item.Reason = CommandReason.Failed;
+					item.Text = ex.GetType().Name;
 					continue;
 				}
-				byte[] state = ReadBack(go, packet);
 				if (!handled)
 				{
-					context.Builder.Rejected(i, entry.Cell, CommandReason.Unsupported, $"{go.GetProperName()} ignores setting {packet.ConfigHash}", state, null, netId);
+					item.Reason = CommandReason.Unsupported;
+					item.Text = $"{item.Target.GetProperName()} ignores setting {item.Packet.ConfigHash}";
 					continue;
 				}
-				if (state.Length > 0 && !Blob.Equal(state, entry.Predicted))
+				// The other clients take the change the way they always did.
+				PacketSender.SendToAllExcluding(item.Packet, new HashSet<ulong> { MultiplayerSession.HostUserID, context.Envelope.PlayerId });
+			}
+		}
+
+		public override void EvaluateOnHost(HostApplyContext context)
+		{
+			if (!(context.Custom is SettingApply[] applied))
+				return;
+			var payload = context.Payload;
+			for (int i = 0; i < payload.Entries.Count && i < applied.Length; i++)
+			{
+				var entry = payload.Entries[i];
+				var item = applied[i];
+				var target = item.Target;
+				byte[] state = target != null && item.Packet != null ? ReadBack(target, item.Packet) : null;
+				int netId = target != null ? CommandHost.NetIdOf(target) : 0;
+				if (item.Reason != CommandReason.None)
+					context.Builder.Rejected(i, entry.Cell, item.Reason, item.Text, state, null, netId);
+				else if (state != null && state.Length > 0 && !Blob.Equal(state, entry.Predicted))
 					context.Builder.Diverged(i, entry.Cell, state, null, netId);
 				else
 					context.Builder.Matched(i, entry.Cell, netId, list: true);
-
-				// The other clients take the change the way they always did.
-				PacketSender.SendToAllExcluding(packet, new HashSet<ulong> { MultiplayerSession.HostUserID, context.Envelope.PlayerId });
 			}
 		}
 

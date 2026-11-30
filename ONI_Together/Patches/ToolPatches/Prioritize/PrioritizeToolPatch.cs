@@ -32,7 +32,7 @@ public static class PrioritizeToolPatch
 
 		if (__state)
 		{
-			CommandClient.Capture(Shared.Commands.PlayerCommandKind.Prioritize, PrioritizeCommandHandler.Header(), cell, PrioritizeCommandHandler.Core(cell), System.Array.Empty<byte>());
+			CommandClient.Capture(Shared.Commands.PlayerCommandKind.Prioritize, PrioritizeCommandHandler.Header(), cell, System.Array.Empty<byte>());
 			return;
 		}
 

@@ -10,8 +10,9 @@ namespace ONI_Together.Commands
 	/// <summary>
 	/// Host side of the command pipeline: orders each player's commands (<see cref="CommandSequencer{TCommand,TResult}"/>),
 	/// applies them once, answers the issuing client with a <see cref="CommandResult"/> and sends every other client the
-	/// host's resulting state of the cells. Results leave one frame after the command was applied, so objects the
-	/// command created have spawned and registered their NetId.
+	/// host's resulting state of the cells. A command is applied in one frame and judged in the next (spawns and
+	/// destroys of the frame are settled, new objects have their NetId), and a player's next command waits for that,
+	/// so each result describes exactly the state after its own command.
 	/// </summary>
 	internal static class CommandHost
 	{
@@ -19,13 +20,20 @@ namespace ONI_Together.Commands
 		{
 			public CommandEnvelope Envelope;
 			public HostApplyContext Context;
+			public IPlayerCommandHandler Handler;
 			public long Tick;
 			public int Frame;
 		}
 
+		private sealed class PlayerQueue
+		{
+			public readonly Queue<CommandEnvelope> Ready = new Queue<CommandEnvelope>();
+			public Outgoing Judging;
+		}
+
 		private static readonly CommandSequencer<CommandEnvelope, CommandResult> _sequencer =
 			new CommandSequencer<CommandEnvelope, CommandResult>(maxBuffered: 64, maxCachedResults: 128, gapTimeoutSeconds: 3.0);
-		private static readonly List<Outgoing> _outgoing = new List<Outgoing>();
+		private static readonly Dictionary<ulong, PlayerQueue> _queues = new Dictionary<ulong, PlayerQueue>();
 		private static readonly HashSet<int> _obstacles = new HashSet<int>();
 		private static readonly List<string> _lastRefusals = new List<string>();
 		private static readonly Dictionary<PlayerCommandKind, long> _byKind = new Dictionary<PlayerCommandKind, long>();
@@ -96,7 +104,14 @@ namespace ONI_Together.Commands
 					break;
 			}
 			foreach (var command in ready)
-				Apply(command);
+				Enqueue(command);
+		}
+
+		private static void Enqueue(CommandEnvelope command)
+		{
+			if (!_queues.TryGetValue(command.PlayerId, out var queue))
+				_queues[command.PlayerId] = queue = new PlayerQueue();
+			queue.Ready.Enqueue(command);
 		}
 
 		public static void Tick()
@@ -107,7 +122,7 @@ namespace ONI_Together.Commands
 				if (_wasHost)
 				{
 					_sequencer.Clear();
-					_outgoing.Clear();
+					_queues.Clear();
 					_wasHost = false;
 				}
 				return;
@@ -121,20 +136,23 @@ namespace ONI_Together.Commands
 				foreach (var gap in lost)
 					DebugConsole.LogWarning($"[Commands] Player {gap.Player}: commands #{gap.First}..#{gap.Last} never arrived; moving on");
 				foreach (var command in ready)
-					Apply(command);
+					Enqueue(command);
 			}
 
-			for (int i = 0; i < _outgoing.Count; i++)
+			foreach (var queue in _queues.Values)
 			{
-				var outgoing = _outgoing[i];
-				if (outgoing.Frame >= Time.frameCount)
-					continue;
-				_outgoing.RemoveAt(i--);
-				Finish(outgoing);
+				if (queue.Judging != null && queue.Judging.Frame < Time.frameCount)
+				{
+					var judged = queue.Judging;
+					queue.Judging = null;
+					Judge(judged);
+				}
+				if (queue.Judging == null && queue.Ready.Count > 0)
+					queue.Judging = Apply(queue.Ready.Dequeue());
 			}
 		}
 
-		private static void Apply(CommandEnvelope envelope)
+		private static Outgoing Apply(CommandEnvelope envelope)
 		{
 			var context = new HostApplyContext
 			{
@@ -144,6 +162,7 @@ namespace ONI_Together.Commands
 			_byKind.TryGetValue(envelope.Kind, out long count);
 			_byKind[envelope.Kind] = count + 1;
 
+			var outgoing = new Outgoing { Envelope = envelope, Context = context, Tick = ServerTick, Frame = Time.frameCount };
 			if (!CommandHandlers.TryGet(envelope.Kind, out var handler))
 			{
 				context.Builder.Fail(CommandReason.UnknownKind, envelope.Kind.ToString());
@@ -166,17 +185,39 @@ namespace ONI_Together.Commands
 						try
 						{
 							handler.ApplyOnHost(context);
+							outgoing.Handler = handler;
 						}
 						catch (System.Exception ex)
 						{
 							DebugConsole.LogError($"[Commands] Applying {envelope} from {envelope.PlayerId} failed: {ex}");
-							if (context.Builder.Entries == 0)
-								context.Builder.Fail(CommandReason.Failed, ex.GetType().Name);
+							context.Builder.Fail(CommandReason.Failed, ex.GetType().Name);
 						}
 					}
 				}
 			}
-			_outgoing.Add(new Outgoing { Envelope = envelope, Context = context, Tick = ServerTick, Frame = Time.frameCount });
+			return outgoing;
+		}
+
+		/// <summary>A frame after <see cref="Apply"/>: compare, answer, forward.</summary>
+		private static void Judge(Outgoing outgoing)
+		{
+			if (outgoing.Handler != null)
+			{
+				using (CommandGuards.Apply())
+				{
+					try
+					{
+						outgoing.Handler.EvaluateOnHost(outgoing.Context);
+					}
+					catch (System.Exception ex)
+					{
+						DebugConsole.LogError($"[Commands] Judging {outgoing.Envelope} failed: {ex}");
+						if (outgoing.Context.Builder.Entries == 0)
+							outgoing.Context.Builder.Fail(CommandReason.Failed, ex.GetType().Name);
+					}
+				}
+			}
+			Finish(outgoing);
 		}
 
 		/// <summary>Answers a command that is not applied: rejected, with the host's current state of every cell it lists.</summary>
@@ -186,15 +227,25 @@ namespace ONI_Together.Commands
 			CellCommandPayload payload = null;
 			try { payload = CellCommandPayload.FromBytes(envelope.Payload); }
 			catch (System.Exception) { }
-			if (payload != null && CommandHandlers.TryGet(envelope.Kind, out var handler) && handler is CellCommandHandler cells)
+			if (payload != null && CommandHandlers.TryGet(envelope.Kind, out var handler))
 			{
+				var cells = handler as CellCommandHandler;
 				for (int i = 0; i < payload.Entries.Count; i++)
 				{
 					var entry = payload.Entries[i];
 					if (!Grid.IsValidCell(entry.Cell))
 						continue;
-					byte[] core = cells.ReadCore(entry.Cell, payload.Header, entry.Data);
-					builder.Rejected(i, entry.Cell, reason, null, core, cells.ReadExtraOf(entry.Cell, payload.Header, entry.Data, core));
+					byte[] core = null, extra = null;
+					try
+					{
+						core = handler.ReadCore(entry.Cell, payload.Header, entry.Data);
+						extra = cells?.ReadExtraOf(entry.Cell, payload.Header, entry.Data, core);
+					}
+					catch (System.Exception ex)
+					{
+						DebugConsole.LogWarning($"[Commands] Reading cell {entry.Cell} for a refusal failed: {ex.Message}");
+					}
+					builder.Rejected(i, entry.Cell, reason, null, core, extra);
 				}
 			}
 			if (builder.Entries == 0)
@@ -208,14 +259,6 @@ namespace ONI_Together.Commands
 		{
 			var envelope = outgoing.Envelope;
 			var context = outgoing.Context;
-			foreach (var spawned in context.Spawned)
-			{
-				int netId = NetIdOf(spawned.Object);
-				if (spawned.Outcome != null && spawned.Outcome.NetId == 0)
-					spawned.Outcome.NetId = netId;
-				if (spawned.Forwarded != null && spawned.Forwarded.NetId == 0)
-					spawned.Forwarded.NetId = netId;
-			}
 
 			var result = context.Builder.Build(outgoing.Tick);
 			_sequencer.StoreResult(envelope.PlayerId, envelope.Session, envelope.Sequence, result);
@@ -252,15 +295,32 @@ namespace ONI_Together.Commands
 			PacketSender.SendToPlayer(envelope.PlayerId, new PlayerCommandResultPacket { Result = result });
 		}
 
+		/// <summary>Accepted by the sequencer but not answered yet (waiting, or being judged).</summary>
 		private static bool IsQueued(CommandEnvelope envelope)
 		{
-			foreach (var outgoing in _outgoing)
+			if (!_queues.TryGetValue(envelope.PlayerId, out var queue))
+				return false;
+			if (Same(queue.Judging?.Envelope, envelope))
+				return true;
+			foreach (var waiting in queue.Ready)
 			{
-				var e = outgoing.Envelope;
-				if (e.PlayerId == envelope.PlayerId && e.Session == envelope.Session && e.Sequence == envelope.Sequence)
+				if (Same(waiting, envelope))
 					return true;
 			}
 			return false;
+		}
+
+		private static bool Same(CommandEnvelope a, CommandEnvelope b)
+		{
+			return a != null && a.PlayerId == b.PlayerId && a.Session == b.Session && a.Sequence == b.Sequence;
+		}
+
+		private static int Waiting()
+		{
+			int count = 0;
+			foreach (var queue in _queues.Values)
+				count += queue.Ready.Count + (queue.Judging != null ? 1 : 0);
+			return count;
 		}
 
 		internal static int NetIdOf(GameObject go)
@@ -289,7 +349,7 @@ namespace ONI_Together.Commands
 			sb.Append($"host enabled={Enabled} players={_sequencer.PlayerCount} received={Received} applied={totals.Applied} results={Results}");
 			sb.Append($" accepted={Accepted} partial={Partial} rejected={Rejected} refusedCells={RefusedCells} forwardedCells={ForwardedCells}");
 			sb.Append($" duplicates={Duplicates} reanswered={Reanswered} lostAnswered={LostAnswered} lostSeq={totals.Lost} stale={Stale} overflow={Overflows} malformed={Malformed}");
-			sb.Append($" queued={_outgoing.Count} obstacles={_obstacles.Count}");
+			sb.Append($" queued={Waiting()} obstacles={_obstacles.Count}");
 			foreach (var player in _sequencer.Players)
 				sb.Append($" p{player}:next={_sequencer.NextExpected(player)},buffered={_sequencer.BufferedCount(player)}");
 			if (_byKind.Count > 0)
@@ -328,7 +388,7 @@ namespace ONI_Together.Commands
 				["stale"] = Stale,
 				["overflow"] = Overflows,
 				["malformed"] = Malformed,
-				["queued"] = _outgoing.Count,
+				["queued"] = Waiting(),
 				["obstacles"] = new List<int>(_obstacles),
 				["kinds"] = kinds,
 				["lastRefusals"] = new List<string>(_lastRefusals),

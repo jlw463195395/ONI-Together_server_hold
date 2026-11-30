@@ -316,6 +316,12 @@ namespace ONI_Together.Commands
 			return Assets.GetBuildingDef(Packet(header).PrefabID);
 		}
 
+		private sealed class PathApply
+		{
+			public BuildingDef Def;
+			public HashSet<int> Obstacles;
+		}
+
 		public override void ApplyOnHost(HostApplyContext context)
 		{
 			var payload = context.Payload;
@@ -336,46 +342,40 @@ namespace ONI_Together.Commands
 			if (obstacles.Count > 0)
 				packet.PathChunks = WithoutCells(packet.PathChunks, obstacles);
 
-			var before = new byte[payload.Entries.Count][];
+			context.Before = new byte[payload.Entries.Count][];
 			for (int i = 0; i < payload.Entries.Count; i++)
-				before[i] = Grid.IsValidCell(payload.Entries[i].Cell) ? Core(def, payload.Entries[i].Cell) : new byte[] { 0 };
+				context.Before[i] = Grid.IsValidCell(payload.Entries[i].Cell) ? Core(def, payload.Entries[i].Cell) : new byte[] { 0 };
+			context.Custom = new PathApply { Def = def, Obstacles = obstacles };
 
 			if (packet.PathChunks.Length > 0)
 			{
 				using (ToolScopes.ActiveWorldOf(payload.Entries[0].Cell))
 					packet.OnDispatched();
 			}
+		}
 
+		public override void EvaluateOnHost(HostApplyContext context)
+		{
+			if (!(context.Custom is PathApply path))
+				return;
+			var payload = context.Payload;
 			for (int i = 0; i < payload.Entries.Count; i++)
 			{
 				var entry = payload.Entries[i];
 				int cell = entry.Cell;
-				byte[] core = Grid.IsValidCell(cell) ? Core(def, cell) : new byte[] { 0 };
-				SitePlacer.State(def, cell, def.TileLayer, out var found);
+				byte[] core = Grid.IsValidCell(cell) ? Core(path.Def, cell) : new byte[] { 0 };
+				SitePlacer.State(path.Def, cell, path.Def.TileLayer, out var found);
 				int netId = CommandHost.NetIdOf(found);
-				if (obstacles.Contains(cell))
-				{
+				if (path.Obstacles.Contains(cell))
 					context.Builder.Rejected(i, cell, CommandReason.Obstacle, null, core, null, netId);
-					continue;
-				}
-				CellOutcome outcome;
-				if (Blob.Equal(entry.Predicted, core))
-					outcome = context.Builder.Matched(i, cell, netId, list: found != null);
+				else if (Blob.Equal(entry.Predicted, core))
+					context.Builder.Matched(i, cell, netId);
 				else if (Classify(entry.Predicted, core) == CellResult.Rejected)
-				{
 					context.Builder.Rejected(i, cell, CommandReason.InvalidLocation, null, core, null, netId);
-					continue;
-				}
 				else
-					outcome = context.Builder.Diverged(i, cell, core, null, netId);
-				AppliedEntry forwarded = null;
-				if (!Blob.Equal(before[i], core))
-				{
-					forwarded = new AppliedEntry { Cell = cell, Data = entry.Data, State = core, NetId = netId };
-					context.Forward.Add(forwarded);
-				}
-				if (found != null)
-					context.Spawned.Add(new PendingNetId { Outcome = outcome, Forwarded = forwarded, Object = found });
+					context.Builder.Diverged(i, cell, core, null, netId);
+				if (!Blob.Equal(context.Before[i], core))
+					context.Forward.Add(new AppliedEntry { Cell = cell, Data = entry.Data, State = core, NetId = netId });
 			}
 		}
 
