@@ -83,7 +83,7 @@ function Compare-Rockets([string]$Stage, $R) {
     $worldDiff = @(Compare-Object $hw $cw | ForEach-Object { "$($_.SideIndicator)$($_.InputObject)" })
     Check "$Stage worlds identical" ($worldDiff.Count -eq 0) ("host={0} client={1} {2}" -f $hw.Count, $cw.Count, ($worldDiff -join ' '))
     Check "$Stage client check clean" ($R.Client.check -match 'missing=0 differing=0 extra=0') $R.Client.check
-    Check "$Stage no interior conflicts" (($R.ClientLine -match 'conflicts=0 ') -and ($R.ClientLine -match 'mismatched=0 ') -and ($R.ClientLine -match 'doorGuards=0')) ((Get-Field $R.ClientLine 'conflicts') + ' ' + (Get-Field $R.ClientLine 'mismatched') + ' ' + (Get-Field $R.ClientLine 'doorGuards'))
+    Check "$Stage no interior conflicts" (($R.ClientLine -match '(^| )conflicts=0 ') -and ($R.ClientLine -match 'mismatched=0 ') -and ($R.ClientLine -match 'doorGuards=0')) ((Get-Field $R.ClientLine '(?<=^| )conflicts') + ' ' + (Get-Field $R.ClientLine 'mismatched') + ' ' + (Get-Field $R.ClientLine 'doorGuards'))
 }
 function Find-Craft($Json, [int]$NetId) { return @($Json.crafts | Where-Object { $_.netId -eq $NetId }) | Select-Object -First 1 }
 
