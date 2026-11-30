@@ -73,6 +73,8 @@ namespace ONI_Together.Patches.World
 		private static bool NoLocalProducts(ComplexFabricator __instance, ref List<GameObject> __result)
 		{
 			if (!MultiplayerSession.IsClient || !MultiplayerSession.InActiveSession) return true;
+			// Storage reconciliation off (synccfg storage=0 on the host): the client makes its own products, as before.
+			if (!StorageReconciler.BlockLocalCreation) return true;
 			__result = new List<GameObject>();
 			StorageReconciler.LocalProductsBlocked++;
 			return false;

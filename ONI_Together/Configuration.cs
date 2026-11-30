@@ -126,6 +126,46 @@ namespace ONI_Together
             set => Host.Server.CommandPipeline = value;
         }
 
+        [Option("STRINGS.UI.CONFIGURATION.TITLES.SERVER_MODE.CELL_INTEREST_SYNC", "STRINGS.UI.CONFIGURATION.TOOLTIPS.SERVER_MODE.CELL_INTEREST_SYNC", "STRINGS.UI.CONFIGURATION.HEADERS.A_SERVER_MODE")]
+        [JsonIgnore]
+        public bool ServerCellInterestSync
+        {
+            get => Host.Server.CellInterestSync;
+            set => Host.Server.CellInterestSync = value;
+        }
+
+        [Option("STRINGS.UI.CONFIGURATION.TITLES.SERVER_MODE.DUPE_WORLD_INTEREST", "STRINGS.UI.CONFIGURATION.TOOLTIPS.SERVER_MODE.DUPE_WORLD_INTEREST", "STRINGS.UI.CONFIGURATION.HEADERS.A_SERVER_MODE")]
+        [JsonIgnore]
+        public bool ServerDupeWorldInterest
+        {
+            get => Host.Server.DupeWorldInterest;
+            set => Host.Server.DupeWorldInterest = value;
+        }
+
+        [Option("STRINGS.UI.CONFIGURATION.TITLES.SERVER_MODE.CELL_RESYNC", "STRINGS.UI.CONFIGURATION.TOOLTIPS.SERVER_MODE.CELL_RESYNC", "STRINGS.UI.CONFIGURATION.HEADERS.A_SERVER_MODE")]
+        [JsonIgnore]
+        public bool ServerCellResync
+        {
+            get => Host.Server.CellResync;
+            set => Host.Server.CellResync = value;
+        }
+
+        [Option("STRINGS.UI.CONFIGURATION.TITLES.SERVER_MODE.STORAGE_RECONCILE", "STRINGS.UI.CONFIGURATION.TOOLTIPS.SERVER_MODE.STORAGE_RECONCILE", "STRINGS.UI.CONFIGURATION.HEADERS.A_SERVER_MODE")]
+        [JsonIgnore]
+        public bool ServerStorageReconcile
+        {
+            get => Host.Server.StorageReconcile;
+            set => Host.Server.StorageReconcile = value;
+        }
+
+        [Option("STRINGS.UI.CONFIGURATION.TITLES.SERVER_MODE.ROCKET_SYNC", "STRINGS.UI.CONFIGURATION.TOOLTIPS.SERVER_MODE.ROCKET_SYNC", "STRINGS.UI.CONFIGURATION.HEADERS.A_SERVER_MODE")]
+        [JsonIgnore]
+        public bool ServerRocketSync
+        {
+            get => Host.Server.RocketSync;
+            set => Host.Server.RocketSync = value;
+        }
+
         [Option("STRINGS.UI.CONFIGURATION.TITLES.CLIENT_SETTINGS.MAX_MESSAGES_PER_POLL", "STRINGS.UI.CONFIGURATION.TOOLTIPS.CLIENT_SETTINGS.MAX_MESSAGES_PER_POLL", "STRINGS.UI.CONFIGURATION.HEADERS.B_CLIENT_SETTINGS")]
         [JsonIgnore]
         public int ClientMaxMessagesPerPoll
@@ -420,6 +460,16 @@ namespace ONI_Together
         [JsonProperty] public bool CellResyncWorldEscalation { get; set; } = false;
         [JsonProperty] public float CellResyncEscalationPercent { get; set; } = 25f;
         [JsonProperty] public int CellResyncEscalationRounds { get; set; } = 3;
+        // 2026-11-30 integration switches (FeatureFlags; host-authoritative, pushed to clients, "synccfg" changes them live):
+        // rocket assembly/flight/space sync (m4/rockets), storage reconciliation (m3/storage), the client's anim/position
+        // event queue (play test 1) and the rocket-door teleport cut in NetworkTransform. Off = the behaviour before the feature.
+        [JsonProperty] public bool RocketSync { get; set; } = true;
+        [JsonProperty] public bool StorageReconcile { get; set; } = true;
+        [JsonProperty] public bool AnimEventQueue { get; set; } = true;
+        [JsonProperty] public bool TeleportCut { get; set; } = true;
+        // m6/host-flow: the "Host shared universe" button and the vanilla new-game takeover (SharedUniverseNewGamePatch).
+        // Off (or ONI_TOGETHER_HOST_FLOW=0) = the menus and the vanilla Host path as before; read when the menu opens.
+        [JsonProperty] public bool HostFlow { get; set; } = true;
 
         public int GetHardSyncCycleInterval()
         {

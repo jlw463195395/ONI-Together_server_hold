@@ -149,6 +149,14 @@ namespace ONI_Together.Networking.OxySync.Components
         public void DeferVisual(long hostTimestamp, System.Action apply)
         {
             if (apply == null) return;
+            if (!ONI_Together.Networking.Synchronization.FeatureFlags.AnimEventQueue)
+            {
+                // Switch off (synccfg animqueue=0): the behaviour before play test 1, every event at once, in order.
+                FlushVisuals(all: true);
+                _lastVisualDue = 0;
+                apply();
+                return;
+            }
             long now = LocalTimeMs;
             if (!isActiveAndEnabled || !TryGetPlaybackDue(hostTimestamp, out long due))
                 due = now;

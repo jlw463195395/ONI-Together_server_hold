@@ -117,6 +117,8 @@ namespace ONI_Together.Networking.Synchronization
         /// viewportMs, worldMs, otherMs, budget (bytes/s), tempK, massRel; chunk resync: resync, resyncMs, resyncBatch,
         /// resyncRecheckMs, resyncMass, resyncGasMass, resyncTempK, resyncLiquid, resyncGas, resyncConfirm, resyncCooldownMs,
         /// resyncShare, resyncWorld, resyncEscPct, resyncEscRounds; legacy (all M5 switches off) and m5 (all defaults).
+        /// Integration switches (FeatureFlags, pushed to clients): rockets, storage, animqueue, teleport; features=0/1 (all of
+        /// them plus resync).
         /// </summary>
         public static string Apply(string[] args, int start)
         {
@@ -193,10 +195,20 @@ namespace ONI_Together.Networking.Synchronization
                     case "resyncworld": s.CellResyncWorldEscalation = flag; break;
                     case "resyncescpct": s.CellResyncEscalationPercent = number; break;
                     case "resyncescrounds": s.CellResyncEscalationRounds = (int)number; break;
+                    // Integration feature switches (FeatureFlags; host-authoritative, pushed to clients).
+                    case "rockets": FeatureFlags.SetHost(SyncFeature.RocketSync, flag); break;
+                    case "storage": FeatureFlags.SetHost(SyncFeature.StorageReconcile, flag); break;
+                    case "animqueue": FeatureFlags.SetHost(SyncFeature.AnimEventQueue, flag); break;
+                    case "teleport": FeatureFlags.SetHost(SyncFeature.TeleportCut, flag); break;
+                    case "features":
+                        // features=off: every integration feature off, chunk resync included (the play-test-1 behaviour); on: back.
+                        FeatureFlags.SetHost(SyncFeature.All, flag);
+                        s.CellResync = flag;
+                        break;
                     default: return $"unknown key '{key}'";
                 }
             }
-            return DescribeLine();
+            return DescribeLine() + " " + FeatureFlags.Describe();
         }
     }
 }

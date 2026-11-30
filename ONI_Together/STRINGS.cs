@@ -79,6 +79,11 @@ namespace ONI_Together
 						public static LocString PER_WORLD_IMMIGRATION = "One Printing Pod Timer Per Home";
 						public static LocString STORY_TRAITS = "Story Traits Of New Universes";
 						public static LocString COMMAND_PIPELINE = "Confirmed Player Actions (Command Pipeline)";
+						public static LocString CELL_INTEREST_SYNC = "Per-Player Cell Sync (High Tick)";
+						public static LocString DUPE_WORLD_INTEREST = "Lower Rate For Duplicants On Other Worlds";
+						public static LocString CELL_RESYNC = "Chunk Repair (Cell Resync)";
+						public static LocString STORAGE_RECONCILE = "Storage Contents From The Host";
+						public static LocString ROCKET_SYNC = "Rocket Sync";
 					}
                 }
 
@@ -140,6 +145,11 @@ namespace ONI_Together
 						public static LocString PER_WORLD_IMMIGRATION = "Shared universe: every claimed home's Printing Pod has its own timer and its own printables.\nOff: the game's single timer for every pod. Read when a save loads.\n\nONI_TOGETHER_PER_WORLD_IMMIGRATION=0/1 overrides it.";
 						public static LocString STORY_TRAITS = "Story traits of a new shared universe: none (the same seed always gives the same universe), random (five, as a new game picks them), all, or story ids separated by commas.\n\nONI_TOGETHER_STORY_TRAITS overrides it.";
 						public static LocString COMMAND_PIPELINE = "Clients send their tool actions and building settings as numbered commands that the host confirms; refused cells are put back and the player gets a message.\nOff: the older unconfirmed packets.\n\nONI_TOGETHER_COMMAND_PIPELINE=0/1 overrides it.";
+						public static LocString CELL_INTEREST_SYNC = "Send world cell changes per player: the cells on screen several times a second, the rest of the viewed world and the other worlds less often, within a byte budget per player.\nOff: the older shared scan for everyone. Chunk Repair needs it. Host setting, applies at once.";
+						public static LocString DUPE_WORLD_INTEREST = "Players looking at another world receive the host's duplicants as low-rate snapshots instead of full-rate movement, which saves bandwidth.\nOff: every duplicant at full rate to every player. Host setting, applies at once.";
+						public static LocString CELL_RESYNC = "The host regularly compares 16x16 chunks of the world each player looks at with that player's copy and resends the chunks that drifted.\nNeeds Per-Player Cell Sync. Host setting, applies at once.";
+						public static LocString STORAGE_RECONCILE = "Items stored in buildings (fabricator inputs, construction materials, fridges, tanks) are compared with the host's and corrected; clients no longer create stored items themselves.\nOff: every machine fills its own storages, as before. Host setting, applies to every player at once.";
+						public static LocString ROCKET_SYNC = "Rocket assembly, launch, flight, landing, destinations, fog of war, space POIs and crew run on the host only; clients follow the host and their rocket buttons become requests.\nOff: every machine runs its own rockets, as before (rocket interiors stay host-made). Host setting, applies to every player at once.";
 					}
                 }
             }

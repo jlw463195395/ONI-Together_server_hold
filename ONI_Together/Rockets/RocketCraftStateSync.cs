@@ -44,7 +44,7 @@ namespace ONI_Together.Rockets
 
 		internal static void MarkDirty(Clustercraft craft)
 		{
-			if (craft == null || !MultiplayerSession.IsHostInSession)
+			if (craft == null || !MultiplayerSession.IsHostInSession || !RocketSyncSwitch.On)
 				return;
 			RocketSyncRunner.Ensure();
 			if (Dirty.Count == 0)
@@ -58,6 +58,11 @@ namespace ONI_Together.Rockets
 			if (!MultiplayerSession.IsHost || ClusterManager.Instance == null)
 				return;
 			RocketSyncRunner.Ensure();
+			if (!RocketSyncSwitch.On)
+			{
+				DebugConsole.Log($"[Rockets] Rocket sync off: no craft roster, flights or space state for {connectionId}");
+				return;
+			}
 			var crafts = Snapshot();
 			PacketSender.SendToPlayer(connectionId, new RocketCraftStatePacket { Roster = true, Crafts = crafts });
 			RostersSent++;
@@ -87,6 +92,8 @@ namespace ONI_Together.Rockets
 		internal static void OnStates(RocketCraftStatePacket packet)
 		{
 			RocketSyncRunner.Ensure();
+			if (!RocketSyncSwitch.On)
+				return;
 			StatesReceived++;
 			if (packet.Roster)
 			{
@@ -262,12 +269,43 @@ namespace ONI_Together.Rockets
 		}
 	}
 
+	/// <summary>
+	/// FeatureFlags.RocketSync (host-authoritative, can flip mid-session), read at every call. Off: each machine runs the
+	/// game's own rocket code again (no redirects, skips, broadcasts or host-state application). Interior-world creation by
+	/// the host's announcement and the client crash guards stay on either way.
+	/// </summary>
+	internal static class RocketSyncSwitch
+	{
+		internal static bool On => ONI_Together.Networking.Synchronization.FeatureFlags.RocketSync;
+
+		internal static string Describe() => On ? "rocketSync=on" : "rocketSync=off";
+
+		/// <summary>Runner, the frame after the switch flipped. Off: the host's and the client's flight / fog / craft
+		/// tables go (stale once both sides run their own code). On again: the host resends every craft (empty tables).</summary>
+		internal static void Switched(bool on)
+		{
+			if (!on)
+			{
+				RocketCraftStateSync.Reset();
+				RocketFlightSync.Reset();
+				SpaceStateSync.Reset();
+			}
+			else if (MultiplayerSession.IsHost)
+			{
+				foreach (var craft in global::Components.Clustercrafts.Items)
+					RocketCraftStateSync.MarkDirty(craft);
+			}
+			DebugConsole.Log($"[Rockets] Rocket sync switched {(on ? "on" : "off")}");
+		}
+	}
+
 	/// <summary>Per-frame work of the rocket sync (retries, delayed sends), kept off the game's objects.</summary>
 	internal sealed class RocketSyncRunner : MonoBehaviour
 	{
 		private static GameObject _runner;
 		private static bool _wasActive;
 		private static int _errors;
+		private static bool _rocketSyncWas = true;
 
 		internal static void Ensure()
 		{
@@ -295,27 +333,47 @@ namespace ONI_Together.Rockets
 				return;
 			}
 			_wasActive = true;
+			// Each tick in its own try (integration audit): one that throws every frame must not starve the others.
+			bool rocketSync = RocketSyncSwitch.On;
+			if (rocketSync != _rocketSyncWas)
+			{
+				_rocketSyncWas = rocketSync;
+				Run("switch", () => RocketSyncSwitch.Switched(rocketSync));
+			}
+			if (MultiplayerSession.IsHost)
+			{
+				if (rocketSync)
+					Run("craft host", RocketCraftStateSync.HostTick);
+				Run("owned destroys", RocketAssemblySync.PruneOwnedDestroys);
+				if (rocketSync)
+				{
+					Run("flight host", RocketFlightSync.HostTick);
+					Run("space host", SpaceStateSync.HostTick);
+				}
+			}
+			else
+			{
+				Run("interiors", RocketInteriorSync.Tick); // interiors by the host's announcement: always on
+				if (rocketSync)
+				{
+					Run("craft client", RocketCraftStateSync.ClientTick);
+					Run("flight client", RocketFlightSync.ClientTick);
+				}
+				Run("interior cells", InteriorCellResync.ClientTick);
+			}
+		}
+
+		private static void Run(string what, System.Action tick)
+		{
 			try
 			{
-				if (MultiplayerSession.IsHost)
-				{
-					RocketCraftStateSync.HostTick();
-					RocketAssemblySync.PruneOwnedDestroys();
-					RocketFlightSync.HostTick();
-					SpaceStateSync.HostTick();
-				}
-				else
-				{
-					RocketInteriorSync.Tick();
-					RocketCraftStateSync.ClientTick();
-					RocketFlightSync.ClientTick();
-					InteriorCellResync.ClientTick();
-				}
+				tick();
 			}
 			catch (System.Exception ex)
 			{
-				if (_errors++ < 10)
-					DebugConsole.LogError($"[Rockets] Sync tick failed: {ex}");
+				// DebugConsole.LogError without its second argument is a warning in the log (no crash screen).
+				if (_errors++ < 20 || _errors % 1000 == 0)
+					DebugConsole.LogError($"[Rockets] Sync tick '{what}' failed (#{_errors}): {ex}");
 			}
 		}
 	}

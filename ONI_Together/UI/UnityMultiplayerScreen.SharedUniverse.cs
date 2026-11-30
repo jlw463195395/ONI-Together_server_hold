@@ -31,6 +31,11 @@ namespace ONI_Together.UI
 		{
 			try
 			{
+				if (!HostFlowSwitch.On)
+				{
+					DebugConsole.Log($"[SharedUniverse] Host flow off (Host.Server.HostFlow / {HostFlowSwitch.Env}): no Host shared universe button.");
+					return;
+				}
 				var template = transform.Find("MainMenu/HostGameButton");
 				if (template == null)
 				{
@@ -95,6 +100,14 @@ namespace ONI_Together.UI
 				(overridden & ServerModeOverride.CommandPipeline) != 0, ServerModeSettings.CommandPipelineEnv,
 				on => Change(v => v.CommandPipeline = on));
 
+			// Sync switches (host settings in config.json, read live; the host pushes storage and rocket to its clients,
+			// FeatureFlags). TestHarness "synccfg" changes the same values without saving them.
+			AddSyncToggle("SU_CellInterestSync", SERVER_MODE_TITLES.CELL_INTEREST_SYNC, SERVER_MODE_TIPS.CELL_INTEREST_SYNC, s => s.CellInterestSync, (s, on) => s.CellInterestSync = on);
+			AddSyncToggle("SU_DupeWorldInterest", SERVER_MODE_TITLES.DUPE_WORLD_INTEREST, SERVER_MODE_TIPS.DUPE_WORLD_INTEREST, s => s.DupeWorldInterest, (s, on) => s.DupeWorldInterest = on);
+			AddSyncToggle("SU_CellResync", SERVER_MODE_TITLES.CELL_RESYNC, SERVER_MODE_TIPS.CELL_RESYNC, s => s.CellResync, (s, on) => s.CellResync = on);
+			AddSyncToggle("SU_StorageReconcile", SERVER_MODE_TITLES.STORAGE_RECONCILE, SERVER_MODE_TIPS.STORAGE_RECONCILE, s => s.StorageReconcile, (s, on) => s.StorageReconcile = on);
+			AddSyncToggle("SU_RocketSync", SERVER_MODE_TITLES.ROCKET_SYNC, SERVER_MODE_TIPS.ROCKET_SYNC, s => s.RocketSync, (s, on) => s.RocketSync = on);
+
 			var stories = new List<FCycle.Option>
 			{
 				new(StoryTraitSelection.NoneText, HostUniverseScreen.StoryLabel(StoryTraitSelection.NoneText), ""),
@@ -122,6 +135,24 @@ namespace ONI_Together.UI
 			var toggle = AddOrGetLobbySettingsEntry_Toggle(id, onChange, label, Tooltip(tooltip, locked, env));
 			toggle.SetOnFromCode(value);
 			toggle.SetInteractable(!locked);
+		}
+
+		void AddSyncToggle(string id, string label, string tooltip, System.Func<ServerSettings, bool> get, System.Action<ServerSettings, bool> set)
+		{
+			var server = Configuration.Instance?.Host?.Server;
+			if (server == null) return;
+			var toggle = AddOrGetLobbySettingsEntry_Toggle(id, on =>
+			{
+				var current = Configuration.Instance?.Host?.Server;
+				if (current == null) return;
+				set(current, on);
+				Configuration.Instance.Save();
+				Networking.Synchronization.FeatureFlags.ApplyLocal();
+				Networking.Synchronization.FeatureFlags.BroadcastIfChanged();
+				DebugConsole.Log($"[SharedUniverse] Sync setting {id} = {on}");
+			}, label, tooltip);
+			toggle.SetOnFromCode(get(server));
+			toggle.SetInteractable(true);
 		}
 
 		static string Tooltip(string tooltip, bool locked, string env)

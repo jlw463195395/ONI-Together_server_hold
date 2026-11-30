@@ -50,7 +50,7 @@ namespace ONI_Together.Rockets
 		private static readonly Dictionary<int, (float Potential, int Q, int R, float Since)> Motion = new Dictionary<int, (float, int, int, float)>();
 
 		/// <summary>A client's own call of a host-only flight method: blocked.</summary>
-		internal static bool ClientMustNotRun => MultiplayerSession.IsClient && HostDirected == 0 && RocketAssemblySync.HostDirected == 0;
+		internal static bool ClientMustNotRun => MultiplayerSession.IsClient && HostDirected == 0 && RocketAssemblySync.HostDirected == 0 && RocketSyncSwitch.On;
 
 		internal static string Describe() =>
 			$"flight sent={StatesSent} rosters={RostersSent} received={StatesReceived} unknown={Unknown} launches={MirrorLaunches} landings={MirrorLandings} "
@@ -78,7 +78,7 @@ namespace ONI_Together.Rockets
 		/// <summary>Host: send this craft's state with the next poll (after a served request).</summary>
 		internal static void SendSoon(Clustercraft craft)
 		{
-			if (craft == null || !MultiplayerSession.IsHostInSession)
+			if (craft == null || !MultiplayerSession.IsHostInSession || !RocketSyncSwitch.On)
 				return;
 			RocketSyncRunner.Ensure();
 			Urgent.Add(RocketAssemblySync.EnsureNetId(craft.gameObject));
@@ -241,6 +241,8 @@ namespace ONI_Together.Rockets
 		internal static void OnStates(RocketFlightStatePacket packet)
 		{
 			RocketSyncRunner.Ensure();
+			if (!RocketSyncSwitch.On)
+				return;
 			StatesReceived++;
 			if (packet.Roster)
 				LastHost.Clear();
@@ -451,6 +453,11 @@ namespace ONI_Together.Rockets
 						NoPad++;
 						return FlightAction.Conflict;
 					}
+					if (PadTakenByOther(pad, craft))
+					{
+						Conflict(state, $"host's pad {state.PadNetId}@{state.PadCell} holds another craft here");
+						return FlightAction.Conflict;
+					}
 					LandOn(craft, traveler, pad);
 					DebugConsole.Log($"[Rockets] Landing of c{state.NetId} on pad {state.PadNetId}@{state.PadCell} from the host");
 					break;
@@ -491,6 +498,16 @@ namespace ONI_Together.Rockets
 			LastConflict = text;
 		}
 
+		/// <summary>
+		/// Client: another craft stands on the pad here (diverged, or flown locally while rocket sync was off). Landing on
+		/// top of it would stack two rockets' modules in the same cells; that craft's own state moves it first.
+		/// </summary>
+		private static bool PadTakenByOther(LaunchPad pad, Clustercraft craft)
+		{
+			var occupant = RocketAssemblySync.CraftOf(pad.gameObject);
+			return occupant != null && occupant != craft;
+		}
+
 		/// <summary>Client: what Clustercraft.Land does to the craft, minus its pad check and fuel burn.</summary>
 		private static void LandOn(Clustercraft craft, ClusterTraveler traveler, LaunchPad pad)
 		{
@@ -516,6 +533,11 @@ namespace ONI_Together.Rockets
 			if (launchable == null)
 			{
 				Conflict(state, "on another pad, no launch state machine");
+				return FlightAction.Conflict;
+			}
+			if (PadTakenByOther(pad, craft))
+			{
+				Conflict(state, $"on another pad, host's pad {state.PadNetId}@{state.PadCell} holds another craft here");
 				return FlightAction.Conflict;
 			}
 			LaunchableRocketCluster.States.UpdateLogicPorts(launchable.smi, remove: true);

@@ -40,7 +40,7 @@ namespace ONI_Together.Rockets
 		internal static string LastRefusal = string.Empty, LastFailure = string.Empty;
 
 		/// <summary>A client's own side-screen call: send it to the host instead of running it.</summary>
-		internal static bool ClientMustRedirect => MultiplayerSession.IsClient && HostDirected == 0;
+		internal static bool ClientMustRedirect => MultiplayerSession.IsClient && HostDirected == 0 && RocketSyncSwitch.On;
 
 		/// <summary>
 		/// BuildingDef.TryPlace (the 4-argument overload these calls use) only places in the world the local player is
@@ -94,7 +94,12 @@ namespace ONI_Together.Rockets
 			if (MultiplayerSession.IsHost)
 			{
 				if (op.Outcome == RocketOpOutcome.Request)
-					Serve(op);
+				{
+					if (RocketSyncSwitch.On)
+						Serve(op);
+					else
+						Refuse(op, "rocket sync off");
+				}
 				return;
 			}
 			if (op.Outcome == RocketOpOutcome.Refused)
@@ -107,7 +112,7 @@ namespace ONI_Together.Rockets
 				}
 				return;
 			}
-			if (op.Outcome == RocketOpOutcome.Applied)
+			if (op.Outcome == RocketOpOutcome.Applied && RocketSyncSwitch.On)
 				Apply(op);
 		}
 
@@ -183,11 +188,24 @@ namespace ONI_Together.Rockets
 		/// <summary>Host, after the game's method ran (own click or a served request): everyone replays it.</summary>
 		internal static void OnHostApplied(RocketOpKind kind, int targetNetId, int targetCell, GameObject target, BuildingDef def, IList<Tag> materials, GameObject result, bool instantBefore)
 		{
-			if (!MultiplayerSession.IsHostInSession)
+			if (!MultiplayerSession.IsHostInSession || !RocketSyncSwitch.On)
 				return;
 			bool deferredBuild = kind == RocketOpKind.Convert && instantBefore; // instant Convert builds once the old interior is gone
 			if (RocketModuleOp.NeedsPrefab(kind) && result == null && !deferredBuild)
 				return; // the game placed nothing; a served request is refused in Serve
+			// A Harmony postfix of the host player's side-screen click: a throw here is ONI's crash dialog on the host.
+			try
+			{
+				Broadcast(kind, targetNetId, targetCell, target, def, materials, result, instantBefore);
+			}
+			catch (System.Exception ex)
+			{
+				DebugConsole.LogWarning($"[Rockets] Host op {kind} on {targetNetId}@{targetCell} not broadcast: {ex}");
+			}
+		}
+
+		private static void Broadcast(RocketOpKind kind, int targetNetId, int targetCell, GameObject target, BuildingDef def, IList<Tag> materials, GameObject result, bool instantBefore)
+		{
 			RocketSyncRunner.Ensure();
 			var craft = CraftOf(result) ?? CraftOf(target);
 			var op = new RocketModuleOp
@@ -219,8 +237,8 @@ namespace ONI_Together.Rockets
 		/// <summary>Host: the op about to run destroys this module; its destruction reaches clients through the op replay.</summary>
 		internal static void OwnDestruction(GameObject module)
 		{
-			if (module == null || !MultiplayerSession.IsHostInSession)
-				return;
+			if (module == null || !MultiplayerSession.IsHostInSession || !RocketSyncSwitch.On)
+				return; // rocket sync off: no op replay, so the generic destroy packets carry the removal again
 			OwnedDestroys[module.GetInstanceID()] = Time.unscaledTime;
 		}
 

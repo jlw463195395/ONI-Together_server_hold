@@ -277,6 +277,7 @@ namespace ONI_Together.DebugTools
             report["cellSync"] = CellDeltaSyncer.Describe();
             report["cellResync"] = MultiplayerSession.IsHost ? CellDeltaSyncer.DescribeResync(10) : CellResyncClient.Describe();
             report["config"] = HighTickSettings.Describe();
+            report["features"] = FeatureFlags.DescribeJson();
             return report;
         }
 
@@ -300,6 +301,7 @@ namespace ONI_Together.DebugTools
                 c[name + "PerMin"] = PerMinute(n, elapsed);
             }
             Add("snaps", EntitySyncCounters.Snaps);
+            Add("teleports", EntitySyncCounters.Teleports);
             Add("resyncRequests", EntitySyncCounters.ResyncRequests);
             Add("resyncApplied", EntitySyncCounters.ResyncApplied);
             Add("holds", EntitySyncCounters.Holds);

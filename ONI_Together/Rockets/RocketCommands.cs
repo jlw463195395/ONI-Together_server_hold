@@ -78,7 +78,7 @@ namespace ONI_Together.Rockets
 				});
 			}
 			string counters = $"{RocketAssemblySync.Describe()} | {RocketInteriorSync.Describe()} | {RocketCraftStateSync.Describe()} | {RocketFlightSync.Describe()} | {RocketFlightOps.Describe()} | {SpaceStateSync.Describe()} | {InteriorCellResync.Describe()} | {SpaceStateSync.FogSummary(out _, out _)}";
-			string summary = $"crafts={crafts.Count} worlds={worlds.Count} interiors={interiors} grid={Grid.WidthInCells}x{Grid.HeightInCells} pending={RocketInteriorSync.PendingCount}/{RocketInteriorSync.DeferredCount}{line} | {counters}";
+			string summary = $"crafts={crafts.Count} worlds={worlds.Count} interiors={interiors} grid={Grid.WidthInCells}x{Grid.HeightInCells} pending={RocketInteriorSync.PendingCount}/{RocketInteriorSync.DeferredCount}{line} | {counters} {RocketSyncSwitch.Describe()}";
 			if (a.Length > 1)
 			{
 				var top = new Dictionary<string, object>

@@ -806,3 +806,53 @@ msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.LIST_AND"
 msgid " and "
 msgstr "和"
 
+
+#. ONI_Together.STRINGS.UI.CONFIGURATION.TITLES.SERVER_MODE.CELL_INTEREST_SYNC
+msgctxt "ONI_Together.STRINGS.UI.CONFIGURATION.TITLES.SERVER_MODE.CELL_INTEREST_SYNC"
+msgid "Per-Player Cell Sync (High Tick)"
+msgstr "按玩家同步格子（高频同步）"
+
+#. ONI_Together.STRINGS.UI.CONFIGURATION.TITLES.SERVER_MODE.DUPE_WORLD_INTEREST
+msgctxt "ONI_Together.STRINGS.UI.CONFIGURATION.TITLES.SERVER_MODE.DUPE_WORLD_INTEREST"
+msgid "Lower Rate For Duplicants On Other Worlds"
+msgstr "其他星球的复制人降频同步"
+
+#. ONI_Together.STRINGS.UI.CONFIGURATION.TITLES.SERVER_MODE.CELL_RESYNC
+msgctxt "ONI_Together.STRINGS.UI.CONFIGURATION.TITLES.SERVER_MODE.CELL_RESYNC"
+msgid "Chunk Repair (Cell Resync)"
+msgstr "区块修复（格子重同步）"
+
+#. ONI_Together.STRINGS.UI.CONFIGURATION.TITLES.SERVER_MODE.STORAGE_RECONCILE
+msgctxt "ONI_Together.STRINGS.UI.CONFIGURATION.TITLES.SERVER_MODE.STORAGE_RECONCILE"
+msgid "Storage Contents From The Host"
+msgstr "仓储内容以主机为准"
+
+#. ONI_Together.STRINGS.UI.CONFIGURATION.TITLES.SERVER_MODE.ROCKET_SYNC
+msgctxt "ONI_Together.STRINGS.UI.CONFIGURATION.TITLES.SERVER_MODE.ROCKET_SYNC"
+msgid "Rocket Sync"
+msgstr "火箭同步"
+
+#. ONI_Together.STRINGS.UI.CONFIGURATION.TOOLTIPS.SERVER_MODE.CELL_INTEREST_SYNC
+msgctxt "ONI_Together.STRINGS.UI.CONFIGURATION.TOOLTIPS.SERVER_MODE.CELL_INTEREST_SYNC"
+msgid "Send world cell changes per player: the cells on screen several times a second, the rest of the viewed world and the other worlds less often, within a byte budget per player.\nOff: the older shared scan for everyone. Chunk Repair needs it. Host setting, applies at once."
+msgstr "按玩家发送格子变化：屏幕内的格子每秒多次，所看星球的其余部分和其他星球间隔更长，受每位玩家的字节预算限制。\n关闭：所有人共用旧的统一扫描。区块修复依赖它。主机设置，立即生效。"
+
+#. ONI_Together.STRINGS.UI.CONFIGURATION.TOOLTIPS.SERVER_MODE.DUPE_WORLD_INTEREST
+msgctxt "ONI_Together.STRINGS.UI.CONFIGURATION.TOOLTIPS.SERVER_MODE.DUPE_WORLD_INTEREST"
+msgid "Players looking at another world receive the host's duplicants as low-rate snapshots instead of full-rate movement, which saves bandwidth.\nOff: every duplicant at full rate to every player. Host setting, applies at once."
+msgstr "正在看别的星球的玩家以低频快照接收主机的复制人，而不是全速移动，以节省流量。\n关闭：所有复制人都全速发给所有玩家。主机设置，立即生效。"
+
+#. ONI_Together.STRINGS.UI.CONFIGURATION.TOOLTIPS.SERVER_MODE.CELL_RESYNC
+msgctxt "ONI_Together.STRINGS.UI.CONFIGURATION.TOOLTIPS.SERVER_MODE.CELL_RESYNC"
+msgid "The host regularly compares 16x16 chunks of the world each player looks at with that player's copy and resends the chunks that drifted.\nNeeds Per-Player Cell Sync. Host setting, applies at once."
+msgstr "主机定期把每位玩家正在看的星球按 16x16 区块与该玩家的副本比较，重发出现偏差的区块。\n需要“按玩家同步格子”。主机设置，立即生效。"
+
+#. ONI_Together.STRINGS.UI.CONFIGURATION.TOOLTIPS.SERVER_MODE.STORAGE_RECONCILE
+msgctxt "ONI_Together.STRINGS.UI.CONFIGURATION.TOOLTIPS.SERVER_MODE.STORAGE_RECONCILE"
+msgid "Items stored in buildings (fabricator inputs, construction materials, fridges, tanks) are compared with the host's and corrected; clients no longer create stored items themselves.\nOff: every machine fills its own storages, as before. Host setting, applies to every player at once."
+msgstr "建筑里存放的物品（制造机原料、工地材料、冰箱、储罐）与主机比较并纠正；客户端不再自己生成仓储物品。\n关闭：恢复为各台电脑自己填充仓储。主机设置，对所有玩家立即生效。"
+
+#. ONI_Together.STRINGS.UI.CONFIGURATION.TOOLTIPS.SERVER_MODE.ROCKET_SYNC
+msgctxt "ONI_Together.STRINGS.UI.CONFIGURATION.TOOLTIPS.SERVER_MODE.ROCKET_SYNC"
+msgid "Rocket assembly, launch, flight, landing, destinations, fog of war, space POIs and crew run on the host only; clients follow the host and their rocket buttons become requests.\nOff: every machine runs its own rockets, as before (rocket interiors stay host-made). Host setting, applies to every player at once."
+msgstr "火箭组装、发射、飞行、降落、目的地、战争迷雾、太空兴趣点和乘员只在主机运行；客户端跟随主机，点火箭按钮会变成向主机发请求。\n关闭：恢复为各台电脑各自运行火箭（舱内世界仍由主机创建）。主机设置，对所有玩家立即生效。"

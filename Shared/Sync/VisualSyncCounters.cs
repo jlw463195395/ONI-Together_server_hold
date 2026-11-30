@@ -15,6 +15,8 @@ namespace Shared.Sync
         public static long ClockResets;
         /// <summary>Entity moved more than snapThreshold tiles in one frame (teleport instead of smoothing).</summary>
         public static long Snaps;
+        /// <summary>Consecutive samples more than NetworkTransform.TeleportDistance apart (rocket doors): a cut, not interpolated.</summary>
+        public static long Teleports;
         /// <summary>Client asked the host for an entity's full position (no update for 2 s while in view).</summary>
         public static long ResyncRequests;
         /// <summary>Full-position replies applied: the entity jumps to the host's current (unbuffered) position.</summary>
@@ -35,7 +37,7 @@ namespace Shared.Sync
 
         public static void Reset()
         {
-            Samples = OutOfOrderDrops = ClockResets = Snaps = ResyncRequests = ResyncApplied = 0;
+            Samples = OutOfOrderDrops = ClockResets = Snaps = Teleports = ResyncRequests = ResyncApplied = 0;
             Extrapolations = Holds = BufferMsSum = BufferFrames = 0;
             VisualsDeferred = VisualsApplied = VisualsDropped = 0;
         }

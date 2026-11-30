@@ -235,7 +235,27 @@ namespace ONI_Together.Rockets
 			string use = string.IsNullOrEmpty(spec.Template) ? template : spec.Template;
 			if (!string.IsNullOrEmpty(template) && template != use)
 				Problem($"template '{template}' here, '{use}' on the host");
-			System.Action pair = callback ?? (() => door.PairWithInteriorDoor());
+			// The game calls this when the template stamp finishes, frames later (a game callback: a throw is ONI's crash
+			// dialog). A host op or destroy packet can delete the habitat in between; its door is gone then.
+			System.Action pair = () =>
+			{
+				if (door == null)
+				{
+					Problem($"door of {spec} gone before its interior was stamped");
+					return;
+				}
+				try
+				{
+					if (callback != null)
+						callback();
+					else
+						door.PairWithInteriorDoor();
+				}
+				catch (System.Exception ex)
+				{
+					Problem($"pairing the doors of {spec} failed: {ex.GetType().Name} {ex.Message}");
+				}
+			};
 			WorldContainer world = null;
 			Forced = spec;
 			RocketAssemblySync.HostDirected++;

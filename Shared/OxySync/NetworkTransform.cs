@@ -34,8 +34,13 @@ namespace Shared.OxySync
         public UpdateMethod updateMethod = UpdateMethod.Update;
 
         public float snapThreshold = 4.0f;
-        /// <summary>Consecutive snapshots farther apart than this (cells) are a teleport: the buffer restarts there.</summary>
+        /// <summary>Consecutive snapshots farther apart than this (cells) are a teleport: not interpolated across the map.</summary>
         public const float TeleportDistance = 12f;
+        /// <summary>
+        /// Switch (FeatureFlags.TeleportCut, set by the mod): a teleport is a cut in the buffer, shown at its buffered time.
+        /// Off = the behaviour before the rocket branches (interpolated like any other move).
+        /// </summary>
+        public static bool TeleportCutEnabled = true;
         public float lerpSpeed = 20f;
 
         public bool useSnapshotInterpolation;
@@ -47,6 +52,8 @@ namespace Shared.OxySync
             public Vector3 position;
             public Quaternion rotation;
             public Vector3 scale;
+            /// <summary>A teleport: the entity jumps here at this sample's time instead of moving from the previous one.</summary>
+            public bool cut;
         }
 
         private List<SnapshotEntry> _snapshots;
@@ -132,8 +139,14 @@ namespace Shared.OxySync
             }
 
             // A jump (rocket doors and other NavTeleporters, a rocket interior world) is not interpolated across the map.
-            if (_snapshots.Count > 0 && (_netPosition - _snapshots[_snapshots.Count - 1].position).sqrMagnitude > TeleportDistance * TeleportDistance)
-                ResetSnapshots(_netPosition, _netRotation, _netScale);
+            // It is a cut in the buffer rather than a reset: the entity keeps walking to the door and jumps when the
+            // playback time reaches the jump, which is also when the anim / facing / nav-type events of the jump play
+            // (OxySyncEntityPositionHandler.DeferVisual queues them on the same buffered clock). Resetting the buffer
+            // showed the entity at the destination one buffer (150-280 ms) before its door anims.
+            bool cut = TeleportCutEnabled && _snapshots.Count > 0
+                && (_netPosition - _snapshots[_snapshots.Count - 1].position).sqrMagnitude > TeleportDistance * TeleportDistance;
+            if (cut)
+                Shared.Sync.EntitySyncCounters.Teleports++;
 
             long localNow = GetLocalTimeMs();
             double measuredOffset = localNow - hostTimestamp;
@@ -189,6 +202,7 @@ namespace Shared.OxySync
                         position = _netPosition,
                         rotation = _netRotation,
                         scale = _netScale,
+                        cut = _snapshots[_snapshots.Count - 1].cut || cut,
                     };
                     return;
                 }
@@ -204,6 +218,7 @@ namespace Shared.OxySync
                 position = _netPosition,
                 rotation = _netRotation,
                 scale = _netScale,
+                cut = cut,
             });
 
             while (_snapshots.Count > 16)
@@ -410,7 +425,7 @@ namespace Shared.OxySync
 
                     // Short bounded velocity extrapolation (up to 100ms) bridges a late or dropped
                     // unreliable packet without stopping dead and lurching forward on the next one.
-                    if (_snapshots.Count >= 2)
+                    if (_snapshots.Count >= 2 && !last.cut)
                     {
                         var prev = _snapshots[_snapshots.Count - 2];
                         long dtMs = last.timestamp - prev.timestamp;
@@ -433,7 +448,8 @@ namespace Shared.OxySync
                 var from = _snapshots[index];
                 var to = _snapshots[index + 1];
                 double span = to.timestamp - from.timestamp;
-                double t = span > 0.0 ? (double)(playbackTime - from.timestamp) / span : 1.0;
+                // Across a cut the entity stays where it was until the playback time reaches the jump.
+                double t = to.cut ? 0.0 : span > 0.0 ? (double)(playbackTime - from.timestamp) / span : 1.0;
                 t = Math.Clamp(t, 0.0, 1.0);
                 float ft = (float)t;
 

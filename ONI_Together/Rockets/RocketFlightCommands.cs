@@ -275,7 +275,7 @@ namespace ONI_Together.Rockets
 					line.Append(" host: ").Append(host);
 				line.Append(" cargo=").Append(entry["cargo"]);
 			}
-			string summary = $"{SpaceStateSync.FogSummary(out _, out _)} space={SpaceStateSync.SpaceSnapshot().Fingerprint():x}{line} | {RocketFlightSync.Describe()} | {RocketFlightOps.Describe()} | {SpaceStateSync.Describe()}";
+			string summary = $"{SpaceStateSync.FogSummary(out _, out _)} space={SpaceStateSync.SpaceSnapshot().Fingerprint():x}{line} | {RocketFlightSync.Describe()} | {RocketFlightOps.Describe()} | {SpaceStateSync.Describe()} {RocketSyncSwitch.Describe()}";
 			if (string.IsNullOrEmpty(name))
 				return summary;
 			var top = new Dictionary<string, object> { ["host"] = MultiplayerSession.IsHost, ["crafts"] = crafts };
@@ -306,6 +306,7 @@ namespace ONI_Together.Rockets
 			top["pois"] = space.Pois.Select(p => $"{p.Kind}@{p.Q},{p.R}={p.Value.ToString("0.###", CultureInfo.InvariantCulture)}/{p.Harvests}/{p.Artifact}").ToList();
 			top["hexInventories"] = space.Inventories.Select(i => $"{i.Q},{i.R}:" + string.Join(",", i.Items.Select(x => $"{x.Id}={x.Mass.ToString("0.#", CultureInfo.InvariantCulture)}"))).ToList();
 			top["flightCounters"] = $"{RocketFlightSync.Describe()} | {RocketFlightOps.Describe()} | {SpaceStateSync.Describe()}";
+			top["rocketSync"] = RocketSyncSwitch.On;
 		}
 
 		/// <summary>"Prefab#NetId:Tag=kg,Tag=kg;..." for every module with a storage (cargo bays, fuel and oxidizer tanks).</summary>

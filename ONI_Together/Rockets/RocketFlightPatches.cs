@@ -9,7 +9,8 @@ namespace ONI_Together.Rockets
 	/// <summary>
 	/// Slice 2: on clients the flight runs on the host only. UI calls become requests (<see cref="RocketFlightOps"/>);
 	/// everything that moves, burns, harvests, reveals or picks a pad is skipped unless the client is applying the host's
-	/// state (<see cref="RocketFlightSync.HostDirected"/>). Each prefix is a no-op on the host and offline.
+	/// state (<see cref="RocketFlightSync.HostDirected"/>). Each prefix is a no-op on the host and offline, and on clients
+	/// too while FeatureFlags.RocketSync is off (<see cref="RocketSyncSwitch"/>; the tanks' StorageSyncer stays).
 	/// </summary>
 	internal static class RocketFlightPatches
 	{
@@ -19,11 +20,14 @@ namespace ONI_Together.Rockets
 		/// <summary>Host-only, whatever the client is doing (its launch request field comes from the host's state).</summary>
 		private static bool SkipOnClient()
 		{
-			if (!MultiplayerSession.IsClient)
+			if (!MultiplayerSession.IsClient || !RocketSyncSwitch.On)
 				return true;
 			RocketFlightSync.Blocked++;
 			return false;
 		}
+
+		/// <summary>Prefix result of a host-only method: runs on the host, offline, and everywhere while rocket sync is off.</summary>
+		private static bool HostOnly() => !MultiplayerSession.IsClient || !RocketSyncSwitch.On;
 
 		private static bool Skip()
 		{
@@ -149,7 +153,7 @@ namespace ONI_Together.Rockets
 		[HarmonyPatch(typeof(ClusterTraveler), nameof(ClusterTraveler.Sim200ms))]
 		internal static class ClusterTraveler_Sim200ms_Patch
 		{
-			public static bool Prefix(ClusterTraveler __instance) => !MultiplayerSession.IsClient || __instance.GetComponent<Clustercraft>() == null;
+			public static bool Prefix(ClusterTraveler __instance) => HostOnly() || __instance.GetComponent<Clustercraft>() == null;
 		}
 
 		/// <summary>
@@ -159,41 +163,41 @@ namespace ONI_Together.Rockets
 		[HarmonyPatch(typeof(ClusterTraveler), nameof(ClusterTraveler.RevalidatePath))]
 		internal static class ClusterTraveler_RevalidatePath_Patch
 		{
-			public static bool Prefix(ClusterTraveler __instance) => !MultiplayerSession.IsClient || __instance.GetComponent<Clustercraft>() == null;
+			public static bool Prefix(ClusterTraveler __instance) => HostOnly() || __instance.GetComponent<Clustercraft>() == null;
 		}
 
 		/// <summary>The engine's exhaust (SimMessages.EmitMass, heat, pad germs) during launch and landing: cells come from the host.</summary>
 		[HarmonyPatch(typeof(RocketEngineCluster.StatesInstance), nameof(RocketEngineCluster.StatesInstance.DoBurn))]
 		internal static class RocketEngineCluster_DoBurn_Patch
 		{
-			public static bool Prefix() => !MultiplayerSession.IsClient;
+			public static bool Prefix() => HostOnly();
 		}
 
 		/// <summary>Arrival lands the rocket (Land, FindValidLandingPad on local cells): host only, also when applying its hex.</summary>
 		[HarmonyPatch(typeof(Clustercraft), nameof(Clustercraft.OnClusterDestinationReached))]
 		internal static class Clustercraft_OnClusterDestinationReached_Patch
 		{
-			public static bool Prefix() => !MultiplayerSession.IsClient;
+			public static bool Prefix() => HostOnly();
 		}
 
 		[HarmonyPatch(typeof(Clustercraft), nameof(Clustercraft.Sim4000ms))]
 		internal static class Clustercraft_Sim4000ms_Patch
 		{
-			public static bool Prefix() => !MultiplayerSession.IsClient;
+			public static bool Prefix() => HostOnly();
 		}
 
 		/// <summary>Fuel and oxidizer masses reach clients through the tanks' storage sync.</summary>
 		[HarmonyPatch(typeof(Clustercraft), nameof(Clustercraft.BurnFuelForTravel))]
 		internal static class Clustercraft_BurnFuelForTravel_Patch
 		{
-			public static bool Prefix() => !MultiplayerSession.IsClient;
+			public static bool Prefix() => HostOnly();
 		}
 
 		/// <summary>Launch / landing damage digs cells and drops random debris: cells and items come from the host.</summary>
 		[HarmonyPatch(typeof(LaunchableRocketCluster.States), nameof(LaunchableRocketCluster.States.DoWorldDamage))]
 		internal static class LaunchableRocketCluster_DoWorldDamage_Patch
 		{
-			public static bool Prefix() => !MultiplayerSession.IsClient;
+			public static bool Prefix() => HostOnly();
 		}
 
 		// --- destination, landing pad, round trip ---
@@ -266,19 +270,19 @@ namespace ONI_Together.Rockets
 		[HarmonyPatch(typeof(RocketClusterDestinationSelector), nameof(RocketClusterDestinationSelector.SetUpReturnTrip))]
 		internal static class RocketClusterDestinationSelector_SetUpReturnTrip_Patch
 		{
-			public static bool Prefix() => !MultiplayerSession.IsClient;
+			public static bool Prefix() => HostOnly();
 		}
 
 		[HarmonyPatch(typeof(RocketClusterDestinationSelector), nameof(RocketClusterDestinationSelector.WaitForPOIHarvest))]
 		internal static class RocketClusterDestinationSelector_WaitForPOIHarvest_Patch
 		{
-			public static bool Prefix() => !MultiplayerSession.IsClient;
+			public static bool Prefix() => HostOnly();
 		}
 
 		[HarmonyPatch(typeof(RocketClusterDestinationSelector), nameof(RocketClusterDestinationSelector.CheckAndReturnRocketIfHarvestingEnded))]
 		internal static class RocketClusterDestinationSelector_CheckAndReturn_Patch
 		{
-			public static bool Prefix() => !MultiplayerSession.IsClient;
+			public static bool Prefix() => HostOnly();
 		}
 
 		// --- crew ---
@@ -333,13 +337,13 @@ namespace ONI_Together.Rockets
 		[HarmonyPatch(typeof(ResourceHarvestModule.StatesInstance), nameof(ResourceHarvestModule.StatesInstance.HarvestFromPOI))]
 		internal static class ResourceHarvestModule_HarvestFromPOI_Patch
 		{
-			public static bool Prefix() => !MultiplayerSession.IsClient;
+			public static bool Prefix() => HostOnly();
 		}
 
 		[HarmonyPatch(typeof(ArtifactHarvestModule.StatesInstance), nameof(ArtifactHarvestModule.StatesInstance.HarvestFromHexCell))]
 		internal static class ArtifactHarvestModule_HarvestFromHexCell_Patch
 		{
-			public static bool Prefix() => !MultiplayerSession.IsClient;
+			public static bool Prefix() => HostOnly();
 		}
 
 		[HarmonyPatch(typeof(RocketModuleHexCellCollector), nameof(RocketModuleHexCellCollector.CollectUpdate))]
@@ -347,7 +351,7 @@ namespace ONI_Together.Rockets
 		{
 			public static bool Prefix(ref bool __result)
 			{
-				if (!MultiplayerSession.IsClient)
+				if (HostOnly())
 					return true;
 				__result = false;
 				return false;
@@ -357,19 +361,19 @@ namespace ONI_Together.Rockets
 		[HarmonyPatch(typeof(LaunchPadMaterialDistributor.Instance), nameof(LaunchPadMaterialDistributor.Instance.EmptyRocket))]
 		internal static class LaunchPadMaterialDistributor_EmptyRocket_Patch
 		{
-			public static bool Prefix() => !MultiplayerSession.IsClient;
+			public static bool Prefix() => HostOnly();
 		}
 
 		[HarmonyPatch(typeof(LaunchPadMaterialDistributor.Instance), nameof(LaunchPadMaterialDistributor.Instance.FillRocket))]
 		internal static class LaunchPadMaterialDistributor_FillRocket_Patch
 		{
-			public static bool Prefix() => !MultiplayerSession.IsClient;
+			public static bool Prefix() => HostOnly();
 		}
 
 		[HarmonyPatch(typeof(ScannerModule.Instance), nameof(ScannerModule.Instance.Scan))]
 		internal static class ScannerModule_Scan_Patch
 		{
-			public static bool Prefix() => !MultiplayerSession.IsClient;
+			public static bool Prefix() => HostOnly();
 		}
 
 		// --- fog of war and space POIs (host state arrives through SpaceStateSync) ---
@@ -377,7 +381,7 @@ namespace ONI_Together.Rockets
 		[HarmonyPatch(typeof(ClusterFogOfWarManager.Instance), nameof(ClusterFogOfWarManager.Instance.RevealLocation))]
 		internal static class ClusterFogOfWarManager_RevealLocation_Patch
 		{
-			public static bool Prefix() => !MultiplayerSession.IsClient || SpaceStateSync.HostDirected > 0;
+			public static bool Prefix() => HostOnly() || SpaceStateSync.HostDirected > 0;
 		}
 
 		[HarmonyPatch(typeof(ClusterFogOfWarManager.Instance), nameof(ClusterFogOfWarManager.Instance.EarnRevealPointsForLocation))]
@@ -385,7 +389,7 @@ namespace ONI_Together.Rockets
 		{
 			public static bool Prefix(ref bool __result)
 			{
-				if (!MultiplayerSession.IsClient || SpaceStateSync.HostDirected > 0)
+				if (HostOnly() || SpaceStateSync.HostDirected > 0)
 					return true;
 				__result = false;
 				return false;
@@ -395,33 +399,33 @@ namespace ONI_Together.Rockets
 		[HarmonyPatch(typeof(HarvestablePOIStates.Instance), nameof(HarvestablePOIStates.Instance.RechargePOI))]
 		internal static class HarvestablePOIStates_RechargePOI_Patch
 		{
-			public static bool Prefix() => !MultiplayerSession.IsClient;
+			public static bool Prefix() => HostOnly();
 		}
 
 		[HarmonyPatch(typeof(HarvestablePOIStates.Instance), nameof(HarvestablePOIStates.Instance.DeltaPOICapacity))]
 		internal static class HarvestablePOIStates_DeltaPOICapacity_Patch
 		{
-			public static bool Prefix() => !MultiplayerSession.IsClient;
+			public static bool Prefix() => HostOnly();
 		}
 
 		[HarmonyPatch(typeof(ArtifactPOIStates.Instance), nameof(ArtifactPOIStates.Instance.RechargePOI))]
 		internal static class ArtifactPOIStates_RechargePOI_Patch
 		{
-			public static bool Prefix() => !MultiplayerSession.IsClient;
+			public static bool Prefix() => HostOnly();
 		}
 
 		/// <summary>The artifact (and its pick, UnityEngine.Random) is the host's; it reaches clients in the hex inventory.</summary>
 		[HarmonyPatch(typeof(ArtifactPOIStates.Instance), nameof(ArtifactPOIStates.Instance.SpawnArtifactOnHexCell))]
 		internal static class ArtifactPOIStates_SpawnArtifactOnHexCell_Patch
 		{
-			public static bool Prefix() => !MultiplayerSession.IsClient;
+			public static bool Prefix() => HostOnly();
 		}
 
 		/// <summary>A spent one-off artifact POI goes when the host's space state no longer lists it.</summary>
 		[HarmonyPatch(typeof(ArtifactPOIStates), nameof(ArtifactPOIStates.SelfDestroy))]
 		internal static class ArtifactPOIStates_SelfDestroy_Patch
 		{
-			public static bool Prefix() => !MultiplayerSession.IsClient || SpaceStateSync.HostDirected > 0;
+			public static bool Prefix() => HostOnly() || SpaceStateSync.HostDirected > 0;
 		}
 
 		// --- fuel and oxidizer: the tanks' storage follows the host like cargo bays do ---

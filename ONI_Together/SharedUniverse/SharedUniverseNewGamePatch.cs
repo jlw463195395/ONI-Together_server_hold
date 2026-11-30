@@ -23,7 +23,7 @@ namespace ONI_Together.SharedUniverse
 		{
 			try
 			{
-				if (!MultiplayerSession.ShouldHostAfterLoad || NewUniverseFlow.Running)
+				if (!MultiplayerSession.ShouldHostAfterLoad || NewUniverseFlow.Running || !HostFlowSwitch.On)
 					return;
 				string cluster = SharedUniverseState.CurrentClusterId();
 				if (!SharedUniverseLayout.IsSharedUniverseCluster(cluster))
@@ -35,6 +35,31 @@ namespace ONI_Together.SharedUniverse
 			catch (System.Exception ex)
 			{
 				DebugConsole.LogError($"[SharedUniverse] Shared-universe new game check failed: {ex}");
+			}
+		}
+	}
+
+	/// <summary>
+	/// Off switch of the m6 host flow: Host.Server.HostFlow=false in config.json or ONI_TOGETHER_HOST_FLOW=0 hides the
+	/// "Host shared universe" button and leaves the vanilla Host path to the older behaviour (hosting inside
+	/// LoadFromWorldGen). The settings rows in the additional host settings stay.
+	/// </summary>
+	internal static class HostFlowSwitch
+	{
+		public const string Env = "ONI_TOGETHER_HOST_FLOW";
+
+		public static bool On
+		{
+			get
+			{
+				string env = System.Environment.GetEnvironmentVariable(Env);
+				if (!string.IsNullOrEmpty(env))
+				{
+					string v = env.Trim().ToLowerInvariant();
+					if (v == "0" || v == "false" || v == "off") return false;
+					if (v == "1" || v == "true" || v == "on") return true;
+				}
+				return Configuration.Instance?.Host?.Server?.HostFlow ?? true;
 			}
 		}
 	}

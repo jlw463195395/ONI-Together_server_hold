@@ -3,7 +3,7 @@
 # deliveries while the game runs at speed 3. Then pause, wait out the reconciliation window (digests keep coming while
 # paused) and require per-entity divergence 0 and internal=0 (no stored item on one side only), plus the same items
 # under the same NetIds in every storage the scenario filled.
-param([int]$RunSeconds = 120, [int]$ReconcileSeconds = 90, [int]$Spawns = 6, [switch]$NoStorageReconcile)
+param([int]$RunSeconds = 120, [int]$ReconcileSeconds = 90, [int]$Spawns = 6, [switch]$NoStorageReconcile, [string[]]$AllowErrorPattern = @())
 $ErrorActionPreference = 'Continue'
 . D:\oni-test\scripts\oni_ctl.ps1
 $script:Failures = 0
@@ -27,6 +27,7 @@ function Get-Contents($Line) {
 
 $aborted = $false
 Clear-OniTest
+Start-OniLogWatch $AllowErrorPattern
 Remove-Item D:\oni-test\host\harness\*, D:\oni-test\client\harness\* -Force -Recurse -ErrorAction SilentlyContinue
 try {
     Start-OniInstance host
@@ -128,5 +129,7 @@ finally {
         & D:\oni-test\scripts\oni_mods.ps1 -Mode restore
     }
     Save-OniArtifacts
+    Assert-OniLogClean
     "RESULT failures=$script:Failures aborted=$aborted"
+    if ($aborted -or $script:Failures -gt 0) { exit 1 }
 }

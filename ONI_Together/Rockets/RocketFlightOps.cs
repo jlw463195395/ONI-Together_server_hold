@@ -68,7 +68,7 @@ namespace ONI_Together.Rockets
 
 		private static void Serve(RocketFlightOp request)
 		{
-			string reason = request.Validate();
+			string reason = RocketSyncSwitch.On ? request.Validate() : "rocket sync off";
 			Clustercraft craft = null;
 			if (reason == null)
 			{

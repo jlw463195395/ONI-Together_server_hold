@@ -13,8 +13,10 @@ namespace ONI_Together.Rockets
 	/// Slice 1 left a gap (its doc §3.4): cell deltas the host sent for an interior's area before this client created that
 	/// world are wiped by the creation's vacuum init, and nothing resends them until those cells change again. A client
 	/// that has just created a host-announced interior asks for the area's cells a few seconds later (after the template
-	/// stamp); the host answers with the ordinary WorldDataPacket chunks of that rectangle.
-	/// Merge note (m5/high-tick): there the host can instead mark the rectangle unknown in the player's cell shadow.
+	/// stamp). Integration (m5/resync): with chunk resync on, the host queues the whole interior world as chunk repairs for
+	/// that player (CellDeltaSyncer.QueueInteriorResync), which also rewrites the player's cell shadow; otherwise (resync
+	/// off, legacy scan mode, or the host's chunk map does not know the world yet) it answers with the ordinary
+	/// WorldDataPacket chunks of that rectangle.
 	/// </summary>
 	internal static class InteriorCellResync
 	{
@@ -23,9 +25,9 @@ namespace ONI_Together.Rockets
 
 		private static readonly Dictionary<int, float> Due = new Dictionary<int, float>();
 
-		internal static int Requested, Served;
+		internal static int Requested, Served, ServedByResync;
 
-		internal static string Describe() => $"interiorCells requested={Requested} served={Served}";
+		internal static string Describe() => $"interiorCells requested={Requested} served={Served} viaResync={ServedByResync}";
 
 		internal static void Reset() => Due.Clear();
 
@@ -62,6 +64,14 @@ namespace ONI_Together.Rockets
 			var world = ClusterManager.Instance != null ? ClusterManager.Instance.GetWorld(worldId) : null;
 			if (world == null || !world.IsModuleInterior)
 				return;
+			int repairs = Networking.Synchronization.CellDeltaSyncer.QueueInteriorResync(worldId, requester);
+			if (repairs > 0)
+			{
+				Served++;
+				ServedByResync++;
+				DebugConsole.Log($"[Rockets] Queued the cells of interior w{worldId} ({repairs} chunk repairs) for {requester}");
+				return;
+			}
 			int chunksX = (world.WorldSize.x + ChunkSize - 1) / ChunkSize;
 			int chunksY = (world.WorldSize.y + ChunkSize - 1) / ChunkSize;
 			var chunks = Utils.CollectChunks(world.WorldOffset.x, world.WorldOffset.y, ChunkSize, chunksX, chunksY);

@@ -12,7 +12,8 @@
 # Ends by quitting both, putting the mod's config.json copies back (the dialog stores its choices there) and restoring
 # mods.json. Parse-checked only on the control host; first real run belongs to 188 (docs/progress/2026-11-30-m6-host-flow.md).
 param([int]$Seed = 424244, [string]$Colony = 'OTHostFlowTest', [ValidateRange(2, 6)][int]$Homes = 3, [switch]$Server,
-      [ValidateSet('none', 'random', 'all')][string]$StoryTraits = 'none', [switch]$SharedImmigration, [int]$WorldGenTimeoutSec = 1800)
+      [ValidateSet('none', 'random', 'all')][string]$StoryTraits = 'none', [switch]$SharedImmigration, [int]$WorldGenTimeoutSec = 1800,
+      [string[]]$AllowErrorPattern = @())
 $ErrorActionPreference = 'Continue'
 . D:\oni-test\scripts\oni_ctl.ps1
 $script:Failures = 0
@@ -71,6 +72,7 @@ $aborted = $false
 $savedBefore = $null
 $saveFiles = "$script:OniRoot\host\klei\OxygenNotIncluded\save_files"
 Clear-OniTest
+Start-OniLogWatch $AllowErrorPattern
 Clear-OniHarness host; Clear-OniHarness client
 # The dialog stores its choices in the mod's config.json (PLib, mods\config\<staticID>\), which later scenarios read too
 # (a stored DedicatedServer=true would make a listen-mode scenario's host homeless): back up every copy, restore at the end.
@@ -173,5 +175,7 @@ finally {
     if (Get-Command Save-OniArtifacts -ErrorAction SilentlyContinue) { Save-OniArtifacts 'host-flow' | Select-Object -Last 1 }
     Stop-OniTest
     foreach ($f in $configBackups) { if (Test-Path "$f.m6bak") { Move-Item "$f.m6bak" $f -Force; "restored $f" } }
+    Assert-OniLogClean
 }
 "RESULT failures=$script:Failures aborted=$aborted"
+if ($aborted -or $script:Failures -gt 0) { exit 1 }

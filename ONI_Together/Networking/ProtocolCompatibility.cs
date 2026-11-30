@@ -40,7 +40,24 @@ namespace ONI_Together.Networking
 		// Version 10 is fix/playtest-1 (play test 2026-11-30): DiagnosticPacket carries the world id and the
 		// diagnostic's own id (world int32 first, then id, opinion, message), so a version-9 peer would read
 		// it misaligned. m4/rockets and m3/storage, which had planned 10 and 11, move to 11 and 12.
-		public const int CurrentProtocolVersion = 10;
+		// Version 11 is integration/20261130: fix/playtest-1 + m5/resync + m3/storage + m4/rockets-2 (slices 1 and 2)
+		// + m6/host-flow in one bump (the per-branch plans of 11 and 12 above are void):
+		// - m5/resync: CellDigestRequestPacket (host -> client), CellDigestReplyPacket (client -> host) and
+		//   CellChunkResyncPacket (host -> client; chunk repairs written through WorldUpdatePacket.OnDispatched);
+		// - m3/storage: StorageDigestPacket, StorageResyncRequestPacket, StorageChunkStatePacket; StorageSyncer's blob
+		//   (and StorageStateSyncer's "stor" value) now carries every item's NetId; StorageItemPacket stores the item on
+		//   a client instead of destroying it; SpawnPrefabPacket of an item a client still holds in a storage means
+		//   "dropped";
+		// - m4/rockets (slice 1): RocketModuleOpPacket, RocketCraftStatePacket, RocketInteriorWorldPacket; rockets carry a
+		//   NetworkIdentity; clients no longer create interiors or assemble rockets themselves;
+		// - m4/rockets-2: RocketFlightStatePacket, RocketFlightOpPacket, ClusterFogPacket, SpaceStatePacket,
+		//   RocketInteriorCellsRequestPacket; FuelTank and OxidizerTank gain a StorageSyncer (an OxySync behaviour, so
+		//   both sides must have it); clients no longer launch, fly, land, reveal fog or recharge POIs themselves;
+		// - m6/host-flow: no packet change, but universes can use the 2-5 home layouts (OniTogetherSharedUniverseH2..H5)
+		//   that an older client cannot load;
+		// - integration: SyncFeatureFlagsPacket (host -> client: the runtime feature switches, FeatureFlags); a rocket
+		//   interior's cell resend goes through chunk resync when it is on.
+		public const int CurrentProtocolVersion = 11;
 
 		private static int? _packetFingerprint;
 		private static string _modVersion;

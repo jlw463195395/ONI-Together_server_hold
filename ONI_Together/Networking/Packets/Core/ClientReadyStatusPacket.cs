@@ -150,6 +150,8 @@ namespace ONI_Together.Networking.Packets.Core
 			ReadyManager.RefreshReadyState();
 			if (Status == ClientReadyState.Ready)
 			{
+				// Feature switches first: the rocket roster and flight state below are ignored by a client whose switch is off.
+				ONI_Together.Networking.Synchronization.FeatureFlags.OnClientReady(SenderId);
 				ONI_Together.SharedUniverse.HomeClaimService.OnClientReady(SenderId);
 				ONI_Together.Commands.CommandHost.OnClientReady(SenderId);
 				ONI_Together.Rockets.RocketCraftStateSync.OnClientReady(SenderId);

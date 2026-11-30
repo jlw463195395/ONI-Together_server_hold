@@ -177,6 +177,8 @@ namespace ONI_Together.Rockets
 		internal static void OnFog(FogUpdate update)
 		{
 			RocketSyncRunner.Ensure();
+			if (!RocketSyncSwitch.On)
+				return;
 			FogReceived++;
 			var fog = Fog();
 			if (fog == null || fog.m_revealPointsByCell == null)
@@ -184,6 +186,7 @@ namespace ONI_Together.Rockets
 			var table = fog.m_revealPointsByCell;
 			float threshold = ROCKETRY.CLUSTER_FOW.POINTS_TO_REVEAL;
 			var revealed = new List<AxialI>();
+			var grid = ClusterGrid.Instance;
 			foreach (var cell in update.Cells)
 			{
 				var hex = new AxialI(cell.R, cell.Q);
@@ -192,7 +195,9 @@ namespace ONI_Together.Rockets
 					continue;
 				table[hex] = cell.Points;
 				FogCellsApplied++;
-				if (FogDiff.NewlyRevealed(before, cell.Points, threshold))
+				// Only hexes of this cluster grid are announced: the reveal handlers look the hex up (GetAsteroidAtCell,
+				// GetRevealCompleteFraction), and an off-grid hex is a KeyNotFound or a logged error (crash dialog).
+				if (FogDiff.NewlyRevealed(before, cell.Points, threshold) && grid != null && grid.IsValidCell(hex))
 					revealed.Add(hex);
 			}
 			if (update.Full)
@@ -252,6 +257,8 @@ namespace ONI_Together.Rockets
 		internal static void OnSpace(SpaceStateUpdate update)
 		{
 			RocketSyncRunner.Ensure();
+			if (!RocketSyncSwitch.On)
+				return;
 			SpaceReceived++;
 			if (ClusterGrid.Instance == null)
 				return;

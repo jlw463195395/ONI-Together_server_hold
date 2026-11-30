@@ -30,11 +30,27 @@ namespace ONI_Together.Networking.Synchronization
 		private const float DigestsAliveSeconds = 30f;
 		private const string Reason = "Multiplayer storage sync";
 
-		/// <summary>Host switch (TestHarness "recon storage off"): no storage digests, clients fall back to local creation.</summary>
-		internal static bool Enabled = true;
+		/// <summary>
+		/// Host switch (TestHarness "recon storage off"; also off with FeatureFlags.StorageReconcile, i.e. "synccfg storage=0"
+		/// or Host.Server.StorageReconcile=false): no storage digests, clients fall back to local creation.
+		/// </summary>
+		internal static bool Enabled
+		{
+			get => _enabled && FeatureFlags.StorageReconcile;
+			set => _enabled = value;
+		}
+		private static bool _enabled = true;
 
-		/// <summary>Client switch: building logic does not create stored chunks here (the host's arrive with its NetIds).</summary>
-		internal static bool BlockLocalCreation = true;
+		/// <summary>
+		/// Client switch: building logic does not create stored chunks here (the host's arrive with its NetIds), and
+		/// unoperated fabricators make no products here. Follows the host's FeatureFlags.StorageReconcile.
+		/// </summary>
+		internal static bool BlockLocalCreation
+		{
+			get => _blockLocalCreation && FeatureFlags.StorageReconcile;
+			set => _blockLocalCreation = value;
+		}
+		private static bool _blockLocalCreation = true;
 
 		/// <summary>&gt; 0 while the mirror writes storage contents (absorption is off, local creation allowed).</summary>
 		internal static int Applying;
@@ -83,6 +99,9 @@ namespace ONI_Together.Networking.Synchronization
 			if (go.TryGetComponent<Pickupable>(out var held) && held.storage != null) return false;
 			var identity = go.GetExistingNetIdentity();
 			if (identity == null || identity.NetId == 0 || !EntityReconciler.InReplicatedWorld(go)) return false;
+			// Rocket modules in flight sit off the grid (no chunk): their cargo bays and fuel/oxidizer tanks are mirrored
+			// by their StorageSyncer only (m4/rockets-2); on a launch pad both paths apply the host's items the same way.
+			if (!Grid.IsValidCell(Grid.PosToCell(go))) return false;
 			go.GetComponents(ComponentBuffer);
 			index = ComponentBuffer.IndexOf(storage);
 			ComponentBuffer.Clear();

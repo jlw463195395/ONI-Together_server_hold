@@ -18,7 +18,8 @@
 #  5. client camera on B's pad; cargo, fog, POIs identical; rockets compare; per-entity diff 0
 param([int]$World = -1, [string]$Engine = 'KeroseneEngineClusterSmall', [string]$Habitat = 'HabitatModuleSmall', [string]$Cargo = 'SolidCargoBaySmall', [switch]$SkipReload,
     [switch]$Flight, [int]$Seed = 424242, [string]$Colony = 'OTRocketFlight', [string]$Extra = 'SmallOxidizerTank,SolidCargoBaySmall',
-    [string]$CargoItem = 'Iron', [int]$CargoKg = 200, [int]$BoardSeconds = 240, [int]$WorldGenTimeoutSec = 1800)
+    [string]$CargoItem = 'Iron', [int]$CargoKg = 200, [int]$BoardSeconds = 240, [int]$WorldGenTimeoutSec = 1800,
+    [string[]]$AllowErrorPattern = @())
 $ErrorActionPreference = 'Continue'
 . D:\oni-test\scripts\oni_ctl.ps1
 function Get-Field([string]$Line, [string]$Name) { if ($Line -match "$Name=(\S+)") { return $Matches[1] }; return '' }
@@ -262,6 +263,7 @@ function Invoke-FlightScenario {
 "MODE world=$World engine=$Engine habitat=$Habitat cargo=$Cargo reload=$(-not $SkipReload)"
 $aborted = $false
 Clear-OniTest
+Start-OniLogWatch $AllowErrorPattern
 # The host writes its running game back to warehouse.sav at every join; the scenario puts the original back.
 $script:Run = 'D:\oni-test\runs\' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-rocket'
 New-Item -ItemType Directory -Force $script:Run | Out-Null
@@ -347,5 +349,7 @@ finally {
     Copy-Item $saveFile "$script:Run\warehouse.sav.after" -ErrorAction SilentlyContinue
     Copy-Item "$script:Run\warehouse.sav.before" $saveFile -Force
     "save restored identical=" + ((Get-FileHash $saveFile).Hash -eq (Get-FileHash "$script:Run\warehouse.sav.before").Hash) + " artifacts=$script:Run"
+    Assert-OniLogClean
     "RESULT failures=$script:Failures aborted=$aborted"
+    if ($aborted -or $script:Failures -gt 0) { exit 1 }
 }
