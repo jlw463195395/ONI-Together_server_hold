@@ -985,6 +985,16 @@ namespace ONI_Together
 					public static LocString PREHISTORIC = "Prehistoric";
 					public static LocString AQUATIC = "Aquatic";
 					public static LocString FROZEN = "Frozen (Ceres)";
+					public static LocString METALLIC_SWAMP = "Metallic Swampy";
+					public static LocString BADLANDS = "Badlands";
+					public static LocString FLIPPED = "Flipped";
+					public static LocString RADIOACTIVE_OCEAN = "Radioactive Ocean";
+					public static LocString SHATTERED = "Shattered Ceres";
+					public static LocString ARBORIA = "Arboria";
+					public static LocString ARIDIO = "Aridio";
+					public static LocString OASIS = "Oasisse";
+					public static LocString OCEANIA = "Oceania";
+					public static LocString VOLCANIC = "Volcanea";
 				}
 
 				public class DIFFICULTY
@@ -1092,6 +1102,9 @@ namespace ONI_Together
 				{
 					public static LocString NAME = "ONI Together Shared Universe";
 					public static LocString NAME_HOMES = "ONI Together Shared Universe ({0} homes)";
+					public static LocString NAME_CLASSIC = "ONI Together Shared Universe (Classic)";
+					public static LocString NAME_LARGE = "ONI Together Shared Universe (Large, 32 worlds)";
+					public static LocString NAME_LARGE_CLASSIC = "ONI Together Shared Universe (Large Classic, 32 worlds)";
 					public static LocString DESCRIPTION = "Multiplayer universe for ONI Together: {0} starting moonlets for players to claim ({1}) and shared outer worlds. Requires {2}.\nBest started from the Multiplayer menu (Host shared universe).";
 					public static LocString DLC_EXPANSION1 = "Spaced Out!";
 					public static LocString DLC_DLC2 = "the Frosty Planet Pack";

@@ -65,7 +65,7 @@ namespace Shared.SharedUniverse
 
         public static string ClusterIdFor(int homes) => "clusters/" + ClusterFileNameFor(homes);
 
-        /// <summary>Home count of a shared-universe cluster id (any variant), or 0 for other clusters.</summary>
+        /// <summary>Home count of a shared-universe cluster id (any variant or preset), or 0 for other clusters.</summary>
         public static int HomeCountOf(string? clusterId)
         {
             if (clusterId == null)
@@ -74,7 +74,93 @@ namespace Shared.SharedUniverse
             foreach (int homes in SupportedHomeCounts)
                 if (string.Equals(id, ClusterIdFor(homes), StringComparison.OrdinalIgnoreCase))
                     return homes;
+            if (TryParsePreset(id, out var scale, out _))
+                return HomeCountFor(scale);
             return 0;
+        }
+
+        // ---- Scale (Standard 16 / Large 32) x Start Style (Moonlet / Classic) presets --------------
+
+        public const int LargeHomeCount = 12;
+        public const int LargeSharedWorldCount = 20;
+        public const int LargeWorldPlacementCount = LargeHomeCount + LargeSharedWorldCount;
+
+        public static readonly IReadOnlyList<(UniverseScale Scale, UniverseStartStyle Style)> AllPresets = new[]
+        {
+            (UniverseScale.Standard, UniverseStartStyle.Moonlet),
+            (UniverseScale.Standard, UniverseStartStyle.Classic),
+            (UniverseScale.Large, UniverseStartStyle.Moonlet),
+            (UniverseScale.Large, UniverseStartStyle.Classic),
+        };
+
+        public static int HomeCountFor(UniverseScale scale) => scale == UniverseScale.Large ? LargeHomeCount : DefaultHomeCount;
+        public static int SharedWorldCountFor(UniverseScale scale) => scale == UniverseScale.Large ? LargeSharedWorldCount : SharedWorldCount;
+        public static int WorldPlacementCountFor(UniverseScale scale) => HomeCountFor(scale) + SharedWorldCountFor(scale);
+
+        public static string ClusterFileNameFor(UniverseScale scale, UniverseStartStyle style)
+        {
+            if (scale == UniverseScale.Standard && style == UniverseStartStyle.Moonlet) return ClusterFileName;
+            if (scale == UniverseScale.Standard && style == UniverseStartStyle.Classic) return ClusterFileName + "Classic";
+            if (scale == UniverseScale.Large && style == UniverseStartStyle.Moonlet) return ClusterFileName + "Large";
+            return ClusterFileName + "LargeClassic";
+        }
+
+        public static string ClusterIdFor(UniverseScale scale, UniverseStartStyle style) => "clusters/" + ClusterFileNameFor(scale, style);
+
+        public static string NameStringKeyFor(UniverseScale scale, UniverseStartStyle style)
+        {
+            if (scale == UniverseScale.Standard && style == UniverseStartStyle.Moonlet) return NameStringKey;
+            if (scale == UniverseScale.Standard && style == UniverseStartStyle.Classic) return "STRINGS.CLUSTER_NAMES.ONITOGETHER_SHAREDUNIVERSE_CLASSIC.NAME";
+            if (scale == UniverseScale.Large && style == UniverseStartStyle.Moonlet) return "STRINGS.CLUSTER_NAMES.ONITOGETHER_SHAREDUNIVERSE_LARGE.NAME";
+            return "STRINGS.CLUSTER_NAMES.ONITOGETHER_SHAREDUNIVERSE_LARGE_CLASSIC.NAME";
+        }
+
+        public static string DescriptionStringKeyFor(UniverseScale scale, UniverseStartStyle style)
+        {
+            if (scale == UniverseScale.Standard && style == UniverseStartStyle.Moonlet) return DescriptionStringKey;
+            if (scale == UniverseScale.Standard && style == UniverseStartStyle.Classic) return "STRINGS.CLUSTER_NAMES.ONITOGETHER_SHAREDUNIVERSE_CLASSIC.DESCRIPTION";
+            if (scale == UniverseScale.Large && style == UniverseStartStyle.Moonlet) return "STRINGS.CLUSTER_NAMES.ONITOGETHER_SHAREDUNIVERSE_LARGE.DESCRIPTION";
+            return "STRINGS.CLUSTER_NAMES.ONITOGETHER_SHAREDUNIVERSE_LARGE_CLASSIC.DESCRIPTION";
+        }
+
+        public static bool TryParsePreset(string? clusterId, out UniverseScale scale, out UniverseStartStyle style)
+        {
+            scale = UniverseScale.Standard;
+            style = UniverseStartStyle.Moonlet;
+            if (string.IsNullOrWhiteSpace(clusterId))
+                return false;
+            string id = Normalize(clusterId!);
+            foreach (var preset in AllPresets)
+            {
+                if (string.Equals(id, ClusterIdFor(preset.Scale, preset.Style), StringComparison.OrdinalIgnoreCase))
+                {
+                    scale = preset.Scale;
+                    style = preset.Style;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public static IReadOnlyList<string> HomeWorldsFor(UniverseScale scale, UniverseStartStyle style)
+        {
+            if (style == UniverseStartStyle.Classic)
+                return scale == UniverseScale.Large ? LargeClassicHomeWorlds : ClassicHomeWorlds;
+            return scale == UniverseScale.Large ? LargeMoonletHomeWorlds : HomeWorlds;
+        }
+
+        public static IReadOnlyList<string> RequiredDlcIdsFor(UniverseScale scale, UniverseStartStyle style)
+        {
+            var needed = new HashSet<string>(StringComparer.Ordinal) { "EXPANSION1_ID" };
+            foreach (string home in HomeWorldsFor(scale, style))
+                needed.Add(DlcIdOfWorld(home));
+            if (scale == UniverseScale.Large)
+                needed.Add("DLC2_ID"); // MiniShatteredGeoAsteroid shared world
+            var ordered = new List<string>();
+            foreach (string dlc in RequiredDlcIds)
+                if (needed.Contains(dlc))
+                    ordered.Add(dlc);
+            return ordered;
         }
 
         /// <summary>The homes of a variant, in placement order (the first is the start world).</summary>
@@ -131,7 +217,52 @@ namespace Shared.SharedUniverse
             "dlc2::worlds/CeresSpacedOutAsteroid",
         };
 
-        /// <summary>Biome and difficulty of each home (plan §2.5), same order as <see cref="HomeWorlds"/>; shown by the home picker.</summary>
+        /// <summary>Twelve claimable Moonlet homes (Large + Moonlet preset); first six match <see cref="HomeWorlds"/>.</summary>
+        public static readonly IReadOnlyList<string> LargeMoonletHomeWorlds = new[]
+        {
+            "expansion1::worlds/TerraMoonlet",
+            "expansion1::worlds/ForestMoonlet",
+            "expansion1::worlds/SwampMoonlet",
+            "dlc4::worlds/PrehistoricSpacedOutAsteroid",
+            "dlc5::worlds/AquaticSpacedOutAsteroid",
+            "dlc2::worlds/CeresSpacedOutAsteroid",
+            "expansion1::worlds/MiniMetallicSwampyStart",
+            "expansion1::worlds/MiniBadlandsStart",
+            "expansion1::worlds/MiniFlippedStart",
+            "expansion1::worlds/MiniForestFrozenStart",
+            "expansion1::worlds/MiniRadioactiveOceanStart",
+            "dlc2::worlds/MiniShatteredStartAsteroid",
+        };
+
+        /// <summary>Six claimable Classic 240x380 homes (Standard + Classic preset).</summary>
+        public static readonly IReadOnlyList<string> ClassicHomeWorlds = new[]
+        {
+            "expansion1::worlds/VanillaSandstoneDefault",
+            "expansion1::worlds/VanillaForestDefault",
+            "expansion1::worlds/VanillaSwampDefault",
+            "dlc4::worlds/PrehistoricClassicAsteroid",
+            "dlc5::worlds/AquaticClassicAsteroid",
+            "dlc2::worlds/CeresClassicAsteroid",
+        };
+
+        /// <summary>Twelve claimable Classic 240x380 homes (Large + Classic preset).</summary>
+        public static readonly IReadOnlyList<string> LargeClassicHomeWorlds = new[]
+        {
+            "expansion1::worlds/VanillaSandstoneDefault",
+            "expansion1::worlds/VanillaForestDefault",
+            "expansion1::worlds/VanillaSwampDefault",
+            "dlc4::worlds/PrehistoricClassicAsteroid",
+            "dlc5::worlds/AquaticClassicAsteroid",
+            "dlc2::worlds/CeresClassicAsteroid",
+            "expansion1::worlds/VanillaArboria",
+            "expansion1::worlds/VanillaAridio",
+            "expansion1::worlds/VanillaBadlands",
+            "expansion1::worlds/VanillaOasis",
+            "expansion1::worlds/VanillaOceania",
+            "expansion1::worlds/VanillaVolcanic",
+        };
+
+        /// <summary>Biome and difficulty of each standard Moonlet home, same order as <see cref="HomeWorlds"/>.</summary>
         public static readonly IReadOnlyList<HomeWorldProfile> HomeProfiles = new[]
         {
             new HomeWorldProfile("expansion1::worlds/TerraMoonlet", HomeBiome.Terra, HomeDifficulty.Easy),
@@ -140,6 +271,35 @@ namespace Shared.SharedUniverse
             new HomeWorldProfile("dlc4::worlds/PrehistoricSpacedOutAsteroid", HomeBiome.Prehistoric, HomeDifficulty.Medium),
             new HomeWorldProfile("dlc5::worlds/AquaticSpacedOutAsteroid", HomeBiome.Aquatic, HomeDifficulty.Medium),
             new HomeWorldProfile("dlc2::worlds/CeresSpacedOutAsteroid", HomeBiome.Frozen, HomeDifficulty.Hard),
+        };
+
+        /// <summary>Profiles for all 24 claimable home worlds across Moonlet, Classic, Standard and Large presets.</summary>
+        public static readonly IReadOnlyList<HomeWorldProfile> AllHomeProfiles = new[]
+        {
+            new HomeWorldProfile("expansion1::worlds/TerraMoonlet", HomeBiome.Terra, HomeDifficulty.Easy),
+            new HomeWorldProfile("expansion1::worlds/ForestMoonlet", HomeBiome.Forest, HomeDifficulty.Easy),
+            new HomeWorldProfile("expansion1::worlds/SwampMoonlet", HomeBiome.Swamp, HomeDifficulty.Medium),
+            new HomeWorldProfile("dlc4::worlds/PrehistoricSpacedOutAsteroid", HomeBiome.Prehistoric, HomeDifficulty.Medium),
+            new HomeWorldProfile("dlc5::worlds/AquaticSpacedOutAsteroid", HomeBiome.Aquatic, HomeDifficulty.Medium),
+            new HomeWorldProfile("dlc2::worlds/CeresSpacedOutAsteroid", HomeBiome.Frozen, HomeDifficulty.Hard),
+            new HomeWorldProfile("expansion1::worlds/MiniMetallicSwampyStart", HomeBiome.MetallicSwamp, HomeDifficulty.Medium),
+            new HomeWorldProfile("expansion1::worlds/MiniBadlandsStart", HomeBiome.Badlands, HomeDifficulty.Medium),
+            new HomeWorldProfile("expansion1::worlds/MiniFlippedStart", HomeBiome.Flipped, HomeDifficulty.Hard),
+            new HomeWorldProfile("expansion1::worlds/MiniForestFrozenStart", HomeBiome.Forest, HomeDifficulty.Medium),
+            new HomeWorldProfile("expansion1::worlds/MiniRadioactiveOceanStart", HomeBiome.RadioactiveOcean, HomeDifficulty.Hard),
+            new HomeWorldProfile("dlc2::worlds/MiniShatteredStartAsteroid", HomeBiome.Shattered, HomeDifficulty.Hard),
+            new HomeWorldProfile("expansion1::worlds/VanillaSandstoneDefault", HomeBiome.Terra, HomeDifficulty.Easy),
+            new HomeWorldProfile("expansion1::worlds/VanillaForestDefault", HomeBiome.Forest, HomeDifficulty.Easy),
+            new HomeWorldProfile("expansion1::worlds/VanillaSwampDefault", HomeBiome.Swamp, HomeDifficulty.Medium),
+            new HomeWorldProfile("dlc4::worlds/PrehistoricClassicAsteroid", HomeBiome.Prehistoric, HomeDifficulty.Medium),
+            new HomeWorldProfile("dlc5::worlds/AquaticClassicAsteroid", HomeBiome.Aquatic, HomeDifficulty.Medium),
+            new HomeWorldProfile("dlc2::worlds/CeresClassicAsteroid", HomeBiome.Frozen, HomeDifficulty.Hard),
+            new HomeWorldProfile("expansion1::worlds/VanillaArboria", HomeBiome.Arboria, HomeDifficulty.Medium),
+            new HomeWorldProfile("expansion1::worlds/VanillaAridio", HomeBiome.Aridio, HomeDifficulty.Hard),
+            new HomeWorldProfile("expansion1::worlds/VanillaBadlands", HomeBiome.Badlands, HomeDifficulty.Medium),
+            new HomeWorldProfile("expansion1::worlds/VanillaOasis", HomeBiome.Oasis, HomeDifficulty.Hard),
+            new HomeWorldProfile("expansion1::worlds/VanillaOceania", HomeBiome.Oceania, HomeDifficulty.Easy),
+            new HomeWorldProfile("expansion1::worlds/VanillaVolcanic", HomeBiome.Volcanic, HomeDifficulty.Hard),
         };
 
         /// <summary>DLC ids the cluster requires (homes come from Spaced Out, Frosty, Prehistoric and Aquatic).</summary>
@@ -151,24 +311,24 @@ namespace Shared.SharedUniverse
             if (!string.IsNullOrWhiteSpace(worldName))
             {
                 string name = Normalize(worldName!);
-                foreach (var profile in HomeProfiles)
+                foreach (var profile in AllHomeProfiles)
                     if (string.Equals(name, profile.WorldName, StringComparison.OrdinalIgnoreCase))
                         return profile;
             }
             return new HomeWorldProfile(worldName ?? string.Empty, HomeBiome.Unknown, HomeDifficulty.Unknown);
         }
 
-        /// <summary>Any variant (<see cref="SupportedHomeCounts"/>) of the shared-universe cluster.</summary>
+        /// <summary>Any variant (<see cref="SupportedHomeCounts"/>) or preset (<see cref="AllPresets"/>) of the shared-universe cluster.</summary>
         public static bool IsSharedUniverseCluster(string? clusterId) => HomeCountOf(clusterId) > 0;
 
-        /// <summary>Matches a <c>WorldContainer.worldName</c> (the worldgen file path, e.g. "expansion1::worlds/TerraMoonlet").</summary>
+        /// <summary>Matches any claimable home world across Moonlet/Classic and Standard/Large presets.</summary>
         public static bool IsHomeWorld(string? worldName)
         {
             if (string.IsNullOrWhiteSpace(worldName))
                 return false;
             string name = Normalize(worldName!);
-            foreach (string home in HomeWorlds)
-                if (string.Equals(name, home, StringComparison.OrdinalIgnoreCase))
+            foreach (var profile in AllHomeProfiles)
+                if (string.Equals(name, profile.WorldName, StringComparison.OrdinalIgnoreCase))
                     return true;
             return false;
         }
@@ -187,6 +347,18 @@ namespace Shared.SharedUniverse
         private static string Normalize(string path) => path.Trim().Replace('\\', '/');
     }
 
+    public enum UniverseScale : byte
+    {
+        Standard = 0,
+        Large = 1,
+    }
+
+    public enum UniverseStartStyle : byte
+    {
+        Moonlet = 0,
+        Classic = 1,
+    }
+
     public enum HomeBiome : byte
     {
         Unknown = 0,
@@ -197,6 +369,16 @@ namespace Shared.SharedUniverse
         Aquatic,
         /// <summary>Ceres (Frosty Planet Pack).</summary>
         Frozen,
+        MetallicSwamp,
+        Badlands,
+        Flipped,
+        RadioactiveOcean,
+        Shattered,
+        Arboria,
+        Aridio,
+        Oasis,
+        Oceania,
+        Volcanic,
     }
 
     public enum HomeDifficulty : byte

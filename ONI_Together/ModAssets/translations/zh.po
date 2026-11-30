@@ -236,6 +236,56 @@ msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.BIOMES.FROZEN"
 msgid "Frozen (Ceres)"
 msgstr "冰冻（谷神星）"
 
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.BIOMES.METALLIC_SWAMP
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.BIOMES.METALLIC_SWAMP"
+msgid "Metallic Swampy"
+msgstr "金属沼泽"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.BIOMES.BADLANDS
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.BIOMES.BADLANDS"
+msgid "Badlands"
+msgstr "荒地"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.BIOMES.FLIPPED
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.BIOMES.FLIPPED"
+msgid "Flipped"
+msgstr "倒置"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.BIOMES.RADIOACTIVE_OCEAN
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.BIOMES.RADIOACTIVE_OCEAN"
+msgid "Radioactive Ocean"
+msgstr "辐射海洋"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.BIOMES.SHATTERED
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.BIOMES.SHATTERED"
+msgid "Shattered Ceres"
+msgstr "破碎谷神星"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.BIOMES.ARBORIA
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.BIOMES.ARBORIA"
+msgid "Arboria"
+msgstr "乔木林"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.BIOMES.ARIDIO
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.BIOMES.ARIDIO"
+msgid "Aridio"
+msgstr "干旱"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.BIOMES.OASIS
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.BIOMES.OASIS"
+msgid "Oasisse"
+msgstr "绿洲"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.BIOMES.OCEANIA
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.BIOMES.OCEANIA"
+msgid "Oceania"
+msgstr "海洋"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.BIOMES.VOLCANIC
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.BIOMES.VOLCANIC"
+msgid "Volcanea"
+msgstr "火山"
+
 #. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.DIFFICULTY.UNKNOWN
 msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.DIFFICULTY.UNKNOWN"
 msgid "difficulty unknown"
@@ -776,6 +826,21 @@ msgstr "ONI Together 共享宇宙"
 msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.NAME_HOMES"
 msgid "ONI Together Shared Universe ({0} homes)"
 msgstr "ONI Together 共享宇宙（{0} 颗母星）"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.NAME_CLASSIC
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.NAME_CLASSIC"
+msgid "ONI Together Shared Universe (Classic)"
+msgstr "ONI Together 共享宇宙（经典大星球）"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.NAME_LARGE
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.NAME_LARGE"
+msgid "ONI Together Shared Universe (Large, 32 worlds)"
+msgstr "ONI Together 共享宇宙（大宇宙 · 32 颗星）"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.NAME_LARGE_CLASSIC
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.NAME_LARGE_CLASSIC"
+msgid "ONI Together Shared Universe (Large Classic, 32 worlds)"
+msgstr "ONI Together 共享宇宙（大宇宙 · 经典大星球）"
 
 #. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.DESCRIPTION
 msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.DESCRIPTION"

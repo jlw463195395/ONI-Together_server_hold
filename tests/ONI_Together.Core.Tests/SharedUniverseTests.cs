@@ -46,6 +46,7 @@ static class SharedUniverseTests
         ("claimable update keeps claims that still fit", SaveClaimableUpdate),
         ("layout matches home worlds and cluster ids", LayoutMatching),
         ("cluster yaml agrees with SharedUniverseLayout", LayoutYamlConsistent),
+        ("scale and start-style preset yamls agree with SharedUniverseLayout", PresetYamlsConsistent),
     };
 
     // ---- interest-group ids -------------------------------------------------------------------
@@ -615,6 +616,86 @@ static class SharedUniverseTests
         // 188: layout v1's OilyMoonlet (unused by every vanilla cluster) failed worldgen on every seed that reached it.
         foreach (var p in worlds)
             False(SharedUniverseLayout.UnusedVanillaWorlds.Contains(p.World));
+    }
+
+    static void PresetYamlsConsistent()
+    {
+        foreach (var (scale, style) in SharedUniverseLayout.AllPresets)
+        {
+            string clusterId = SharedUniverseLayout.ClusterIdFor(scale, style);
+            True(SharedUniverseLayout.IsSharedUniverseCluster(clusterId), clusterId);
+            True(SharedUniverseLayout.TryParsePreset(clusterId, out var parsedScale, out var parsedStyle), clusterId);
+            Equal(scale, parsedScale);
+            Equal(style, parsedStyle);
+            Equal(SharedUniverseLayout.HomeCountFor(scale), SharedUniverseLayout.HomeCountOf(clusterId));
+
+            string path = FindRepoFile(Path.Combine("ONI_Together", "ModAssets", "worldgen", "clusters", SharedUniverseLayout.ClusterFileNameFor(scale, style) + ".yaml"));
+            string[] lines = File.ReadAllLines(path);
+            var expectedHomes = SharedUniverseLayout.HomeWorldsFor(scale, style);
+
+            string Scalar(string key)
+            {
+                foreach (string line in lines)
+                {
+                    var m = Regex.Match(line, "^" + Regex.Escape(key) + @":\s*(.*?)\s*(#.*)?$");
+                    if (m.Success) return m.Groups[1].Value;
+                }
+                throw new InvalidOperationException($"{clusterId}: missing top-level '{key}'");
+            }
+
+            Equal(SharedUniverseLayout.NameStringKeyFor(scale, style), Scalar("name"));
+            Equal(SharedUniverseLayout.DescriptionStringKeyFor(scale, style), Scalar("description"));
+            string dlcs = Scalar("requiredDlcIds");
+            Equal("[" + string.Join(", ", SharedUniverseLayout.RequiredDlcIdsFor(scale, style)) + "]", dlcs);
+            int startIndex = int.Parse(Scalar("startWorldIndex"));
+            int numRings = int.Parse(Scalar("numRings"));
+
+            var worlds = new List<(string World, string Location, int Min, int Max)>();
+            bool inPlacements = false;
+            string? world = null, location = null;
+            int min = -1, max = -1;
+            void Flush()
+            {
+                if (world != null) worlds.Add((world, location ?? "Cluster", min, max));
+                world = null; location = null; min = max = -1;
+            }
+            foreach (string raw in lines)
+            {
+                string line = Regex.Replace(raw, @"\s+#.*$", "");
+                if (line.StartsWith("worldPlacements:")) { inPlacements = true; continue; }
+                if (inPlacements && line.Length > 0 && !char.IsWhiteSpace(line[0]) && !line.StartsWith("-") && !line.StartsWith("#"))
+                {
+                    Flush();
+                    inPlacements = false;
+                }
+                if (!inPlacements) continue;
+                var w = Regex.Match(line, @"^- world:\s*(\S+)");
+                if (w.Success) { Flush(); world = w.Groups[1].Value; continue; }
+                var lt = Regex.Match(line, @"^\s+locationType:\s*(\S+)");
+                if (lt.Success) location = lt.Groups[1].Value;
+                var mn = Regex.Match(line, @"^\s+min:\s*(\d+)");
+                if (mn.Success) min = int.Parse(mn.Groups[1].Value);
+                var mx = Regex.Match(line, @"^\s+max:\s*(\d+)");
+                if (mx.Success) max = int.Parse(mx.Groups[1].Value);
+            }
+            Flush();
+
+            Equal(SharedUniverseLayout.WorldPlacementCountFor(scale), worlds.Count);
+            Equal(worlds.Count, worlds.Select(p => p.World).Distinct().Count());
+            Sequence(expectedHomes.ToArray(), worlds.Where(p => SharedUniverseLayout.IsHomeWorld(p.World)).Select(p => p.World).ToList());
+            Equal(expectedHomes[0], worlds[startIndex].World);
+            foreach (var h in expectedHomes)
+            {
+                True(SharedUniverseLayout.IsHomeWorld(h), h);
+                True(SharedUniverseLayout.FindHomeProfile(h).Biome != HomeBiome.Unknown, h + " biome");
+            }
+            foreach (var p in worlds)
+            {
+                True(dlcs.Contains(SharedUniverseLayout.DlcIdOfWorld(p.World)), $"{clusterId}: {p.World} needs {SharedUniverseLayout.DlcIdOfWorld(p.World)}");
+                True(p.Min >= 0 && p.Min <= p.Max && p.Max < numRings, $"{clusterId}: {p.World} rings {p.Min}-{p.Max} within numRings {numRings}");
+                False(SharedUniverseLayout.UnusedVanillaWorlds.Contains(p.World));
+            }
+        }
     }
 
     static string FindRepoFile(string relative)

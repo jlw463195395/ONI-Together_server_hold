@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""Writes the shared-universe cluster files (2-6 claimable homes) for ONI Together.
+"""Writes the shared-universe cluster files for ONI Together.
 
     python3 -I tools/worldgen/gen_shared_universe_layouts.py          # write ONI_Together/ModAssets/worldgen/clusters/*.yaml
     python3 -I tools/worldgen/gen_shared_universe_layouts.py --check  # exit 1 if a file differs from what would be written
 
-Variant N uses the first N homes of HOMES (same order as Shared/SharedUniverse/SharedUniverseLayout.HomeWorlds) and the
-same ten shared worlds and POIs; only the biome ore fields follow the homes. Six homes is the original file
-(clusters/OniTogetherSharedUniverse, which every earlier save uses); the others are OniTogetherSharedUniverseH<N>.
-The plan allows 7-8 homes: add two more starting moonlets to HOMES once their world files are checked on a machine
-with the game's worldgen folder, then raise SharedUniverseLayout.MaxHomeCount / SupportedHomeCounts.
-Only game ids are written; no game file content.
+Shipped layouts:
+- Legacy / standard moonlet 2-6 homes (OniTogetherSharedUniverse.yaml for 6 homes, OniTogetherSharedUniverseH2..H5.yaml
+  for 2-5 homes, kept for existing saves and tests).
+- Standard Classic (OniTogetherSharedUniverseClassic.yaml): 6 Classic 240x380 homes + 10 shared worlds = 16 worlds.
+- Large Moonlet (OniTogetherSharedUniverseLarge.yaml): 12 Moonlet homes + 20 shared worlds = 32 worlds.
+- Large Classic (OniTogetherSharedUniverseLargeClassic.yaml): 12 Classic 240x380 homes + 20 shared worlds = 32 worlds.
+
+Only vanilla-used game world and POI ids are written; no game file content.
 """
 import os
 import sys
@@ -23,10 +25,42 @@ HOMES = [
     ("dlc5::worlds/AquaticSpacedOutAsteroid", "DLC5_ID", "HarvestableSpacePOI_DLC5AquaticOreField"),
     ("dlc2::worlds/CeresSpacedOutAsteroid", "DLC2_ID", "HarvestableSpacePOI_DLC2CeresOreField"),
 ]
+
+# Six additional Spaced Out / Frosty moonlet start worlds (128x153, all vanilla-used with startingBaseTemplate)
+# used by the Large Moonlet preset (12 homes total).
+EXTRA_MOONLET_HOMES = [
+    ("expansion1::worlds/MiniMetallicSwampyStart", "EXPANSION1_ID", "HarvestableSpacePOI_SwampyOreField"),
+    ("expansion1::worlds/MiniBadlandsStart", "EXPANSION1_ID", "HarvestableSpacePOI_SandyOreField"),
+    ("expansion1::worlds/MiniFlippedStart", "EXPANSION1_ID", "HarvestableSpacePOI_SandyOreField"),
+    ("expansion1::worlds/MiniForestFrozenStart", "EXPANSION1_ID", "HarvestableSpacePOI_ForestyOreField"),
+    ("expansion1::worlds/MiniRadioactiveOceanStart", "EXPANSION1_ID", "HarvestableSpacePOI_ForestyOreField"),
+    ("dlc2::worlds/MiniShatteredStartAsteroid", "DLC2_ID", "HarvestableSpacePOI_DLC2CeresOreField"),
+]
+
+# Six Classic 240x380 start worlds matching the six core themes (Standard Classic preset).
+CLASSIC_HOMES = [
+    ("expansion1::worlds/VanillaSandstoneDefault", "EXPANSION1_ID", "HarvestableSpacePOI_SandyOreField"),
+    ("expansion1::worlds/VanillaForestDefault", "EXPANSION1_ID", "HarvestableSpacePOI_ForestyOreField"),
+    ("expansion1::worlds/VanillaSwampDefault", "EXPANSION1_ID", "HarvestableSpacePOI_SwampyOreField"),
+    ("dlc4::worlds/PrehistoricClassicAsteroid", "DLC4_ID", "HarvestableSpacePOI_DLC4PrehistoricOreField"),
+    ("dlc5::worlds/AquaticClassicAsteroid", "DLC5_ID", "HarvestableSpacePOI_DLC5AquaticOreField"),
+    ("dlc2::worlds/CeresClassicAsteroid", "DLC2_ID", "HarvestableSpacePOI_DLC2CeresOreField"),
+]
+
+# Six additional Classic 240x380 start worlds (all vanilla-used with startingBaseTemplate) for Large Classic (12 homes).
+EXTRA_CLASSIC_HOMES = [
+    ("expansion1::worlds/VanillaArboria", "EXPANSION1_ID", "HarvestableSpacePOI_ForestyOreField"),
+    ("expansion1::worlds/VanillaAridio", "EXPANSION1_ID", "HarvestableSpacePOI_ForestyOreField"),
+    ("expansion1::worlds/VanillaBadlands", "EXPANSION1_ID", "HarvestableSpacePOI_SandyOreField"),
+    ("expansion1::worlds/VanillaOasis", "EXPANSION1_ID", "HarvestableSpacePOI_SandyOreField"),
+    ("expansion1::worlds/VanillaOceania", "EXPANSION1_ID", "HarvestableSpacePOI_SandyOreField"),
+    ("expansion1::worlds/VanillaVolcanic", "EXPANSION1_ID", "HarvestableSpacePOI_SandyOreField"),
+]
+
 DLC_ORDER = ["EXPANSION1_ID", "DLC2_ID", "DLC4_ID", "DLC5_ID"]  # SharedUniverseLayout.RequiredDlcIds
 DEFAULT_HOMES = 6
 COUNTS = [2, 3, 4, 5, 6]  # SharedUniverseLayout.SupportedHomeCounts
-WORDS = {2: "Two", 3: "Three", 4: "Four", 5: "Five", 6: "Six"}
+WORDS = {2: "Two", 3: "Three", 4: "Four", 5: "Five", 6: "Six", 12: "Twelve"}
 BASE = "OniTogetherSharedUniverse"
 
 SHARED = """# --- Shared worlds between the homes (early/mid rockets) ---------------------------------------
@@ -95,6 +129,123 @@ poiPlacements:
     max: 13
 """
 
+# Twenty vanilla-used non-home worlds for Large (32-world) universes, spaced across rings 7-17 (numRings: 18).
+LARGE_SHARED = """# --- Shared worlds between the homes (early/mid rockets, 10 inner + 7 mid) ---------------------
+- world: expansion1::worlds/IdealLandingSite # first rocket destination
+  buffer: 2
+  allowedRings:
+    min: 7
+    max: 9
+- world: expansion1::worlds/MetalHeavyLandingSite # metal-rich
+  buffer: 2
+  allowedRings:
+    min: 7
+    max: 10
+- world: expansion1::worlds/WarpOilySwamp # oil
+  buffer: 2
+  allowedRings:
+    min: 7
+    max: 10
+- world: expansion1::worlds/MarshyMoonlet # isoresin
+  buffer: 2
+  allowedRings:
+    min: 7
+    max: 11
+- world: expansion1::worlds/WaterMoonlet # water, graphite
+  buffer: 2
+  allowedRings:
+    min: 8
+    max: 11
+- world: expansion1::worlds/MooMoonlet # gassy moos
+  buffer: 2
+  allowedRings:
+    min: 8
+    max: 11
+- world: expansion1::worlds/SwampyLandingSite # uranium, metal
+  buffer: 2
+  allowedRings:
+    min: 8
+    max: 12
+- world: expansion1::worlds/MiniBadlands # iron, granite, oil
+  buffer: 2
+  allowedRings:
+    min: 8
+    max: 12
+- world: expansion1::worlds/MiniFlipped # inverted magma-capped resource asteroid
+  buffer: 2
+  allowedRings:
+    min: 9
+    max: 12
+- world: expansion1::worlds/MiniForestFrozen # frozen forest resources
+  buffer: 2
+  allowedRings:
+    min: 9
+    max: 13
+- world: expansion1::worlds/MiniMetallicSwampy # cobalt, gold, polluted water
+  buffer: 2
+  allowedRings:
+    min: 10
+    max: 13
+- world: expansion1::worlds/MiniRadioactiveOcean # uranium, salt water
+  buffer: 2
+  allowedRings:
+    min: 10
+    max: 14
+- world: dlc2::worlds/MiniShatteredGeoAsteroid # geothermal / Frosty resources
+  buffer: 2
+  allowedRings:
+    min: 10
+    max: 14
+- world: expansion1::worlds/MiniRegolithMoonlet # regolith, meteors
+  buffer: 2
+  allowedRings:
+    min: 11
+    max: 14
+- world: expansion1::worlds/WarpOilySandySwamp # secondary oil + swamp
+  buffer: 2
+  allowedRings:
+    min: 11
+    max: 15
+- world: expansion1::worlds/OilRichWarpTarget # oil-rich secondary world
+  buffer: 2
+  allowedRings:
+    min: 11
+    max: 15
+- world: expansion1::worlds/MediumForestyWasteland # medium resource asteroid
+  buffer: 2
+  allowedRings:
+    min: 12
+    max: 15
+# --- Outer worlds (late rockets) ---------------------------------------------------------------
+- world: expansion1::worlds/TundraMoonlet # ice; temporal tear opener
+  buffer: 3
+  allowedRings:
+    min: 13
+    max: 16
+- world: expansion1::worlds/RegolithMoonlet # regolith, meteors
+  buffer: 3
+  allowedRings:
+    min: 13
+    max: 16
+- world: expansion1::worlds/NiobiumMoonlet # rarest metal, farthest out
+  buffer: 3
+  allowedRings:
+    min: 15
+    max: 17
+
+# POIs keep 3 free hexes around each other; one that finds no room is skipped with a warning
+# unless `guarantee` is set (then only worlds and their 2-hex surroundings are avoided).
+poiPlacements:
+- pois:
+    - TemporalTear
+  numToSpawn: 1
+  avoidClumping: false
+  guarantee: true
+  allowedRings:
+    min: 15
+    max: 17
+"""
+
 OUTER_POIS = """- pois:
     - HarvestableSpacePOI_OrganicMassField
   numToSpawn: 3
@@ -161,6 +312,72 @@ OUTER_POIS = """- pois:
     max: 13
 """
 
+LARGE_OUTER_POIS = """- pois:
+    - HarvestableSpacePOI_OrganicMassField
+  numToSpawn: 4
+  canSpawnDuplicates: true
+  allowedRings:
+    min: 3
+    max: 10
+- pois:
+    - HarvestableSpacePOI_RockyAsteroidField
+    - HarvestableSpacePOI_InterstellarIceField
+    - HarvestableSpacePOI_InterstellarOcean
+    - HarvestableSpacePOI_CarbonAsteroidField
+    - HarvestableSpacePOI_MetallicAsteroidField
+    - HarvestableSpacePOI_SatelliteField
+    - HarvestableSpacePOI_IceAsteroidField
+    - HarvestableSpacePOI_OxidizedAsteroidField
+    - HarvestableSpacePOI_SaltyAsteroidField
+    - HarvestableSpacePOI_OxygenRichAsteroidField
+  numToSpawn: 10
+  canSpawnDuplicates: true
+  allowedRings:
+    min: 7
+    max: 13
+- pois:
+    - HarvestableSpacePOI_GildedAsteroidField
+    - HarvestableSpacePOI_GlimmeringAsteroidField
+    - HarvestableSpacePOI_HeliumCloud
+    - HarvestableSpacePOI_OilyAsteroidField
+    - HarvestableSpacePOI_FrozenOreField
+    - HarvestableSpacePOI_GasGiantCloud
+    - HarvestableSpacePOI_ChlorineCloud
+    - HarvestableSpacePOI_RadioactiveGasCloud
+    - HarvestableSpacePOI_RadioactiveAsteroidField
+  numToSpawn: 10
+  allowedRings:
+    min: 12
+    max: 17
+- pois:
+    - ArtifactSpacePOI_GravitasSpaceStation1
+    - ArtifactSpacePOI_GravitasSpaceStation4
+    - ArtifactSpacePOI_GravitasSpaceStation6
+  numToSpawn: 3
+  avoidClumping: true
+  allowedRings:
+    min: 3
+    max: 9
+- pois:
+    - ArtifactSpacePOI_GravitasSpaceStation2
+    - ArtifactSpacePOI_GravitasSpaceStation3
+    - ArtifactSpacePOI_GravitasSpaceStation5
+    - ArtifactSpacePOI_GravitasSpaceStation7
+    - ArtifactSpacePOI_GravitasSpaceStation8
+  numToSpawn: 5
+  avoidClumping: true
+  allowedRings:
+    min: 9
+    max: 17
+- pois:
+    - ArtifactSpacePOI_RussellsTeapot
+  numToSpawn: 1
+  avoidClumping: true
+  allowedRings:
+    min: 15
+    max: 17
+"""
+
 
 def file_name(n):
     return BASE if n == DEFAULT_HOMES else f"{BASE}H{n}"
@@ -224,14 +441,95 @@ def render(n):
     return text + "\n".join(ore) + "\n" + OUTER_POIS
 
 
+def render_preset(fname, str_key, coord_prefix, menu_order, title, style_desc, homes, large):
+    n = len(homes)
+    dlcs = [d for d in DLC_ORDER if d == "EXPANSION1_ID" or any(h[1] == d for h in homes) or (large and d == "DLC2_ID")]
+    num_rings = 18 if large else 14
+    home_buffer = 2 if large else 3
+    home_max_ring = 6 if large else 5
+    shared_block = LARGE_SHARED if large else SHARED
+    outer_pois = LARGE_OUTER_POIS if large else OUTER_POIS
+    ore_pois = []
+    for (_w, _d, poi) in homes:
+        if poi not in ore_pois:
+            ore_pois.append(poi)
+
+    out = []
+    out.append(f"# ONI Together Shared Universe ({title}) - authored for the ONI Together mod.")
+    out.append("# Generated by tools/worldgen/gen_shared_universe_layouts.py: edit the script, not this file.")
+    out.append(f"# {WORDS[n]} claimable {style_desc} around a shared starmap of {'20' if large else '10'} resource worlds.")
+    out.append("# Worlds and POIs are referenced by their game ids only; no game file content is copied here.")
+    out.append(f"# Cluster id: \"clusters/{fname}\". Keep in sync with Shared/SharedUniverse/SharedUniverseLayout.cs.")
+    out.append(f"name: STRINGS.CLUSTER_NAMES.{str_key}.NAME")
+    out.append(f"description: STRINGS.CLUSTER_NAMES.{str_key}.DESCRIPTION")
+    out.append(f"requiredDlcIds: [{', '.join(dlcs)}]")
+    out.append(f"coordinatePrefix: {coord_prefix}")
+    out.append(f"menuOrder: {menu_order}")
+    out.append("clusterCategory: SpacedOutStyle")
+    out.append("difficulty: 3")
+    out.append("")
+    out.append("startWorldIndex: 0")
+    out.append(f"numRings: {num_rings}")
+    out.append("worldPlacements:")
+    out.append(f"# --- Claimable homes ({style_desc}) ----------------------------------------------------------")
+    for i, (world, _dlc, _poi) in enumerate(homes):
+        out.append(f"- world: {world}")
+        out.append("  locationType: StartWorld" if i == 0 else "  locationType: InnerCluster")
+        out.append(f"  buffer: {home_buffer}")
+        out.append("  allowedRings:")
+        out.append("    min: 0" if i == 0 else "    min: 3")
+        out.append("    max: 0" if i == 0 else f"    max: {home_max_ring}")
+    text = "\n".join(out) + "\n" + shared_block
+    ore = ["# Biome ore fields near the homes.", "- pois:"]
+    ore += [f"    - {poi}" for poi in ore_pois]
+    ore += [f"  numToSpawn: {min(n, 6)}", "  allowedRings:", "    min: 3", f"    max: {8 if large else 7}"]
+    return text + "\n".join(ore) + "\n" + outer_pois
+
+
+EXTRA_PRESETS = [
+    (
+        "OniTogetherSharedUniverseClassic",
+        "ONITOGETHER_SHAREDUNIVERSE_CLASSIC",
+        "ONITSUC-C",
+        91,
+        "Standard Classic, 16 worlds",
+        "classic 240x380 start asteroids",
+        CLASSIC_HOMES,
+        False,
+    ),
+    (
+        "OniTogetherSharedUniverseLarge",
+        "ONITOGETHER_SHAREDUNIVERSE_LARGE",
+        "ONITSUL-C",
+        92,
+        "Large Moonlet, 32 worlds",
+        "Spaced Out starting moonlets",
+        HOMES + EXTRA_MOONLET_HOMES,
+        True,
+    ),
+    (
+        "OniTogetherSharedUniverseLargeClassic",
+        "ONITOGETHER_SHAREDUNIVERSE_LARGE_CLASSIC",
+        "ONITSULC-C",
+        93,
+        "Large Classic, 32 worlds",
+        "classic 240x380 start asteroids",
+        CLASSIC_HOMES + EXTRA_CLASSIC_HOMES,
+        True,
+    ),
+]
+
+
 def main():
     check = "--check" in sys.argv[1:]
     root = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
     folder = os.path.join(root, "ONI_Together", "ModAssets", "worldgen", "clusters")
+    targets = [(file_name(n) + ".yaml", render(n)) for n in COUNTS]
+    for preset in EXTRA_PRESETS:
+        targets.append((preset[0] + ".yaml", render_preset(*preset)))
     stale = []
-    for n in COUNTS:
-        path = os.path.join(folder, file_name(n) + ".yaml")
-        text = render(n)
+    for fname, text in targets:
+        path = os.path.join(folder, fname)
         old = None
         if os.path.exists(path):
             with open(path, "r", encoding="utf-8", newline="") as f:

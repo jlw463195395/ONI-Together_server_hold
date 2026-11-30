@@ -42,6 +42,16 @@ namespace ONI_Together.SharedUniverse
 					Strings.Add(SharedUniverseLayout.NameStringKeyFor(homes), name);
 					Strings.Add(SharedUniverseLayout.DescriptionStringKeyFor(homes), Description(homes));
 				}
+				foreach (var preset in SharedUniverseLayout.AllPresets)
+				{
+					if (preset.Scale == UniverseScale.Standard && preset.Style == UniverseStartStyle.Moonlet)
+						continue; // already registered above as DefaultHomeCount
+					string name = preset.Scale == UniverseScale.Large
+						? (preset.Style == UniverseStartStyle.Classic ? (string)ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.NAME_LARGE_CLASSIC : (string)ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.NAME_LARGE)
+						: (string)ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.NAME_CLASSIC;
+					Strings.Add(SharedUniverseLayout.NameStringKeyFor(preset.Scale, preset.Style), name);
+					Strings.Add(SharedUniverseLayout.DescriptionStringKeyFor(preset.Scale, preset.Style), Description(preset.Scale, preset.Style));
+				}
 			}
 
 			internal static string Description(int homes)
@@ -50,6 +60,15 @@ namespace ONI_Together.SharedUniverse
 				foreach (string world in SharedUniverseLayout.HomeWorldsFor(homes))
 					biomes.Add(HomePickerText.Biome(SharedUniverseLayout.FindHomeProfile(world).Biome));
 				return string.Format(ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.DESCRIPTION, homes, string.Join(", ", biomes), DlcNames(SharedUniverseLayout.RequiredDlcIdsFor(homes)));
+			}
+
+			internal static string Description(UniverseScale scale, UniverseStartStyle style)
+			{
+				var worlds = SharedUniverseLayout.HomeWorldsFor(scale, style);
+				var biomes = new List<string>();
+				foreach (string world in worlds)
+					biomes.Add(HomePickerText.Biome(SharedUniverseLayout.FindHomeProfile(world).Biome));
+				return string.Format(ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.DESCRIPTION, worlds.Count, string.Join(", ", biomes), DlcNames(SharedUniverseLayout.RequiredDlcIdsFor(scale, style)));
 			}
 
 			/// <summary>"Spaced Out! and the Frosty Planet Pack" style list of DLC names.</summary>

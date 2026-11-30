@@ -16,6 +16,16 @@ namespace ONI_Together.SharedUniverse
 				case HomeBiome.Prehistoric: return STRINGS.UI.SHARED_UNIVERSE.BIOMES.PREHISTORIC;
 				case HomeBiome.Aquatic: return STRINGS.UI.SHARED_UNIVERSE.BIOMES.AQUATIC;
 				case HomeBiome.Frozen: return STRINGS.UI.SHARED_UNIVERSE.BIOMES.FROZEN;
+				case HomeBiome.MetallicSwamp: return STRINGS.UI.SHARED_UNIVERSE.BIOMES.METALLIC_SWAMP;
+				case HomeBiome.Badlands: return STRINGS.UI.SHARED_UNIVERSE.BIOMES.BADLANDS;
+				case HomeBiome.Flipped: return STRINGS.UI.SHARED_UNIVERSE.BIOMES.FLIPPED;
+				case HomeBiome.RadioactiveOcean: return STRINGS.UI.SHARED_UNIVERSE.BIOMES.RADIOACTIVE_OCEAN;
+				case HomeBiome.Shattered: return STRINGS.UI.SHARED_UNIVERSE.BIOMES.SHATTERED;
+				case HomeBiome.Arboria: return STRINGS.UI.SHARED_UNIVERSE.BIOMES.ARBORIA;
+				case HomeBiome.Aridio: return STRINGS.UI.SHARED_UNIVERSE.BIOMES.ARIDIO;
+				case HomeBiome.Oasis: return STRINGS.UI.SHARED_UNIVERSE.BIOMES.OASIS;
+				case HomeBiome.Oceania: return STRINGS.UI.SHARED_UNIVERSE.BIOMES.OCEANIA;
+				case HomeBiome.Volcanic: return STRINGS.UI.SHARED_UNIVERSE.BIOMES.VOLCANIC;
 				default: return STRINGS.UI.SHARED_UNIVERSE.BIOMES.UNKNOWN;
 			}
 		}

@@ -249,7 +249,24 @@ namespace ONI_Together.SharedUniverse
 				grid.AddChild(Label("Biome" + id, HomePickerText.RowBiome(row), PUITuning.Fonts.TextLightStyle), new GridComponentSpec(r, 1) { Alignment = TextAnchor.MiddleLeft, Margin = cell });
 				grid.AddChild(Label("State" + id, HomePickerText.RowStatus(row), PUITuning.Fonts.TextLightStyle), new GridComponentSpec(r, 2) { Alignment = TextAnchor.MiddleLeft, Margin = cell });
 			}
-			return grid;
+			if (view.Rows.Count <= 6)
+				return grid;
+			var scroll = new PScrollPane("HomesScroll")
+			{
+				Child = grid,
+				ScrollHorizontal = false,
+				ScrollVertical = true,
+				AlwaysShowVertical = true,
+				TrackSize = 8f,
+				FlexSize = new Vector2(1f, 0f),
+			};
+			scroll.AddOnRealize(go =>
+			{
+				var le = go.AddOrGet<UnityEngine.UI.LayoutElement>();
+				le.minHeight = 200f;
+				le.preferredHeight = 280f;
+			});
+			return scroll;
 		}
 
 		private static IUIComponent BuildButtons(HomePickerView view)
