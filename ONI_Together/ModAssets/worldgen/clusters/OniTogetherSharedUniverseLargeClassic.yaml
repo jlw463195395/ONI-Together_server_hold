@@ -7,7 +7,7 @@ name: STRINGS.CLUSTER_NAMES.ONITOGETHER_SHAREDUNIVERSE_LARGE_CLASSIC.NAME
 description: STRINGS.CLUSTER_NAMES.ONITOGETHER_SHAREDUNIVERSE_LARGE_CLASSIC.DESCRIPTION
 requiredDlcIds: [EXPANSION1_ID, DLC2_ID, DLC4_ID, DLC5_ID]
 coordinatePrefix: ONITSULC-C
-menuOrder: 93
+menuOrder: 94
 clusterCategory: SpacedOutStyle
 difficulty: 3
 
@@ -246,7 +246,7 @@ poiPlacements:
     - HarvestableSpacePOI_ChlorineCloud
     - HarvestableSpacePOI_RadioactiveGasCloud
     - HarvestableSpacePOI_RadioactiveAsteroidField
-  numToSpawn: 10
+  numToSpawn: 9
   allowedRings:
     min: 12
     max: 17

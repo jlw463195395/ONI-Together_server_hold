@@ -832,6 +832,11 @@ msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.NAME_CLASSIC"
 msgid "ONI Together Shared Universe (Classic)"
 msgstr "ONI Together 共享宇宙（经典大星球）"
 
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.NAME_MIXED
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.NAME_MIXED"
+msgid "ONI Together Shared Universe (Classic + Moonlet Mixed)"
+msgstr "ONI Together 共享宇宙（经典+小卫星混合）"
+
 #. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.NAME_LARGE
 msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.NAME_LARGE"
 msgid "ONI Together Shared Universe (Large, 32 worlds)"
@@ -841,6 +846,21 @@ msgstr "ONI Together 共享宇宙（大宇宙 · 32 颗星）"
 msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.NAME_LARGE_CLASSIC"
 msgid "ONI Together Shared Universe (Large Classic, 32 worlds)"
 msgstr "ONI Together 共享宇宙（大宇宙 · 经典大星球）"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.NAME_LARGE_MIXED
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.NAME_LARGE_MIXED"
+msgid "ONI Together Shared Universe (Large Mixed, 32 worlds)"
+msgstr "ONI Together 共享宇宙（大宇宙 · 经典+小卫星混合）"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.STYLE_TAG_CLASSIC
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.STYLE_TAG_CLASSIC"
+msgid "Classic"
+msgstr "经典大星"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.STYLE_TAG_MOONLET
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.STYLE_TAG_MOONLET"
+msgid "Moonlet"
+msgstr "小卫星"
 
 #. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.DESCRIPTION
 msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.DESCRIPTION"

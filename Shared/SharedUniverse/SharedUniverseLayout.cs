@@ -89,8 +89,10 @@ namespace Shared.SharedUniverse
         {
             (UniverseScale.Standard, UniverseStartStyle.Moonlet),
             (UniverseScale.Standard, UniverseStartStyle.Classic),
+            (UniverseScale.Standard, UniverseStartStyle.Mixed),
             (UniverseScale.Large, UniverseStartStyle.Moonlet),
             (UniverseScale.Large, UniverseStartStyle.Classic),
+            (UniverseScale.Large, UniverseStartStyle.Mixed),
         };
 
         public static int HomeCountFor(UniverseScale scale) => scale == UniverseScale.Large ? LargeHomeCount : DefaultHomeCount;
@@ -99,28 +101,43 @@ namespace Shared.SharedUniverse
 
         public static string ClusterFileNameFor(UniverseScale scale, UniverseStartStyle style)
         {
-            if (scale == UniverseScale.Standard && style == UniverseStartStyle.Moonlet) return ClusterFileName;
-            if (scale == UniverseScale.Standard && style == UniverseStartStyle.Classic) return ClusterFileName + "Classic";
-            if (scale == UniverseScale.Large && style == UniverseStartStyle.Moonlet) return ClusterFileName + "Large";
-            return ClusterFileName + "LargeClassic";
+            if (scale == UniverseScale.Standard)
+            {
+                if (style == UniverseStartStyle.Classic) return ClusterFileName + "Classic";
+                if (style == UniverseStartStyle.Mixed) return ClusterFileName + "Mixed";
+                return ClusterFileName;
+            }
+            if (style == UniverseStartStyle.Classic) return ClusterFileName + "LargeClassic";
+            if (style == UniverseStartStyle.Mixed) return ClusterFileName + "LargeMixed";
+            return ClusterFileName + "Large";
         }
 
         public static string ClusterIdFor(UniverseScale scale, UniverseStartStyle style) => "clusters/" + ClusterFileNameFor(scale, style);
 
         public static string NameStringKeyFor(UniverseScale scale, UniverseStartStyle style)
         {
-            if (scale == UniverseScale.Standard && style == UniverseStartStyle.Moonlet) return NameStringKey;
-            if (scale == UniverseScale.Standard && style == UniverseStartStyle.Classic) return "STRINGS.CLUSTER_NAMES.ONITOGETHER_SHAREDUNIVERSE_CLASSIC.NAME";
-            if (scale == UniverseScale.Large && style == UniverseStartStyle.Moonlet) return "STRINGS.CLUSTER_NAMES.ONITOGETHER_SHAREDUNIVERSE_LARGE.NAME";
-            return "STRINGS.CLUSTER_NAMES.ONITOGETHER_SHAREDUNIVERSE_LARGE_CLASSIC.NAME";
+            if (scale == UniverseScale.Standard)
+            {
+                if (style == UniverseStartStyle.Classic) return "STRINGS.CLUSTER_NAMES.ONITOGETHER_SHAREDUNIVERSE_CLASSIC.NAME";
+                if (style == UniverseStartStyle.Mixed) return "STRINGS.CLUSTER_NAMES.ONITOGETHER_SHAREDUNIVERSE_MIXED.NAME";
+                return NameStringKey;
+            }
+            if (style == UniverseStartStyle.Classic) return "STRINGS.CLUSTER_NAMES.ONITOGETHER_SHAREDUNIVERSE_LARGE_CLASSIC.NAME";
+            if (style == UniverseStartStyle.Mixed) return "STRINGS.CLUSTER_NAMES.ONITOGETHER_SHAREDUNIVERSE_LARGE_MIXED.NAME";
+            return "STRINGS.CLUSTER_NAMES.ONITOGETHER_SHAREDUNIVERSE_LARGE.NAME";
         }
 
         public static string DescriptionStringKeyFor(UniverseScale scale, UniverseStartStyle style)
         {
-            if (scale == UniverseScale.Standard && style == UniverseStartStyle.Moonlet) return DescriptionStringKey;
-            if (scale == UniverseScale.Standard && style == UniverseStartStyle.Classic) return "STRINGS.CLUSTER_NAMES.ONITOGETHER_SHAREDUNIVERSE_CLASSIC.DESCRIPTION";
-            if (scale == UniverseScale.Large && style == UniverseStartStyle.Moonlet) return "STRINGS.CLUSTER_NAMES.ONITOGETHER_SHAREDUNIVERSE_LARGE.DESCRIPTION";
-            return "STRINGS.CLUSTER_NAMES.ONITOGETHER_SHAREDUNIVERSE_LARGE_CLASSIC.DESCRIPTION";
+            if (scale == UniverseScale.Standard)
+            {
+                if (style == UniverseStartStyle.Classic) return "STRINGS.CLUSTER_NAMES.ONITOGETHER_SHAREDUNIVERSE_CLASSIC.DESCRIPTION";
+                if (style == UniverseStartStyle.Mixed) return "STRINGS.CLUSTER_NAMES.ONITOGETHER_SHAREDUNIVERSE_MIXED.DESCRIPTION";
+                return DescriptionStringKey;
+            }
+            if (style == UniverseStartStyle.Classic) return "STRINGS.CLUSTER_NAMES.ONITOGETHER_SHAREDUNIVERSE_LARGE_CLASSIC.DESCRIPTION";
+            if (style == UniverseStartStyle.Mixed) return "STRINGS.CLUSTER_NAMES.ONITOGETHER_SHAREDUNIVERSE_LARGE_MIXED.DESCRIPTION";
+            return "STRINGS.CLUSTER_NAMES.ONITOGETHER_SHAREDUNIVERSE_LARGE.DESCRIPTION";
         }
 
         public static bool TryParsePreset(string? clusterId, out UniverseScale scale, out UniverseStartStyle style)
@@ -146,7 +163,21 @@ namespace Shared.SharedUniverse
         {
             if (style == UniverseStartStyle.Classic)
                 return scale == UniverseScale.Large ? LargeClassicHomeWorlds : ClassicHomeWorlds;
+            if (style == UniverseStartStyle.Mixed)
+                return scale == UniverseScale.Large ? LargeMixedHomeWorlds : StandardMixedHomeWorlds;
             return scale == UniverseScale.Large ? LargeMoonletHomeWorlds : HomeWorlds;
+        }
+
+        /// <summary>True when <paramref name="worldName"/> is one of the 12 Classic (240x380) home asteroids.</summary>
+        public static bool IsClassicHomeWorld(string? worldName)
+        {
+            if (string.IsNullOrWhiteSpace(worldName))
+                return false;
+            string name = Normalize(worldName!);
+            foreach (string w in LargeClassicHomeWorlds)
+                if (string.Equals(name, w, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            return false;
         }
 
         public static IReadOnlyList<string> RequiredDlcIdsFor(UniverseScale scale, UniverseStartStyle style)
@@ -262,6 +293,34 @@ namespace Shared.SharedUniverse
             "expansion1::worlds/VanillaVolcanic",
         };
 
+        /// <summary>Six mixed homes (3 Classic 240x380 + 3 Moonlet 160x274) for Standard + Mixed.</summary>
+        public static readonly IReadOnlyList<string> StandardMixedHomeWorlds = new[]
+        {
+            "expansion1::worlds/VanillaSandstoneDefault",
+            "expansion1::worlds/VanillaForestDefault",
+            "expansion1::worlds/SwampMoonlet",
+            "dlc4::worlds/PrehistoricSpacedOutAsteroid",
+            "dlc5::worlds/AquaticSpacedOutAsteroid",
+            "dlc2::worlds/CeresClassicAsteroid",
+        };
+
+        /// <summary>Twelve mixed homes (6 Classic 240x380 + 6 Moonlet 160x274) for Large + Mixed.</summary>
+        public static readonly IReadOnlyList<string> LargeMixedHomeWorlds = new[]
+        {
+            "expansion1::worlds/VanillaSandstoneDefault",
+            "expansion1::worlds/VanillaForestDefault",
+            "expansion1::worlds/VanillaSwampDefault",
+            "dlc4::worlds/PrehistoricClassicAsteroid",
+            "dlc5::worlds/AquaticClassicAsteroid",
+            "dlc2::worlds/CeresClassicAsteroid",
+            "expansion1::worlds/TerraMoonlet",
+            "expansion1::worlds/ForestMoonlet",
+            "expansion1::worlds/SwampMoonlet",
+            "dlc4::worlds/PrehistoricSpacedOutAsteroid",
+            "dlc5::worlds/AquaticSpacedOutAsteroid",
+            "dlc2::worlds/CeresSpacedOutAsteroid",
+        };
+
         /// <summary>Biome and difficulty of each standard Moonlet home, same order as <see cref="HomeWorlds"/>.</summary>
         public static readonly IReadOnlyList<HomeWorldProfile> HomeProfiles = new[]
         {
@@ -357,6 +416,7 @@ namespace Shared.SharedUniverse
     {
         Moonlet = 0,
         Classic = 1,
+        Mixed = 2,
     }
 
     public enum HomeBiome : byte

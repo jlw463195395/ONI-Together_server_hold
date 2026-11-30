@@ -1103,8 +1103,12 @@ namespace ONI_Together
 					public static LocString NAME = "ONI Together Shared Universe";
 					public static LocString NAME_HOMES = "ONI Together Shared Universe ({0} homes)";
 					public static LocString NAME_CLASSIC = "ONI Together Shared Universe (Classic)";
+					public static LocString NAME_MIXED = "ONI Together Shared Universe (Classic + Moonlet Mixed)";
 					public static LocString NAME_LARGE = "ONI Together Shared Universe (Large, 32 worlds)";
 					public static LocString NAME_LARGE_CLASSIC = "ONI Together Shared Universe (Large Classic, 32 worlds)";
+					public static LocString NAME_LARGE_MIXED = "ONI Together Shared Universe (Large Mixed, 32 worlds)";
+					public static LocString STYLE_TAG_CLASSIC = "Classic";
+					public static LocString STYLE_TAG_MOONLET = "Moonlet";
 					public static LocString DESCRIPTION = "Multiplayer universe for ONI Together: {0} starting moonlets for players to claim ({1}) and shared outer worlds. Requires {2}.\nBest started from the Multiplayer menu (Host shared universe).";
 					public static LocString DLC_EXPANSION1 = "Spaced Out!";
 					public static LocString DLC_DLC2 = "the Frosty Planet Pack";

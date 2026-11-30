@@ -695,6 +695,29 @@ static class SharedUniverseTests
                 True(p.Min >= 0 && p.Min <= p.Max && p.Max < numRings, $"{clusterId}: {p.World} rings {p.Min}-{p.Max} within numRings {numRings}");
                 False(SharedUniverseLayout.UnusedVanillaWorlds.Contains(p.World));
             }
+            // Verify every poiPlacement with canSpawnDuplicates=false has numToSpawn <= pois.Count
+            // (otherwise ProcGenGame.Cluster.AssignClusterLocations throws ArgumentOutOfRangeException).
+            bool inPois = false;
+            int poiListCount = 0, poiSpawn = 0;
+            bool poiDups = false;
+            void CheckPoi()
+            {
+                if (poiListCount > 0 && !poiDups && poiSpawn > poiListCount)
+                    throw new InvalidOperationException($"{clusterId}: poiPlacement numToSpawn={poiSpawn} > pois.Count={poiListCount} without canSpawnDuplicates");
+                poiListCount = 0; poiSpawn = 0; poiDups = false;
+            }
+            foreach (string raw in lines)
+            {
+                string line = Regex.Replace(raw, @"\s+#.*$", "");
+                if (line.StartsWith("poiPlacements:")) { inPois = true; continue; }
+                if (!inPois) continue;
+                if (line.StartsWith("- pois:")) { CheckPoi(); continue; }
+                if (Regex.IsMatch(line, @"^\s{4}-\s+\S+")) poiListCount++;
+                var ns = Regex.Match(line, @"^\s+numToSpawn:\s*(\d+)");
+                if (ns.Success) poiSpawn = int.Parse(ns.Groups[1].Value);
+                if (Regex.IsMatch(line, @"^\s+canSpawnDuplicates:\s*true")) poiDups = true;
+            }
+            CheckPoi();
         }
     }
 

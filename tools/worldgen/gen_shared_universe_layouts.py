@@ -57,6 +57,19 @@ EXTRA_CLASSIC_HOMES = [
     ("expansion1::worlds/VanillaVolcanic", "EXPANSION1_ID", "HarvestableSpacePOI_SandyOreField"),
 ]
 
+# Standard Mixed (6 homes): 3 Classic 240x380 + 3 Spaced Out 160x274 moonlets (one per core theme).
+STANDARD_MIXED_HOMES = [
+    CLASSIC_HOMES[0],  # VanillaSandstoneDefault (Classic)
+    CLASSIC_HOMES[1],  # VanillaForestDefault (Classic)
+    HOMES[2],          # SwampMoonlet (Moonlet)
+    HOMES[3],          # PrehistoricSpacedOutAsteroid (Moonlet)
+    HOMES[4],          # AquaticSpacedOutAsteroid (Moonlet)
+    CLASSIC_HOMES[5],  # CeresClassicAsteroid (Classic)
+]
+
+# Large Mixed (12 homes): all 6 Classic 240x380 themes + all 6 Spaced Out 160x274 moonlet themes.
+LARGE_MIXED_HOMES = CLASSIC_HOMES + HOMES
+
 DLC_ORDER = ["EXPANSION1_ID", "DLC2_ID", "DLC4_ID", "DLC5_ID"]  # SharedUniverseLayout.RequiredDlcIds
 DEFAULT_HOMES = 6
 COUNTS = [2, 3, 4, 5, 6]  # SharedUniverseLayout.SupportedHomeCounts
@@ -345,7 +358,7 @@ LARGE_OUTER_POIS = """- pois:
     - HarvestableSpacePOI_ChlorineCloud
     - HarvestableSpacePOI_RadioactiveGasCloud
     - HarvestableSpacePOI_RadioactiveAsteroidField
-  numToSpawn: 10
+  numToSpawn: 9
   allowedRings:
     min: 12
     max: 17
@@ -498,10 +511,20 @@ EXTRA_PRESETS = [
         False,
     ),
     (
+        "OniTogetherSharedUniverseMixed",
+        "ONITOGETHER_SHAREDUNIVERSE_MIXED",
+        "ONITSUM-C",
+        92,
+        "Standard Mixed, 16 worlds",
+        "mixed classic 240x380 and Spaced Out 160x274 start asteroids",
+        STANDARD_MIXED_HOMES,
+        False,
+    ),
+    (
         "OniTogetherSharedUniverseLarge",
         "ONITOGETHER_SHAREDUNIVERSE_LARGE",
         "ONITSUL-C",
-        92,
+        93,
         "Large Moonlet, 32 worlds",
         "Spaced Out starting moonlets",
         HOMES + EXTRA_MOONLET_HOMES,
@@ -511,10 +534,20 @@ EXTRA_PRESETS = [
         "OniTogetherSharedUniverseLargeClassic",
         "ONITOGETHER_SHAREDUNIVERSE_LARGE_CLASSIC",
         "ONITSULC-C",
-        93,
+        94,
         "Large Classic, 32 worlds",
         "classic 240x380 start asteroids",
         CLASSIC_HOMES + EXTRA_CLASSIC_HOMES,
+        True,
+    ),
+    (
+        "OniTogetherSharedUniverseLargeMixed",
+        "ONITOGETHER_SHAREDUNIVERSE_LARGE_MIXED",
+        "ONITSULM-C",
+        95,
+        "Large Mixed, 32 worlds",
+        "mixed classic 240x380 and Spaced Out 160x274 start asteroids",
+        LARGE_MIXED_HOMES,
         True,
     ),
 ]

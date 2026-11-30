@@ -46,9 +46,19 @@ namespace ONI_Together.SharedUniverse
 				{
 					if (preset.Scale == UniverseScale.Standard && preset.Style == UniverseStartStyle.Moonlet)
 						continue; // already registered above as DefaultHomeCount
-					string name = preset.Scale == UniverseScale.Large
-						? (preset.Style == UniverseStartStyle.Classic ? (string)ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.NAME_LARGE_CLASSIC : (string)ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.NAME_LARGE)
-						: (string)ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.NAME_CLASSIC;
+					string name;
+					if (preset.Scale == UniverseScale.Large)
+					{
+						name = preset.Style == UniverseStartStyle.Classic ? (string)ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.NAME_LARGE_CLASSIC
+							: preset.Style == UniverseStartStyle.Mixed ? (string)ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.NAME_LARGE_MIXED
+							: (string)ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.NAME_LARGE;
+					}
+					else
+					{
+						name = preset.Style == UniverseStartStyle.Mixed
+							? (string)ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.NAME_MIXED
+							: (string)ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.NAME_CLASSIC;
+					}
 					Strings.Add(SharedUniverseLayout.NameStringKeyFor(preset.Scale, preset.Style), name);
 					Strings.Add(SharedUniverseLayout.DescriptionStringKeyFor(preset.Scale, preset.Style), Description(preset.Scale, preset.Style));
 				}

@@ -70,7 +70,10 @@ namespace ONI_Together.SharedUniverse
 
 		public static string RowBiome(HomePickerRow row)
 		{
-			return string.Format(PICKER.BIOME_FORMAT, Biome(row.Biome), Difficulty(row.Difficulty));
+			string style = SharedUniverseLayout.IsClassicHomeWorld(row.WorldName)
+				? (string)STRINGS.UI.SHARED_UNIVERSE.CLUSTER.STYLE_TAG_CLASSIC
+				: (string)STRINGS.UI.SHARED_UNIVERSE.CLUSTER.STYLE_TAG_MOONLET;
+			return string.Format(PICKER.BIOME_FORMAT, $"{Biome(row.Biome)} · {style}", Difficulty(row.Difficulty));
 		}
 
 		public static string RowStatus(HomePickerRow row)
