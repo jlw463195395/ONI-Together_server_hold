@@ -446,3 +446,63 @@ msgstr "主机时钟：比本机 {0:+0;-0} 毫秒"
 msgctxt "ONI_Together.STRINGS.UI.SYNC_HUD.CLOCK_UNKNOWN"
 msgid "Host clock: no position sample yet"
 msgstr "主机时钟：尚无位置样本"
+
+#. ONI_Together.STRINGS.UI.PER_PLAYER.UNOWNED
+msgctxt "ONI_Together.STRINGS.UI.PER_PLAYER.UNOWNED"
+msgid "Nobody"
+msgstr "无人"
+
+#. ONI_Together.STRINGS.UI.PER_PLAYER.RESEARCH_YOURS
+msgctxt "ONI_Together.STRINGS.UI.PER_PLAYER.RESEARCH_YOURS"
+msgid "Your research: {0}"
+msgstr "你的研究：{0}"
+
+#. ONI_Together.STRINGS.UI.PER_PLAYER.RESEARCH_TARGET_FORMAT
+msgctxt "ONI_Together.STRINGS.UI.PER_PLAYER.RESEARCH_TARGET_FORMAT"
+msgid "{0} (now: {1} {2}%)"
+msgstr "{0}（当前：{1} {2}%）"
+
+#. ONI_Together.STRINGS.UI.PER_PLAYER.RESEARCH_NONE
+msgctxt "ONI_Together.STRINGS.UI.PER_PLAYER.RESEARCH_NONE"
+msgid "nothing selected"
+msgstr "未选择"
+
+#. ONI_Together.STRINGS.UI.PER_PLAYER.RESEARCH_OTHERS
+msgctxt "ONI_Together.STRINGS.UI.PER_PLAYER.RESEARCH_OTHERS"
+msgid "Other players: {0}"
+msgstr "其他玩家：{0}"
+
+#. ONI_Together.STRINGS.UI.PER_PLAYER.RESEARCH_OTHERS_NONE
+msgctxt "ONI_Together.STRINGS.UI.PER_PLAYER.RESEARCH_OTHERS_NONE"
+msgid "Other players: nothing selected"
+msgstr "其他玩家：都未选择研究"
+
+#. ONI_Together.STRINGS.UI.PER_PLAYER.RESEARCH_ROUTING
+msgctxt "ONI_Together.STRINGS.UI.PER_PLAYER.RESEARCH_ROUTING"
+msgid "Research stations on your home work on your queue; stations on unclaimed worlds help {0}."
+msgstr "你母星上的研究站推进你的研究队列；无主星球上的研究站帮助 {0}。"
+
+#. ONI_Together.STRINGS.UI.PER_PLAYER.SCHEDULE_VIEW
+msgctxt "ONI_Together.STRINGS.UI.PER_PLAYER.SCHEDULE_VIEW"
+msgid "Schedules of {0}"
+msgstr "{0} 的作息表"
+
+#. ONI_Together.STRINGS.UI.PER_PLAYER.SCHEDULE_VIEW_ALL
+msgctxt "ONI_Together.STRINGS.UI.PER_PLAYER.SCHEDULE_VIEW_ALL"
+msgid "Schedules of everybody"
+msgstr "所有人的作息表"
+
+#. ONI_Together.STRINGS.UI.PER_PLAYER.SCHEDULE_VIEW_TOOLTIP
+msgctxt "ONI_Together.STRINGS.UI.PER_PLAYER.SCHEDULE_VIEW_TOOLTIP"
+msgid "Click to show the next player's schedules. Anyone may edit any schedule."
+msgstr "点击查看下一位玩家的作息表。任何人都可以编辑任何作息表。"
+
+#. ONI_Together.STRINGS.UI.PER_PLAYER.SCHEDULE_NAME_FORMAT
+msgctxt "ONI_Together.STRINGS.UI.PER_PLAYER.SCHEDULE_NAME_FORMAT"
+msgid "{0}'s Schedule"
+msgstr "{0}的作息表"
+
+#. ONI_Together.STRINGS.UI.PER_PLAYER.SCHEDULE_COPY_FORMAT
+msgctxt "ONI_Together.STRINGS.UI.PER_PLAYER.SCHEDULE_COPY_FORMAT"
+msgid "{1} ({0})"
+msgstr "{1}（{0}）"
