@@ -3,7 +3,7 @@
 # Ends with the usual clock/census comparison, quits both instances and restores mods.json.
 param([int]$RunSeconds = 20, [switch]$Server, [string[]]$AllowErrorPattern = @())
 $ErrorActionPreference = 'Continue'
-. D:\oni-test\scripts\oni_ctl.ps1
+. "$PSScriptRoot\oni_ctl.ps1"
 function Get-Field([string]$Line, [string]$Name) { if ($Line -match "$Name=(\S+)") { return $Matches[1] }; return '' }
 function Get-Pause([string]$Line) { "paused={0} pauses={1} hold={2} holdOwned={3} playerPaused={4}" -f (Get-Field $Line 'paused'), (Get-Field $Line 'pauses'), (Get-Field $Line 'hold'), (Get-Field $Line 'holdOwned'), (Get-Field $Line 'playerPaused') }
 $script:Failures = 0
@@ -26,7 +26,7 @@ $clientQuit = $false
 $aborted = $false
 Clear-OniTest
 Start-OniLogWatch $AllowErrorPattern
-Remove-Item D:\oni-test\host\harness\*, D:\oni-test\client\harness\* -Force -ErrorAction SilentlyContinue
+Remove-Item "$script:OniRoot\host\harness\*", "$script:OniRoot\client\harness\*" -Force -ErrorAction SilentlyContinue
 try {
     Start-OniInstance host -Server:$Server
     if (-not (Wait-OniReady host 90)) { throw 'host harness not ready within 90 s (dev mod not loaded?)' }
@@ -105,7 +105,7 @@ finally {
         $deadline = (Get-Date).AddSeconds(60)
         while ((Get-Date) -lt $deadline -and (Get-Process OxygenNotIncluded -ErrorAction SilentlyContinue)) { Start-Sleep -Seconds 2 }
         Stop-OniProcesses
-        & D:\oni-test\scripts\oni_mods.ps1 -Mode restore
+        & "$script:OniRoot\scripts\oni_mods.ps1" -Mode restore
     }
     Assert-OniLogClean
     "RESULT failures=$script:Failures aborted=$aborted"

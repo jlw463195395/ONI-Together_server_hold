@@ -5,7 +5,7 @@
 # under the same NetIds in every storage the scenario filled.
 param([int]$RunSeconds = 120, [int]$ReconcileSeconds = 90, [int]$Spawns = 6, [switch]$NoStorageReconcile, [string[]]$AllowErrorPattern = @())
 $ErrorActionPreference = 'Continue'
-. D:\oni-test\scripts\oni_ctl.ps1
+. "$PSScriptRoot\oni_ctl.ps1"
 $script:Failures = 0
 function Get-Field([string]$Line, [string]$Name) { if ($Line -match "$Name=(\S+)") { return $Matches[1] }; return '' }
 function Check([string]$Name, [bool]$Ok, [string]$Detail) {
@@ -14,7 +14,7 @@ function Check([string]$Name, [bool]$Ok, [string]$Detail) {
 function Get-Storages([string]$Instance, [string]$Filter) {
     $r = Invoke-Oni $Instance "storages $Filter" 60
     $safe = ($Filter -replace '[^A-Za-z0-9-]', '_')
-    $file = "D:\oni-test\$Instance\harness\storages_$safe.txt"
+    $file = "$script:OniRoot\$Instance\harness\storages_$safe.txt"
     if (-not (Test-Path $file)) { return @{ Summary = $r; Lines = @() } }
     return @{ Summary = ($r -replace '^.*=> ', ''); Lines = @(Get-Content $file) }
 }
@@ -28,7 +28,7 @@ function Get-Contents($Line) {
 $aborted = $false
 Clear-OniTest
 Start-OniLogWatch $AllowErrorPattern
-Remove-Item D:\oni-test\host\harness\*, D:\oni-test\client\harness\* -Force -Recurse -ErrorAction SilentlyContinue
+Remove-Item "$script:OniRoot\host\harness\*", "$script:OniRoot\client\harness\*" -Force -Recurse -ErrorAction SilentlyContinue
 try {
     Start-OniInstance host
     if (-not (Wait-OniReady host 90)) { throw 'host harness not ready within 90 s (dev mod not loaded?)' }
@@ -96,8 +96,8 @@ try {
     "CLOCK host={0} client={1}" -f (Get-Field $hs 'time'), (Get-Field $cs 'time')
     "ENTITIES host: " + ((Invoke-Oni host 'entities h' 120) -replace '^.*=> ', '')
     "ENTITIES client: " + ((Invoke-Oni client 'entities c' 120) -replace '^.*=> ', '')
-    $d = Invoke-Oni client 'entdiff D:\oni-test\host\harness\entities_h.json D:\oni-test\client\harness\entities_c.json hc 150' 180
-    $report = 'D:\oni-test\client\harness\entdiff_hc.txt'
+    $d = Invoke-Oni client "entdiff $script:OniRoot\host\harness\entities_h.json $script:OniRoot\client\harness\entities_c.json hc 150" 180
+    $report = "$script:OniRoot\client\harness\entdiff_hc.txt"
     $lines = if (Test-Path $report) { @(Get-Content $report) } else { @("ENTDIFF missing: $d") }
     $lines | Select-Object -First 60
     $summary = $lines[0]
@@ -126,7 +126,7 @@ finally {
         $deadline = (Get-Date).AddSeconds(60)
         while ((Get-Date) -lt $deadline -and (Get-Process OxygenNotIncluded -ErrorAction SilentlyContinue)) { Start-Sleep -Seconds 2 }
         Stop-OniProcesses
-        & D:\oni-test\scripts\oni_mods.ps1 -Mode restore
+        & "$script:OniRoot\scripts\oni_mods.ps1" -Mode restore
     }
     Save-OniArtifacts
     Assert-OniLogClean

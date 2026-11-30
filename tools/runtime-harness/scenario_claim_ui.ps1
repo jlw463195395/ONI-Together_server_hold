@@ -16,7 +16,7 @@ param([int]$Seed = 424242, [string]$Colony = 'OTClaimUiTest', [int]$WorldGenTime
       [ValidateSet('cards', 'random')][string]$Crew = 'cards', [string]$StoryTraits = '', [int]$ShotWidth = 1024, [int]$ShotHeight = 576,
       [string[]]$AllowErrorPattern = @())
 $ErrorActionPreference = 'Continue'
-. D:\oni-test\scripts\oni_ctl.ps1
+. "$PSScriptRoot\oni_ctl.ps1"
 $script:Failures = 0
 function Check([string]$Name, [bool]$Ok, [string]$Detail) {
     if ($Ok) { "PASS $Name :: $Detail" } else { $script:Failures++; "FAIL $Name :: $Detail" }
@@ -300,7 +300,7 @@ finally {
         $deadline = (Get-Date).AddSeconds(60)
         while ((Get-Date) -lt $deadline -and (Get-Process OxygenNotIncluded -ErrorAction SilentlyContinue)) { Start-Sleep -Seconds 2 }
         Stop-OniProcesses
-        & D:\oni-test\scripts\oni_mods.ps1 -Mode restore
+        & "$script:OniRoot\scripts\oni_mods.ps1" -Mode restore
     } else {
         $script:Failures++
     }

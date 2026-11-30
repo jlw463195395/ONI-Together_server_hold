@@ -1,6 +1,7 @@
 # One harness-less launch so KMod registers mods\Dev\ONI_Together_dev in mods.json, then close the game.
 $ErrorActionPreference = 'Continue'
-& D:\oni-test\scripts\oni_task.ps1 -Instance host -NoHarness
+if (Get-Process OxygenNotIncluded -ErrorAction SilentlyContinue) { 'ONI is running; not starting the discovery launch'; exit 1 }
+& "$PSScriptRoot\oni_task.ps1" -Instance host -NoHarness
 $klei = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Klei\OxygenNotIncluded'
 $deadline = (Get-Date).AddSeconds(240)
 $found = $false

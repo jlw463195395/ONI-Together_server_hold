@@ -21,7 +21,7 @@ param([int]$World = -1, [string]$Engine = 'KeroseneEngineClusterSmall', [string]
     [string]$CargoItem = 'Iron', [int]$CargoKg = 200, [int]$BoardSeconds = 240, [int]$WorldGenTimeoutSec = 1800,
     [string[]]$AllowErrorPattern = @())
 $ErrorActionPreference = 'Continue'
-. D:\oni-test\scripts\oni_ctl.ps1
+. "$PSScriptRoot\oni_ctl.ps1"
 function Get-Field([string]$Line, [string]$Name) { if ($Line -match "$Name=(\S+)") { return $Matches[1] }; return '' }
 $script:Failures = 0
 function Check([string]$Name, [bool]$Ok, [string]$Detail) {
@@ -38,7 +38,7 @@ function Wait-Status([string]$Instance, [string]$Pattern, [int]$TimeoutSec) {
     return @{ Status = $s; Seconds = ((Get-Date) - $t0).TotalSeconds; Ok = ($s -match $Pattern) }
 }
 function Start-Pair([string]$Stage) {
-    Remove-Item D:\oni-test\host\harness\*, D:\oni-test\client\harness\* -Force -ErrorAction SilentlyContinue
+    Remove-Item "$script:OniRoot\host\harness\*", "$script:OniRoot\client\harness\*" -Force -ErrorAction SilentlyContinue
     Start-OniInstance host
     if (-not (Wait-OniReady host 90)) { throw "$Stage host harness not ready within 90 s" }
     $r = Wait-Status host 'inSession=True.*inGame=True' 300
@@ -59,8 +59,8 @@ function Stop-Pair([string]$Phase) {
     while ((Get-Date) -lt $deadline -and (Get-Process OxygenNotIncluded -ErrorAction SilentlyContinue)) { Start-Sleep -Seconds 2 }
     Stop-OniProcesses
     foreach ($instance in 'host', 'client') {
-        Copy-Item "D:\oni-test\$instance\harness" "$script:Run\$Phase-$instance-harness" -Recurse -ErrorAction SilentlyContinue
-        Copy-Item "D:\oni-test\$instance\Player.log" "$script:Run\$Phase-$instance-Player.log" -ErrorAction SilentlyContinue
+        Copy-Item "$script:OniRoot\$instance\harness" "$script:Run\$Phase-$instance-harness" -Recurse -ErrorAction SilentlyContinue
+        Copy-Item "$script:OniRoot\$instance\Player.log" "$script:Run\$Phase-$instance-Player.log" -ErrorAction SilentlyContinue
     }
 }
 function Get-Rockets([string]$Name) {
@@ -127,8 +127,8 @@ function Get-DupeWorlds([string]$Instance) {
 function Invoke-EntDiff([string]$Tag) {
     Invoke-Oni host "entities h$Tag" 120 | Out-Null
     Invoke-Oni client "entities c$Tag" 120 | Out-Null
-    Invoke-Oni client "entdiff D:\oni-test\host\harness\entities_h$Tag.json D:\oni-test\client\harness\entities_c$Tag.json hc$Tag 150" 180 | Out-Null
-    $report = "D:\oni-test\client\harness\entdiff_hc$Tag.txt"
+    Invoke-Oni client "entdiff $script:OniRoot\host\harness\entities_h$Tag.json $script:OniRoot\client\harness\entities_c$Tag.json hc$Tag 150" 180 | Out-Null
+    $report = "$script:OniRoot\client\harness\entdiff_hc$Tag.txt"
     if (-not (Test-Path $report)) { return @{ Divergent = -1; Lines = @("ENTDIFF $Tag missing") } }
     $lines = @(Get-Content $report)
     $divergent = if ($lines.Count -gt 0 -and $lines[0] -match 'divergent=(\d+)') { [int]$Matches[1] } else { -1 }
@@ -168,21 +168,21 @@ function Invoke-FlightScenario {
     if (-not $padA -or -not $padB) { throw "no pad location A=$padA B=$padB" }
     $pa = Invoke-Oni host "rocketbuild pad $padA" 30
     $pb = Invoke-Oni host "rocketbuild pad $padB" 30
-    Check 'pads built on A and B' (($pa -match '^pad=') -and ($pb -match '^pad=')) "$pa | $pb"
-    $padBNetId = if ($pb -match '^pad=(-?\d+)@') { $Matches[1] } else { "cell:$padB" }
+    Check 'pads built on A and B' (($pa -match '=> pad=') -and ($pb -match '=> pad=')) "$pa | $pb"
+    $padBNetId = if ($pb -match '=> pad=(-?\d+)@') { $Matches[1] } else { "cell:$padB" }
     Start-Sleep -Seconds 2
     $built = Invoke-Oni host "rocketbuild cell:$padA $Engine $Habitat $Extra" 30
-    Check 'rocket built on A' (($built -match '^built craft=') -and ($built -notmatch 'FAILED')) $built
+    Check 'rocket built on A' (($built -match '=> built craft=') -and ($built -notmatch 'FAILED')) $built
     $craft = [int](Get-Field $built 'craft')
     Start-Sleep -Seconds 4
     "FUEL " + (Invoke-Oni host "rocketfly fuel $craft" 30)
     $load = Invoke-Oni host "rocketfly cargo $craft $CargoItem $CargoKg" 30
-    Check 'cargo loaded on the host' ($load -match '^stored') $load
+    Check 'cargo loaded on the host' ($load -match '=> stored') $load
     Compare-Rockets 'flight built' (Get-Rockets 'f1')
 
     # 1. crew
     $crew = Invoke-Oni host "rocketfly crew $craft all in" 30
-    Check 'host assigned crew' ($crew -match '^done crew in x[1-9]') $crew
+    Check 'host assigned crew' ($crew -match '=> done crew in x[1-9]') $crew
     Invoke-Oni host "rocketfly board $craft request" 30 | Out-Null
     $w = Wait-Flight $craft 'crewReq=1 crew=\d' 20 'fc'
     Compare-Fly 'crew assigned' $w
@@ -204,15 +204,15 @@ function Invoke-FlightScenario {
 
     # 2. client: destination B, B's pad, launch
     $d = Invoke-Oni client "rocketfly dest $craft world:$homeB" 30
-    Check 'client destination is a request' ($d -match '^requested') $d
+    Check 'client destination is a request' ($d -match '=> requested') $d
     Start-Sleep -Seconds 2
     $p = Invoke-Oni client "rocketfly pad $craft $padBNetId" 30
-    Check 'client landing pad is a request' ($p -match '^requested') $p
+    Check 'client landing pad is a request' ($p -match '=> requested') $p
     Start-Sleep -Seconds 2
     $w = Wait-Flight $craft 'Grounded@.*pads=\d+:' 20 'fd'
     Compare-Fly 'destination set' $w
     $l = Invoke-Oni client "rocketfly launch $craft force" 30
-    Check 'client launch is a request' ($l -match '^requested') $l
+    Check 'client launch is a request' ($l -match '=> requested') $l
     Invoke-Oni host 'unpause' 20 | Out-Null
     $w = Wait-Flight $craft '^InFlight@' 90 'fl'
     Check 'both sides in flight' $w.Ok ("host='{0}' client='{1}'" -f $w.H.flightKey, $w.C.flightKey)
@@ -265,9 +265,9 @@ $aborted = $false
 Clear-OniTest
 Start-OniLogWatch $AllowErrorPattern
 # The host writes its running game back to warehouse.sav at every join; the scenario puts the original back.
-$script:Run = 'D:\oni-test\runs\' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-rocket'
+$script:Run = "$script:OniRoot\runs\" + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-rocket'
 New-Item -ItemType Directory -Force $script:Run | Out-Null
-$saveFile = 'D:\oni-test\host\klei\OxygenNotIncluded\save_files\warehouse\warehouse.sav'
+$saveFile = "$script:OniRoot\host\klei\OxygenNotIncluded\save_files\warehouse\warehouse.sav"
 Copy-Item $saveFile "$script:Run\warehouse.sav.before"
 try {
     if ($Flight) { Invoke-FlightScenario; return }
@@ -280,10 +280,10 @@ try {
     $padCell = Get-Field $find 'padcell'
     if (-not $padCell) { throw "no launch pad location: $find" }
     $pad = Invoke-Oni host "rocketbuild pad $padCell" 30
-    Check 'host built a launch pad' ($pad -match '^pad=') $pad
+    Check 'host built a launch pad' ($pad -match '=> pad=') $pad
     Start-Sleep -Seconds 2
     $built = Invoke-Oni host "rocketbuild cell:$padCell $Engine $Habitat" 30
-    Check 'host built engine + habitat' ($built -match '^built craft=') $built
+    Check 'host built engine + habitat' ($built -match '=> built craft=') $built
     $craft = [int](Get-Field $built 'craft')
     Start-Sleep -Seconds 4
     $r = Get-Rockets '1'
@@ -298,7 +298,7 @@ try {
 
     # 3. client request: a cargo bay above the engine (a site), then remove it again
     $add = Invoke-Oni client "rocketop add craft:${craft}:bottom $Cargo" 30
-    Check 'client add is a request' ($add -match '^requested') $add
+    Check 'client add is a request' ($add -match '=> requested') $add
     Start-Sleep -Seconds 4
     $r = Get-Rockets '2'
     Compare-Rockets 'site added' $r
@@ -306,7 +306,7 @@ try {
     Check 'host placed the cargo site between engine and habitat' ($null -ne $hostCraft -and @($hostCraft.modules).Count -eq 3 -and -not $hostCraft.modules[1].complete) (Format-Craft $hostCraft)
     Check 'client request answered (not refused)' ((Get-Field $r.ClientLine 'refused') -match '/0$') ('refused=' + (Get-Field $r.ClientLine 'refused'))
     $remove = Invoke-Oni client "rocketop remove craft:${craft}:1" 30
-    Check 'client remove is a request' ($remove -match '^requested') $remove
+    Check 'client remove is a request' ($remove -match '=> requested') $remove
     Start-Sleep -Seconds 4
     $r = Get-Rockets '3'
     Compare-Rockets 'site removed' $r
@@ -328,7 +328,7 @@ try {
     # 5. host removes the habitat: the interior world goes on both sides
     $before = @($r.Host.worlds).Count
     $gone = Invoke-Oni host "rocketop remove craft:${craft}:top" 30
-    Check 'host removed the habitat' ($gone -match '^done') $gone
+    Check 'host removed the habitat' ($gone -match '=> done') $gone
     Start-Sleep -Seconds 5
     $r = Get-Rockets '5'
     Compare-Rockets 'habitat removed' $r
@@ -344,7 +344,7 @@ finally {
         $script:Failures++
     } else {
         Stop-Pair 'final'
-        & D:\oni-test\scripts\oni_mods.ps1 -Mode restore
+        & "$script:OniRoot\scripts\oni_mods.ps1" -Mode restore
     }
     Copy-Item $saveFile "$script:Run\warehouse.sav.after" -ErrorAction SilentlyContinue
     Copy-Item "$script:Run\warehouse.sav.before" $saveFile -Force

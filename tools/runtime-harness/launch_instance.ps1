@@ -1,6 +1,8 @@
-param([string]$Instance, [switch]$NoHarness, [switch]$Server)
-# Runs inside the interactive desktop session (started by a scheduled task created in oni_task.ps1).
-$d = "D:\oni-test\$Instance"
+param([string]$Instance, [switch]$NoHarness, [switch]$Server, [string]$Root = '')
+# Runs inside the interactive desktop session (started by a scheduled task created in oni_task.ps1). -Root: the test root
+# (oni_task.ps1 passes its own; else $env:ONI_TEST_ROOT, the folder above this scripts folder, or D:\oni-test).
+if ($Root -eq '') { $Root = if ($env:ONI_TEST_ROOT) { $env:ONI_TEST_ROOT.TrimEnd('\') } elseif ((Split-Path $PSScriptRoot -Leaf) -eq 'scripts') { Split-Path $PSScriptRoot -Parent } else { 'D:\oni-test' } }
+$d = "$Root\$Instance"
 if (-not $NoHarness) {
     $env:ONI_TOGETHER_TEST_DIR = "$d\harness"
     $env:ONI_TOGETHER_KLEI_ROOT = "$d\klei"

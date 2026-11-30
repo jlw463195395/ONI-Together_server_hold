@@ -15,7 +15,7 @@ param([int]$Seed = 424244, [string]$Colony = 'OTHostFlowTest', [ValidateRange(2,
       [ValidateSet('none', 'random', 'all')][string]$StoryTraits = 'none', [switch]$SharedImmigration, [int]$WorldGenTimeoutSec = 1800,
       [string[]]$AllowErrorPattern = @())
 $ErrorActionPreference = 'Continue'
-. D:\oni-test\scripts\oni_ctl.ps1
+. "$PSScriptRoot\oni_ctl.ps1"
 $script:Failures = 0
 function Check([string]$Name, [bool]$Ok, [string]$Detail) {
     if ($Ok) { "PASS $Name :: $Detail" } else { $script:Failures++; "FAIL $Name :: $Detail" }
