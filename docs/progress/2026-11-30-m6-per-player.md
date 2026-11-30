@@ -113,3 +113,14 @@ TESTS_EXIT=0
 - 专用服务器上，若第一个认领者认领的不是起始世界，无主槽位里迁移来的目标要等有人认领起始世界才被继承；在此之前无主世界的点数进第一个认领者的队列。
 - 复制人归属按"当前所在世界"：去别人母星帮忙的复制人在那段时间算对方的（只影响筛选显示和新复制人入表，不会自动换表）。
 - 原有的按下标同步作息表在两人同时新建表时仍可能错位（本分支未改变这一点）。
+
+## 9. 2026-12-01 合并入 `integration/20261130b`（协议 16）与 188 实机验证
+
+- 合并提交：`6dcdc325`（协议升至 16，与 `m6/pod-mail` 一并合入 `integration/20261130b`），8ka 0 错误、303/303 核心单测通过。
+- 修复提交：`405de872`（DLL `0e761dd2edac8f3937824f71a3e2c6643cff8f32a85bc82d9c2ff894ad6b4bc8`）：
+  1. `PlayerSchedulePatches.cs`：客户端在 `ScheduleManager.OnAddDupe` 收到新仿生复制人时不再本地自建仿生默认作息表并广播，消除与主机并发建表造成的重复仿生表与下标错位。
+  2. `PerPlayerCommands.cs`：`world:N` 在专用服无主世界时解析为空槽位 `""`；`ScheduleSnapshot` 附带 `bionic` 标记。
+  3. `scenario_per_player.ps1`：默认种子改为 `424244`，修正内层 `-match` 覆盖 `$Matches` 导致的科技 ID 解析空串，`Test-CrewIn` 跳过按设计走原版仿生默认表的仿生复制人。
+- 188 实机验证结果（0 `[ERROR]`）：
+  - `scenario_per_player.ps1`（监听，构建 `6dcdc325`）：**PASS（`failures=0`，2 次启动 0 `[ERROR]`）**。
+  - `scenario_per_player.ps1 -Server`（专用服，构建 `405de872`，`D:\oni-test\runs\20261201-012855-per-player`）：**PASS（`failures=0`，2 次启动 0 `[ERROR]`）**，含仿生复制人时主客作息表下标与主人 100% 一致，双方研究目标/合并加点（40%）/共享完成清空/读档重载恢复全过。
