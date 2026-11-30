@@ -265,7 +265,20 @@ namespace ONI_Together.Patches.GamePatches
 
 			// Wait for end of frame to ensure proper initialization
 			yield return SequenceUtil.WaitForNextFrame;
-			container.SetMinion(stats);
+			// The screen can rebuild its cards in between (new options at a new cycle, a reroll from another
+			// player): the card this coroutine was started for is destroyed then, and SetMinion would throw a
+			// NullReferenceException that ONI shows as a crash screen (play test with friends, 2026-11-30).
+			if (container == null || container.gameObject == null)
+				yield break;
+			try
+			{
+				container.SetMinion(stats);
+			}
+			catch (System.Exception e)
+			{
+				DebugConsole.LogWarning($"[ImmigrantScreen] SetMinionDelayed: card went away while it was filled: {e.GetType().Name}");
+				yield break;
+			}
 			// A reroll mod (DGSM) wires the button of the cards ImmigrantScreen.Initialize built; cards rebuilt
 			// here got vanilla's starter-pool handler from OnSpawn (CharacterContainer) or none (care packages).
 			// Rebind to the immigrant reroll, which our Reshuffle patches broadcast.
@@ -286,6 +299,8 @@ namespace ONI_Together.Patches.GamePatches
 
 			// Wait for end of frame to ensure proper initialization
 			yield return SequenceUtil.WaitForNextFrame;
+			if (carePackageContainer == null || carePackageContainer.gameObject == null)
+				yield break;   // the card was rebuilt in between (see SetMinionDelayed)
 			carePackageContainer.info = pkg;
 			var packageInstance = new CarePackageContainer.CarePackageInstanceData();
 			if (carePackageContainer.animController != null)
