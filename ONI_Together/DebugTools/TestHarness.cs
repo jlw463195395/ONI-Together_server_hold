@@ -198,6 +198,7 @@ namespace ONI_Together.DebugTools
 		///  entdiff HOST_JSON CLIENT_JSON NAME [DETAIL] (per-object diff of two entity dumps)
 		///  claims [NAME] | claim WORLD|first [random] [force] | save [PATH]  (shared-universe claim flow)
 		///  worlds [NAME] (every world: start, discovered, printing pods, duplicants) | stories (story traits of the game)
+		///  dialogs [close] (the game's confirm dialogs; close presses their OK) | resolution [W H] (windowed size)
 		///  picker [state NAME|open|menu|close|select W|crew|claim|later|reroll I|rename I NAME|confirm|back|esc|shot NAME]  (home picker UI)
 		/// </summary>
 		private static string PauseStatus()
@@ -227,6 +228,10 @@ namespace ONI_Together.DebugTools
 					return ONI_Together.SharedUniverse.SharedUniverseCommands.Save(a);
 				case "stories":
 					return ONI_Together.SharedUniverse.SharedUniverseCommands.Stories();
+				case "dialogs":
+					return ONI_Together.SharedUniverse.SharedUniverseCommands.Dialogs(a);
+				case "resolution":
+					return ONI_Together.SharedUniverse.SharedUniverseCommands.Resolution(a);
 				case "picker":
 					return ONI_Together.SharedUniverse.SharedUniverseCommands.Picker(a, WriteJson);
 				case "xy":

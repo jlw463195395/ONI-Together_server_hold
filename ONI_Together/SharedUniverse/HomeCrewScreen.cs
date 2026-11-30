@@ -246,7 +246,36 @@ namespace ONI_Together.SharedUniverse
 				}
 				LayoutRebuilder.ForceRebuildLayoutImmediate(panel);
 			}
-			DebugConsole.Log($"[SharedUniverse] Crew cards {string.Join(",", sizes)}{(collapsed ? " (collapsed, now " + FallbackCardSize + ")" : string.Empty)}; panel {panel.rect.width:F0}x{panel.rect.height:F0}; screen {Screen.width}x{Screen.height}; layout {_layoutNote}.");
+			string room = MakeRoomForCardControls(panel);
+			DebugConsole.Log($"[SharedUniverse] Crew cards {string.Join(",", sizes)}{(collapsed ? " (collapsed, now " + FallbackCardSize + ")" : string.Empty)}; panel {panel.rect.width:F0}x{panel.rect.height:F0}; screen {Screen.width}x{Screen.height}; layout {_layoutNote}; {room}.");
+		}
+
+		/// <summary>
+		/// Each card carries its reroll, interest and model controls in a bar above its own rect (188, 2560x1440: the bar
+		/// covered the hint line under the title). The printing pod's screen leaves room for it around its card row; here the
+		/// cards row gets padding for whatever the cards draw outside their rects, measured on the cards themselves.
+		/// </summary>
+		private string MakeRoomForCardControls(RectTransform panel)
+		{
+			if (!containerParent.TryGetComponent(out LayoutGroup group))
+				return "no card row layout";
+			float above = 0f, below = 0f;
+			foreach (var card in Cards)
+			{
+				var rect = card.GetComponent<RectTransform>();
+				Bounds bounds = RectTransformUtility.CalculateRelativeRectTransformBounds(rect);
+				above = Mathf.Max(above, bounds.max.y - rect.rect.yMax);
+				below = Mathf.Max(below, rect.rect.yMin - bounds.min.y);
+			}
+			int top = Mathf.Clamp(Mathf.CeilToInt(above), 0, 160);
+			int bottom = Mathf.Clamp(Mathf.CeilToInt(below), 0, 160);
+			if (top > 0 || bottom > 0)
+			{
+				var padding = group.padding;
+				group.padding = new RectOffset(padding.left, padding.right, padding.top + top + (top > 0 ? 6 : 0), padding.bottom + bottom);
+				LayoutRebuilder.ForceRebuildLayoutImmediate(panel);
+			}
+			return $"controls outside the cards {above:F0} above, {below:F0} below; panel now {panel.rect.width:F0}x{panel.rect.height:F0}";
 		}
 
 		private void EnsureSwimming(CharacterContainer card)

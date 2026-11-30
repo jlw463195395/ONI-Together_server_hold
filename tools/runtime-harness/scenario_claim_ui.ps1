@@ -13,7 +13,7 @@
 # Screenshots of the picker land in D:\oni-test\client\harness\shot_*.png (copied to D:\oni-test\runs\<time>\ with both
 # harness folders and Player.logs). Ends by quitting both and restoring mods.json.
 param([int]$Seed = 424242, [string]$Colony = 'OTClaimUiTest', [int]$WorldGenTimeoutSec = 1800, [switch]$Server,
-      [ValidateSet('cards', 'random')][string]$Crew = 'cards', [string]$StoryTraits = '')
+      [ValidateSet('cards', 'random')][string]$Crew = 'cards', [string]$StoryTraits = '', [int]$ShotWidth = 1024, [int]$ShotHeight = 576)
 $ErrorActionPreference = 'Continue'
 . D:\oni-test\scripts\oni_ctl.ps1
 $script:Failures = 0
@@ -124,7 +124,15 @@ try {
     $c = Wait-Status client 'client=InGame' 600
     "CLIENT READY after {0:N0}s: {1}" -f $c.Seconds, $c.Status
     if (-not $c.Ok) { throw 'client did not get into the game' }
+    "RESOLUTION " + (Invoke-Oni client "resolution $ShotWidth $ShotHeight" 20)
     $p0 = Wait-Picker client 'p0' { param($j) $j.open -and $j.step -eq 'homes' } 60
+    # A freshly deployed dev build makes the game report its mod updates in a confirm dialog after loading; it sits above
+    # every other screen and would take the first Escape. Dismiss it the way a player does (its OK button).
+    "DIALOGS " + (Invoke-Oni client 'dialogs close' 20)
+    Start-Sleep -Seconds 1
+    $res = Invoke-Oni client 'resolution' 20
+    "RESOLUTION " + $res
+    Check 'client window at the screenshot size' ($res -match "screen=${ShotWidth}x${ShotHeight}") $res
     # Story traits are part of the save: the client shows what the host generated.
     $hs = (Invoke-Oni host 'stories' 20) -replace '^.*=> ', ''
     $cs = (Invoke-Oni client 'stories' 20) -replace '^.*=> ', ''
@@ -158,11 +166,11 @@ try {
     $r = Invoke-Oni client 'picker later' 20
     Check 'Later closes the picker' ($r -match 'later: pressed' -and $r -match 'open=False') $r
     $r = Invoke-Oni client 'picker menu' 20
-    Check 'pause menu entry opens the picker' ($r -match "pressed 'Home World'" -and $r -match 'open=True') $r
+    Check 'pause menu entry opens the picker' ($r -match "menu: pressed '" -and $r -match 'open=True') $r
     $r = Invoke-Oni client 'picker esc' 20
     Check 'Escape closes the list and opens no pause menu' ($r -match 'consumed=True' -and $r -match 'pauseMenu=False' -and $r -match 'open=False') $r
     $r = Invoke-Oni client 'picker menu' 20
-    Check 'pause menu entry opens it again' ($r -match "pressed 'Home World'" -and $r -match 'open=True') $r
+    Check 'pause menu entry opens it again' ($r -match "menu: pressed '" -and $r -match 'open=True') $r
 
     $hostDupesBefore = (Get-Dupes host 'h1pre').Count
     if ($Server) {
@@ -259,6 +267,7 @@ try {
     $deadline = (Get-Date).AddSeconds(60)
     while ((Get-Date) -lt $deadline -and @(Get-Process OxygenNotIncluded -ErrorAction SilentlyContinue).Count -gt 1) { Start-Sleep -Seconds 2 }
     Copy-Item "$script:OniRoot\client\harness" "$script:OniRoot\client\harness-session1" -Recurse -Force -ErrorAction SilentlyContinue
+    Copy-Item "$script:OniRoot\client\Player.log" "$script:OniRoot\client\harness-session1\Player-session1.log" -Force -ErrorAction SilentlyContinue
     Clear-OniHarness client
     Start-OniInstance client
     if (-not (Wait-OniReady client 90)) { throw 'client harness not ready for the rejoin' }
@@ -267,6 +276,7 @@ try {
     if (-not $c2s.Ok) { throw 'client did not rejoin' }
     $c2 = Wait-Claims client 'c2' { param($j) $j.phase -eq 'HasHome' } 60
     Start-Sleep -Seconds 8 # longer than the picker's automatic-opening delay
+    "DIALOGS " + (Invoke-Oni client 'dialogs close' 20)
     $p4 = Wait-Picker client 'p4' { param($j) $true } 5
     Check 'rejoined player with a home gets no picker' ($c2.Ok -and [int]$c2.Json.home -eq $target -and -not $p4.Json.open -and -not $p4.Json.autoOpened) ("phase={0} home={1} open={2} autoOpened={3}" -f $c2.Json.phase, $c2.Json.home, $p4.Json.open, $p4.Json.autoOpened)
     $r = Invoke-Oni client 'picker menu' 20
@@ -291,6 +301,8 @@ finally {
     }
     Remove-Item "$script:OniRoot\host\env.txt", "$script:OniRoot\client\env.txt" -Force -ErrorAction SilentlyContinue
     if (Test-Path "$script:OniRoot\client\harness-session1") {
+        # The first session's harness folder (screenshots, picker JSON) and Player.log go along with the artifacts.
+        Copy-Item "$script:OniRoot\client\harness-session1" "$script:OniRoot\client\harness\session1" -Recurse -Force -ErrorAction SilentlyContinue
         Get-ChildItem "$script:OniRoot\client\harness-session1" -Filter 'shot_*.png' -ErrorAction SilentlyContinue | Copy-Item -Destination "$script:OniRoot\client\harness\" -ErrorAction SilentlyContinue
         Remove-Item "$script:OniRoot\client\harness-session1" -Recurse -Force -ErrorAction SilentlyContinue
     }

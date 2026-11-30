@@ -142,6 +142,59 @@ namespace ONI_Together.SharedUniverse
 			return $"stories={stories.Count} [{string.Join(";", stories)}] settings={settings?.Count ?? 0}[{chosen}]";
 		}
 
+		/// <summary>
+		/// dialogs [close]: the game's confirm dialogs on screen (title, first line of the message); "close" presses each one's
+		/// own OK button as a player would, e.g. the mod-update report a freshly deployed dev build brings up after loading
+		/// (it sits above every other screen and takes the first Escape).
+		/// </summary>
+		public static string Dialogs(string[] a)
+		{
+			bool close = a.Length > 1 && string.Equals(a[1], "close", System.StringComparison.OrdinalIgnoreCase);
+			var found = new List<string>();
+			foreach (var dialog in UnityEngine.Object.FindObjectsByType<ConfirmDialogScreen>(UnityEngine.FindObjectsSortMode.None))
+			{
+				if (dialog == null || !dialog.gameObject.activeInHierarchy)
+					continue;
+				string title = dialog.titleText != null ? dialog.titleText.text : string.Empty;
+				string message = dialog.popupMessage != null ? dialog.popupMessage.text : string.Empty;
+				int end = message.IndexOf((char)10);
+				if (end >= 0)
+					message = message.Substring(0, end);
+				string pressed = string.Empty;
+				if (close)
+				{
+					var ok = dialog.confirmButton != null ? dialog.confirmButton.GetComponent<KButton>() : null;
+					if (ok != null && ok.isInteractable && ok.gameObject.activeInHierarchy)
+					{
+						ok.SignalClick(KKeyCode.Mouse0);
+						pressed = " -> OK pressed";
+					}
+					else
+					{
+						dialog.OnSelect_OK();
+						pressed = " -> OnSelect_OK";
+					}
+				}
+				found.Add($"'{title.Trim()}' {message.Trim()}{pressed}");
+			}
+			return $"dialogs={found.Count}" + (found.Count > 0 ? " " + string.Join(" | ", found) : string.Empty);
+		}
+
+		/// <summary>
+		/// resolution [W H]: the window size, or a windowed W x H (Screen.SetResolution, applied at the end of the frame), so a
+		/// scenario can check the UI at a small screen whatever resolution the game's own settings restored at boot.
+		/// </summary>
+		public static string Resolution(string[] a)
+		{
+			string now = $"screen={UnityEngine.Screen.width}x{UnityEngine.Screen.height} mode={UnityEngine.Screen.fullScreenMode}";
+			if (a.Length < 3)
+				return now;
+			if (!int.TryParse(a[1], NumberStyles.None, CultureInfo.InvariantCulture, out int width) || !int.TryParse(a[2], NumberStyles.None, CultureInfo.InvariantCulture, out int height) || width < 640 || height < 360)
+				return "usage: resolution [W H] (at least 640x360)";
+			UnityEngine.Screen.SetResolution(width, height, UnityEngine.FullScreenMode.Windowed);
+			return $"requested {width}x{height} windowed (was {now})";
+		}
+
 		/// <summary>save [PATH]: SaveLoader.Save to the active save file (or PATH), so a scenario can reload the colony.</summary>
 		public static string Save(string[] a)
 		{
