@@ -232,7 +232,7 @@ namespace ONI_Together.DebugTools
 		///  synccfg [legacy|m5] [key=value ...] (M5 switches, live) | world N (look at world N)
 		///  cells TAG (per-world, per-chunk cell digests) | celldiff HOST_JSON CLIENT_JSON NAME [WORST]
 		///  resync [NAME [reset]] | resync reset | resync hold on|off | resync world W [PLAYER] | resync chunk W CX CY [PLAYER] | resync inject heat|mass|solid [CELL]
-		///  rockets [NAME] | rocketbuild findpad|pad CELL|PAD [ENGINE] [HABITAT] | rocketop base|add|convert|remove|up|down TARGET [PREFAB] | rocketfly ... (rocket sync, see RocketCommands / RocketFlightCommands)
+		///  rockets [NAME] | rocketbuild findpad|pad CELL|above MODULE PREFAB|PAD [ENGINE] [HABITAT] | rocketop base|add|convert|remove|up|down TARGET [PREFAB] | rocketfly ... (rocket sync, see RocketCommands / RocketFlightCommands)
 		///  kill NETID|NAME [DEATH_ID] | deaths  (duplicant death sync test and counters)
 		/// </summary>
 		private static string PauseStatus()

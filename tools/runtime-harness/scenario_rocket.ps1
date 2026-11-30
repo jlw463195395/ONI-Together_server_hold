@@ -171,9 +171,17 @@ function Invoke-FlightScenario {
     Check 'pads built on A and B' (($pa -match '=> pad=') -and ($pb -match '=> pad=')) "$pa | $pb"
     $padBNetId = if ($pb -match '=> pad=(-?\d+)@') { $Matches[1] } else { "cell:$padB" }
     Start-Sleep -Seconds 2
-    $built = Invoke-Oni host "rocketbuild cell:$padA $Engine $Habitat $Extra" 30
+    $built = Invoke-Oni host "rocketbuild cell:$padA $Engine $Habitat" 30
     Check 'rocket built on A' (($built -match '=> built craft=') -and ($built -notmatch 'FAILED')) $built
     $craft = [int](Get-Field $built 'craft')
+    if ($craft -gt 0 -and $Extra) {
+        $extras = @($Extra -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        for ($i = 0; $i -lt $extras.Count; $i++) {
+            Start-Sleep -Seconds 1
+            $ex = Invoke-Oni host "rocketbuild above craft:${craft}:$i $($extras[$i])" 30
+            Check "rocket extra $($extras[$i]) added on A" (($ex -match '=> above ') -and ($ex -notmatch 'FAILED')) $ex
+        }
+    }
     Start-Sleep -Seconds 4
     "FUEL " + (Invoke-Oni host "rocketfly fuel $craft" 30)
     $load = Invoke-Oni host "rocketfly cargo $craft $CargoItem $CargoKg" 30
