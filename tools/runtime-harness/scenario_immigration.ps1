@@ -1,20 +1,29 @@
-# Per-world printing pods on 188 (plan D4). The host generates a new universe without clicks and hosts it; the client joins
-# and claims the first fresh home (ONI_TOGETHER_AUTO_CLAIM=first,random). Driven by the TestHarness "immigration" command
-# (open/pick/reject press the real screen buttons):
-#  1. every home has a pod (needs liweijin's HomeBaseSpawner, 7de16bc7) and its own timer; the start world took vanilla's
-#     global timer and runs on a listen server (halts while unclaimed on a dedicated one, -Server); unclaimed homes halt;
-#     the global timer mirrors the start world. Homes are read from the host's claim data, never by name or count.
-#  2. the client copies the host's values (compared while paused); the client's home restarted at the first interval;
-#     timers run independently.
-#  3. "immigration time" opens printables at the client's home only; the client opens its pod and the host locks the client's
-#     cards for that world; on a listen server the host opens the start world's pod at the same time (two screens, two sets).
-#  4. the client prints at its home: only that world's printables are consumed (print count +1, next interval) and the
-#     host's screen on the start world stays open; the host prints there next; the client then rejects its next printables.
-#  5. save, quit, reload: the per-world timers survive without a second migration.
-# -SharedImmigration hosts the same universe with vanilla's shared timer (ONI_TOGETHER_PER_WORLD_IMMIGRATION=0) and checks
-# that one print ends the printables of every pod. Ends by quitting both and restoring mods.json.
-param([int]$Seed = 424242, [string]$Colony = 'OTImmigrationTest', [int]$WorldGenTimeoutSec = 1800, [switch]$Server,
-      [switch]$SharedImmigration, [switch]$SkipReload)
+# Per-world printing pods on 188 (plan D4), driven by the TestHarness "immigration" command (open/pick/reject press the real
+# screen buttons). The host generates a new universe without clicks and hosts it (listen server; -Server: dedicated); the
+# client joins and claims the first fresh home (ONI_TOGETHER_AUTO_CLAIM=first,random). Homes come from the host's claim
+# data, never by name or count.
+#  1. every home has a pod and its own timer; the start world took vanilla's global timer and runs on a listen server (halts
+#     while unclaimed on a dedicated one); unclaimed homes halt; the global timer mirrors the start world; SCHEDULE logs the
+#     vanilla interval table.
+#  2. the client copies the host's values; its home restarted at the first interval; claimed homes tick on their own.
+#  3. printables at the client home only. Notification rule (owner decision): only the home's owner and players viewing that
+#     world get the "printables available" notification; the pod's status item stays for everyone (":quiet" copy). The
+#     client opens its pod and the host locks the client's cards; on a listen server the host opens the start world's pod
+#     at the same time (two screens, two option sets).
+#  4. the client prints at its home (only that world is consumed), the host prints at the start world, the client rejects
+#     its next printables; both sides count the new duplicants; per-entity diff 0.
+#  5. printables left open at the client home, save, quit, reload: the save holds every home's timer as before, no second
+#     migration; the client rejoins, gets every home's state and prints the kept printables; per-entity diff 0.
+#  6. switch (-SkipSwitch skips): reload with ONI_TOGETHER_PER_WORLD_IMMIGRATION=0, vanilla's shared timer continues from
+#     the start world and one print ends the printables of every pod; save; reload per-world: the start world takes the
+#     shared timer again, the other homes keep their per-world timers.
+# -SharedImmigration: a new universe on vanilla's shared timer. -OldSave <path>: a shared-universe save written before
+# per-world pods (with -Server for a dedicated-server save: the empty server stays paused, so the timers hold still): its
+# global timer is read with the shared timer, then per world the start world inherits it, other homes start at the first
+# interval, the client joins and copies the host, and a reload keeps the migrated data. Ends by quitting both, restoring
+# mods.json and the screen settings; artifacts go to D:\oni-test\runs\<time>-immigration.
+param([int]$Seed = 424244, [string]$Colony = 'OTImmigrationTest', [int]$WorldGenTimeoutSec = 1800, [switch]$Server,
+      [switch]$SharedImmigration, [switch]$SkipReload, [switch]$SkipSwitch, [string]$OldSave = '')
 $ErrorActionPreference = 'Continue'
 . D:\oni-test\scripts\oni_ctl.ps1
 $script:Failures = 0
@@ -35,8 +44,96 @@ function Set-OniEnv([string]$Instance, [hashtable]$Vars) {
     $lines = @($Vars.GetEnumerator() | ForEach-Object { "{0}={1}" -f $_.Key, $_.Value })
     [IO.File]::WriteAllLines("$script:OniRoot\$Instance\env.txt", $lines, (New-Object Text.UTF8Encoding($false)))
 }
+# -Recurse: a subfolder left in harness\ made Remove-Item fail and commands.txt survive.
 function Clear-OniHarness([string]$Instance) {
-    Remove-Item "$script:OniRoot\$Instance\harness\*", "$script:OniRoot\$Instance\env.txt" -Force -ErrorAction SilentlyContinue
+    Remove-Item "$script:OniRoot\$Instance\harness\*", "$script:OniRoot\$Instance\env.txt" -Recurse -Force -ErrorAction SilentlyContinue
+}
+function Get-Field([string]$Line, [string]$Name) { if ($Line -match "$Name=(\S+)") { return $Matches[1] }; return '' }
+function Count-Log([string]$Instance, [string]$Pattern) {
+    return @(Select-String -Path "$script:OniRoot\$Instance\Player.log" -Pattern $Pattern -ErrorAction SilentlyContinue).Count
+}
+function Show-LogLines([string]$Instance, [string]$Pattern, [int]$Max) {
+    @(Select-String -Path "$script:OniRoot\$Instance\Player.log" -Pattern $Pattern -ErrorAction SilentlyContinue | Select-Object -First $Max) |
+        ForEach-Object { $t = $_.Line.Trim(); "  LOG {0}: {1}" -f $Instance, $t.Substring(0, [Math]::Min(260, $t.Length)) }
+}
+# Both harness folders and Player.logs of a phase (every launch rewrites Player.log) into this run's folder.
+function Save-Phase([string]$Phase) {
+    foreach ($instance in 'host', 'client') {
+        Copy-Item "$script:OniRoot\$instance\harness" "$run\$Phase-$instance-harness" -Recurse -ErrorAction SilentlyContinue
+        Copy-Item "$script:OniRoot\$instance\Player.log" "$run\$Phase-$instance-Player.log" -ErrorAction SilentlyContinue
+    }
+}
+# Dumps every networked object on both sides (paused) and diffs them; Divergent = -1 when the report is missing.
+function Invoke-EntDiff([string]$Tag) {
+    $he = Invoke-Oni host "entities h$Tag" 120
+    $ce = Invoke-Oni client "entities c$Tag" 120
+    Invoke-Oni client "entdiff D:\oni-test\host\harness\entities_h$Tag.json D:\oni-test\client\harness\entities_c$Tag.json hc$Tag 150" 180 | Out-Null
+    $report = "D:\oni-test\client\harness\entdiff_hc$Tag.txt"
+    $out = @("ENTITIES host: " + ($he -replace '^.*=> ', ''), "ENTITIES client: " + ($ce -replace '^.*=> ', ''))
+    if (-not (Test-Path $report)) { return @{ Divergent = -1; Lines = $out + "ENTDIFF $Tag missing" } }
+    $lines = @(Get-Content $report)
+    $out += @($lines | Where-Object { $_ -match '^(ENTDIFF|  PREFAB)' } | Select-Object -First 16)
+    $divergent = if ($lines.Count -gt 0 -and $lines[0] -match 'divergent=(\d+)') { [int]$Matches[1] } else { -1 }
+    return @{ Divergent = $divergent; Lines = $out }
+}
+function Stop-Both([switch]$HostOnly) {
+    if (-not $HostOnly) { Invoke-Oni client 'quit' 15 | Out-Null }
+    Invoke-Oni host 'quit' 15 | Out-Null
+    $deadline = (Get-Date).AddSeconds(60)
+    while ((Get-Date) -lt $deadline -and (Get-Process OxygenNotIncluded -ErrorAction SilentlyContinue)) { Start-Sleep -Seconds 2 }
+    Stop-OniProcesses
+}
+# Host loads a save ($Env: ONI_TOGETHER_AUTO=host|path|ip|port and other one-shot variables) and hosts it.
+function Start-Host([hashtable]$Env, [string]$Phase) {
+    Clear-OniHarness host; Clear-OniHarness client
+    Set-OniEnv host $Env
+    $t = Get-Date
+    Start-OniInstance host -Server:$Server
+    if (-not (Wait-OniReady host 90)) { throw "host harness not ready ($Phase)" }
+    $r = Wait-Status host 'inSession=True.*inGame=True' 600
+    "HOST LOADED ($Phase) after {0:N0}s: {1}" -f ((Get-Date) - $t).TotalSeconds, $r.Status
+    if (-not $r.Ok) { throw "host did not load the save ($Phase)" }
+    "DIALOGS host: " + ((Invoke-Oni host 'dialogs close' 20) -replace '^.*=> ', '')
+}
+function Join-Client([hashtable]$Env, [string]$Phase) {
+    if ($null -ne $Env) { Set-OniEnv client $Env }
+    Start-OniInstance client
+    if (-not (Wait-OniReady client 90)) { throw "client harness not ready ($Phase)" }
+    $c = Wait-Status client 'client=InGame' 600
+    "CLIENT IN GAME ($Phase) after {0:N0}s" -f $c.Seconds
+    if (-not $c.Ok) { throw "client did not get into the game ($Phase)" }
+    "DIALOGS client: " + ((Invoke-Oni client 'dialogs close' 20) -replace '^.*=> ', '')
+}
+# The pod of $World with printables notifies this side ($Expect) or shows the status item's quiet copy. Polls a few frames:
+# Telepad.Update swaps the status item on its next frame.
+function Wait-Notes([string]$Instance, [string]$Name, [int]$World, [bool]$Expect) {
+    $status = if ($Expect) { 'NewDuplicantsAvailable' } else { 'NewDuplicantsAvailable:quiet' }
+    $w = Wait-Pods $Instance $Name { param($j) $q = Get-Pod $j $World; $null -ne $q -and $q.status -eq $status -and (([int]$q.notified -gt 0) -eq $Expect) } 10
+    $p = Get-Pod $w.Json $World
+    $what = if ($Expect) { 'gets' } else { 'does not get' }
+    Check "$Instance $what the printables notification of w$World" ($w.Ok -and $null -ne $p -and [bool]$p.notifies -eq $Expect) ("status={0} notified={1} notifies={2} localHome={3} activeWorld={4}" -f $p.status, $p.notified, $p.notifies, $w.Json.localHome, $w.Json.activeWorld)
+}
+# Saved per-world data of a JSON (immigration NAME) as world -> @{ time; available; spawnIdx }.
+function Get-SavedPods($Json) {
+    $map = @{}
+    $saved = $Json.saved
+    if ($null -eq $saved) { return $map }
+    $ids = @($saved.worldIds); $times = @($saved.timeRemaining); $idx = @($saved.spawnIdx); $avail = @($saved.availableWorldIds | ForEach-Object { [int]$_ })
+    for ($i = 0; $i -lt $ids.Count; $i++) { $map[[int]$ids[$i]] = @{ time = [double]$times[$i]; available = ($avail -contains [int]$ids[$i]); spawnIdx = [int]$idx[$i] } }
+    return $map
+}
+# Homes of $Before (a paused snapshot) whose saved data in $After differs (time within 0.5 s).
+function Compare-Saved($Before, $After, [int[]]$Skip = @()) {
+    $saved = Get-SavedPods $After
+    $diffs = @()
+    foreach ($p in @($Before.worlds)) {
+        $w = [int]$p.world
+        if ($Skip -contains $w) { continue }
+        $s = $saved[$w]
+        if ($null -eq $s) { $diffs += "w$w not saved"; continue }
+        if ($s.available -ne [bool]$p.available -or $s.spawnIdx -ne [int]$p.spawnIdx -or [math]::Abs($s.time - [double]$p.time) -gt 0.5) { $diffs += ("w{0} saved t={1:N1} avail={2} idx={3} before t={4:N1} avail={5} idx={6}" -f $w, $s.time, $s.available, $s.spawnIdx, [double]$p.time, $p.available, $p.spawnIdx) }
+    }
+    return $diffs
 }
 function Wait-Json([string]$Instance, [string]$Command, [string]$File, [scriptblock]$Until, [int]$TimeoutSec) {
     $deadline = (Get-Date).AddSeconds($TimeoutSec)
@@ -94,25 +191,128 @@ function Wait-Cards([string]$Instance, [int]$TimeoutSec) {
         Start-Sleep -Seconds 1
     }
 }
-# Host test hook: 1 s left on $World's timer, run until the host reports its printables, pause again.
+# Host test hook: 1 s left on $World's timer, run until the host reports its printables, pause again. Returns only the
+# Wait-Pods result (any other output would turn it into an array); the hook's answer is in .Time.
 function New-Printables([int]$World, [string]$Name) {
     $r = Invoke-Oni host "immigration time $World 1" 20
-    "TIME $r"
     Set-HostPaused $false | Out-Null
     $w = Wait-Pods host $Name { param($j) (Get-Pod $j $World).available -or ($j.global.available -and -not $j.perWorld) } 60
     Set-HostPaused $true | Out-Null
+    $w.Time = ($r -replace '^.*=> ', '')
     return $w
+}
+# Vanilla shared immigration: printables for every pod at once (vanilla clients tick their own copy of the global timer,
+# so keep running until the client has them too); the client's print at its home ends them everywhere.
+function Test-SharedPrint([string]$Tag) {
+    "TIME " + (Invoke-Oni host "immigration time $clientHome 1" 20)
+    Set-HostPaused $false | Out-Null
+    $g = Wait-Pods host "${Tag}h" { param($j) $j.global.available } 60
+    $gc = Wait-Pods client "${Tag}c" { param($j) $j.global.available } 30
+    Set-HostPaused $true | Out-Null
+    Check "shared printables on both sides ($Tag)" ($g.Ok -and $gc.Ok) ("host avail={0} idx={1} client avail={2}" -f $g.Json.global.available, $g.Json.global.spawnIdx, $gc.Json.global.available)
+    $idx = [int]$g.Json.global.spawnIdx
+    $o = Invoke-Oni client "immigration open $clientHome" 20
+    Check "client opens its pod ($Tag)" ($o -match "opened w$clientHome") $o
+    Wait-Cards client 20 | Out-Null
+    $pick = Invoke-Oni client 'immigration pick 0' 20
+    "PICK $pick"
+    $ge = Wait-Pods host "${Tag}e" { param($j) -not $j.global.available } 15
+    Check "one print ends the shared printables ($Tag)" ($ge.Ok -and [int]$ge.Json.global.spawnIdx -eq $idx + 1) ("global avail={0} idx={1}" -f $ge.Json.global.available, $ge.Json.global.spawnIdx)
+    $deny = Invoke-Oni host "immigration open $start" 20
+    $deny2 = Invoke-Oni client "immigration open $start" 20
+    Check "no pod offers printables afterwards ($Tag)" ($deny -match 'button disabled' -and $deny2 -match 'button disabled') "host: $deny || client: $deny2"
+}
+
+# -OldSave: a shared-universe save written before per-world printing pods (no WorldImmigrationState data), on a copy.
+function Invoke-OldSaveFlow {
+    $dir = "$saveFiles\OTImmigrationOld"
+    $old = "$dir\" + (Split-Path $OldSave -Leaf)
+    if (-not (Test-Path $OldSave)) { throw "no old save at $OldSave" }
+    function Copy-OldSave { Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Force $dir | Out-Null; Copy-Item $OldSave $old -Force }
+
+    # A. vanilla's view of the old save: the global timer as it was saved.
+    Copy-OldSave
+    "OLD SAVE {0} -> {1} sha256={2}" -f $OldSave, $old, (Get-FileHash $old -Algorithm SHA256).Hash.Substring(0, 16)
+    Start-Host @{ ONI_TOGETHER_AUTO = "host|$old|127.0.0.1|8090"; ONI_TOGETHER_PER_WORLD_IMMIGRATION = '0' } 'old-shared'
+    $script:quitDone = $false
+    $o1 = Wait-Pods host 'o1' { param($j) $j.resolved } 60
+    "HOST PODS (shared) " + $o1.Line
+    Check 'old save: no per-world data, shared timer' ($o1.Ok -and $null -eq $o1.Json.saved -and $o1.Json.mode -eq 'Shared') ("mode={0} saved={1}" -f $o1.Json.mode, ($null -ne $o1.Json.saved))
+    $vanilla = $o1.Json.global
+    $initial = [double]$o1.Json.initial
+    "SCHEDULE initial={0} intervals=[{1}]" -f $initial, (@($o1.Json.schedule) -join ',')
+    "OLD GLOBAL t={0} avail={1} idx={2}" -f $vanilla.time, $vanilla.available, $vanilla.spawnIdx
+    $hc = Wait-Claims host 'o1c' { param($j) $j.shared } 30
+    $homes = @($hc.Json.homes)
+    "OLD HOMES " + (($homes | ForEach-Object { "w{0} owner={1} pod={2}" -f $_.world, $(if ("$($_.owner)" -ne '') { "$($_.owner)".Substring(0, [Math]::Min(13, "$($_.owner)".Length)) } else { '-' }), $_.pod }) -join '; ')
+    Stop-Both -HostOnly
+    $script:quitDone = $true
+    Save-Phase 'old-shared'
+
+    # B. per world: the start world inherits that timer, the other homes start at the first interval.
+    Copy-OldSave
+    Start-Host @{ ONI_TOGETHER_AUTO = "host|$old|127.0.0.1|8090" } 'old-perworld'
+    $script:quitDone = $false
+    $podCount = @($homes | Where-Object { $_.pod }).Count
+    $o2 = Wait-Pods host 'o2' { param($j) $j.resolved -and $j.perWorld -and @($j.worlds).Count -ge $podCount } 60
+    "HOST PODS " + $o2.Line
+    Show-LogLines host '\[SharedUniverse\] Printing pod' 12
+    $start = [int]$o2.Json.start
+    $s = Get-Pod $o2.Json $start
+    Check 'old save migrates to per-world pods' ($o2.Ok -and $o2.Json.migrated -eq $true -and $null -eq $o2.Json.saved) ("mode={0} migrated={1} timers={2}/{3}" -f $o2.Json.mode, $o2.Json.migrated, @($o2.Json.worlds).Count, $podCount)
+    $lg = $o2.Json.loadedGlobal
+    Check 'the global timer loaded as vanilla saw it' ([math]::Abs([double]$lg.time - [double]$vanilla.time) -le 0.5 -and [int]$lg.spawnIdx -eq [int]$vanilla.spawnIdx -and [bool]$lg.available -eq [bool]$vanilla.available) ("loaded t={0} avail={1} idx={2}" -f $lg.time, $lg.available, $lg.spawnIdx)
+    Check 'the start world inherited the global timer' ($null -ne $s -and [int]$s.spawnIdx -eq [int]$vanilla.spawnIdx -and [bool]$s.available -eq [bool]$vanilla.available -and [double]$s.time -le [double]$vanilla.time + 0.5 -and [double]$s.time -ge [double]$vanilla.time - 30) ("{0} vanilla t={1} idx={2}" -f (Show-Pod $s), $vanilla.time, $vanilla.spawnIdx)
+    $claimed = @($homes | Where-Object { "$($_.owner)" -ne '' } | ForEach-Object { [int]$_.world })
+    $others = @(@($o2.Json.worlds) | Where-Object { [int]$_.world -ne $start })
+    Check 'the other homes start at the first interval' ($others.Count -ge 1 -and @($others | Where-Object { [int]$_.spawnIdx -ne 0 -or $_.available -or [double]$_.time -gt $initial + 0.5 -or [double]$_.time -lt $initial - 30 }).Count -eq 0) (($others | ForEach-Object { Show-Pod $_ }) -join ' | ')
+    Check 'claimed homes take part, unclaimed homes halt' (@(@($o2.Json.worlds) | Where-Object { [bool]$_.takesPart -ne (($claimed -contains [int]$_.world) -or ([int]$_.world -eq $start -and -not $Server)) }).Count -eq 0) ("claimed=[{0}] :: {1}" -f ($claimed -join ','), (Show-Pods $o2.Json))
+    Check 'global timer mirrors the start world' ($null -ne $s -and [math]::Abs([double]$o2.Json.global.time - [double]$s.time) -lt 0.5 -and [int]$o2.Json.global.spawnIdx -eq [int]$s.spawnIdx) ("global t={0} idx={1}" -f $o2.Json.global.time, $o2.Json.global.spawnIdx)
+
+    # C. the client joins (its key may own a home of the old save) and copies the host.
+    Join-Client $null 'old'
+    $oc = Wait-Claims client 'o3c' { param($j) $j.phase -ne 'WaitingForInfo' } 60
+    "CLIENT CLAIMS " + ($oc.Line -replace '^.*=> ', '')
+    if (-not (Set-HostPaused $true)) { 'INFO host did not report a pause' }
+    Start-Sleep -Seconds 2
+    $o3 = Wait-Pods host 'o3' { param($j) $true } 10
+    $o3c = Wait-Pods client 'o3p' { param($j) $j.resolved -and $j.perWorld -and (Test-SamePods $o3.Json $j) } 30
+    Check 'client copies every home timer of the migrated save' $o3c.Ok ("host: {0} || client: {1}" -f (Show-Pods $o3.Json), (Show-Pods $o3c.Json))
+    Check 'client runs the host save per world without migrating' ($o3c.Json.perWorld -and -not $o3c.Json.authority -and $o3c.Json.migrated -eq $false) ("mode={0} authority={1} migrated={2}" -f $o3c.Json.mode, $o3c.Json.authority, $o3c.Json.migrated)
+    $e = Invoke-EntDiff 'old'
+    $e.Lines
+    Check 'per-entity diff 0 on the migrated save' ($e.Divergent -eq 0) "divergent=$($e.Divergent)"
+
+    # D. the migrated data survives a reload (no second migration).
+    $o4 = Wait-Pods host 'o4' { param($j) $true } 10
+    $sv = Invoke-Oni host 'save' 180
+    Check 'host saved the migrated colony' ($sv -match 'saved ') $sv
+    Stop-Both
+    $script:quitDone = $true
+    Save-Phase 'old-perworld'
+    Start-Host @{ ONI_TOGETHER_AUTO = "host|$old|127.0.0.1|8090" } 'old-reload'
+    $script:quitDone = $false
+    $o5 = Wait-Pods host 'o5' { param($j) $j.resolved } 60
+    $lost = @(Compare-Saved $o4.Json $o5.Json)
+    Check 'the reloaded save keeps the migrated timers, no second migration' ($o5.Json.perWorld -and $o5.Json.migrated -eq $false -and [int]$o5.Json.saved.version -eq 1 -and [int]$o5.Json.saved.mode -eq 1 -and $lost.Count -eq 0) ("migrated={0} saved v{1} mode={2} {3}" -f $o5.Json.migrated, $o5.Json.saved.version, $o5.Json.saved.mode, ($lost -join '; '))
 }
 
 $perWorld = -not $SharedImmigration
-"MODE seed=$Seed colony=$Colony server=$Server perWorld=$perWorld reload=$(-not $SkipReload)"
+"MODE seed=$Seed colony=$Colony server=$Server perWorld=$perWorld reload=$(-not $SkipReload) switch=$(-not $SkipSwitch) oldSave=$OldSave"
+$run = "$script:OniRoot\runs\" + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-immigration'
+New-Item -ItemType Directory -Force $run | Out-Null
 $aborted = $false
 $quitDone = $false
 $saveFiles = "$script:OniRoot\host\klei\OxygenNotIncluded\save_files"
 Clear-OniTest
 Clear-OniHarness host; Clear-OniHarness client
-Get-ChildItem $saveFiles -Directory -Filter "$Colony*" -ErrorAction SilentlyContinue | ForEach-Object { "removing old colony folder $($_.FullName)"; Remove-Item $_.FullName -Recurse -Force }
+"SCREEN " + ((& "$script:OniRoot\scripts\screen_prefs.ps1" -Mode save) -join ' | ')
+if ($OldSave -eq '') {
+    Get-ChildItem $saveFiles -Directory -Filter "$Colony*" -ErrorAction SilentlyContinue | ForEach-Object { "removing old colony folder $($_.FullName)"; Remove-Item $_.FullName -Recurse -Force }
+}
 try {
+    if ($OldSave -ne '') { Invoke-OldSaveFlow; return }
+
     # --- 1. new universe; a timer per home on the host ------------------------------------------------------
     $hostEnv = @{ ONI_TOGETHER_AUTO = "new|$Seed|127.0.0.1|8090|$Colony" }
     if ($SharedImmigration) { $hostEnv['ONI_TOGETHER_PER_WORLD_IMMIGRATION'] = '0' }
@@ -124,6 +324,7 @@ try {
     if ($hosting -notmatch 'auto new: hosting') { throw "new universe failed after $([int]((Get-Date) - $t0).TotalSeconds) s: $hosting" }
     $savePath = if ($hosting -match 'save=(.+?\.sav)') { $Matches[1] } else { '' }
     "HOST HOSTING after {0:N0}s save=$savePath" -f ((Get-Date) - $t0).TotalSeconds
+    "DIALOGS host: " + ((Invoke-Oni host 'dialogs close' 20) -replace '^.*=> ', '')
     $settingsLine = @(Get-OniResultLines host | Where-Object { $_ -match 'auto new: settings' }) | Select-Object -Last 1
     $modeText = if ($perWorld) { 'per-world' } else { 'shared' }
     Check 'settings report the immigration mode' ($settingsLine -match "immigration=$modeText") $settingsLine
@@ -160,12 +361,7 @@ try {
     }
 
     # --- 2. the client joins, claims and copies the host ----------------------------------------------------
-    Set-OniEnv client @{ ONI_TOGETHER_AUTO_CLAIM = 'first,random' }
-    Start-OniInstance client
-    if (-not (Wait-OniReady client 90)) { throw 'client harness not ready within 90 s (dev mod not loaded?)' }
-    $c = Wait-Status client 'client=InGame' 600
-    "CLIENT READY after {0:N0}s" -f $c.Seconds
-    if (-not $c.Ok) { throw 'client did not get into the game' }
+    Join-Client @{ ONI_TOGETHER_AUTO_CLAIM = 'first,random' } 'join'
     $c0 = Wait-Claims client 'c0' { param($j) $j.phase -eq 'HasHome' } 180
     if (-not $c0.Ok) { throw "client got no home: phase=$($c0.Json.phase) last=$($c0.Json.last)" }
     $clientHome = [int]$c0.Json.home
@@ -206,6 +402,18 @@ try {
         Check 'no other home got printables' (@(@($h3.Json.worlds) | Where-Object { $_.world -ne $clientHome -and $_.available }).Count -eq 0) (Show-Pods $h3.Json)
         $c3 = Wait-Pods client 'c3' { param($j) (Get-Pod $j $clientHome).available } 15
         Check 'client sees its printables' $c3.Ok (Show-Pod (Get-Pod $c3.Json $clientHome))
+        # Notification rule: the home's owner and players viewing that world; the pod's status item stays for everyone.
+        $hostView = [int]$h3.Json.activeWorld
+        $hostHome = if ($Server) { -1 } else { $start }
+        Check 'host local home' ([int]$h3.Json.localHome -eq $hostHome) ("localHome={0} expected={1} activeWorld={2}" -f $h3.Json.localHome, $hostHome, $hostView)
+        Check 'client local home' ([int]$c3.Json.localHome -eq $clientHome) ("localHome={0} activeWorld={1}" -f $c3.Json.localHome, $c3.Json.activeWorld)
+        Wait-Notes client 'n3c' $clientHome $true
+        Wait-Notes host 'n3h' $clientHome ($hostView -eq $clientHome)
+        $away = if ($hostView -ne $clientHome) { $hostView } else { $start }
+        "VIEW host: " + ((Invoke-Oni host "immigration view $clientHome" 20) -replace '^.*=> ', '')
+        Wait-Notes host 'n3v' $clientHome $true
+        "VIEW host: " + ((Invoke-Oni host "immigration view $away" 20) -replace '^.*=> ', '')
+        Wait-Notes host 'n3b' $clientHome $false
         $deny = Invoke-Oni client "immigration open $start" 20
         Check 'the start world pod offers nothing' ($deny -match 'button disabled') $deny
         $o = Invoke-Oni client "immigration open $clientHome" 20
@@ -220,6 +428,9 @@ try {
             # Two players, two worlds, two printables screens at the same time.
             $h5a = New-Printables $start 'h5a'
             Check 'printables at the host home' $h5a.Ok (Show-Pod (Get-Pod $h5a.Json $start))
+            Wait-Notes host 'n5h' $start $true
+            $c5n = Wait-Pods client 'c5n' { param($j) (Get-Pod $j $start).available } 15
+            Wait-Notes client 'n5c' $start ([int]$c5n.Json.activeWorld -eq $start)
             $o = Invoke-Oni host "immigration open $start" 20
             Check 'host opens the start world pod' ($o -match "opened w$start") $o
             $hostCards = Wait-Cards host 20
@@ -256,12 +467,19 @@ try {
 
         if (-not $Server) {
             # --- 6. the host prints at the start world -------------------------------------------------------
+            $startBefore = @(Get-WorldDupes (Get-Dupes host 'd6s') $start).Count
             $pick2 = Invoke-Oni host 'immigration pick 0' 20
             "HOST PICK $pick2"
             $h7 = Wait-Pods host 'h7' { param($j) -not (Get-Pod $j $start).available } 15
             Check 'the host print consumed only the start world' ($h7.Ok -and [int](Get-Pod $h7.Json $start).spawnIdx -eq [int]$s0.spawnIdx + 1 -and [int](Get-Pod $h7.Json $clientHome).spawnIdx -eq 1) (Show-Pods $h7.Json)
             $c7 = Wait-Pods client 'c7' { param($j) -not (Get-Pod $j $start).available } 15
             Check 'client sees the start world print' $c7.Ok (Show-Pod (Get-Pod $c7.Json $start))
+            if ($pick2 -match 'picked 0 [^(]*\(') {
+                Start-Sleep -Seconds 3
+                $startHost = @(Get-WorldDupes (Get-Dupes host 'd7') $start).Count
+                $startClient = @(Get-WorldDupes (Get-Dupes client 'd7') $start).Count
+                Check 'a duplicant arrived at the host home on both sides' ($startHost -eq $startBefore + 1 -and $startClient -eq $startHost) "before=$startBefore host=$startHost client=$startClient"
+            } else { "INFO the host's first card was a care package: $pick2" }
         }
 
         # --- 7. the client rejects its next printables -------------------------------------------------------
@@ -274,50 +492,95 @@ try {
         "REJECT $o || $rej"
         $h8 = Wait-Pods host 'h8' { param($j) -not (Get-Pod $j $clientHome).available -and [int](Get-Pod $j $clientHome).spawnIdx -eq 2 } 15
         Check 'reject ends the client home cycle' $h8.Ok (Show-Pod (Get-Pod $h8.Json $clientHome))
+        $c8 = Wait-Pods client 'c8' { param($j) -not (Get-Pod $j $clientHome).available -and [int](Get-Pod $j $clientHome).spawnIdx -eq 2 } 15
+        Check 'client sees the rejection' $c8.Ok (Show-Pod (Get-Pod $c8.Json $clientHome))
+        Start-Sleep -Seconds 3
+        $e = Invoke-EntDiff 'prints'
+        $e.Lines
+        Check 'per-entity diff 0 after the prints' ($e.Divergent -eq 0) "divergent=$($e.Divergent)"
     } else {
         # --- 3S. vanilla shared immigration: one print for every pod -----------------------------------------
-        # Vanilla clients tick their own copy of the global timer, so keep running until the client has them too.
-        "TIME " + (Invoke-Oni host "immigration time $clientHome 1" 20)
-        Set-HostPaused $false | Out-Null
-        $g3 = Wait-Pods host 'g3' { param($j) $j.global.available } 60
-        $g3c = Wait-Pods client 'g3c' { param($j) $j.global.available } 30
-        Set-HostPaused $true | Out-Null
-        Check 'shared printables on both sides' ($g3.Ok -and $g3c.Ok) ("host avail={0} idx={1} client avail={2}" -f $g3.Json.global.available, $g3.Json.global.spawnIdx, $g3c.Json.global.available)
-        $idx = [int]$g3.Json.global.spawnIdx
-        $o = Invoke-Oni client "immigration open $clientHome" 20
-        Check 'client opens its pod' ($o -match "opened w$clientHome") $o
-        Wait-Cards client 20 | Out-Null
-        $pick = Invoke-Oni client 'immigration pick 0' 20
-        "PICK $pick"
-        $g4 = Wait-Pods host 'g4' { param($j) -not $j.global.available } 15
-        Check 'one print ends the shared printables' ($g4.Ok -and [int]$g4.Json.global.spawnIdx -eq $idx + 1) ("global avail={0} idx={1}" -f $g4.Json.global.available, $g4.Json.global.spawnIdx)
-        $deny = Invoke-Oni host "immigration open $start" 20
-        Check 'no pod offers printables afterwards' ($deny -match 'button disabled') $deny
+        Test-SharedPrint 'g3'
     }
 
-    # --- 8. save, quit, reload: the timers survive -------------------------------------------------------------
+    # --- 8. printables kept across save, quit and reload; the client rejoins and prints them -----------------------
     if ($perWorld -and -not $SkipReload) {
+        $h9p = New-Printables $clientHome 'h9p'
+        Check 'printables at the client home before the save' $h9p.Ok (Show-Pod (Get-Pod $h9p.Json $clientHome))
         $h9a = Wait-Pods host 'h9a' { param($j) $true } 10
-        $s = Invoke-Oni host 'save' 180
-        "SAVE $s"
-        Check 'host saved the colony' ($s -match 'saved ') $s
-        Invoke-Oni client 'quit' 15 | Out-Null
-        Invoke-Oni host 'quit' 15 | Out-Null
-        $deadline = (Get-Date).AddSeconds(60)
-        while ((Get-Date) -lt $deadline -and (Get-Process OxygenNotIncluded -ErrorAction SilentlyContinue)) { Start-Sleep -Seconds 2 }
-        Stop-OniProcesses
+        $sv = Invoke-Oni host 'save' 180
+        "SAVE $sv"
+        Check 'host saved the colony' ($sv -match 'saved ') $sv
+        Stop-Both
         $quitDone = $true
-        Clear-OniHarness host; Clear-OniHarness client
-        Set-OniEnv host @{ ONI_TOGETHER_AUTO = "host|$savePath|127.0.0.1|8090" }
-        Start-OniInstance host -Server:$Server
+        Save-Phase 'p1'
+        Start-Host @{ ONI_TOGETHER_AUTO = "host|$savePath|127.0.0.1|8090" } 'reload'
         $quitDone = $false
-        if (-not (Wait-OniReady host 90)) { throw 'host harness not ready after the reload' }
-        $r9 = Wait-Status host 'inSession=True.*inGame=True' 600
-        if (-not $r9.Ok) { throw 'host did not reload the universe save' }
         $h9 = Wait-Pods host 'h9' { param($j) $j.resolved } 60
-        Check 'reloaded per-world without a second migration' ($h9.Json.perWorld -and $h9.Json.migrated -eq $false) ("mode={0} migrated={1}" -f $h9.Json.mode, $h9.Json.migrated)
-        $lost = @(@($h9a.Json.worlds) | Where-Object { $p = Get-Pod $h9.Json ([int]$_.world); $null -eq $p -or $p.available -ne $_.available -or [int]$p.spawnIdx -ne [int]$_.spawnIdx -or [math]::Abs([double]$p.time - [double]$_.time) -gt 1 })
-        Check 'every home timer survived the reload' ($lost.Count -eq 0) ("before: {0} || after: {1}" -f (Show-Pods $h9a.Json), (Show-Pods $h9.Json))
+        Show-LogLines host '\[SharedUniverse\] Printing pods:' 2
+        Check 'reloaded per-world without a second migration' ($h9.Json.perWorld -and $h9.Json.migrated -eq $false -and [int]$h9.Json.saved.version -eq 1 -and [int]$h9.Json.saved.mode -eq 1) ("mode={0} migrated={1} saved v{2} mode={3}" -f $h9.Json.mode, $h9.Json.migrated, $h9.Json.saved.version, $h9.Json.saved.mode)
+        $lost = @(Compare-Saved $h9a.Json $h9.Json)
+        Check 'the save holds every home timer as before the save' ($lost.Count -eq 0) ($(if ($lost.Count -eq 0) { Show-Pods $h9a.Json } else { $lost -join '; ' }))
+        Check 'the kept printables survived the reload' ([bool](Get-Pod $h9.Json $clientHome).available) (Show-Pod (Get-Pod $h9.Json $clientHome))
+
+        Join-Client $null 'rejoin'
+        $c9 = Wait-Claims client 'c9' { param($j) $j.phase -eq 'HasHome' } 60
+        Check 'rejoined client still owns its home' ($c9.Ok -and [int]$c9.Json.home -eq $clientHome) ("phase={0} home={1}" -f $c9.Json.phase, $c9.Json.home)
+        if (-not (Set-HostPaused $true)) { 'INFO host did not report a pause' }
+        Start-Sleep -Seconds 2
+        $h10 = Wait-Pods host 'h10' { param($j) $true } 10
+        $c10 = Wait-Pods client 'c10' { param($j) $j.perWorld -and (Test-SamePods $h10.Json $j) } 30
+        Check 'rejoined client has every home timer of the host' $c10.Ok ("host: {0} || client: {1}" -f (Show-Pods $h10.Json), (Show-Pods $c10.Json))
+        Check 'rejoined client sees the kept printables' ([bool](Get-Pod $c10.Json $clientHome).available) (Show-Pod (Get-Pod $c10.Json $clientHome))
+        Wait-Notes client 'n10c' $clientHome $true
+        $idx10 = [int](Get-Pod $h10.Json $clientHome).spawnIdx
+        $o = Invoke-Oni client "immigration open $clientHome" 20
+        Check 'rejoined client opens its pod' ($o -match "opened w$clientHome") $o
+        $cards10 = Wait-Cards client 20
+        "CLIENT CARDS " + ($cards10 -join ' | ')
+        $pick = Invoke-Oni client 'immigration pick 0' 20
+        $h11 = Wait-Pods host 'h11' { param($j) -not (Get-Pod $j $clientHome).available } 15
+        Check 'the kept printables print after the rejoin' ($pick -match "picked 0 .* at w$clientHome" -and $h11.Ok -and [int](Get-Pod $h11.Json $clientHome).spawnIdx -eq $idx10 + 1) ("{0} || {1}" -f ($pick -replace '^.*=> ', ''), (Show-Pod (Get-Pod $h11.Json $clientHome)))
+        Start-Sleep -Seconds 3
+        $e = Invoke-EntDiff 'rejoin'
+        $e.Lines
+        Check 'per-entity diff 0 after the reload, rejoin and print' ($e.Divergent -eq 0) "divergent=$($e.Divergent)"
+
+        # --- 9. switch to vanilla's shared timer and back ----------------------------------------------------------
+        if (-not $SkipSwitch) {
+            $h12 = Wait-Pods host 'h12' { param($j) $true } 10
+            $sv = Invoke-Oni host 'save' 180
+            Check 'host saved before the switch' ($sv -match 'saved ') $sv
+            Stop-Both
+            $quitDone = $true
+            Save-Phase 'p2'
+            Start-Host @{ ONI_TOGETHER_AUTO = "host|$savePath|127.0.0.1|8090"; ONI_TOGETHER_PER_WORLD_IMMIGRATION = '0' } 'shared'
+            $quitDone = $false
+            $g1 = Wait-Pods host 'g1' { param($j) $j.resolved } 60
+            $st = Get-Pod $h12.Json $start
+            $lg = $g1.Json.loadedGlobal
+            Check 'switched to the shared timer' ($g1.Ok -and -not $g1.Json.perWorld -and $g1.Json.mode -eq 'Shared' -and $g1.Json.migrated -eq $false) ("mode={0} migrated={1}" -f $g1.Json.mode, $g1.Json.migrated)
+            Check 'the shared timer continues from the start world' ($null -ne $st -and [math]::Abs([double]$lg.time - [double]$st.time) -le 0.5 -and [int]$lg.spawnIdx -eq [int]$st.spawnIdx -and [bool]$lg.available -eq [bool]$st.available) ("loaded global t={0} avail={1} idx={2}; start world before {3}" -f $lg.time, $lg.available, $lg.spawnIdx, (Show-Pod $st))
+            Join-Client $null 'shared'
+            if (-not (Set-HostPaused $true)) { 'INFO host did not report a pause' }
+            $g2 = Wait-Pods client 'g2' { param($j) $j.resolved } 30
+            Check 'client follows the shared timer' ($g2.Ok -and -not $g2.Json.perWorld -and $g2.Json.mode -eq 'Shared') "mode=$($g2.Json.mode)"
+            Test-SharedPrint 'g3'
+            $g4 = Wait-Pods host 'g4' { param($j) $true } 10
+            $sv = Invoke-Oni host 'save' 180
+            Check 'host saved on the shared timer' ($sv -match 'saved ') $sv
+            Stop-Both
+            $quitDone = $true
+            Save-Phase 'p3'
+            Start-Host @{ ONI_TOGETHER_AUTO = "host|$savePath|127.0.0.1|8090" } 'back'
+            $quitDone = $false
+            $b1 = Wait-Pods host 'b1' { param($j) $j.resolved } 60
+            $bs = Get-Pod $b1.Json $start
+            $gg = $g4.Json.global
+            Check 'back to per-world: the start world takes the shared timer again' ($b1.Json.perWorld -and $b1.Json.migrated -eq $true -and [int]$b1.Json.saved.mode -eq 0 -and $null -ne $bs -and [int]$bs.spawnIdx -eq [int]$gg.spawnIdx -and [bool]$bs.available -eq [bool]$gg.available -and [math]::Abs([double]$b1.Json.loadedGlobal.time - [double]$gg.time) -le 0.5) ("{0}; shared timer at the save t={1} avail={2} idx={3}; saved mode={4}" -f (Show-Pod $bs), $gg.time, $gg.available, $gg.spawnIdx, $b1.Json.saved.mode)
+            $kept = @(Compare-Saved $h12.Json $b1.Json @($start))
+            Check 'back to per-world: the other homes kept their per-world timers' ($kept.Count -eq 0) ($(if ($kept.Count -eq 0) { Show-Pods $b1.Json } else { $kept -join '; ' }))
+        }
     }
 }
 catch {
@@ -328,16 +591,14 @@ finally {
     if ($aborted) {
         $script:Failures++
     } elseif (-not $quitDone) {
-        Invoke-Oni client 'quit' 15 | Out-Null
-        Invoke-Oni host 'quit' 15 | Out-Null
-        $deadline = (Get-Date).AddSeconds(60)
-        while ((Get-Date) -lt $deadline -and (Get-Process OxygenNotIncluded -ErrorAction SilentlyContinue)) { Start-Sleep -Seconds 2 }
-        Stop-OniProcesses
+        Stop-Both
         & D:\oni-test\scripts\oni_mods.ps1 -Mode restore
     } else {
         & D:\oni-test\scripts\oni_mods.ps1 -Mode restore
     }
     Remove-Item "$script:OniRoot\host\env.txt", "$script:OniRoot\client\env.txt" -Force -ErrorAction SilentlyContinue
-    if (Get-Command Save-OniArtifacts -ErrorAction SilentlyContinue) { Save-OniArtifacts }
+    "SCREEN " + ((& "$script:OniRoot\scripts\screen_prefs.ps1" -Mode restore) -join ' | ')
+    Save-Phase 'final'
+    "ARTIFACTS $run"
     "RESULT failures=$script:Failures aborted=$aborted"
 }
