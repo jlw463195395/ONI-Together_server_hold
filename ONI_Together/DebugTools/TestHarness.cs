@@ -215,7 +215,7 @@ namespace ONI_Together.DebugTools
 		/// Commands (cells are Grid cell indices; "x,y" is accepted too):
 		///  dig CELL | cancel CELL | deconstruct CELL | sweep CELL | sweepitem CELL | unsweepitem CELL
 		///  build PREFAB CELL ELEMENT [ORIENTATION 0-3] | prio CELL VALUE | speed 0-3 | pause | unpause | toggle
-		///  camera CELL | dump NAME X0 Y0 X1 Y1 | dupes NAME | hardsync | fps N
+		///  camera CELL | dump NAME X0 Y0 X1 Y1 | dupes NAME | hardsync | fps [N [VSYNC]] | hud [on|off|toggle]
 		///  log TEXT | status | xy CELL | dumpc NAME CELL RADIUS | items CELL | universe | quit
 		///  entities NAME (every live networked object + the entity journal, see EntityDump)
 		///  entdiff HOST_JSON CLIENT_JSON NAME [DETAIL] (per-object diff of two entity dumps)
@@ -364,8 +364,15 @@ namespace ONI_Together.DebugTools
 					App.Quit();
 					return "quitting";
 				case "fps":
-					Application.targetFrameRate = int.Parse(a[1]);
-					return $"targetFrameRate={Application.targetFrameRate}";
+					// fps [N [VSYNC]]: set Application.targetFrameRate (and QualitySettings.vSyncCount); always reports the frame caps in force
+					if (a.Length > 1)
+						Application.targetFrameRate = int.Parse(a[1]);
+					if (a.Length > 2)
+						QualitySettings.vSyncCount = int.Parse(a[2]);
+					return $"targetFrameRate={Application.targetFrameRate} vSyncCount={QualitySettings.vSyncCount} runInBackground={Application.runInBackground} focused={Application.isFocused} refreshRate={Screen.currentResolution.refreshRateRatio.value:F1} fullScreen={Screen.fullScreen} size={Screen.width}x{Screen.height} frameMs={Time.unscaledDeltaTime * 1000f:F1} smoothFps={1f / Mathf.Max(0.0001f, Time.smoothDeltaTime):F1}";
+				case "hud":
+					// hud [on|off|toggle]: the Sync HUD (Shift+F3); without an argument its visibility and current text
+					return a.Length > 1 ? SyncHud.SetVisible(a[1]) : SyncHud.Describe();
 				case "speed":
 					SpeedControlScreen.Instance.SetSpeed(int.Parse(a[1]));
 					return $"speed={SpeedControlScreen.Instance.GetSpeed()}";

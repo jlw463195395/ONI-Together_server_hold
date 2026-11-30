@@ -51,13 +51,33 @@ namespace ONI_Together.DebugTools
 			_instance = go.AddComponent<SyncHud>();
 		}
 
+		/// <summary>TestHarness <c>hud on|off|toggle</c>: the same switch as Shift+F3.</summary>
+		public static string SetVisible(string mode)
+		{
+			if (_instance == null) return "hud: not created";
+			bool on = mode == "on" || (mode == "toggle" && !_instance._visible);
+			if (mode != "on" && mode != "off" && mode != "toggle") return "usage: hud [on|off|toggle]";
+			_instance.Show(on);
+			return "hud visible=" + _instance._visible;
+		}
+
+		/// <summary>TestHarness <c>hud</c>: visibility and the text drawn now (lines joined by " | ").</summary>
+		public static string Describe()
+		{
+			if (_instance == null) return "hud: not created";
+			return $"hud visible={_instance._visible} text={_instance._text.TrimEnd('\n').Replace("\r", "").Replace("\n", " | ")}";
+		}
+
+		private void Show(bool on)
+		{
+			_visible = on;
+			_nextSample = 0f;
+		}
+
 		private void Update()
 		{
 			if (Input.GetKeyDown(KeyCode.F3) && (Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift)))
-			{
-				_visible = !_visible;
-				_nextSample = 0f;
-			}
+				Show(!_visible);
 
 			float now = Time.unscaledTime;
 			if (now < _nextSample) return;
