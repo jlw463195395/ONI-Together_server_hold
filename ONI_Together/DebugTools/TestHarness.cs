@@ -70,14 +70,37 @@ namespace ONI_Together.DebugTools
 			try
 			{
 				Directory.CreateDirectory(Dir);
+				_consumed = StaleCommandBytes();
 				modules.AddComponent<TestHarnessBehaviour>();
 				try { EntityJournal.Install(MultiplayerMod.Harmony); }
 				catch (Exception ex) { DebugConsole.LogError($"[TestHarness] entity journal not installed: {ex}"); }
-				Result($"harness ready; kleiRoot={KleiRoot}; auto={Auto}");
+				Result($"harness ready; kleiRoot={KleiRoot}; auto={Auto}" + (_consumed > 0 ? $"; skipped {_consumed} bytes of commands written before this process started" : string.Empty));
 			}
 			catch (Exception ex)
 			{
 				DebugConsole.LogError($"[TestHarness] Init failed: {ex}");
+			}
+		}
+
+		/// <summary>
+		/// Commands an earlier process left in commands.txt are not replayed: on 188 a folder that a scenario failed to clear
+		/// made the next client run the previous run's last commands, "quit" included, right after the main menu. Lines
+		/// written after this process started still run (the file's last write is later than the process start).
+		/// </summary>
+		private static long StaleCommandBytes()
+		{
+			try
+			{
+				var info = new FileInfo(CommandsPath);
+				if (!info.Exists)
+					return 0;
+				DateTime started = System.Diagnostics.Process.GetCurrentProcess().StartTime;
+				return info.LastWriteTime < started ? info.Length : 0;
+			}
+			catch (Exception ex)
+			{
+				DebugConsole.LogWarning($"[TestHarness] Could not check commands.txt for stale commands: {ex.Message}");
+				return 0;
 			}
 		}
 

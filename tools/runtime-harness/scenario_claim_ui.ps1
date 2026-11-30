@@ -34,8 +34,9 @@ function Set-OniEnv([string]$Instance, [hashtable]$Vars) {
     $lines = @($Vars.GetEnumerator() | ForEach-Object { "{0}={1}" -f $_.Key, $_.Value })
     [IO.File]::WriteAllLines("$script:OniRoot\$Instance\env.txt", $lines, (New-Object Text.UTF8Encoding($false)))
 }
+# -Recurse: a subfolder left in harness\ (older picker runs kept one) made Remove-Item fail and commands.txt survive.
 function Clear-OniHarness([string]$Instance) {
-    Remove-Item "$script:OniRoot\$Instance\harness\*", "$script:OniRoot\$Instance\env.txt" -Force -ErrorAction SilentlyContinue
+    Remove-Item "$script:OniRoot\$Instance\harness\*", "$script:OniRoot\$Instance\env.txt" -Recurse -Force -ErrorAction SilentlyContinue
 }
 function Wait-Json([string]$Instance, [string]$Command, [string]$File, [scriptblock]$Until, [int]$TimeoutSec) {
     $deadline = (Get-Date).AddSeconds($TimeoutSec)
@@ -300,12 +301,17 @@ finally {
         $script:Failures++
     }
     Remove-Item "$script:OniRoot\host\env.txt", "$script:OniRoot\client\env.txt" -Force -ErrorAction SilentlyContinue
+    $artifacts = if (Get-Command Save-OniArtifacts -ErrorAction SilentlyContinue) { Save-OniArtifacts } else { '' }
+    $artifacts
     if (Test-Path "$script:OniRoot\client\harness-session1") {
-        # The first session's harness folder (screenshots, picker JSON) and Player.log go along with the artifacts.
-        Copy-Item "$script:OniRoot\client\harness-session1" "$script:OniRoot\client\harness\session1" -Recurse -Force -ErrorAction SilentlyContinue
-        Get-ChildItem "$script:OniRoot\client\harness-session1" -Filter 'shot_*.png' -ErrorAction SilentlyContinue | Copy-Item -Destination "$script:OniRoot\client\harness\" -ErrorAction SilentlyContinue
+        # The first session's harness folder (screenshots, picker JSON) and Player.log go into the run folder, never into
+        # client\harness (a subfolder there broke the next run's Clear-OniHarness).
+        $runDir = if ("$artifacts" -match '^ARTIFACTS (.+)$') { $Matches[1].Trim() } else { '' }
+        if ($runDir -ne '' -and (Test-Path $runDir)) {
+            Copy-Item "$script:OniRoot\client\harness-session1" "$runDir\client-session1" -Recurse -Force -ErrorAction SilentlyContinue
+            Get-ChildItem "$script:OniRoot\client\harness-session1" -Filter 'shot_*.png' -ErrorAction SilentlyContinue | Copy-Item -Destination "$runDir\" -ErrorAction SilentlyContinue
+        }
         Remove-Item "$script:OniRoot\client\harness-session1" -Recurse -Force -ErrorAction SilentlyContinue
     }
-    if (Get-Command Save-OniArtifacts -ErrorAction SilentlyContinue) { Save-OniArtifacts }
     "RESULT failures=$script:Failures aborted=$aborted"
 }

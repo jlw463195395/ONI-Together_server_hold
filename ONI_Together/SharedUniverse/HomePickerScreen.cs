@@ -552,7 +552,8 @@ namespace ONI_Together.SharedUniverse
 					result = Press(HomeCrewScreen.Instance != null ? HomeCrewScreen.Instance.BackButtonObject : null, "back");
 					break;
 				case "esc":
-					result = PressEscape();
+					try { result = PressEscape(); }
+					catch (System.Exception ex) { return "esc: " + ex.GetType().Name + ": " + ex.Message; }
 					break;
 				case "shot":
 					if (a.Length < 3) return "usage: picker shot NAME";
@@ -588,8 +589,8 @@ namespace ONI_Together.SharedUniverse
 		private static string PressEscape()
 		{
 			var manager = KScreenManager.Instance;
-			if (manager == null)
-				return "esc: no KScreenManager";
+			if (manager == null || Game.Instance == null || !Utils.IsInGame())
+				return "esc: not in a game";
 			var down = new KButtonEvent(null, InputEventType.KeyDown, global::Action.Escape);
 			manager.OnKeyDown(down);
 			string by = down.Consumed && manager.lastConsumedEventScreen != null ? manager.lastConsumedEventScreen.GetType().Name : "-";

@@ -37,8 +37,9 @@ function Set-OniEnv([string]$Instance, [hashtable]$Vars) {
     $lines = @($Vars.GetEnumerator() | ForEach-Object { "{0}={1}" -f $_.Key, $_.Value })
     [IO.File]::WriteAllLines("$script:OniRoot\$Instance\env.txt", $lines, (New-Object Text.UTF8Encoding($false)))
 }
+# -Recurse: a subfolder left in harness\ (older picker runs kept one) made Remove-Item fail and commands.txt survive.
 function Clear-OniHarness([string]$Instance) {
-    Remove-Item "$script:OniRoot\$Instance\harness\*", "$script:OniRoot\$Instance\env.txt" -Force -ErrorAction SilentlyContinue
+    Remove-Item "$script:OniRoot\$Instance\harness\*", "$script:OniRoot\$Instance\env.txt" -Recurse -Force -ErrorAction SilentlyContinue
 }
 # Polls "claims NAME" until $Until accepts the JSON (claims_NAME.json).
 function Wait-Claims([string]$Instance, [string]$Name, [scriptblock]$Until, [int]$TimeoutSec) {
