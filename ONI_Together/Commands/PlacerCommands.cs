@@ -19,12 +19,36 @@ namespace ONI_Together.Commands
 			return Blob.Of(w => ToolScopes.WriteStrings(w, ToolScopes.ActiveFilters(DigTool.Instance)));
 		}
 
+		private static bool _inLocalDrag;
+		private static bool _localUproot;
+
+		/// <summary>True inside the local player's DigTool.OnDragTool (see DigToolCommandScopePatch).</summary>
+		public static bool InLocalDrag => _inLocalDrag;
+
+		public static void BeginLocalDrag(bool uproot)
+		{
+			_inLocalDrag = true;
+			_localUproot = uproot;
+		}
+
+		public static void EndLocalDrag()
+		{
+			_inLocalDrag = false;
+			_localUproot = false;
+		}
+
+		/// <summary>
+		/// Entry data. <c>uproot</c>: the cell came from the dig tool with its "uproot plants" layer on, so the host also
+		/// marks the plants there (the client's own UprootPlant settings of that drag are not sent).
+		/// </summary>
 		public static byte[] Data(int animationDelay, PrioritySetting priority)
 		{
+			bool uproot = _inLocalDrag && _localUproot;
 			return Blob.Of(w =>
 			{
 				w.Write(animationDelay);
 				ToolScopes.WritePriority(w, priority);
+				w.Write(uproot);
 			});
 		}
 
@@ -46,16 +70,24 @@ namespace ONI_Together.Commands
 
 		private static void ReadData(byte[] data, out int animationDelay, out PrioritySetting priority)
 		{
+			ReadData(data, out animationDelay, out priority, out _);
+		}
+
+		private static void ReadData(byte[] data, out int animationDelay, out PrioritySetting priority, out bool uproot)
+		{
 			using var reader = new BinaryReader(new MemoryStream(data));
 			animationDelay = reader.ReadInt32();
 			priority = ToolScopes.ReadPriority(reader);
+			uproot = reader.BaseStream.Position < reader.BaseStream.Length && reader.ReadBoolean();
 		}
 
 		protected override System.IDisposable BeginHost(byte[] header) => ToolScopes.Filters(DigTool.Instance, Filters(header));
 
 		protected override EntryApply Apply(int cell, byte[] header, byte[] data)
 		{
-			ReadData(data, out int delay, out var priority);
+			ReadData(data, out int delay, out var priority, out bool uproot);
+			if (uproot)
+				InterfaceTool.ActiveConfig?.DigAction?.Uproot(cell);
 			var go = DigTool.PlaceDig(cell, delay);
 			if (go == null)
 				return Refusal(cell);

@@ -66,6 +66,55 @@ namespace Shared.Commands
         Diverged = 2,
     }
 
+    /// <summary>
+    /// The parts of a cell's state a command kind changes. A client only defers the correction of a cell to a newer
+    /// pending command of its own when that command changes an overlapping part (a pending dig says nothing about the
+    /// construction site another player placed in the same cell).
+    /// </summary>
+    [Flags]
+    public enum CommandAspects : byte
+    {
+        None = 0,
+        Markers = 1,
+        Sites = 2,
+        Marks = 4,
+        Priority = 8,
+        Harvest = 16,
+        Setting = 32,
+    }
+
+    public static class CommandAspectMap
+    {
+        public static CommandAspects Of(PlayerCommandKind kind)
+        {
+            switch (kind)
+            {
+                case PlayerCommandKind.Dig:
+                case PlayerCommandKind.Mop:
+                    return CommandAspects.Markers;
+                case PlayerCommandKind.Build:
+                case PlayerCommandKind.UtilityBuild:
+                    return CommandAspects.Sites;
+                case PlayerCommandKind.Deconstruct:
+                    return CommandAspects.Marks;
+                case PlayerCommandKind.Cancel:
+                    return CommandAspects.Markers | CommandAspects.Sites | CommandAspects.Marks;
+                case PlayerCommandKind.Prioritize:
+                    return CommandAspects.Priority;
+                case PlayerCommandKind.Harvest:
+                    return CommandAspects.Harvest;
+                case PlayerCommandKind.BuildingAction:
+                    return CommandAspects.Sites | CommandAspects.Marks;
+                case PlayerCommandKind.Setting:
+                    return CommandAspects.Setting;
+                default:
+                    return CommandAspects.None;
+            }
+        }
+
+        public static bool Overlap(PlayerCommandKind a, PlayerCommandKind b) => (Of(a) & Of(b)) != 0;
+    }
+
     public static class CommandText
     {
         /// <summary>A short English reason for the player (shown as a pop-up over the cell).</summary>

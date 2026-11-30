@@ -77,10 +77,22 @@ namespace ONI_Together.Commands
 	/// </summary>
 	internal static class SitePlacer
 	{
+		private static readonly Dictionary<(int Cell, string Prefab), GameObject> _placedThisFrame = new Dictionary<(int Cell, string Prefab), GameObject>();
+		private static int _placedFrame = -1;
+
 		public static GameObject Place(BuildingDef def, int cell, SiteOrder order, out CommandReason reason, out string text)
 		{
 			reason = CommandReason.None;
 			text = null;
+			if (_placedFrame != Time.frameCount)
+			{
+				_placedThisFrame.Clear();
+				_placedFrame = Time.frameCount;
+			}
+			// A rotatable site claims its grid cells only in OnSpawn (next frame): the same placement twice in one frame
+			// would pass the location checks again and leave a second site.
+			if (!order.Instant && _placedThisFrame.TryGetValue((cell, def.PrefabID), out var earlier) && earlier != null)
+				return earlier;
 			var elements = order.Tags();
 			if (elements.Count == 0)
 				elements.AddRange(def.DefaultElements());
@@ -104,6 +116,7 @@ namespace ONI_Together.Commands
 					else if (!order.Instant)
 					{
 						placed.GetComponent<Prioritizable>()?.SetMasterPriority(order.Priority);
+						_placedThisFrame[(cell, def.PrefabID)] = placed;
 					}
 					return placed;
 				}
@@ -291,9 +304,12 @@ namespace ONI_Together.Commands
 	}
 
 	/// <summary>
-	/// Wires and pipes (BaseUtilityBuildTool.BuildPath): header = the UtilityBuildPacket of the whole path (the host
-	/// replays it, inside <see cref="ToolScopes.ActiveWorldOf"/>), one entry per path cell, core as for buildings on the
-	/// building's tile layer. Cells the host refused lose their site; a site only the host has is left to later updates.
+	/// Wires and pipes (BaseUtilityBuildTool.BuildPath): header = the UtilityBuildPacket of the path (building, facade,
+	/// materials, priority), one entry per path cell in the player's order, the whole path in one command; core as for
+	/// buildings on the building's tile layer. The host rebuilds the path from the entries (BuildingUtils' encoder used
+	/// to return nothing for a single cell, so a one-cell wire never reached the host before) and replays it inside
+	/// <see cref="ToolScopes.ActiveWorldOf"/>. Clients place the cells only the host has by replaying those cells as
+	/// one path, so the segments connect.
 	/// </summary>
 	internal sealed class UtilityBuildCommandHandler : CellCommandHandler, IBatchConverge
 	{
@@ -331,20 +347,24 @@ namespace ONI_Together.Commands
 			var payload = context.Payload;
 			var packet = Packet(payload.Header);
 			var def = Assets.GetBuildingDef(packet.PrefabID);
-			if (def == null || packet.PathChunks == null || payload.Entries.Count == 0)
+			if (def == null || payload.Entries.Count == 0)
 			{
 				context.Builder.Fail(CommandReason.Malformed, "unknown building or empty path");
 				return;
 			}
 
 			var obstacles = new HashSet<int>();
+			var cells = new List<int>(payload.Entries.Count);
 			foreach (var entry in payload.Entries)
 			{
+				if (!Grid.IsValidCell(entry.Cell))
+					continue;
 				if (context.IsObstacle(entry.Cell))
 					obstacles.Add(entry.Cell);
+				else
+					cells.Add(entry.Cell);
 			}
-			if (obstacles.Count > 0)
-				packet.PathChunks = WithoutCells(packet.PathChunks, obstacles);
+			packet.PathChunks = EncodePath(cells);
 
 			context.Before = new byte[payload.Entries.Count][];
 			for (int i = 0; i < payload.Entries.Count; i++)
@@ -383,25 +403,15 @@ namespace ONI_Together.Commands
 			}
 		}
 
-		private static ulong[] WithoutCells(ulong[] chunks, HashSet<int> cells) => Filter(chunks, cell => !cells.Contains(cell));
-
-		/// <summary>The path's nodes that pass <paramref name="keep"/>, in the player's order, re-encoded.</summary>
-		private static ulong[] Filter(ulong[] chunks, System.Func<int, bool> keep)
+		/// <summary>Encodes cells, in order, as path chunks (a single cell included).</summary>
+		internal static ulong[] EncodePath(IList<int> cells)
 		{
-			var path = new List<BaseUtilityBuildTool.PathNode>();
-			foreach (ulong chunk in chunks)
-			{
-				int[] chunkCells = BuildingUtils.DecodeUtilityPathChunk((uint)(chunk & 0xFFFFFFFF));
-				if (chunkCells == null)
-					continue;
-				uint validity = (uint)(chunk >> 32);
-				for (int j = 0; j < chunkCells.Length; j++)
-				{
-					if (keep(chunkCells[j]))
-						path.Add(new BaseUtilityBuildTool.PathNode { cell = chunkCells[j], valid = (validity & (1u << j)) != 0 });
-				}
-			}
-			return path.Count == 0 ? System.Array.Empty<ulong>() : BuildingUtils.EncodeUtilityPathWithValidity(path);
+			if (cells == null || cells.Count == 0)
+				return System.Array.Empty<ulong>();
+			var path = new List<BaseUtilityBuildTool.PathNode>(cells.Count);
+			foreach (int cell in cells)
+				path.Add(new BaseUtilityBuildTool.PathNode { cell = cell, valid = true });
+			return BuildingUtils.EncodeUtilityPathWithValidity(path) ?? System.Array.Empty<ulong>();
 		}
 
 		protected override EntryApply Apply(int cell, byte[] header, byte[] data) => EntryApply.Refused(CommandReason.Unsupported);
@@ -442,10 +452,10 @@ namespace ONI_Together.Commands
 			var def = Def(header);
 			if (def == null)
 				return;
-			var add = new HashSet<int>();
+			var add = new List<int>();
 			foreach (var item in items)
 			{
-				if (!Grid.IsValidCell(item.Cell))
+				if (!Grid.IsValidCell(item.Cell) || add.Contains(item.Cell))
 					continue;
 				byte want = item.State != null && item.State.Length > 0 ? item.State[0] : (byte)0;
 				byte have = SitePlacer.State(def, item.Cell, def.TileLayer, out var found);
@@ -459,21 +469,13 @@ namespace ONI_Together.Commands
 			if (add.Count == 0)
 				return;
 			var packet = Packet(header);
-			if (packet.PathChunks == null)
-				return;
-			packet.PathChunks = Filter(packet.PathChunks, add.Contains);
+			packet.PathChunks = EncodePath(add);
 			if (packet.PathChunks.Length == 0)
 			{
 				Unresolved += add.Count;
 				return;
 			}
-			int first = -1;
-			foreach (int cell in add)
-			{
-				first = cell;
-				break;
-			}
-			using (ToolScopes.ActiveWorldOf(first))
+			using (ToolScopes.ActiveWorldOf(add[0]))
 				packet.OnDispatched();
 		}
 	}

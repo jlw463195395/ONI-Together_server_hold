@@ -171,19 +171,49 @@ namespace ONI_Together.Commands
 			return ((long)Grid.PosToCell(plant) << 32) | (uint)plant.gameObject.PrefabID().GetHashCode();
 		}
 
-		/// <summary>The plants the vanilla tool would touch for this cell (their base cell or their area).</summary>
+		private static readonly Dictionary<int, List<HarvestDesignatable>> _byCell = new Dictionary<int, List<HarvestDesignatable>>();
+		private static readonly List<HarvestDesignatable> _none = new List<HarvestDesignatable>();
+		private static int _indexFrame = -1;
+
+		/// <summary>
+		/// The plants the vanilla tool would touch for this cell (their base cell or a cell of their area), from an index
+		/// built once per frame: the vanilla tool scans every plant for every cell, and a 256-cell command read that way
+		/// before, after and on the client costs millions of checks in one frame.
+		/// </summary>
 		private static List<HarvestDesignatable> At(int cell)
 		{
-			var plants = new List<HarvestDesignatable>();
-			foreach (var plant in global::Components.HarvestDesignatables.Items)
+			if (_indexFrame != Time.frameCount)
 			{
-				if (plant == null)
-					continue;
-				var area = plant.area;
-				if (Grid.PosToCell(plant) == cell || (area != null && area.CheckIsOccupying(cell)))
-					plants.Add(plant);
+				_indexFrame = Time.frameCount;
+				_byCell.Clear();
+				foreach (var plant in global::Components.HarvestDesignatables.Items)
+				{
+					if (plant == null)
+						continue;
+					Index(Grid.PosToCell(plant), plant);
+					var area = plant.area;
+					if (area == null)
+						continue;
+					int origin = Grid.PosToCell(area);
+					Index(origin, plant);
+					var offsets = area.OccupiedCellsOffsets;
+					if (offsets == null)
+						continue;
+					foreach (var offset in offsets)
+						Index(Grid.OffsetCell(origin, offset), plant);
+				}
 			}
-			return plants;
+			return _byCell.TryGetValue(cell, out var plants) ? plants : _none;
+		}
+
+		private static void Index(int cell, HarvestDesignatable plant)
+		{
+			if (!Grid.IsValidCell(cell))
+				return;
+			if (!_byCell.TryGetValue(cell, out var list))
+				_byCell[cell] = list = new List<HarvestDesignatable>(1);
+			if (!list.Contains(plant))
+				list.Add(plant);
 		}
 
 		private sealed class HostScope : System.IDisposable

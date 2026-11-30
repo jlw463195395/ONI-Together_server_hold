@@ -255,7 +255,8 @@ namespace ONI_Together.Commands
 					if (Grid.Objects[cell, layer] != null)
 						continue;
 					var def = Assets.GetBuildingDef(order.PrefabId);
-					if (def != null && Grid.IsValidCell(origin))
+					// One site can be listed for several layers or cells; SitePlacer also refuses a second placement this frame.
+					if (def != null && Grid.IsValidCell(origin) && SitePlacer.State(def, origin, def.ObjectLayer, out _) == 0)
 						SitePlacer.Place(def, origin, order, out _, out _);
 				}
 			}

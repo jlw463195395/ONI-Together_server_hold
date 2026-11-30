@@ -21,6 +21,7 @@ namespace ONI_Together.Commands
 			public CommandEnvelope Envelope;
 			public HostApplyContext Context;
 			public IPlayerCommandHandler Handler;
+			public bool Applied;
 			public long Tick;
 			public int Frame;
 		}
@@ -34,6 +35,10 @@ namespace ONI_Together.Commands
 		private static readonly CommandSequencer<CommandEnvelope, CommandResult> _sequencer =
 			new CommandSequencer<CommandEnvelope, CommandResult>(maxBuffered: 64, maxCachedResults: 128, gapTimeoutSeconds: 3.0);
 		private static readonly Dictionary<ulong, PlayerQueue> _queues = new Dictionary<ulong, PlayerQueue>();
+
+		/// <summary>Commands refused without being applied (lost, overflow): a resend gets the same answer and is never applied later.</summary>
+		private static readonly Dictionary<(ulong Player, uint Session, uint Sequence), CommandResult> _refused = new Dictionary<(ulong Player, uint Session, uint Sequence), CommandResult>();
+		private static readonly Queue<(ulong Player, uint Session, uint Sequence)> _refusedOrder = new Queue<(ulong Player, uint Session, uint Sequence)>();
 		private static readonly HashSet<int> _obstacles = new HashSet<int>();
 		private static readonly List<string> _lastRefusals = new List<string>();
 		private static readonly Dictionary<PlayerCommandKind, long> _byKind = new Dictionary<PlayerCommandKind, long>();
@@ -77,10 +82,20 @@ namespace ONI_Together.Commands
 		{
 			CommandRunner.Ensure();
 			Received++;
+			if (_refused.TryGetValue((envelope.PlayerId, envelope.Session, envelope.Sequence), out var refusal))
+			{
+				Duplicates++;
+				Reanswered++;
+				Send(envelope, refusal);
+				return;
+			}
 			var ready = new List<CommandEnvelope>();
 			var verdict = _sequencer.Offer(envelope.PlayerId, envelope.Session, envelope.Sequence, envelope, Time.unscaledTime, ready);
 			switch (verdict)
 			{
+				case SequenceVerdict.Waiting:
+					Duplicates++; // a resend of a command buffered behind a gap: answered once it is applied
+					break;
 				case SequenceVerdict.Duplicate:
 					Duplicates++;
 					if (IsQueued(envelope))
@@ -126,6 +141,8 @@ namespace ONI_Together.Commands
 				{
 					_sequencer.Clear();
 					_queues.Clear();
+					_refused.Clear();
+					_refusedOrder.Clear();
 					_wasHost = false;
 				}
 				return;
@@ -176,6 +193,7 @@ namespace ONI_Together.Commands
 			}
 			else
 			{
+				outgoing.Handler = handler;
 				try
 				{
 					context.Payload = CellCommandPayload.FromBytes(envelope.Payload);
@@ -192,7 +210,7 @@ namespace ONI_Together.Commands
 						try
 						{
 							handler.ApplyOnHost(context);
-							outgoing.Handler = handler;
+							outgoing.Applied = true;
 						}
 						catch (System.Exception ex)
 						{
@@ -208,23 +226,49 @@ namespace ONI_Together.Commands
 		/// <summary>A frame after <see cref="Apply"/>: compare, answer, forward.</summary>
 		private static void Judge(Outgoing outgoing)
 		{
-			if (outgoing.Handler != null)
+			var context = outgoing.Context;
+			if (outgoing.Handler != null && outgoing.Applied && !context.Builder.Failed)
 			{
 				using (CommandGuards.Apply())
 				{
 					try
 					{
-						outgoing.Handler.EvaluateOnHost(outgoing.Context);
+						outgoing.Handler.EvaluateOnHost(context);
 					}
 					catch (System.Exception ex)
 					{
 						DebugConsole.LogError($"[Commands] Judging {outgoing.Envelope} failed: {ex}");
-						if (outgoing.Context.Builder.Entries == 0)
-							outgoing.Context.Builder.Fail(CommandReason.Failed, ex.GetType().Name);
+						if (context.Builder.Entries == 0)
+							context.Builder.Fail(CommandReason.Failed, ex.GetType().Name);
 					}
 				}
 			}
+			// A command refused as a whole still lists its cells with the host's state, so the client reverts them.
+			if (context.Builder.Failed && context.Builder.Entries == 0 && context.Payload != null && outgoing.Handler != null)
+				ListRefusals(outgoing.Handler, context.Payload, context.Builder, context.Builder.Reason);
 			Finish(outgoing);
+		}
+
+		private static void ListRefusals(IPlayerCommandHandler handler, CellCommandPayload payload, CommandResultBuilder builder, CommandReason reason)
+		{
+			var cells = handler as CellCommandHandler;
+			for (int i = 0; i < payload.Entries.Count; i++)
+			{
+				var entry = payload.Entries[i];
+				if (!Grid.IsValidCell(entry.Cell))
+					continue;
+				byte[] core = null, extra = null;
+				try
+				{
+					core = handler.ReadCore(entry.Cell, payload.Header, entry.Data);
+					extra = cells?.ReadExtraOf(entry.Cell, payload.Header, entry.Data, core);
+				}
+				catch (System.Exception ex)
+				{
+					DebugConsole.LogWarning($"[Commands] Reading cell {entry.Cell} for a refusal failed: {ex.Message}");
+				}
+				builder.Rejected(i, entry.Cell, reason, null, core, extra);
+			}
 		}
 
 		/// <summary>Answers a command that is not applied: rejected, with the host's current state of every cell it lists.</summary>
@@ -235,29 +279,16 @@ namespace ONI_Together.Commands
 			try { payload = CellCommandPayload.FromBytes(envelope.Payload); }
 			catch (System.Exception) { }
 			if (payload != null && CommandHandlers.TryGet(envelope.Kind, out var handler))
-			{
-				var cells = handler as CellCommandHandler;
-				for (int i = 0; i < payload.Entries.Count; i++)
-				{
-					var entry = payload.Entries[i];
-					if (!Grid.IsValidCell(entry.Cell))
-						continue;
-					byte[] core = null, extra = null;
-					try
-					{
-						core = handler.ReadCore(entry.Cell, payload.Header, entry.Data);
-						extra = cells?.ReadExtraOf(entry.Cell, payload.Header, entry.Data, core);
-					}
-					catch (System.Exception ex)
-					{
-						DebugConsole.LogWarning($"[Commands] Reading cell {entry.Cell} for a refusal failed: {ex.Message}");
-					}
-					builder.Rejected(i, entry.Cell, reason, null, core, extra);
-				}
-			}
+				ListRefusals(handler, payload, builder, reason);
 			if (builder.Entries == 0)
 				builder.Fail(reason, null);
 			var result = builder.Build(ServerTick);
+			var key = (envelope.PlayerId, envelope.Session, envelope.Sequence);
+			if (!_refused.ContainsKey(key))
+				_refusedOrder.Enqueue(key);
+			_refused[key] = result;
+			while (_refusedOrder.Count > 256)
+				_refused.Remove(_refusedOrder.Dequeue());
 			Send(envelope, result);
 			NoteRefusal(envelope, result);
 		}

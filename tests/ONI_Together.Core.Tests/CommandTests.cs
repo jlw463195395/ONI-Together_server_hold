@@ -19,6 +19,7 @@ static class CommandTests
         ("sequencer overflows, caches results and takes the first sequence as baseline", SequencerLimits),
         ("pending table counts every outcome and never loses a command", PendingAccounting),
         ("pending table defers to newer commands touching a cell", PendingNewerTouching),
+        ("command aspects overlap only where kinds change the same part of a cell", AspectRules),
         ("pending table resends, times out and keeps the last rejections", PendingResendAndTimeout),
         ("batch accepts one kind and header and is due by age or size", BatchRules),
         ("client and host agree end to end despite resends and reordering", EndToEnd),
@@ -141,7 +142,9 @@ static class CommandTests
         Equal(CommandReason.Failed, p.Reason); // a refusal always carries a reason
 
         var failed = new CommandResultBuilder(1, 4, PlayerCommandKind.Setting);
+        False(failed.Failed);
         failed.Fail(CommandReason.Malformed, "bad");
+        True(failed.Failed && failed.Reason == CommandReason.Malformed, "failure is visible before building");
         var f = failed.Build(0);
         Equal(CommandStatus.Rejected, f.Status);
         Equal(CommandReason.Malformed, f.Reason);
@@ -258,7 +261,7 @@ static class CommandTests
         seq.Offer(1, 1, 1, "1", 0, ready);
         Equal(SequenceVerdict.Buffered, seq.Offer(1, 1, 3, "3", 0.1, ready));
         Equal(SequenceVerdict.Buffered, seq.Offer(1, 1, 4, "4", 0.2, ready));
-        Equal(SequenceVerdict.Duplicate, seq.Offer(1, 1, 4, "4 again", 0.3, ready));
+        Equal(SequenceVerdict.Waiting, seq.Offer(1, 1, 4, "4 again", 0.3, ready)); // a resend of a buffered command
         Equal(2, seq.BufferedCount(1));
         Sequence(new[] { "1" }, ready);
         Equal(SequenceVerdict.Ready, seq.Offer(1, 1, 2, "2", 0.5, ready));
@@ -382,11 +385,16 @@ static class CommandTests
         table.Reset(1);
         table.Add(1, PlayerCommandKind.Dig, new[] { 10, 11 }, 0, null);
         table.Add(2, PlayerCommandKind.Cancel, new[] { 11 }, 0, null);
-        True(table.HasNewerTouching(11, 1), "the cancel is newer than the dig on cell 11");
-        False(table.HasNewerTouching(10, 1));
-        False(table.HasNewerTouching(11, 2));
+        table.Add(3, PlayerCommandKind.Prioritize, new[] { 12 }, 0, null);
+        True(table.HasNewerTouching(11, 1, PlayerCommandKind.Dig), "the cancel is newer than the dig on cell 11");
+        False(table.HasNewerTouching(10, 1, PlayerCommandKind.Dig));
+        False(table.HasNewerTouching(11, 2, PlayerCommandKind.Cancel));
+        // another player's site in cell 12 is not held back by this client's pending prioritize there
+        False(table.HasNewerTouching(12, 0, PlayerCommandKind.Build));
+        True(table.HasNewerTouching(12, 0, PlayerCommandKind.Prioritize), "same part of the cell");
+        True(table.HasNewerTouching(11, 0, PlayerCommandKind.Build), "a pending cancel can remove sites");
         table.TryComplete(Result(1, 2, CommandStatus.Accepted), 0, out _);
-        False(table.HasNewerTouching(11, 1));
+        False(table.HasNewerTouching(11, 1, PlayerCommandKind.Dig));
     }
 
     static void PendingResendAndTimeout()
@@ -423,6 +431,22 @@ static class CommandTests
         Equal(13, table.Rejections[1].FirstCell);
         Equal(PlayerCommandKind.Build, table.Rejections[1].Kind);
         Equal(1.0, table.Rejections[1].Age);
+    }
+
+    static void AspectRules()
+    {
+        True(CommandAspectMap.Overlap(PlayerCommandKind.Dig, PlayerCommandKind.Cancel), "dig and cancel share markers");
+        True(CommandAspectMap.Overlap(PlayerCommandKind.Build, PlayerCommandKind.UtilityBuild), "both place sites");
+        True(CommandAspectMap.Overlap(PlayerCommandKind.Deconstruct, PlayerCommandKind.BuildingAction), "both mark for deconstruction");
+        False(CommandAspectMap.Overlap(PlayerCommandKind.Dig, PlayerCommandKind.Build));
+        False(CommandAspectMap.Overlap(PlayerCommandKind.Prioritize, PlayerCommandKind.Build));
+        False(CommandAspectMap.Overlap(PlayerCommandKind.Harvest, PlayerCommandKind.Setting));
+        Equal(CommandAspects.None, CommandAspectMap.Of(PlayerCommandKind.None));
+        foreach (PlayerCommandKind kind in Enum.GetValues(typeof(PlayerCommandKind)))
+        {
+            if (kind != PlayerCommandKind.None)
+                True(CommandAspectMap.Overlap(kind, kind), $"{kind} overlaps itself");
+        }
     }
 
     static void BatchRules()

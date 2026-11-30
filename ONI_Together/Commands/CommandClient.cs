@@ -73,6 +73,12 @@ namespace ONI_Together.Commands
 		public static void OnMode(bool enabled, bool newSession)
 		{
 			CommandRunner.Ensure();
+			if (newSession)
+			{
+				// Captured in the world before the reload: their cells and predictions mean nothing now.
+				_open = null;
+				_closed.Clear();
+			}
 			Flush();
 			Enabled = enabled;
 			if (newSession || _table.Session == 0)
@@ -98,6 +104,21 @@ namespace ONI_Together.Commands
 			_open.LastCaptureFrame = Time.frameCount;
 			if (_open.Batch.Count >= MaxBatchEntries)
 				Flush();
+		}
+
+		/// <summary>
+		/// All cells of one action as one command (a wire path: its cells must be built together), past the usual batch
+		/// size up to <see cref="CellCommandPayload.MaxEntries"/>.
+		/// </summary>
+		public static void CaptureAll(PlayerCommandKind kind, byte[] header, IList<int> cells)
+		{
+			CommandRunner.Ensure();
+			Flush();
+			var outbox = new Outbox { Batch = new CommandBatch(kind, header, Time.unscaledTime), LastCaptureFrame = Time.frameCount };
+			for (int i = 0; i < cells.Count && i < CellCommandPayload.MaxEntries; i++)
+				outbox.Batch.Add(cells[i], null, System.Array.Empty<byte>());
+			if (outbox.Batch.Count > 0)
+				_closed.Enqueue(outbox);
 		}
 
 		/// <summary>A command of its own: closed at once (behind the open batch, to keep the player's order), sent next frame.</summary>
@@ -222,7 +243,7 @@ namespace ONI_Together.Commands
 							QueueLink(cellHandler, outcome.Cell, sent.Payload.Header, own.Data, outcome.NetId);
 						continue;
 					}
-					if (_table.HasNewerTouching(outcome.Cell, result.Sequence))
+					if (_table.HasNewerTouching(outcome.Cell, result.Sequence, result.Kind))
 					{
 						ConvergeSkipped++;
 						continue;
@@ -277,7 +298,7 @@ namespace ONI_Together.Commands
 					if (!Grid.IsValidCell(entry.Cell))
 						continue;
 					// One of this client's own commands for the cell is still in flight; its result settles the cell.
-					if (_table.HasNewerTouching(entry.Cell, 0))
+					if (_table.HasNewerTouching(entry.Cell, 0, packet.Kind))
 					{
 						ReplicaSkipped++;
 						continue;

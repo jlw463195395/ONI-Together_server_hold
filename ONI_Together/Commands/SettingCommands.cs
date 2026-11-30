@@ -34,6 +34,7 @@ namespace ONI_Together.Commands
 		private static readonly int FilterElement = "FilterElement".GetHashCode();
 		private static readonly int Checkbox = "Checkbox".GetHashCode();
 		private static readonly int QueueToggleable = "QueueToggleable".GetHashCode();
+		private static readonly int UprootPlant = "UprootPlant".GetHashCode();
 
 		private static AccessTools.FieldRef<Toggleable, List<KeyValuePair<IToggleHandler, Chore>>> _toggleTargets;
 		private static bool _toggleTargetsTried;
@@ -65,11 +66,34 @@ namespace ONI_Together.Commands
 		{
 			if (packet == null || !CommandClient.Routes)
 				return false;
+			if (packet.ConfigHash == UprootPlant && IsUprootTheHostMakes(packet.Cell))
+				return true; // swallowed: the host marks these plants itself
 			var go = Resolve(packet);
 			int cell = Grid.IsValidCell(packet.Cell) ? packet.Cell : (go != null ? Grid.PosToCell(go) : 0);
 			CommandClient.SendNow(PlayerCommandKind.Setting, System.Array.Empty<byte>(), cell, Blob.Of(packet.Serialize));
 			Routed++;
 			return true;
+		}
+
+		/// <summary>
+		/// Uproots that need no command of their own: from the dig tool's uproot layer (the dig command carries them) or
+		/// marked by a construction site over the plant (the host's own site marks it the same way).
+		/// </summary>
+		private static bool IsUprootTheHostMakes(int cell)
+		{
+			if (DigCommandHandler.InLocalDrag)
+				return true;
+			if (!Grid.IsValidCell(cell))
+				return false;
+			HashedString buildUproot = Db.Get().ChoreTypes.BuildUproot.IdHash;
+			for (int layer = 0; layer < (int)ObjectLayer.NumLayers; layer++)
+			{
+				var go = Grid.Objects[cell, layer];
+				var uprootable = go != null ? go.GetComponent<Uprootable>() : null;
+				if (uprootable != null && uprootable.choreTypeIdHash == buildUproot)
+					return true;
+			}
+			return false;
 		}
 
 		private static BuildingConfigPacket Read(byte[] data)

@@ -175,6 +175,11 @@ namespace Shared.Commands
 
         public int Entries => _result.EntryCount;
 
+        /// <summary>The whole command was refused (<see cref="Fail"/>).</summary>
+        public bool Failed => _failed;
+
+        public CommandReason Reason => _result.Reason;
+
         /// <summary>
         /// The host state equals the prediction. Listed (and returned, so the host can fill in the NetId of an object
         /// that spawns later) when it carries a NetId or <paramref name="list"/> is set; otherwise only counted.

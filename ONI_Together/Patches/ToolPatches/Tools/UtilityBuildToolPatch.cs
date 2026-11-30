@@ -56,10 +56,7 @@ namespace ONI_Together.Patches.ToolPatches.Build
 			bool instantBuild = DebugHandler.InstantBuildMode || (Game.Instance.SandboxModeActive && SandboxToolParameterMenu.instance.settings.InstantBuild);
 			var packet = new UtilityBuildPacket(def.PrefabID, __instance.path, [.. __instance.selectedElements.Select(t => t.ToString())], __instance.facadeID, instantBuild);
 			byte[] header = UtilityBuildCommandHandler.Header(packet);
-			CommandClient.Flush();
-			foreach (var node in __instance.path)
-				CommandClient.Capture(Shared.Commands.PlayerCommandKind.UtilityBuild, header, node.cell, System.Array.Empty<byte>());
-			CommandClient.Flush();
+			CommandClient.CaptureAll(Shared.Commands.PlayerCommandKind.UtilityBuild, header, __instance.path.Select(node => node.cell).ToList());
 		}
 	}
 }

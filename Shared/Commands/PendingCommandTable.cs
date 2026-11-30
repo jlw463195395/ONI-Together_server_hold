@@ -160,12 +160,16 @@ namespace Shared.Commands
             return true;
         }
 
-        /// <summary>True when a command newer than <paramref name="sequence"/> still waits for an answer about this cell.</summary>
-        public bool HasNewerTouching(int cell, uint sequence)
+        /// <summary>
+        /// True when a command newer than <paramref name="sequence"/> still waits for an answer about this cell and changes
+        /// a part of it that <paramref name="kind"/> also changes (<see cref="CommandAspectMap"/>); its result settles it.
+        /// </summary>
+        public bool HasNewerTouching(int cell, uint sequence, PlayerCommandKind kind)
         {
+            var aspects = CommandAspectMap.Of(kind);
             foreach (var entry in _pending.Values)
             {
-                if (entry.Sequence > sequence && entry.Touches(cell))
+                if (entry.Sequence > sequence && (CommandAspectMap.Of(entry.Kind) & aspects) != 0 && entry.Touches(cell))
                     return true;
             }
             return false;

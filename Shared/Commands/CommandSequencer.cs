@@ -15,6 +15,8 @@ namespace Shared.Commands
         Stale = 3,
         /// <summary>Too many commands buffered behind a gap: refuse this one.</summary>
         Overflow = 4,
+        /// <summary>Already buffered behind a gap (a resend): it is applied, and answered, when the gap closes.</summary>
+        Waiting = 5,
     }
 
     /// <summary>
@@ -105,7 +107,7 @@ namespace Shared.Commands
             if (state.Buffer.ContainsKey(sequence))
             {
                 state.Stats.Duplicates++;
-                return SequenceVerdict.Duplicate;
+                return SequenceVerdict.Waiting;
             }
             if (state.Buffer.Count >= _maxBuffered)
             {

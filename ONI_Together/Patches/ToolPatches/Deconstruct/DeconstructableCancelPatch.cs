@@ -16,10 +16,18 @@ namespace ONI_Together.Patches.ToolPatches.Deconstruct
 	[HarmonyPatch(typeof(Deconstructable), nameof(Deconstructable.CancelDeconstruction))]
 	public static class DeconstructableCancelPatch
 	{
-		public static void Postfix(Deconstructable __instance)
+		// Only a real change is an action: Constructable.OnSpawn calls CancelDeconstruction on the tile a replacement
+		// site stands on whether or not it was marked.
+		public static void Prefix(Deconstructable __instance, out bool __state)
+		{
+			__state = __instance != null && __instance.IsMarkedForDeconstruction();
+		}
+
+		public static void Postfix(Deconstructable __instance, bool __state)
 		{
 			using var _ = Profiler.Scope();
 
+			if (!__state) return;
 			try
 			{
 				if (!MultiplayerSession.InActiveSession) return;
