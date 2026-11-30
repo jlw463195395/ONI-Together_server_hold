@@ -158,6 +158,8 @@ TESTS_EXIT=0
 5. 主持流程：`scenario_host_flow.ps1 -Homes 3`、`-Homes 6`、`-Server -Homes 2`。
 6. 开关：跑一次冒烟时在中途 `Invoke-Oni host 'synccfg features=0'`，再 `features=1`：两边日志各一行 `[FeatureFlags]`，没有 `[ERROR]`，逐对象 diff 仍为 0。
 
+7. 多实例与长跑（分支 `harness/multi-soak`，见 `docs/progress/2026-11-30-harness-multi-soak.md`）：`scenario_three_players.ps1`（M4：三人三母星 + 火箭）、`scenario_soak.ps1 -Hours 2`（M2：专用服务器长跑、客户端轮流进出）；两台测试床分摊的快速回归 `quick_regression.ps1 -Bed A|B`。注意该分支修正了 `scenario_rocket.ps1` 中永远不匹配的 `'^pad='` 等检查。
+
 **B. 真人实测（房主客户端 + 188 专用服务器）**
 1. 加入后按 Shift+F3：同步面板正常；复制人走路、转身、爬梯不再抽搐（实测 1 的主问题），`holdsPerMin` / `snapsPerMin` 接近 0。
 2. 客户端点开碎石机、工地、电解器、马桶、冰箱，内容与主机一致；拆一个装满的储物箱，掉出的东西只有一份；窑不在客户端多出产品。

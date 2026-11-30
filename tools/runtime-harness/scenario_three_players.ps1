@@ -41,22 +41,23 @@ function Save-Phase([string]$Phase) {
 }
 function Count-Log([string]$Instance, [string]$Pattern) { return @(Select-String -Path "$script:OniRoot\$Instance\Player.log" -Pattern $Pattern -ErrorAction SilentlyContinue).Count }
 # Claims, crews and discovered worlds on the host and every client in $Online; $NewClient's crew must be at its pod.
-$script:Homes = @{}   # client -> home world
-$script:Keys = @{}    # client -> player key
+$script:HomeOf = @{}   # client -> home world
+$script:KeyOf = @{}    # client -> player key
+$script:CrewMoved = $false   # after the flight, part of the crew of A is on B
 function Test-Shared([string]$Tag, [string[]]$Online, [string]$NewClient = '') {
     $hc = Wait-Claims host "h$Tag" { param($j) $j.shared } 10
     foreach ($c in $Online) {
         $cc = Wait-Claims $c "c$Tag" { param($j) $true } 5
         $diffs = @(Compare-Claims $hc.Json $cc.Json)
-        Check "claims identical on host and $c ($Tag)" ($diffs.Count -eq 0 -and [int]$hc.Json.claimed -eq $script:Homes.Count) ($(if ($diffs.Count -eq 0) { "claimed=$($hc.Json.claimed)" } else { $diffs -join '; ' }))
+        Check "claims identical on host and $c ($Tag)" ($diffs.Count -eq 0 -and [int]$hc.Json.claimed -eq $script:HomeOf.Count) ($(if ($diffs.Count -eq 0) { "claimed=$($hc.Json.claimed)" } else { $diffs -join '; ' }))
     }
     $dupes = @{}; $worlds = @{}
     foreach ($i in @('host') + $Online) { $dupes[$i] = Get-Dupes $i "$i$Tag"; $worlds[$i] = Get-Worlds $i "$i$Tag" }
-    foreach ($c in @($script:Homes.Keys | Sort-Object)) {
-        $w = $script:Homes[$c]
+    foreach ($c in @($script:HomeOf.Keys | Sort-Object)) {
+        $w = $script:HomeOf[$c]
         $hw = Get-WorldDupes $dupes['host'] $w
         $same = @($Online | Where-Object { (Get-NetIds (Get-WorldDupes $dupes[$_] $w)) -ne (Get-NetIds $hw) })
-        Check "crew of $c on w$w identical everywhere ($Tag)" ($hw.Count -eq 3 -and $same.Count -eq 0) ("host={0} differing={1}" -f (Get-NetIds $hw), ($same -join ','))
+        Check "crew of $c on w$w identical everywhere ($Tag)" (($script:CrewMoved -or $hw.Count -eq 3) -and $same.Count -eq 0) ("host={0} differing={1}" -f (Get-NetIds $hw), ($same -join ','))
         if ($c -eq $NewClient) {
             $far = @(@('host') + $Online | Where-Object { -not (Test-NearPod (Get-WorldDupes $dupes[$_] $w) (Get-World $worlds[$_].List $w) $worlds[$_].Width) })
             Check "crew of $c at the pod of w$w on every side ($Tag)" ($far.Count -eq 0) ("not near the pod on: " + ($far -join ','))
@@ -221,19 +222,19 @@ try {
             Check "$c forced claim of w$w sent" ($r -match 'sent request') $r
         }
         $cl = Wait-Claims $c "c$k" { param($x) $x.phase -eq 'HasHome' } 120
-        $script:Homes[$c] = [int]$cl.Json.home; $script:Keys[$c] = $cl.Json.localKey
+        $script:HomeOf[$c] = [int]$cl.Json.home; $script:KeyOf[$c] = $cl.Json.localKey
         Check "$c owns w$w ($how)" ($cl.Ok -and [int]$cl.Json.home -eq $w) ("phase={0} home={1} last={2} '{3}'" -f $cl.Json.phase, $cl.Json.home, $cl.Json.last, $cl.Json.lastMessage)
         $pp = Wait-Picker $c "p2$k" { param($x) -not $x.open } 20
         if ($how -eq 'auto-claim') { Check "$c picker stayed closed (auto claim)" ($pp.Ok -and -not $pp.Json.autoOpened) ("open={0} auto={1}" -f $pp.Json.open, $pp.Json.autoOpened) }
         else { Check "$c picker closed on the answer, camera on the home" ($pp.Ok -and [int]$pp.Json.activeWorld -eq $w) ("open={0} activeWorld={1}" -f $pp.Json.open, $pp.Json.activeWorld) }
-        $hk = Wait-Claims host "hk$k" { param($x) (Get-Home $x $w).owner -eq $script:Keys[$c] -and (Get-Home $x $w).dupes -ge 3 } 30
+        $hk = Wait-Claims host "hk$k" { param($x) (Get-Home $x $w).owner -eq $script:KeyOf[$c] -and (Get-Home $x $w).dupes -ge 3 } 30
         Check "host records $c as owner of w$w with its crew" $hk.Ok (Show-Home (Get-Home $hk.Json $w))
         $online = @($clientList[0..$k])
         Test-Shared "claim$k" $online $c
         Invoke-PausedDiff "claim$k" $online
         Format-OniMemory $all
     }
-    Check 'distinct player keys' (@($script:Keys.Values | Select-Object -Unique).Count -eq $clientList.Count) (($clientList | ForEach-Object { "$_=$($script:Keys[$_])" }) -join ' ')
+    Check 'distinct player keys' (@($script:KeyOf.Values | Select-Object -Unique).Count -eq $clientList.Count) (($clientList | ForEach-Object { "$_=$($script:KeyOf[$_])" }) -join ' ')
     Check 'no claim refused by the host' ((Count-Log host 'Claim refused') -eq 0) ("refused={0}" -f (Count-Log host 'Claim refused'))
     $allIds = Get-NetIds (Get-Dupes host 'hall')
 
@@ -262,7 +263,7 @@ try {
         $times = @{}; foreach ($i in $all) { $times[$i] = [double](Get-Field (Invoke-Oni $i 'status' 20) 'time') }
         Check 'clocks agree after the run' (@($clientList | Where-Object { [Math]::Abs($times[$_] - $times['host']) -ge 1.0 }).Count -eq 0) (($all | ForEach-Object { "$_=$($times[$_])" }) -join ' ')
         foreach ($i in $all) { Invoke-Oni $i 'census crun' 30 | Out-Null }
-        foreach ($c in $clientList) { $cp = Compare-CensusPair host $c 'run'; "CENSUS host={0} {1}={2} " -f $cp.RefIds, $c, $cp.OtherIds + (($cp.Diffs | Select-Object -First 12) -join '; ') }
+        foreach ($c in $clientList) { $cp = Compare-CensusPair host $c 'run'; ("CENSUS host={0} {1}={2} " -f $cp.RefIds, $c, $cp.OtherIds) + (($cp.Diffs | Select-Object -First 12) -join '; ') }
         Test-EntDiff 'run' $clientList
         Test-Shared 'run' $clientList
         $p = Test-ToggleAll host 'False' $all
@@ -272,8 +273,8 @@ try {
     # --- 4. rocket from home A (1st client) to home B (2nd client; the start world with one client) -----------------
     $craft = -1; $padBNetId = ''
     if (-not $SkipRocket) {
-        $homeA = $script:Homes[$clientList[0]]
-        $homeB = if ($clientList.Count -ge 2) { $script:Homes[$clientList[1]] } else { [int]$start.world }
+        $homeA = $script:HomeOf[$clientList[0]]
+        $homeB = if ($clientList.Count -ge 2) { $script:HomeOf[$clientList[1]] } else { [int]$start.world }
         $owner = $clientList[0]
         Invoke-Oni host 'pause' 20 | Out-Null
         $padA = Get-Field (Invoke-Oni host "rocketbuild findpad $homeA" 60) 'padcell'
@@ -347,6 +348,7 @@ try {
         Invoke-Oni host 'pause' 20 | Out-Null
         Start-Sleep -Seconds 3
         $hw = Get-DupeWorlds host
+        $script:CrewMoved = $true
         Check "the crew arrived on B (w$homeB, host)" $onB (($inside | ForEach-Object { "$_=w$($hw[$_])" }) -join ' ')
         foreach ($c in $clientList) { $cw = Get-DupeWorlds $c; Check "crew on the same worlds on host and $c" (@($inside | Where-Object { $hw[$_] -ne $cw[$_] }).Count -eq 0) (($inside | ForEach-Object { "$_ host=w$($hw[$_]) $c=w$($cw[$_])" }) -join '; ') }
         # Cargo: each client looks at B's pad, so its chunk subscription carries the storages.
@@ -377,14 +379,14 @@ try {
         "HOST RELOADED after {0:N0}s" -f $r3.Seconds
         if (-not $r3.Ok) { throw 'host did not reload the universe save' }
         $h3 = Wait-Claims host 'h3' { param($x) $x.shared } 30
-        foreach ($c in $clientList) { $e = Get-Home $h3.Json $script:Homes[$c]; Check "claim of $c persisted" ($null -ne $e -and $e.owner -eq $script:Keys[$c] -and $e.founded -and [int]$e.dupes -eq 3) (Show-Home $e) }
+        foreach ($c in $clientList) { $e = Get-Home $h3.Json $script:HomeOf[$c]; Check "claim of $c persisted" ($null -ne $e -and $e.owner -eq $script:KeyOf[$c] -and $e.founded -and ($script:CrewMoved -or [int]$e.dupes -eq 3)) (Show-Home $e) }
         foreach ($c in $clientList) {
             Start-OniClient $c @{} 600 $MinCommitGB; $j = $script:LastClient
             "CLIENT $c REJOINED after {0:N0}s" -f $j.Seconds
             if (-not $j.Ok) { throw $j.Why }
             "DIALOGS $c " + (Invoke-Oni $c 'dialogs close' 20)
             $cl = Wait-Claims $c "r$c" { param($x) $x.phase -eq 'HasHome' } 60
-            Check "$c rejoined with its home and key" ($cl.Ok -and [int]$cl.Json.home -eq $script:Homes[$c] -and $cl.Json.localKey -eq $script:Keys[$c]) ("phase={0} home={1} key={2}" -f $cl.Json.phase, $cl.Json.home, $cl.Json.localKey)
+            Check "$c rejoined with its home and key" ($cl.Ok -and [int]$cl.Json.home -eq $script:HomeOf[$c] -and $cl.Json.localKey -eq $script:KeyOf[$c]) ("phase={0} home={1} key={2}" -f $cl.Json.phase, $cl.Json.home, $cl.Json.localKey)
             Start-Sleep -Seconds 8   # longer than the picker's automatic-opening delay
             $pp = Wait-Picker $c "pr$c" { param($x) $true } 5
             Check "$c gets no picker (has a home)" (-not $pp.Json.open -and -not $pp.Json.autoOpened) ("open={0} auto={1}" -f $pp.Json.open, $pp.Json.autoOpened)
