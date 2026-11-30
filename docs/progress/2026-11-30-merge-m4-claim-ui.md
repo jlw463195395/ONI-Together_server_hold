@@ -80,7 +80,7 @@ RESULT 145 passed, 0 failed
 TESTS_EXIT=0
 ```
 
-- 警告数与基线相同，改动和新增文件没有警告；Mod 输出里有 `translations/de.po`、`pl.po`、`zh.po`。`653bd497` 之后只改了测试脚本和文档，Mod 本身不变。
+- 警告数与基线相同，改动和新增文件没有警告；Mod 输出里有 `translations/de.po`、`pl.po`、`zh.po`。`653bd497` 之后只改了测试脚本和文档（`git diff --stat 653bd497..a87d7421`：`AGENTS.md`、计划、本文档、`screen_prefs.ps1`），推送前对分支头 `a87d7421` 又构建一次：0 错误、警告 530（265）、核心测试 145/145，DLL `e07896f0ed5d1638a6eec9676ca4fda195d9e3064313bda56ffe3e318b7a45df`（每次构建的程序集不逐字节相同，源码与 188 上验证的 `653bd497` 一致）。
 
 ### 3.2 共享宇宙端到端，监听模式（`scenario_universe.ps1 -Seed 424244`）
 
