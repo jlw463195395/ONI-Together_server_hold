@@ -54,6 +54,7 @@ namespace ONI_Together.Networking.Synchronization
             return new Dictionary<string, object>
             {
                 ["enabled"] = HighTickSettings.CellResync,
+                ["hold"] = ResyncHold,
                 ["players"] = players,
                 ["repairsLogged"] = _resyncLogged,
                 ["last"] = ResyncLog.Latest(last),
@@ -76,7 +77,7 @@ namespace ONI_Together.Networking.Synchronization
             }
             string table = string.Join(" ", CellResyncClient.ReasonTable(reasons).Where(r => (long)r.Value > 0).Select(r => r.Key + "=" + r.Value));
             var latest = ResyncLog.Latest(1).FirstOrDefault();
-            return $"resync enabled={HighTickSettings.CellResync} players={players} compared={compared} mismatched={mismatched} "
+            return $"resync enabled={HighTickSettings.CellResync} hold={ResyncHold} players={players} compared={compared} mismatched={mismatched} "
                 + $"repairs={repairs} bytes={bytes} queue={queue} timeouts={timeouts} offers={offers} worldResyncs={worlds} reasons=[{table}] "
                 + (latest == null ? "last=none" : $"last=w{latest.World} {latest.ChunkX},{latest.ChunkY} {latest.Reasons} at {latest.AtS}s");
         }
@@ -112,7 +113,8 @@ namespace ONI_Together.Networking.Synchronization
 
     /// <summary>
     /// TestHarness "resync": [NAME [reset]] writes resync_NAME.json (host: per player state and the last repairs; client:
-    /// its counters); reset; world W [PLAYER] and chunk W CX CY [PLAYER] queue repairs on the host; inject heat|mass|solid
+    /// its counters); reset; hold on|off (host: pause requests and repairs, keep the state); world W [PLAYER] and
+    /// chunk W CX CY [PLAYER] queue repairs on the host; inject heat|mass|solid
     /// [CELL] makes the client's own cells drift in one chunk (default: the one under the camera) so the host has
     /// something to find: +40 K, half the gas and liquid mass, or up to four natural solid cells turned into vacuum.
     /// </summary>
@@ -133,6 +135,10 @@ namespace ONI_Together.Networking.Synchronization
                 case "chunk":
                     if (!host) return "resync chunk runs on the host";
                     return CellDeltaSyncer.QueueResync(int.Parse(a[2]), int.Parse(a[3]), int.Parse(a[4]), a.Length > 5 ? ulong.Parse(a[5]) : 0);
+                case "hold":
+                    if (!host) return "resync hold runs on the host";
+                    CellDeltaSyncer.ResyncHold = a.Length < 3 || a[2] == "on" || a[2] == "1";
+                    return $"resync hold={CellDeltaSyncer.ResyncHold}";
                 case "inject":
                     return Inject(a.Length > 2 ? a[2].ToLowerInvariant() : "heat", a.Length > 3 ? int.Parse(a[3]) : -1);
             }

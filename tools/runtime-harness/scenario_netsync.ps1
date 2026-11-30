@@ -8,10 +8,18 @@
 # -ViewportMs, -WorldMs, -OtherMs, -DupeHz, -SyncCfg 'key=value ...' (passed as is).
 # World: the warehouse save; -ClientWorld N makes the client look at world N. -Universe generates the shared universe
 # (-Seed) instead; the client claims the first free home (ONI_TOGETHER_AUTO_CLAIM=first) and looks at it.
+# Chunk resync (M5): -Resync on|off switches it ("synccfg resync=1/0"; empty = the build default) and turns on the
+# drift-over-time report: instead of a sample every -SampleSeconds, one at each of -DriftMinutes (default '0,2,5,10'
+# minutes of running), with the share of chunks drifted (element or solid layout differs, mass > 1 %, mean temperature
+# > 1 K; paused snapshots) and the resync counters of the window. Resync is held ("resync hold") while a sample is
+# paused, so it cannot tidy up before the snapshot. -Inject (after the first checkpoint) makes the client cells under
+# its camera drift (+40 K, half the fluid mass, four solid cells to vacuum: "resync inject") and waits up to
+# -InjectWaitSec for the host to repair that chunk: expected with -Resync on, never with -Resync off.
 param([int]$RunMinutes = 5, [int]$SampleSeconds = 60, [int]$Speed = 2, [int]$TopTypes = 12,
     [switch]$Legacy, [switch]$NoDupeInterest, [switch]$NoCellInterest, [double]$TempK = -1, [double]$MassRel = -1,
     [int]$Budget = 0, [int]$ViewportMs = 0, [int]$WorldMs = 0, [int]$OtherMs = 0, [double]$DupeHz = 0, [string]$SyncCfg = '',
     [int]$ClientWorld = -1, [switch]$NoCellDiff,
+    [string]$Resync = '', [string]$DriftMinutes = '', [switch]$Inject, [int]$InjectWaitSec = 30,
     [switch]$Universe, [int]$Seed = 424242, [string]$Colony = 'OTNetSync', [int]$WorldGenTimeoutSec = 1800, [switch]$Server)
 $ErrorActionPreference = 'Continue'
 . D:\oni-test\scripts\oni_ctl.ps1
@@ -42,6 +50,7 @@ function Get-SyncArgs {
     if ($WorldMs -gt 0) { $parts += "worldMs=$WorldMs" }
     if ($OtherMs -gt 0) { $parts += "otherMs=$OtherMs" }
     if ($DupeHz -gt 0) { $parts += ('dupeHz=' + $DupeHz.ToString($inv)) }
+    if ($Resync -eq 'on') { $parts += 'resync=1' } elseif ($Resync -eq 'off') { $parts += 'resync=0' } elseif ($Resync -ne '') { throw "-Resync on|off, not '$Resync'" }
     if ($SyncCfg -ne '') { $parts += $SyncCfg }
     return ($parts -join ' ')
 }
@@ -49,6 +58,11 @@ function Get-SyncArgs {
 $script:Agg = @{ host = @{}; client = @{} }
 $script:AggSeconds = @{ host = 0.0; client = 0.0 }
 $script:Drift = @()
+$script:Curve = @()
+function Format-Reasons($R) {
+    if ($null -eq $R) { return '' }
+    return ((@($R.PSObject.Properties) | Where-Object { [double]$_.Value -gt 0 } | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ',')
+}
 function Add-Window([string]$Who, $J) {
     if ($null -eq $J) { return }
     $script:AggSeconds[$Who] += [double]$J.elapsed
@@ -79,9 +93,22 @@ function Show-NetStats([string]$Who, $J) {
         foreach ($p in @($c.clients)) {
             "      player {0} world={1} tiers={2} scanned={3} cells={4} reliable={5} unreliable={6} tempOnly={7} packets={8} estBytes={9} starved={10}/{11} backoff={12} fromBaseline={13}" -f $p.peer, $p.activeWorld, ($p.tierChunks -join '/'), ($p.scannedChunks -join '/'), $p.cells, $p.reliableUpdates, $p.unreliableUpdates, $p.temperatureOnly, $p.packets, $p.estimatedBytes, $p.starvedTicks, $p.ticks, $p.backoff, $p.fromBaseline
         }
+        $r = $J.cellResync
+        if ($null -ne $r) {
+            "    cell resync: enabled={0} hold={1} repairsLogged={2}" -f $r.enabled, $r.hold, $r.repairsLogged
+            foreach ($p in @($r.players)) {
+                "      player {0} world={1} rounds={2} requests={3} timeouts={4} stale={5} compared={6} mismatched={7} ({8}%) rechecks={9} cooldowns={10} repairs={11} cells={12} bytes={13} queue={14} budgetWaits={15} offers={16} worldResyncs={17}" -f $p.peer, $p.world, $p.rounds, $p.requests, $p.timeouts, $p.stale, $p.compared, $p.mismatched, $p.mismatchPercent, $p.rechecks, $p.cooldowns, $p.repairs, $p.repairCells, $p.repairBytes, $p.queue, $p.budgetWaits, $p.escalationOffers, $p.worldResyncs
+                "        reasons: {0}; rtt p50/p95={1}/{2} ms; massScore p50/p95/p99={3}/{4}/{5}; tempScore p50/p95/p99={6}/{7}/{8} (1 = at the tolerance)" -f (Format-Reasons $p.reasons), $p.rttMs.p50, $p.rttMs.p95, $p.massScore.p50, $p.massScore.p95, $p.massScore.p99, $p.temperatureScore.p50, $p.temperatureScore.p95, $p.temperatureScore.p99
+                foreach ($w in @($p.worlds)) { "        world {0}: last round {1}% of {2} chunks mismatched, {3} rounds in a row over the threshold" -f $w.world, $w.mismatchPercent, $w.observed, $w.consecutive }
+            }
+        }
+    } elseif ($null -ne $J.cellResync) {
+        $r = $J.cellResync
+        "    cell resync (client): requests={0} chunks={1} repairs={2} cells={3} rejected={4} errors={5} reasons={6} last=[{7}]" -f $r.requests, $r.chunksDigested, $r.repairs, $r.repairCells, $r.rejected, $r.repairErrors, (Format-Reasons $r.reasons), $r.lastRepair
     }
 }
 function Invoke-CellDiff([string]$Tag) {
+    Invoke-Oni host 'resync hold on' 20 | Out-Null
     Invoke-Oni host 'pause' 20 | Out-Null
     Start-Sleep -Seconds 4
     $hb = (Get-OniResultLines host).Count; $cb = (Get-OniResultLines client).Count
@@ -95,17 +122,44 @@ function Invoke-CellDiff([string]$Tag) {
     $j = Get-OniJson client "celldiff_d$Tag"
     if ($null -ne $j) {
         $script:Drift += $j
+        "    drifted {0}% of {1} chunks (mass {2}%, temperature {3}%)" -f $j.driftedPercent, $j.matched, $j.massDriftedPercent, $j.temperatureDriftedPercent
         foreach ($w in @($j.worlds)) { "    world {0}: chunks={1} elementMismatch={2} ({3}%) solid={4} massErr={5}% tempErr={6} K" -f $w.world, $w.chunks, $w.elementMismatch, $w.elementMismatchPercent, $w.solidMismatch, $w.massErrorPercent, $w.temperatureErrorMeanK }
         foreach ($m in @($j.worstMass | Select-Object -First 5)) { "    worst mass w{0} chunk {1},{2}: host={3:N1} client={4:N1} kg ({5:N1}%) elements={6}" -f $m.World, $m.ChunkX, $m.ChunkY, [double]$m.HostMass, [double]$m.ClientMass, [double]$m.MassErrorPercent, $m.ElementMatch }
         foreach ($m in @($j.worstTemperature | Select-Object -First 5)) { "    worst temperature w{0} chunk {1},{2}: host={3:N2} client={4:N2} K" -f $m.World, $m.ChunkX, $m.ChunkY, [double]$m.HostTemperature, [double]$m.ClientTemperature }
     }
     Invoke-Oni host 'unpause' 20 | Out-Null
+    Invoke-Oni host 'resync hold off' 20 | Out-Null
+}
+function Invoke-Inject {
+    $t0 = Get-Date
+    $target = $null
+    foreach ($kind in 'heat', 'mass', 'solid') {
+        $res = (Invoke-Oni client "resync inject $kind" 20) -replace '^.*=> ', ''
+        "  INJECT $res"
+        if ($res -match 'w(\d+) chunk (\d+),(\d+)') { $target = @([int]$Matches[1], [int]$Matches[2], [int]$Matches[3]) }
+    }
+    if ($null -eq $target) { 'INJECT failed: no chunk'; return }
+    $found = $null
+    $deadline = $t0.AddSeconds($InjectWaitSec)
+    while ($null -eq $found -and (Get-Date) -lt $deadline) {
+        Start-Sleep -Seconds 2
+        Invoke-Oni host 'resync inj' 20 | Out-Null
+        $j = Get-OniJson host 'resync_inj'
+        if ($null -ne $j) { $found = @($j.state.last) | Where-Object { $_.World -eq $target[0] -and $_.ChunkX -eq $target[1] -and $_.ChunkY -eq $target[2] } | Select-Object -First 1 }
+    }
+    $script:InjectSeconds = ((Get-Date) - $t0).TotalSeconds
+    if ($null -ne $found) { "INJECT repaired=True after {0:N1}s: w{1} chunk {2},{3} reasons={4} attempt={5} cells={6} bytes={7} wait={8} ms" -f $script:InjectSeconds, $found.World, $found.ChunkX, $found.ChunkY, $found.Reasons, $found.Attempt, $found.Cells, $found.Bytes, $found.WaitMs }
+    else { "INJECT repaired=False within {0} s (w{1} chunk {2},{3}; expected with -Resync off)" -f $InjectWaitSec, $target[0], $target[1], $target[2] }
 }
 
 $aborted = $false
 Clear-OniTest
 foreach ($i in 'host', 'client') { Remove-Item "$script:OniRoot\$i\harness\*", "$script:OniRoot\$i\env.txt" -Force -ErrorAction SilentlyContinue }
 $syncArgs = Get-SyncArgs
+if ($Resync -ne '' -and $DriftMinutes -eq '') { $DriftMinutes = '0,2,5,10' }
+$checkpoints = @()
+if ($DriftMinutes -ne '') { $checkpoints = @($DriftMinutes -split ',' | ForEach-Object { [double]::Parse($_.Trim(), $inv) } | Sort-Object) }
+$script:InjectSeconds = 0.0
 "NETSYNC run={0} min, sample every {1} s, speed {2}, universe={3}, synccfg: {4}" -f $RunMinutes, $SampleSeconds, $Speed, $Universe, $syncArgs
 try {
     if ($Universe) {
@@ -161,6 +215,36 @@ try {
     Invoke-Oni client 'netstats reset' 20 | Out-Null
 
     $samples = [Math]::Max(1, [int][Math]::Ceiling($RunMinutes * 60.0 / $SampleSeconds))
+    if ($checkpoints.Count -gt 0) { $samples = 0 }
+    $ran = 0.0
+    for ($n = 1; $n -le $checkpoints.Count; $n++) {
+        $t = $checkpoints[$n - 1]
+        $wait = $t * 60.0 - $ran
+        if ($wait -gt 0) { Start-Sleep -Milliseconds ([int]($wait * 1000)); $ran += $wait }
+        Assert-OniSingle
+        $tag = "t$n"
+        ("CHECKPOINT t={0} min " -f $t) + ((Invoke-Oni host 'status' 20) -replace '^.*=> ', '')
+        '    resync host: ' + ((Invoke-Oni host "resync r$tag" 20) -replace '^.*=> ', '')
+        '    resync client: ' + ((Invoke-Oni client "resync r$tag" 20) -replace '^.*=> ', '')
+        Invoke-Oni host "netstats h$tag reset" 30 | Out-Null
+        Invoke-Oni client "netstats c$tag reset" 30 | Out-Null
+        $hj = Get-OniJson host "netstats_h$tag"
+        $cj = Get-OniJson client "netstats_c$tag"
+        Add-Window 'host' $hj
+        Add-Window 'client' $cj
+        Show-NetStats 'host' $hj
+        Show-NetStats 'client' $cj
+        $before = $script:Drift.Count
+        Invoke-CellDiff $tag
+        $repairs = 0; $compared = 0; $mismatched = 0
+        if ($null -ne $hj -and $null -ne $hj.cellResync) { foreach ($p in @($hj.cellResync.players)) { $repairs += [int]$p.repairs; $compared += [int]$p.compared; $mismatched += [int]$p.mismatched } }
+        $d = $null
+        if ($script:Drift.Count -gt $before) { $d = $script:Drift[$script:Drift.Count - 1] }
+        $script:Curve += New-Object PSObject -Property @{ T = $t; Drift = $d; Repairs = $repairs; Compared = $compared; Mismatched = $mismatched }
+        Invoke-Oni host 'netstats reset' 20 | Out-Null
+        Invoke-Oni client 'netstats reset' 20 | Out-Null
+        if ($Inject -and $n -eq 1) { Invoke-Inject; $ran += $script:InjectSeconds }
+    }
     for ($n = 1; $n -le $samples; $n++) {
         Start-Sleep -Seconds $SampleSeconds
         Assert-OniSingle
@@ -193,6 +277,17 @@ try {
         "DRIFT per sample (elementMismatch % / massErr % / tempErrMean K / tempErrP95 K): " + (($script:Drift | ForEach-Object { "{0}/{1}/{2}/{3}" -f $_.elementMismatchPercent, $_.massErrorPercent, $_.temperatureErrorMeanK, $_.temperatureErrorP95K }) -join '  ')
         "DRIFT last: " + $script:Drift[$script:Drift.Count - 1].summary
     }
+    if ($script:Curve.Count -gt 0) {
+        $mode = $Resync; if ($mode -eq '') { $mode = 'default' }
+        "DRIFT-OVER-TIME resync=$mode (paused snapshots; drifted = elements or solid layout differ, mass > 1 % or mean temperature > 1 K; repairs/compared/mismatched = resync in the window before the checkpoint)"
+        $fmt = '    {0,6} {1,9} {2,9} {3,7} {4,10} {5,10} {6,9} {7,10} {8,9} {9,8} {10,9} {11,10}'
+        $fmt -f 't(min)', 'drifted%', 'element%', 'solid%', 'massDrift%', 'tempDrift%', 'massErr%', 'tempMeanK', 'tempP95K', 'repairs', 'compared', 'mismatched'
+        foreach ($c in $script:Curve) {
+            if ($null -eq $c.Drift) { '    {0,6} cell sample missing' -f $c.T; continue }
+            $x = $c.Drift
+            $fmt -f $c.T, $x.driftedPercent, $x.elementMismatchPercent, $x.solidMismatchPercent, $x.massDriftedPercent, $x.temperatureDriftedPercent, $x.massErrorPercent, $x.temperatureErrorMeanK, $x.temperatureErrorP95K, $c.Repairs, $c.Compared, $c.Mismatched
+        }
+    }
 }
 catch {
     $aborted = $true
@@ -213,5 +308,5 @@ finally {
         Rename-Item $dir "$(Split-Path $dir -Leaf)-netsync" -ErrorAction SilentlyContinue
         "ARTIFACTS $dir-netsync"
     } else { $saved }
-    "RESULT aborted=$aborted synccfg=$syncArgs"
+    "RESULT aborted=$aborted synccfg=$syncArgs checkpoints=$($checkpoints -join ',')"
 }

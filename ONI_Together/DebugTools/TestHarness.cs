@@ -201,7 +201,7 @@ namespace ONI_Together.DebugTools
 		///  netstats [NAME [reset]] | netstats reset (traffic per packet type, channel and peer; RTT; position age; M5 state)
 		///  synccfg [legacy|m5] [key=value ...] (M5 switches, live) | world N (look at world N)
 		///  cells TAG (per-world, per-chunk cell digests) | celldiff HOST_JSON CLIENT_JSON NAME [WORST]
-		///  resync [NAME [reset]] | resync reset | resync world W [PLAYER] | resync chunk W CX CY [PLAYER] | resync inject heat|mass|solid [CELL]
+		///  resync [NAME [reset]] | resync reset | resync hold on|off | resync world W [PLAYER] | resync chunk W CX CY [PLAYER] | resync inject heat|mass|solid [CELL]
 		/// </summary>
 		private static string PauseStatus()
 		{

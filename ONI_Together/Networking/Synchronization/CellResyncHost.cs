@@ -80,6 +80,9 @@ namespace ONI_Together.Networking.Synchronization
         private static ushort _resyncRequestId;
         private static long _resyncLogged;
 
+        /// <summary>Harness "resync hold on": no requests and no repairs, state kept (the scenario's paused drift samples).</summary>
+        internal static bool ResyncHold;
+
         /// <summary>Per tick and player, before the delta scan: repairs first (they replace whole chunks), then the next request.</summary>
         private static void ResyncTick(Client client, float now)
         {
@@ -95,6 +98,7 @@ namespace ONI_Together.Networking.Synchronization
                 Budget = new ByteBudget(ResyncRate(), ResyncBurstSeconds, now),
                 NextRequestAt = now + HighTickSettings.CellResyncIntervalSeconds,
             };
+            if (ResyncHold) return;
             SendRepairs(client, s, now);
             if (s.Outstanding && now - s.SentAt > ResyncReplyTimeoutSeconds)
             {

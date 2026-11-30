@@ -128,6 +128,8 @@ namespace Shared.Sync
     {
         public int HostChunks, ClientChunks, Matched, HostOnly, ClientOnly;
         public int ElementMismatch, SolidMismatch, TemperatureChunks;
+        /// <summary>Chunks that differ in any way that matters (<see cref="CellDigestCompare.IsDrifted"/>), and by mass or temperature alone.</summary>
+        public int DriftChunks, MassDriftChunks, TemperatureDriftChunks;
         public double HostMass, MassError;
         public double TemperatureErrorMeanK, TemperatureErrorP95K, TemperatureErrorMaxK;
         public double ChunkMassErrorP95Percent, ChunkMassErrorMaxPercent;
@@ -139,11 +141,14 @@ namespace Shared.Sync
         public double ElementMismatchPercent => Matched > 0 ? 100.0 * ElementMismatch / Matched : 0.0;
         public double SolidMismatchPercent => Matched > 0 ? 100.0 * SolidMismatch / Matched : 0.0;
         public double MassErrorPercent => HostMass > 0 ? 100.0 * MassError / HostMass : 0.0;
+        public double DriftPercent => Matched > 0 ? 100.0 * DriftChunks / Matched : 0.0;
+        public double MassDriftPercent => Matched > 0 ? 100.0 * MassDriftChunks / Matched : 0.0;
+        public double TemperatureDriftPercent => Matched > 0 ? 100.0 * TemperatureDriftChunks / Matched : 0.0;
 
         public string Summary() => string.Format(CultureInfo.InvariantCulture,
-            "chunks={0} hostOnly={1} clientOnly={2} elementMismatch={3} ({4:F2}%) solidMismatch={5} ({6:F2}%) massErr={7:F3}% chunkMassErrP95={8:F2}% tempErrMean={9:F3}K tempErrP95={10:F2}K tempErrMax={11:F1}K",
+            "chunks={0} hostOnly={1} clientOnly={2} elementMismatch={3} ({4:F2}%) solidMismatch={5} ({6:F2}%) massErr={7:F3}% chunkMassErrP95={8:F2}% tempErrMean={9:F3}K tempErrP95={10:F2}K tempErrMax={11:F1}K drifted={12:F2}%",
             Matched, HostOnly, ClientOnly, ElementMismatch, ElementMismatchPercent, SolidMismatch, SolidMismatchPercent,
-            MassErrorPercent, ChunkMassErrorP95Percent, TemperatureErrorMeanK, TemperatureErrorP95K, TemperatureErrorMaxK);
+            MassErrorPercent, ChunkMassErrorP95Percent, TemperatureErrorMeanK, TemperatureErrorP95K, TemperatureErrorMaxK, DriftPercent);
     }
 
     public static class CellDigestCompare
@@ -153,6 +158,15 @@ namespace Shared.Sync
 
         /// <summary>Mass errors are taken relative to at least this much mass, so near-vacuum chunks do not dominate.</summary>
         public const double MassFloorKg = 1.0;
+
+        /// <summary>A chunk counts as drifted (paused snapshots, so no sim noise): mass off by more than this percent ...</summary>
+        public const double DriftMassPercent = 1.0;
+        /// <summary>... or the mean temperature by more than this, or any element or solid difference.</summary>
+        public const double DriftTemperatureK = 1.0;
+
+        public static bool MassDrifted(CellChunkDelta d) => d.MassErrorPercent > DriftMassPercent;
+        public static bool TemperatureDrifted(CellChunkDelta d) => d.HasTemperature && d.TemperatureError > DriftTemperatureK;
+        public static bool IsDrifted(CellChunkDelta d) => !d.ElementMatch || !d.SolidMatch || MassDrifted(d) || TemperatureDrifted(d);
 
         public static CellDigestReport Compare(IEnumerable<CellDigestEntry> host, IEnumerable<CellDigestEntry> client, int worst = 10)
         {
@@ -210,6 +224,9 @@ namespace Shared.Sync
             {
                 if (!d.ElementMatch) report.ElementMismatch++;
                 if (!d.SolidMatch) report.SolidMismatch++;
+                if (IsDrifted(d)) report.DriftChunks++;
+                if (MassDrifted(d)) report.MassDriftChunks++;
+                if (TemperatureDrifted(d)) report.TemperatureDriftChunks++;
                 report.HostMass += d.HostMass;
                 report.MassError += d.MassError;
                 massErrors.Add(d.MassErrorPercent);

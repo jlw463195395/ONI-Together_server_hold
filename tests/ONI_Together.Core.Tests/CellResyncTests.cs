@@ -17,6 +17,7 @@ static class CellResyncTests
         ("resync escalation: consecutive rounds, minimum sample, cooldown", CellResyncPlannerTests.Escalation),
         ("resync payload: deflate round trip, size limits", CellResyncPlannerTests.Payload),
         ("ring log keeps the newest items first", CellResyncPlannerTests.RingLogOrder),
+        ("cell digest compare: share of drifted chunks", CellResyncPlannerTests.DriftShare),
     };
 
     static void Equal<T>(T expected, T actual) => Check.Equal(expected, actual);
@@ -307,6 +308,22 @@ static class CellResyncPlannerTests
         using (var deflate = new DeflateStream(ms, CompressionLevel.Fastest, true))
         using (var w = new BinaryWriter(deflate)) w.Write((ushort)300);
         Check.Throws<InvalidDataException>(() => CellResyncPayload.Decode(ms.ToArray()));
+    }
+
+    public static void DriftShare()
+    {
+        CellDigestEntry Row(int cx, ulong element = 1, double mass = 1000, double t = 300) => new CellDigestEntry
+        {
+            World = 0, ChunkX = cx, ChunkY = 0, Cells = 256, ElementHash = element, SolidHash = 2, Mass = mass, Temperature = t,
+        };
+        var host = new[] { Row(0), Row(1), Row(2), Row(3, mass: 100), Row(4) };
+        var client = new[] { Row(0, mass: 1005), Row(1, element: 9), Row(2, mass: 1020), Row(3, mass: 100, t: 302), Row(4, t: 300.5) };
+        var r = CellDigestCompare.Compare(host, client);
+        Check.Equal(3, r.DriftChunks);
+        Check.Equal(1, r.MassDriftChunks);
+        Check.Equal(1, r.TemperatureDriftChunks);
+        Check.Equal(60.0, r.DriftPercent);
+        Check.True(r.Summary().EndsWith("drifted=60.00%"));
     }
 
     public static void RingLogOrder()
