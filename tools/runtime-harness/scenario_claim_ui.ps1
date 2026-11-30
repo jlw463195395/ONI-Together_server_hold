@@ -86,6 +86,8 @@ $aborted = $false
 $saveFiles = "$script:OniRoot\host\klei\OxygenNotIncluded\save_files"
 Clear-OniTest
 Clear-OniHarness host; Clear-OniHarness client
+# The game keeps a changed window size in Unity's prefs (HKCU, shared with the normal game): saved here, put back at the end.
+& "$script:OniRoot\scripts\screen_prefs.ps1" -Mode save | Select-Object -First 1
 Get-ChildItem $saveFiles -Directory -Filter "$Colony*" -ErrorAction SilentlyContinue | ForEach-Object { "removing old colony folder $($_.FullName)"; Remove-Item $_.FullName -Recurse -Force }
 try {
     # --- 1. new universe on the host; who owns the start world -------------------------------------
@@ -313,5 +315,6 @@ finally {
         }
         Remove-Item "$script:OniRoot\client\harness-session1" -Recurse -Force -ErrorAction SilentlyContinue
     }
+    & "$script:OniRoot\scripts\screen_prefs.ps1" -Mode restore | Select-Object -First 1
     "RESULT failures=$script:Failures aborted=$aborted"
 }
