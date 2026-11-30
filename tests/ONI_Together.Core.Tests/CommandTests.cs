@@ -420,11 +420,11 @@ static class CommandTests
         settings.Add(2, PlayerCommandKind.Setting, new[] { 50 }, 0, null, part: 222);
         settings.Add(3, PlayerCommandKind.Setting, new[] { 50 }, 0, null, part: 111);
         True(settings.HasNewerTouching(50, 1, PlayerCommandKind.Setting, 111), "a newer change of the same setting");
-        False(settings.HasNewerTouching(50, 2, PlayerCommandKind.Setting, 222), "only other settings are newer");
+        False(settings.HasNewerTouching(50, 2, PlayerCommandKind.Setting, 222)); // only other settings are newer
         True(settings.HasNewerTouching(50, 2, PlayerCommandKind.Setting, 0), "part 0 means every setting");
         settings.Add(4, PlayerCommandKind.Setting, new[] { 50 }, 0, null);
         True(settings.HasNewerTouching(50, 3, PlayerCommandKind.Setting, 111), "a newer command of unknown part touches all");
-        False(settings.HasNewerTouching(50, 3, PlayerCommandKind.Dig, 111), "another aspect");
+        False(settings.HasNewerTouching(50, 3, PlayerCommandKind.Dig, 111)); // another aspect
     }
 
     static void PendingResendAndTimeout()
