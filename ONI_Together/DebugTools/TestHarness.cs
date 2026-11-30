@@ -219,6 +219,7 @@ namespace ONI_Together.DebugTools
 		///  log TEXT | status | xy CELL | dumpc NAME CELL RADIUS | items CELL | universe | quit
 		///  entities NAME (every live networked object + the entity journal, see EntityDump)
 		///  entdiff HOST_JSON CLIENT_JSON NAME [DETAIL] (per-object diff of two entity dumps)
+		///  recon [on|off] | recon storage on|off; storages [FILTER]; store CELL ITEM MASS [INDEX] (storage reconciliation, see StorageReconciler)
 		///  claims [NAME] | claim WORLD|first [random] [force] | save [PATH]  (shared-universe claim flow)
 		///  worlds [NAME] (every world: start, discovered, printing pods, duplicants) | stories (story traits of the game)
 		///  dialogs [close] (the game's confirm dialogs; close presses their OK) | resolution [W H] (windowed size)
@@ -234,6 +235,39 @@ namespace ONI_Together.DebugTools
 		private static string PauseStatus()
 		{
 			return $"pauses={MultiplayerPauseHold.PauseCount(SpeedControlScreen.Instance)} hold={MultiplayerPauseHold.DescribeReasons()} holdOwned={MultiplayerPauseHold.OwnsPause} playerPaused={MultiplayerPauseHold.PlayerPaused} resumeReady={MultiplayerPauseHold.ResumeWhenAllReady} emptyPause={MultiplayerPauseHold.PauseWhileEmpty}";
+		}
+
+		private static string SafeName(string text) => new string(text.Select(ch => char.IsLetterOrDigit(ch) || ch == '-' ? ch : '_').ToArray());
+
+		/// <summary>"store": an item born in a storage, the way building logic makes one (no packet announces it).</summary>
+		private static string StoreAt(int cell, string item, float mass, int index)
+		{
+			if (!Grid.IsValidCell(cell)) return $"invalid cell {cell}";
+			GameObject holder = null;
+			for (int layer = 0; layer < (int)ObjectLayer.NumLayers && holder == null; layer++)
+			{
+				var go = Grid.Objects[cell, layer];
+				if (go != null && go.GetComponent<Storage>() != null) holder = go;
+			}
+			if (holder == null) return $"no storage at {cell}";
+			var storages = holder.GetComponents<Storage>();
+			if (index < 0 || index >= storages.Length) return $"{holder.name} has {storages.Length} storages";
+			var storage = storages[index];
+			var element = ElementLoader.FindElementByName(item);
+			if (element != null)
+			{
+				storage.AddElement(element.id, mass, element.defaultValues.temperature, byte.MaxValue, 0);
+			}
+			else
+			{
+				var prefab = Assets.GetPrefab(new Tag(item));
+				if (prefab == null) return $"unknown item {item}";
+				var go = GameUtil.KInstantiate(prefab, storage.transform.GetPosition(), Grid.SceneLayer.Ore);
+				go.SetActive(true);
+				if (mass > 0f && go.TryGetComponent<PrimaryElement>(out var pe)) pe.Mass = mass;
+				storage.Store(go, hide_popups: true);
+			}
+			return $"stored {item} {mass} kg in {EntityDump.PrefabOf(holder)}#{holder.GetExistingNetIdentity()?.NetId}:{index}: items={storage.items.Count} mass={storage.MassStored():0.###}";
 		}
 
 		private static string Execute(string line)
@@ -338,8 +372,21 @@ namespace ONI_Together.DebugTools
 					return Networking.Synchronization.CellResyncCommands.Execute(a, Dir);
 				case "recon":
 					// recon on|off: the host's entity reconciliation (off measures the raw event loss)
-					if (a.Length > 1) Networking.Synchronization.EntityReconciler.Enabled = a[1] != "off";
-					return $"recon enabled={Networking.Synchronization.EntityReconciler.Enabled} {Networking.Synchronization.EntityReconciler.Describe()} deferredDrops={Networking.Synchronization.DeferredDrops.Count}";
+					// recon storage on|off: the host's storage digests and the client's block on locally created stored chunks
+					if (a.Length > 2 && a[1] == "storage")
+					{
+						Networking.Synchronization.StorageReconciler.Enabled = a[2] != "off";
+						Networking.Synchronization.StorageReconciler.BlockLocalCreation = a[2] != "off";
+					}
+					else if (a.Length > 1) Networking.Synchronization.EntityReconciler.Enabled = a[1] != "off";
+					return $"recon enabled={Networking.Synchronization.EntityReconciler.Enabled} {Networking.Synchronization.EntityReconciler.Describe()} deferredDrops={Networking.Synchronization.DeferredDrops.Count}"
+						+ $" storage={Networking.Synchronization.StorageReconciler.Enabled}/{Networking.Synchronization.StorageReconciler.BlockLocalCreation} {Networking.Synchronization.StorageReconciler.Describe()}";
+				case "storages":
+					// storages [filter]: every live storage and its items (harness\storages_<filter>.txt)
+					return EntityDump.WriteStorages(Path.Combine(Dir, "storages_" + (a.Length > 1 ? SafeName(a[1]) : "all") + ".txt"), a.Length > 1 ? a[1] : "all");
+				case "store":
+					// store CELL ITEM MASS [INDEX]: puts an element chunk or a prefab item straight into a storage at CELL (debug spawn)
+					return StoreAt(ParseCell(a[1]), a[2], float.Parse(a[3], System.Globalization.CultureInfo.InvariantCulture), a.Length > 4 ? int.Parse(a[4]) : 0);
 				case "entities":
 					return EntityDump.Write(Path.Combine(Dir, "entities_" + a[1] + ".json"));
 				case "entdiff":

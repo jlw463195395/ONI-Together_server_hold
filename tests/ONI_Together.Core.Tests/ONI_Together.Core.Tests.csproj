@@ -23,6 +23,7 @@
     <Compile Include="../../Shared/Sync/CellResyncDigest.cs" Link="Production/CellResyncDigest.cs" />
     <Compile Include="../../Shared/Sync/CellResyncCompare.cs" Link="Production/CellResyncCompare.cs" />
     <Compile Include="../../Shared/Sync/CellResyncPlanner.cs" Link="Production/CellResyncPlanner.cs" />
+    <Compile Include="../../Shared/Sync/StorageReconcile.cs" Link="Production/StorageReconcile.cs" />
     <Compile Include="../../Shared/OxySync/InterestGroupIds.cs" Link="Production/InterestGroupIds.cs" />
     <Compile Include="../../Shared/SharedUniverse/*.cs" LinkBase="Production/SharedUniverse" />
     <Compile Include="../../Shared/Commands/*.cs" LinkBase="Production/Commands" />

@@ -54,6 +54,9 @@ namespace ONI_Together.Misc
             {
                 var pe = go.GetComponent<PrimaryElement>();
                 var prefabID = go.GetComponent<KPrefabID>();
+                // The item's NetId (0 before it registered): clients keep the host's objects instead of rebuilding them.
+                var identity = go.GetComponent<ONI_Together.Networking.Components.NetworkIdentity>();
+                writer.Write(identity != null ? identity.NetId : 0);
                 writer.Write(prefabID.PrefabTag.GetHashCode());
                 writer.Write(pe.Mass);
                 writer.Write(pe.Temperature);
@@ -90,6 +93,11 @@ namespace ONI_Together.Misc
         // capacityKg + count
         private const int BLOB_HEADER_SIZE = sizeof(float) + sizeof(int);
 
+        /// <summary>
+        /// Makes the client's storage hold the host's items (StorageReconciler.ApplyNow): items with the host's NetId
+        /// are kept and updated, missing ones are created under the host's NetId, extras removed. It used to delete
+        /// everything and rebuild it under new client NetIds on every change, resetting food freshness each time.
+        /// </summary>
         private static void RebuildFromBlob(Storage storage, byte[] blob, string diseaseReason)
         {
             if (blob == null || blob.Length < BLOB_HEADER_SIZE)
@@ -98,56 +106,28 @@ namespace ONI_Together.Misc
             using var ms = new MemoryStream(blob);
             using var reader = new BinaryReader(ms);
 
-            float capacityKg = reader.ReadSingle();
+            reader.ReadSingle(); // capacityKg
             int count = reader.ReadInt32();
-            ClearStorage(storage);
-            if (count == 0) return;
-
+            if (count < 0 || count > 4096) return;
+            var items = new List<Networking.Packets.World.StorageChunkStatePacket.ItemEntry>(count);
             for (int i = 0; i < count; i++)
             {
+                int netId = reader.ReadInt32();
                 int hash = reader.ReadInt32();
                 float mass = reader.ReadSingle();
                 float temperature = reader.ReadSingle();
                 byte diseaseIdx = reader.ReadByte();
                 int diseaseCount = reader.ReadInt32();
                 if (mass <= 0f) continue;
-
-                Tag tag = new Tag(hash);
-                Element elementByHash = ElementLoader.GetElement(tag);
-                if (elementByHash != null)
+                items.Add(new Networking.Packets.World.StorageChunkStatePacket.ItemEntry
                 {
-                    storage.AddElement(elementByHash.id, mass, temperature, diseaseIdx, diseaseCount);
-                }
-                else
-                {
-                    var item = Assets.GetPrefab(tag);
-                    if (item == null) continue;
-
-                    var scrapObject = GameUtil.KInstantiate(item, storage.transform.position, Grid.SceneLayer.Ore);
-                    if (scrapObject.TryGetComponent<PrimaryElement>(out var pe))
-                    {
-                        pe.Mass = mass;
-                        pe.Temperature = temperature;
-                        if (diseaseIdx != byte.MaxValue)
-                            pe.AddDisease(diseaseIdx, diseaseCount, diseaseReason);
-                    }
-                    scrapObject.SetActive(true);
-                    var stored = storage.Store(scrapObject, true, true);
-                    // block_events also skips the item's own OnStore, so it never knew it was stored: it stayed
-                    // a loose item on the client, lying (and merging) at the storage's cell.
-                    if (stored == scrapObject && scrapObject.TryGetComponent<Pickupable>(out var pickupable))
-                        pickupable.OnStore(storage);
-                }
+                    NetId = netId, PrefabHash = hash, IsElement = ElementLoader.GetElement(new Tag(hash)) != null,
+                    Mass = mass, Temperature = temperature, DiseaseIdx = diseaseIdx, DiseaseCount = diseaseCount,
+                });
             }
+            Networking.Synchronization.StorageReconciler.ApplyNow(storage, items);
         }
-        
-        private static void ClearStorage(Storage storage)
-        {
-            for (int i = storage.items.Count - 1; i >= 0; i--)
-                storage.items[i].DeleteObject();
-            storage.items.Clear();
-        }
-        
+
         // UP = Utility Path
         private const int UP_FIRST_CELL_BITS = 22;
         private const int UP_SEG_BITS = 4;

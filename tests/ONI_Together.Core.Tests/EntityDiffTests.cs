@@ -9,7 +9,7 @@ static class EntityDiffTests
         ("entity diff pairs a finished building with a stale site", PairsFinishedBuildingWithStaleSite),
         ("entity diff counts carried items as in flight", CarriedItemsAreInFlight),
         ("entity diff reports live objects the registry misses", ReportsUnregistered),
-        ("entity diff keeps unreplicated storage contents apart", UnmirroredStorageIsInternal),
+        ("entity diff counts single-sided stored items as internal, not divergent", UnmirroredStorageIsInternal),
         ("entity diff compares a rebuilt storage by mass, not by object", RebuiltStorageComparesByMass),
         ("entity origin: sent but never dispatched", OriginSentNotDispatched),
         ("entity origin: removed at the end of a packet's frame", OriginRemovedAfterPacket),
@@ -82,9 +82,9 @@ static class EntityDiffTests
         fridgeFood.Holder = 8;
         fridgeFood.HolderMirrored = true;
         var report = EntityDiff.Compare(new[] { crusherInput, fridgeFood }, new EntityRecord[0]);
-        Equal(1, report.Internal);
-        Equal(1, report.Divergent);
-        Equal("SaltySticksFood", report.Entries.Single(e => !e.Internal).Prefab);
+        // Every storage is reconciled now: single-sided stored items are "internal", mirrored or not, and not world divergence.
+        Equal(2, report.Internal);
+        Equal(0, report.Divergent);
     }
 
     private static void RebuiltStorageComparesByMass()
@@ -94,7 +94,8 @@ static class EntityDiffTests
         Equal(0, merged.Divergent);
         Equal(1, merged.Count(EntityDiffKind.IdMismatch));
         var short_ = EntityDiff.Compare(new[] { Food(1, 16f), Food(2, 2.7f) }, new[] { Food(9, 16f) });
-        Equal(1, short_.Divergent);
+        Equal(0, short_.Divergent);
+        Equal(1, short_.Internal);
     }
 
     private static JournalEvent E(string kind, int id, string packet = "", int frame = 1, int cell = -1, int instance = 0, string prefab = "") =>

@@ -54,8 +54,16 @@ namespace ONI_Together.Patches.World
 		/// <summary>Client: an announcement of a loose item this client already has moves it and sets its mass.</summary>
 		internal static void ApplyToKnownItem(GameObject go, Vector3 position, bool hasElementData, float mass, float temperature)
 		{
-			if (!go.TryGetComponent<Pickupable>(out var pickupable) || pickupable.storage != null) return;
+			if (!go.TryGetComponent<Pickupable>(out var pickupable)) return;
 			if (go.GetComponent<CreatureBrain>() != null || go.GetComponent<Health>() != null || go.GetComponent<MinionIdentity>() != null) return;
+			// Clients keep stored items now (StorageItemPacket); the host announces only loose ones, so this one was
+			// dropped there (deconstruction, emptying, a fabricator's output).
+			if (pickupable.storage != null)
+			{
+				if (pickupable.storage.GetComponent<MinionIdentity>() != null) return;
+				pickupable.storage.Drop(go, do_disease_transfer: false);
+				if (pickupable.storage != null) return;
+			}
 			if (hasElementData && mass > 0f && go.TryGetComponent<PrimaryElement>(out var pe))
 			{
 				pe.Mass = mass;
