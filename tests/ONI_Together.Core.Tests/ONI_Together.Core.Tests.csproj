@@ -17,5 +17,6 @@
     <Compile Include="../../Shared/Sync/EntityDigest.cs" Link="Production/EntityDigest.cs" />
     <Compile Include="../../Shared/OxySync/InterestGroupIds.cs" Link="Production/InterestGroupIds.cs" />
     <Compile Include="../../Shared/SharedUniverse/*.cs" LinkBase="Production/SharedUniverse" />
+    <Compile Include="../../Shared/Commands/*.cs" LinkBase="Production/Commands" />
   </ItemGroup>
 </Project>
