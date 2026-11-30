@@ -189,11 +189,22 @@ namespace Shared.Rockets
             match.CraftNetIdDiffers = host.NetId != local.NetId;
             match.NameDiffers = !string.Equals(host.Name, local.Name, System.StringComparison.Ordinal);
             var used = new bool[local.Modules.Count];
+            // In flight every module sits at the same off-grid spot (RocketModule.MoveToSpace), so a module that already
+            // has the host's NetId pairs first; the rest pair by cell and prefab.
+            var paired = new int[host.Modules.Count];
+            for (int h = 0; h < host.Modules.Count; h++)
+            {
+                paired[h] = host.Modules[h].NetId != 0 ? IndexOfNetId(local.Modules, host.Modules[h].NetId, host.Modules[h].Prefab, used) : -1;
+                if (paired[h] >= 0)
+                    used[paired[h]] = true;
+            }
             for (int h = 0; h < host.Modules.Count; h++)
             {
                 var module = host.Modules[h];
-                int index = IndexOf(local.Modules, module.Cell, module.Prefab);
-                if (index < 0 || used[index])
+                if (paired[h] >= 0)
+                    continue;
+                int index = IndexOf(local.Modules, module.Cell, module.Prefab, used);
+                if (index < 0)
                 {
                     match.MissingHostModules.Add(h);
                     continue;
@@ -210,10 +221,18 @@ namespace Shared.Rockets
             return match;
         }
 
-        private static int IndexOf(List<CraftModuleState> modules, int cell, string prefab)
+        private static int IndexOf(List<CraftModuleState> modules, int cell, string prefab, bool[]? used = null)
         {
             for (int i = 0; i < modules.Count; i++)
-                if (modules[i].Cell == cell && string.Equals(modules[i].Prefab, prefab, System.StringComparison.Ordinal))
+                if ((used == null || !used[i]) && modules[i].Cell == cell && string.Equals(modules[i].Prefab, prefab, System.StringComparison.Ordinal))
+                    return i;
+            return -1;
+        }
+
+        private static int IndexOfNetId(List<CraftModuleState> modules, int netId, string prefab, bool[] used)
+        {
+            for (int i = 0; i < modules.Count; i++)
+                if (!used[i] && modules[i].NetId == netId && string.Equals(modules[i].Prefab, prefab, System.StringComparison.Ordinal))
                     return i;
             return -1;
         }
