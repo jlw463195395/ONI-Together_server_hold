@@ -229,6 +229,7 @@ namespace ONI_Together.DebugTools
 		///  netstats [NAME [reset]] | netstats reset (traffic per packet type, channel and peer; RTT; position age; M5 state)
 		///  synccfg [legacy|m5] [key=value ...] (M5 switches, live) | world N (look at world N)
 		///  cells TAG (per-world, per-chunk cell digests) | celldiff HOST_JSON CLIENT_JSON NAME [WORST]
+		///  kill NETID|NAME [DEATH_ID] | deaths  (duplicant death sync test and counters)
 		/// </summary>
 		private static string PauseStatus()
 		{
@@ -599,6 +600,10 @@ namespace ONI_Together.DebugTools
 					return "hard sync requested";
 				case "dupes":
 					return WriteJson("dupes_" + a[1], DumpDupes());
+				case "kill":
+					return KillDupe(a);
+				case "deaths":
+					return Networking.Synchronization.DuplicantDeathSync.Describe();
 				case "dump":
 					return WriteJson("dump_" + a[1], DumpRegion(int.Parse(a[2]), int.Parse(a[3]), int.Parse(a[4]), int.Parse(a[5])));
 				default:
@@ -788,9 +793,44 @@ namespace ONI_Together.DebugTools
 					["world"] = identity.GetMyWorldId(),
 					["chore"] = chore != null ? chore.GetType().Name : "none",
 					["target"] = chore?.target != null ? Grid.PosToCell(chore.target.gameObject) : -1,
+					["dead"] = go.HasTag(GameTags.Dead),
+					["dying"] = go.HasTag(GameTags.Dying),
+					["live"] = global::Components.LiveMinionIdentities.Items.Contains(identity),
 				});
 			}
 			return list;
+		}
+
+		private static string KillDupe(string[] a)
+		{
+			if (a.Length < 2) return "usage: kill NETID|NAME [DEATH_ID]";
+			string target = a[1];
+			bool byId = int.TryParse(target, out int targetNetId);
+			MinionIdentity match = null;
+			foreach (var identity in global::Components.MinionIdentities.Items)
+			{
+				if (identity == null) continue;
+				var netIdComp = identity.gameObject.GetExistingNetIdentity();
+				if (byId && netIdComp != null && netIdComp.NetId == targetNetId)
+				{
+					match = identity;
+					break;
+				}
+				if (string.Equals(identity.GetProperName(), target, StringComparison.OrdinalIgnoreCase))
+				{
+					match = identity;
+					break;
+				}
+			}
+			if (match == null) return "no such duplicant";
+			var go = match.gameObject;
+			var netIdentity = go.GetExistingNetIdentity();
+			int id = netIdentity != null ? netIdentity.NetId : 0;
+			var smi = go.GetSMI<DeathMonitor.Instance>();
+			if (smi == null) return "no DeathMonitor";
+			var death = (a.Length > 2 ? Db.Get().Deaths.TryGet(a[2]) : null) ?? Db.Get().Deaths.Generic;
+			smi.Kill(death);
+			return $"kill {match.GetProperName()} netId={id} host={MultiplayerSession.IsHost} dying={go.HasTag(GameTags.Dying)} dead={go.HasTag(GameTags.Dead)} blocked={Networking.Synchronization.DuplicantDeathSync.Blocked}";
 		}
 	}
 

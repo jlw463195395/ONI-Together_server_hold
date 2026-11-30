@@ -40,7 +40,9 @@ namespace ONI_Together.Networking
 		// Version 10 is fix/playtest-1 (play test 2026-11-30): DiagnosticPacket carries the world id and the
 		// diagnostic's own id (world int32 first, then id, opinion, message), so a version-9 peer would read
 		// it misaligned. m4/rockets and m3/storage, which had planned 10 and 11, move to 11 and 12.
-		public const int CurrentProtocolVersion = 10;
+		// Version 14 is hotfix/friends-1 with duplicant death sync (new DuplicantDeathPacket). 11-13 are taken
+		// by integration/20261130b, m6/per-player and m6/pod-mail; the next merge takes the highest number + 1.
+		public const int CurrentProtocolVersion = 14;
 
 		private static int? _packetFingerprint;
 		private static string _modVersion;
