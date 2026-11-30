@@ -146,7 +146,11 @@ namespace ONI_Together.Networking.Synchronization
 	{
 		[HarmonyPatch(typeof(Game), "OnSpawn")]
 		[HarmonyPostfix]
-		private static void GameSpawned() => EntityReconciler.EnsureRunner();
+		private static void GameSpawned()
+		{
+			EntityReconciler.EnsureRunner();
+			StorageReconciler.Reset();
+		}
 
 		[HarmonyPatch(typeof(Pickupable), nameof(Pickupable.OnSpawn))]
 		[HarmonyPostfix]

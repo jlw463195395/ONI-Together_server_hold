@@ -19,7 +19,7 @@ namespace ONI_Together.Networking.Synchronization
 	/// then builds missing buildings with the host's material, orientation, temperature and facade
 	/// (the BuildCompletePacket path, unlike the disabled BuildingSyncer), removes buildings and items
 	/// the host does not have, spawns missing items under the host's NetId and moves known ones.
-	/// Construction sites, stored items, critters and rocket interiors are left alone.
+	/// Construction sites, critters and rocket interiors are left alone; stored items are StorageReconciler's.
 	/// </summary>
 	internal static partial class EntityReconciler
 	{
@@ -80,6 +80,7 @@ namespace ONI_Together.Networking.Synchronization
 			}
 			PacketSender.SendToAllClients(packet);
 			DigestsSent++;
+			StorageReconciler.HostDigest(Batch);
 		}
 
 		internal static void OnDigest(EntityDigestPacket packet)
@@ -112,7 +113,7 @@ namespace ONI_Together.Networking.Synchronization
 
 		// --- what a chunk holds (the same filter on both sides) ---
 
-		private static bool InReplicatedWorld(GameObject go)
+		internal static bool InReplicatedWorld(GameObject go)
 		{
 			var world = ClusterManager.Instance != null ? ClusterManager.Instance.GetWorld(go.GetMyWorldId()) : null;
 			return world == null || !world.IsModuleInterior;
@@ -169,7 +170,11 @@ namespace ONI_Together.Networking.Synchronization
 
 		private sealed class Runner : MonoBehaviour
 		{
-			private void Update() => HostTick();
+			private void Update()
+			{
+				HostTick();
+				StorageReconciler.ClientTick();
+			}
 		}
 	}
 }

@@ -101,6 +101,7 @@ namespace ONI_Together.DebugTools
 					record.HolderPrefab = PrefabOf(storage.gameObject);
 					record.HolderMirrored = storage.GetComponent<ONI_Together.Networking.OxySync.Components.StorageSyncer>() != null
 						|| storage.GetComponent<ONI_Together.Networking.Components.StructureStateSyncers.StorageStateSyncer>() != null;
+					record.StorageIndex = System.Array.IndexOf(storage.gameObject.GetComponents<Storage>(), storage);
 					record.Cell = Grid.PosToCell(storage.gameObject);
 				}
 				if (go.GetComponent<ElementChunk>() != null && primary != null) record.State = primary.ElementID.ToString();
@@ -119,6 +120,43 @@ namespace ONI_Together.DebugTools
 		/// <summary>The prefab id; objects without a KPrefabID (PrefabID() throws on them) go by their name.</summary>
 		internal static string PrefabOf(GameObject go) =>
 			go.TryGetComponent<KPrefabID>(out var kpid) ? kpid.PrefabTag.Name : "~" + go.name;
+
+		/// <summary>
+		/// "storages [filter]": every live storage with its holder (prefab#NetId:index), cell, whether StorageReconciler
+		/// covers it, and its items (prefab#NetId mass temperature). The filter is a holder prefab substring or a holder NetId.
+		/// </summary>
+		internal static string WriteStorages(string path, string filter)
+		{
+			int.TryParse(filter, out int netIdFilter);
+			var lines = new List<string>();
+			int storages = 0, items = 0, counted = 0;
+			foreach (var storage in Networking.Synchronization.StorageReconciler.AllStorages.OrderBy(s => Grid.PosToCell(s)).ToList())
+			{
+				if (storage == null || storage.gameObject == null) continue;
+				var holder = storage.gameObject.GetExistingNetIdentity();
+				int holderId = holder != null ? holder.NetId : 0;
+				string prefab = PrefabOf(storage.gameObject);
+				if (!string.IsNullOrEmpty(filter) && filter != "all" && (netIdFilter == 0 || holderId != netIdFilter)
+					&& prefab.IndexOf(filter, System.StringComparison.OrdinalIgnoreCase) < 0) continue;
+				bool covered = Networking.Synchronization.StorageReconciler.Counts(storage, out _, out int index);
+				if (!covered) index = System.Array.IndexOf(storage.gameObject.GetComponents<Storage>(), storage);
+				storages++;
+				if (covered) counted++;
+				var parts = new List<string>();
+				foreach (var go in storage.items)
+				{
+					if (go == null) continue;
+					items++;
+					var id = go.GetExistingNetIdentity();
+					var pe = go.GetComponent<PrimaryElement>();
+					parts.Add(string.Format(System.Globalization.CultureInfo.InvariantCulture, "{0}#{1} {2:0.###}kg {3:0.#}K",
+						PrefabOf(go), id != null ? id.NetId : 0, pe != null ? pe.Mass : 0f, pe != null ? pe.Temperature : 0f));
+				}
+				lines.Add($"STORAGE {prefab}#{holderId}:{index} cell={Grid.PosToCell(storage)} covered={covered} items={parts.Count} :: {string.Join("; ", parts)}");
+			}
+			File.WriteAllLines(path, lines);
+			return $"{path} storages={storages} covered={counted} items={items} tracked={Networking.Synchronization.StorageReconciler.Tracked}";
+		}
 
 		/// <summary>Compares two dumps and writes the text report next to <paramref name="outPath"/>; returns its summary line.</summary>
 		internal static string Diff(string hostPath, string clientPath, string outPath, int maxDetail)

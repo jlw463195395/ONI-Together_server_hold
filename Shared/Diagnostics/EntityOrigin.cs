@@ -149,16 +149,48 @@ namespace Shared.Diagnostics
 
         private static string Short(string stack) => JournalIndex.Frames(stack, 6);
 
-        /// <summary>Text report: summary line, one line per prefab, then the first entries in detail.</summary>
+        /// <summary>
+        /// One line per storage with stored-item differences: "STORAGE holder#netId:index hostOnly= clientOnly= idDiff= mass= state=
+        /// :: items", where +X#id is on the host only, -X#id on the client only, =X#host/client under two NetIds,
+        /// ~X#id host/client kg beyond the mass step, !X#id stored on one side only.
+        /// </summary>
+        public static List<string> FormatStorages(EntityDiffReport report, int maxStorages)
+        {
+            var lines = new List<string>();
+            foreach (var group in EntityDiff.ByStorage(report).Take(maxStorages))
+            {
+                int Count(EntityDiffKind kind) => group.Count(e => e.Kind == kind);
+                var items = group.Take(8).Select(e =>
+                {
+                    var r = e.Stored!;
+                    switch (e.Kind)
+                    {
+                        case EntityDiffKind.HostOnly: return string.Format(CultureInfo.InvariantCulture, "+{0}#{1} {2:0.###}kg", r.Prefab, r.NetId, r.Mass);
+                        case EntityDiffKind.ClientOnly: return string.Format(CultureInfo.InvariantCulture, "-{0}#{1} {2:0.###}kg", r.Prefab, r.NetId, r.Mass);
+                        case EntityDiffKind.IdMismatch: return string.Format(CultureInfo.InvariantCulture, "={0}#{1}/{2}", r.Prefab, e.Host?.NetId, e.Client?.NetId);
+                        case EntityDiffKind.MassMismatch: return string.Format(CultureInfo.InvariantCulture, "~{0}#{1} {2:0.###}/{3:0.###}kg", r.Prefab, r.NetId, e.Host?.Mass, e.Client?.Mass);
+                        default: return string.Format(CultureInfo.InvariantCulture, "!{0}#{1} host {2} client {3}", r.Prefab, r.NetId, e.Host?.Kind, e.Client?.Kind);
+                    }
+                });
+                lines.Add(string.Format(CultureInfo.InvariantCulture, "  STORAGE {0} hostOnly={1} clientOnly={2} idDiff={3} mass={4} state={5} :: {6}",
+                    group.Key, Count(EntityDiffKind.HostOnly), Count(EntityDiffKind.ClientOnly), Count(EntityDiffKind.IdMismatch),
+                    Count(EntityDiffKind.MassMismatch), Count(EntityDiffKind.StateMismatch), string.Join("; ", items)));
+            }
+            return lines;
+        }
+
+        /// <summary>Text report: summary line, one line per storage with differences, one line per prefab, then the first entries in detail.</summary>
         public static List<string> Format(EntityDiffReport report, int maxDetail)
         {
             var lines = new List<string>
             {
                 string.Format(CultureInfo.InvariantCulture,
-                    "ENTDIFF divergent={0} inFlight={1} internal={2} host live={3} reg={4} client live={5} reg={6} matched={7} idDiff={8} mass={9} moved={10}",
+                    "ENTDIFF divergent={0} inFlight={1} internal={2} host live={3} reg={4} client live={5} reg={6} matched={7} idDiff={8} mass={9} moved={10} storedId={11} storedMass={12} helpers={13} emptyStored={14}",
                     report.Divergent, report.InFlight, report.Internal, report.HostLive, report.HostRegistered, report.ClientLive, report.ClientRegistered,
-                    report.Matched, report.Count(EntityDiffKind.IdMismatch), report.Count(EntityDiffKind.MassMismatch), report.Count(EntityDiffKind.Moved)),
+                    report.Matched, report.Count(EntityDiffKind.IdMismatch), report.Count(EntityDiffKind.MassMismatch), report.Count(EntityDiffKind.Moved),
+                    report.StoredIdMismatch, report.StoredMassMismatch, report.Helpers, report.EmptyStored),
             };
+            lines.AddRange(FormatStorages(report, 25));
             var relevant = report.Entries.Where(e => e.Kind != EntityDiffKind.Moved && e.Kind != EntityDiffKind.MassMismatch).ToList();
             foreach (var group in relevant.GroupBy(e => e.Prefab).OrderByDescending(g => g.Count()).ThenBy(g => g.Key, System.StringComparer.Ordinal))
             {

@@ -34,10 +34,19 @@ namespace Shared.Diagnostics
         /// <summary>The difference is expected to settle by itself (an item a dupe is carrying).</summary>
         public bool InFlight;
 
-        /// <summary>Contents of a storage that is not replicated to clients (see <see cref="EntityRecord.HolderMirrored"/>).</summary>
+        /// <summary>An item in a storage (any storage: the storage reconciliation covers them all) that one side lacks.</summary>
         public bool Internal;
 
+        /// <summary>An invisible chore helper (SleepLocator and the like): clients run the chore monitors that create them.</summary>
+        public bool Helper;
+
+        /// <summary>A stored chunk without mass (kept for reuse, PrimaryElement.KeepZeroMassObject): not reconciled.</summary>
+        public bool Empty;
+
         public string Prefab => Host?.Prefab ?? Client?.Prefab ?? "";
+
+        /// <summary>The stored record of the entry (host first), or null when neither side has it in a storage.</summary>
+        public EntityRecord? Stored => Host != null && Host.Kind == "stored" ? Host : Client != null && Client.Kind == "stored" ? Client : null;
     }
 
     public sealed class EntityDiffReport
@@ -47,12 +56,27 @@ namespace Shared.Diagnostics
 
         public int Count(EntityDiffKind kind) => Entries.Count(e => e.Kind == kind);
 
-        /// <summary>Entries where the worlds disagree about which objects exist, minus in-flight and internal ones.</summary>
-        public int Divergent => Entries.Count(e => IsDivergence(e.Kind) && !e.InFlight && !e.Internal);
+        /// <summary>Entries where the worlds disagree about which objects exist, minus in-flight, stored, helper and empty ones.</summary>
+        public int Divergent => Entries.Count(e => IsDivergence(e.Kind) && !e.InFlight && !e.Internal && !e.Helper && !e.Empty);
 
         public int InFlight => Entries.Count(e => IsDivergence(e.Kind) && e.InFlight);
 
-        public int Internal => Entries.Count(e => IsDivergence(e.Kind) && e.Internal && !e.InFlight);
+        /// <summary>Stored items one side lacks: what the storage reconciliation must bring to 0.</summary>
+        public int Internal => Entries.Count(e => IsDivergence(e.Kind) && e.Internal && !e.InFlight && !e.Helper && !e.Empty);
+
+        public int Helpers => Entries.Count(e => IsDivergence(e.Kind) && e.Helper);
+
+        public int EmptyStored => Entries.Count(e => IsDivergence(e.Kind) && e.Empty);
+
+        /// <summary>Stored items both sides have under different NetIds.</summary>
+        public int StoredIdMismatch => Entries.Count(e => e.Kind == EntityDiffKind.IdMismatch && e.Stored != null);
+
+        /// <summary>Stored items whose masses differ by more than the reconciliation's mass step (about 19 %).</summary>
+        public int StoredMassMismatch => Entries.Count(IsStoredMassBeyondStep);
+
+        public static bool IsStoredMassBeyondStep(EntityDiffEntry e) =>
+            e.Kind == EntityDiffKind.MassMismatch && e.Host != null && e.Client != null && e.Host.Kind == "stored"
+            && !Shared.Sync.StorageDigest.SameStep(e.Host.Mass, e.Client.Mass);
 
         public static bool IsDivergence(EntityDiffKind kind) =>
             kind is EntityDiffKind.HostOnly or EntityDiffKind.ClientOnly or EntityDiffKind.PrefabMismatch
@@ -106,9 +130,9 @@ namespace Shared.Diagnostics
             PairLeftovers(report, hostLeft, clientLeft, r => r.Prefab + "|" + Place(r), EntityDiffKind.IdMismatch);
             PairLeftovers(report, hostLeft, clientLeft, r => IsStructure(r) ? "cell|" + r.Cell : null, EntityDiffKind.PrefabMismatch);
             foreach (var h in hostLeft)
-                report.Entries.Add(new EntityDiffEntry { Kind = EntityDiffKind.HostOnly, Host = h, InFlight = h.Kind == "carried", Internal = IsInternal(h) });
+                report.Entries.Add(new EntityDiffEntry { Kind = EntityDiffKind.HostOnly, Host = h, InFlight = h.Kind == "carried", Internal = IsInternal(h), Helper = IsHelper(h), Empty = IsEmptyStored(h) });
             foreach (var c in clientLeft)
-                report.Entries.Add(new EntityDiffEntry { Kind = EntityDiffKind.ClientOnly, Client = c, Internal = IsInternal(c) });
+                report.Entries.Add(new EntityDiffEntry { Kind = EntityDiffKind.ClientOnly, Client = c, Internal = IsInternal(c), Helper = IsHelper(c), Empty = IsEmptyStored(c) });
             foreach (var h in host.Where(r => r.Registered != 1))
                 report.Entries.Add(new EntityDiffEntry { Kind = EntityDiffKind.HostUnregistered, Host = h });
             foreach (var c in client.Where(r => r.Registered != 1))
@@ -120,15 +144,33 @@ namespace Shared.Diagnostics
 
         internal static bool IsStructure(EntityRecord r) => r.Kind is "building" or "construction";
 
-        /// <summary>
-        /// Stored in a storage whose contents clients do not replicate, or an invisible chore helper
-        /// (SleepLocator and the like, created by the chore monitors that also run on clients).
-        /// </summary>
-        internal static bool IsInternal(EntityRecord r) =>
-            (r.Kind == "stored" && !r.HolderMirrored) || (r.Kind == "other" && r.Prefab.EndsWith("Locator", System.StringComparison.Ordinal));
+        /// <summary>In a storage. Since the storage reconciliation every storage is replicated; these are counted apart from the world.</summary>
+        internal static bool IsInternal(EntityRecord r) => r.Kind == "stored";
 
-        /// <summary>Where an object sits: its holder for stored items, else its cell.</summary>
-        internal static string Place(EntityRecord r) => r.Holder != 0 ? "h" + r.Holder.ToString(CultureInfo.InvariantCulture) : "c" + r.Cell.ToString(CultureInfo.InvariantCulture);
+        /// <summary>An invisible chore helper (SleepLocator and the like, created by the chore monitors that also run on clients).</summary>
+        internal static bool IsHelper(EntityRecord r) => r.Kind == "other" && r.Prefab.EndsWith("Locator", System.StringComparison.Ordinal);
+
+        /// <summary>A stored chunk with no mass left (the dump rounds to grams).</summary>
+        internal static bool IsEmptyStored(EntityRecord r) => r.Kind == "stored" && r.Mass <= 0f;
+
+        /// <summary>Where an object sits: its holder and storage index for stored items, else its cell.</summary>
+        internal static string Place(EntityRecord r) => r.Holder != 0
+            ? "h" + r.Holder.ToString(CultureInfo.InvariantCulture) + ":" + r.StorageIndex.ToString(CultureInfo.InvariantCulture)
+            : "c" + r.Cell.ToString(CultureInfo.InvariantCulture);
+
+        /// <summary>A storage as the report names it: holder prefab, holder NetId and storage index.</summary>
+        public static string StorageName(EntityRecord r) =>
+            r.HolderPrefab + "#" + r.Holder.ToString(CultureInfo.InvariantCulture) + ":" + r.StorageIndex.ToString(CultureInfo.InvariantCulture);
+
+        /// <summary>The stored-item differences grouped by storage, the storage with most differences first.</summary>
+        public static List<IGrouping<string, EntityDiffEntry>> ByStorage(EntityDiffReport report) =>
+            report.Entries
+                .Where(e => e.Stored != null && !e.Empty && !e.InFlight
+                    && (e.Kind is EntityDiffKind.HostOnly or EntityDiffKind.ClientOnly or EntityDiffKind.IdMismatch or EntityDiffKind.StateMismatch
+                        || EntityDiffReport.IsStoredMassBeyondStep(e)))
+                .GroupBy(e => StorageName(e.Stored!))
+                .OrderByDescending(g => g.Count()).ThenBy(g => g.Key, System.StringComparer.Ordinal)
+                .ToList();
 
         private static Dictionary<int, List<EntityRecord>> GroupById(IReadOnlyList<EntityRecord> records, List<EntityRecord> unidentified)
         {
@@ -179,7 +221,7 @@ namespace Shared.Diagnostics
         private static void PairReplicatedStorage(EntityDiffReport report, List<EntityRecord> hostLeft, List<EntityRecord> clientLeft)
         {
             static bool Replicated(EntityRecord r) => r.Kind == "stored" && r.HolderMirrored && r.Holder != 0;
-            static string Key(EntityRecord r) => r.Holder.ToString(CultureInfo.InvariantCulture) + "|" + r.Prefab;
+            static string Key(EntityRecord r) => Place(r) + "|" + r.Prefab;
             var clientGroups = clientLeft.Where(Replicated).GroupBy(Key).ToDictionary(g => g.Key, g => g.ToList());
             foreach (var group in hostLeft.Where(Replicated).GroupBy(Key).ToList())
             {

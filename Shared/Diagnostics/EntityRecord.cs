@@ -29,10 +29,12 @@ namespace Shared.Diagnostics
 
         public string HolderPrefab = "";
 
+        /// <summary>Index of the holding storage among the holder's Storage components (fabricators have three).</summary>
+        public int StorageIndex;
+
         /// <summary>
-        /// The holder's contents are replicated to clients (StorageSyncer / StorageStateSyncer). Other
-        /// storages (fabricator inputs, construction sites, building buffers, critter stomachs) are not:
-        /// clients only see what comes out of them.
+        /// The holder's contents are also pushed on every change (StorageSyncer: bins, fridges, ration boxes,
+        /// cargo bays, generator fuel). Every other storage is covered by the storage reconciliation only.
         /// </summary>
         public bool HolderMirrored;
 

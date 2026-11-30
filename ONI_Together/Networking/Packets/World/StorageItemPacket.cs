@@ -109,6 +109,20 @@ namespace ONI_Together.Networking.Packets.World
                 return;
             }
 
+            // The client keeps the item in the storage, under the host's NetId, so fabricator inputs, construction
+            // materials and building buffers are there too (it used to be destroyed: every storage but the suit
+            // locker's looked empty here). StorageReconciler corrects what the client's own merging does differently.
+            if (storage.GetComponent<MinionIdentity>() == null)
+            {
+                if (pickupable.storage == storage)
+                    return;
+                if (pickupable.storage != null)
+                    pickupable.storage.Transfer(pickupable.gameObject, storage, block_events: false, hide_popups: true);
+                else
+                    storage.Store(pickupable.gameObject, hide_popups: true, block_events: false, do_disease_transfer: DoDiseaseTransfer);
+                return;
+            }
+
             HandleDiseaseTransfer(pickupable.gameObject, storage);
             Util.KDestroyGameObject(pickupable.gameObject);
         }
