@@ -231,6 +231,7 @@ namespace ONI_Together.DebugTools
 		///  synccfg [legacy|m5] [key=value ...] (M5 switches, live) | world N (look at world N)
 		///  cells TAG (per-world, per-chunk cell digests) | celldiff HOST_JSON CLIENT_JSON NAME [WORST]
 		///  resync [NAME [reset]] | resync reset | resync hold on|off | resync world W [PLAYER] | resync chunk W CX CY [PLAYER] | resync inject heat|mass|solid [CELL]
+		///  rockets [NAME] | rocketbuild findpad|pad CELL|PAD [ENGINE] [HABITAT] | rocketop base|add|convert|remove|up|down TARGET [PREFAB] | rocketfly ... (rocket sync, see RocketCommands / RocketFlightCommands)
 		/// </summary>
 		private static string PauseStatus()
 		{
@@ -302,6 +303,14 @@ namespace ONI_Together.DebugTools
 					return ONI_Together.SharedUniverse.WorldImmigrationCommands.Run(a, WriteJson);
 				case "commands":
 					return ONI_Together.Commands.CommandHarness.Execute(a, WriteJson);
+				case "rockets":
+					return ONI_Together.Rockets.RocketCommands.Rockets(a, WriteJson);
+				case "rocketbuild":
+					return ONI_Together.Rockets.RocketCommands.Build(a);
+				case "rocketop":
+					return ONI_Together.Rockets.RocketCommands.Op(a);
+				case "rocketfly":
+					return ONI_Together.Rockets.RocketFlightCommands.Fly(a, WriteJson);
 				case "xy":
 				{
 					int cell = ParseCell(a[1]);

@@ -53,6 +53,8 @@ namespace ONI_Together.Patches.World.Buildings
                         return;
                     if (__instance == null || __instance.Def == null)
                         return;
+                    if (ONI_Together.Rockets.RocketAssemblySync.OwnsDestruction(__instance.gameObject))
+                        return; // removed by a rocket op that clients replay; by now the module above holds this cell
 
                     int cell = Grid.PosToCell(__instance.gameObject);
                     if (!Grid.IsValidCell(cell))

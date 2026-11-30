@@ -147,6 +147,8 @@ namespace ONI_Together.Networking.Packets.Tools.Build
 				}
 			}
 
+            var rocketSite = ONI_Together.Rockets.RocketAssemblySync.SiteOf(existing); // deleted below, but alive this frame
+
             if (existing != null)
             {
                 // If the exact completed building is already present (e.g. duplicate packet or BuildingSyncer),
@@ -194,6 +196,9 @@ namespace ONI_Together.Networking.Packets.Tools.Build
                     playsound: false,
                     GameClock.Instance != null ? GameClock.Instance.GetTime() : 0f
                 );
+
+                // A rocket module joins its site's craft the way FinishConstruction makes it (NewConstruction).
+                ONI_Together.Rockets.RocketAssemblySync.AfterClientBuild(builtObj, rocketSite);
 
                 // Apply wire/pipe connections for utility buildings
                 if (builtObj != null && (int)UtilityConnectionFlags != 0)

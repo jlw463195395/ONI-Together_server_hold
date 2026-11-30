@@ -152,6 +152,7 @@ namespace ONI_Together.Networking.Packets.Core
 			{
 				ONI_Together.SharedUniverse.HomeClaimService.OnClientReady(SenderId);
 				ONI_Together.Commands.CommandHost.OnClientReady(SenderId);
+				ONI_Together.Rockets.RocketCraftStateSync.OnClientReady(SenderId);
 			}
 		}
 	}

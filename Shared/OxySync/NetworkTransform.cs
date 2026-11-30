@@ -34,6 +34,8 @@ namespace Shared.OxySync
         public UpdateMethod updateMethod = UpdateMethod.Update;
 
         public float snapThreshold = 4.0f;
+        /// <summary>Consecutive snapshots farther apart than this (cells) are a teleport: the buffer restarts there.</summary>
+        public const float TeleportDistance = 12f;
         public float lerpSpeed = 20f;
 
         public bool useSnapshotInterpolation;
@@ -128,6 +130,10 @@ namespace Shared.OxySync
                 Shared.Sync.EntitySyncCounters.OutOfOrderDrops++;
                 return;
             }
+
+            // A jump (rocket doors and other NavTeleporters, a rocket interior world) is not interpolated across the map.
+            if (_snapshots.Count > 0 && (_netPosition - _snapshots[_snapshots.Count - 1].position).sqrMagnitude > TeleportDistance * TeleportDistance)
+                ResetSnapshots(_netPosition, _netRotation, _netScale);
 
             long localNow = GetLocalTimeMs();
             double measuredOffset = localNow - hostTimestamp;
