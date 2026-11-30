@@ -1,3 +1,4 @@
+using Shared.Networking;
 using Shared.SharedUniverse;
 
 /// <summary>Host dialog (M6): layout variants, option validation, request and settings mapping, environment overrides.</summary>
@@ -15,6 +16,8 @@ static class HostFlowTests
         ("host options: lobby size suggestion and cycle buttons", Cycles),
         ("environment overrides keep winning over saved settings", EnvironmentOverrides),
         ("new universe request text keeps the harness format", RequestText),
+        ("host address detector prefers Tailscale 100.64/10 over LAN and skips virtual/down adapters", AddressDetection),
+        ("host options presets: scale, start style, research, schedules and pod mail", PresetOptions),
     };
 
     static void Variants()
@@ -222,6 +225,87 @@ static class HostFlowTests
         Equal(2, SharedUniverseLayout.HomeCountOf(two.ClusterId));
         var steam = new NewUniverseRequest { Seed = 3, Transport = HostTransport.Steam, Interactive = true, LobbySize = 7 };
         Equal("seed=3 cluster=clusters/OniTogetherSharedUniverse listen=steam colony=(random) interactive lobby=7", steam.ToString());
+    }
+
+    static void AddressDetection()
+    {
+        True(HostAddressDetector.IsTailscaleIpv4("100.64.0.1"), "lower bound");
+        True(HostAddressDetector.IsTailscaleIpv4("100.127.255.254"), "upper bound");
+        False(HostAddressDetector.IsTailscaleIpv4("100.63.255.255"));
+        False(HostAddressDetector.IsTailscaleIpv4("100.128.0.0"));
+        False(HostAddressDetector.IsTailscaleIpv4("192.168.0.10"));
+
+        var best = HostAddressDetector.SelectBest(new[]
+        {
+            new AddressCandidate("127.0.0.1", "Loopback", true, true),
+            new AddressCandidate("192.168.0.50", "Ethernet", true, false),
+            new AddressCandidate("100.88.12.34", "Tailscale Tunnel", true, false),
+            new AddressCandidate("100.90.1.2", "Other", true, false),
+        });
+        Equal("100.88.12.34", best.Ip);
+        Equal(HostAddressKind.Tailscale, best.Kind);
+
+        var lan = HostAddressDetector.SelectBest(new[]
+        {
+            new AddressCandidate("172.20.0.1", "vEthernet (WSL)", true, false),
+            new AddressCandidate("100.88.12.34", "Tailscale (Down)", false, false),
+            new AddressCandidate("192.168.1.25", "Wi-Fi", true, false),
+        });
+        Equal("192.168.1.25", lan.Ip);
+        Equal(HostAddressKind.Lan, lan.Kind);
+
+        var fallback = HostAddressDetector.SelectBest(new[]
+        {
+            new AddressCandidate("169.254.1.5", "APIPA", true, false),
+            new AddressCandidate("127.0.0.1", "Loopback", true, true),
+        });
+        Equal("127.0.0.1", fallback.Ip);
+        Equal(HostAddressKind.Loopback, fallback.Kind);
+    }
+
+    static void PresetOptions()
+    {
+        var o = new HostUniverseOptions
+        {
+            UsePreset = true,
+            Scale = UniverseScale.Large,
+            StartStyle = UniverseStartStyle.Mixed,
+            PerPlayerResearch = false,
+            PerPlayerSchedules = false,
+            PodMail = true,
+            PodMailTransitCycles = 0f,
+            Transport = HostTransport.Lan,
+            Ip = "100.88.1.2",
+            PortText = "8090",
+        };
+        var req = o.ToRequest(424244, LobbyMin, LobbyMax);
+        Equal("clusters/OniTogetherSharedUniverseLargeMixed", req.ClusterId);
+        Equal(12, req.LobbySize);
+        Equal(8090, req.Port);
+
+        var applied = o.ApplyTo(new ServerModeValues());
+        Equal(UniverseScale.Large, applied.Scale);
+        Equal(UniverseStartStyle.Mixed, applied.StartStyle);
+        False(applied.PerPlayerResearch);
+        False(applied.PerPlayerSchedules);
+        True(applied.PodMail, "mail on");
+        Equal(0f, applied.PodMailTransitCycles);
+
+        Equal(UniverseScale.Large, HostUniverseOptions.NextScale(UniverseScale.Standard));
+        Equal(UniverseScale.Standard, HostUniverseOptions.NextScale(UniverseScale.Large));
+        Equal(UniverseStartStyle.Classic, HostUniverseOptions.NextStartStyle(UniverseStartStyle.Moonlet));
+        Equal(UniverseStartStyle.Mixed, HostUniverseOptions.NextStartStyle(UniverseStartStyle.Classic));
+        Equal(UniverseStartStyle.Moonlet, HostUniverseOptions.NextStartStyle(UniverseStartStyle.Mixed));
+
+        bool mailOn = true; float mailCycles = 0.5f;
+        HostUniverseOptions.CyclePodMail(ref mailOn, ref mailCycles);
+        True(mailOn && mailCycles == 0f, "0.5 -> instant");
+        HostUniverseOptions.CyclePodMail(ref mailOn, ref mailCycles);
+        True(mailOn && mailCycles == 1f, "instant -> 1.0");
+        HostUniverseOptions.CyclePodMail(ref mailOn, ref mailCycles);
+        False(mailOn);
+        HostUniverseOptions.CyclePodMail(ref mailOn, ref mailCycles);
+        True(mailOn && mailCycles == 0.5f, "off -> 0.5");
     }
 
     // ---- helpers ----------------------------------------------------------------------------------

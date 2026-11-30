@@ -431,8 +431,11 @@ namespace ONI_Together
         // acknowledges (accepted / partial / rejected, rejected cells are reverted). False: the legacy packets.
         // ONI_TOGETHER_COMMAND_PIPELINE=0/1 overrides it.
         [JsonProperty] public bool CommandPipeline { get; set; } = true;
-        // Homes of the next universe the "Host shared universe" dialog creates (2-6, a cluster variant); remembered only.
+        // Homes of the next universe the "Host shared universe" dialog creates (2-6 legacy); remembered only.
         [JsonProperty] public int SharedUniverseHomes { get; set; } = 6;
+        // Scale (Standard 16 / Large 32) and start style (Moonlet / Classic / Mixed) of new shared universes.
+        [JsonProperty] public Shared.SharedUniverse.UniverseScale SharedUniverseScale { get; set; } = Shared.SharedUniverse.UniverseScale.Standard;
+        [JsonProperty] public Shared.SharedUniverse.UniverseStartStyle SharedUniverseStartStyle { get; set; } = Shared.SharedUniverse.UniverseStartStyle.Moonlet;
 
         // M5 high-tick sync (host side; HighTickSettings clamps them; the TestHarness command "synccfg" changes them live).
         // Each switch keeps the old behaviour selectable so one build can be measured before and after.
@@ -550,7 +553,7 @@ namespace ONI_Together
     public class LanSettings
     {
         [JsonProperty] public string Ip { get; set; } = "127.0.0.1";
-        [JsonProperty] public int Port { get; set; } = 8080;
+        [JsonProperty] public int Port { get; set; } = 8090;
         [JsonProperty] public LanTransportType Transport { get; set; } = LanTransportType.LiteNetLib;
         [JsonProperty] public string DisplayName { get; set; } = "";
 

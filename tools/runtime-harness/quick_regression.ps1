@@ -33,8 +33,8 @@ $suite = @(
     @('claim-ui', 'B', 'full', 'scenario_claim_ui.ps1', '', '', 0, 5.0),
     @('claim-ui-server', 'B', 'full', 'scenario_claim_ui.ps1', '', '-Server', 0, 5.0),
     @('immigration-listen', 'B', 'full', 'scenario_immigration.ps1', '', '', 0, 7.0),
-    @('host-flow', 'B', 'full', 'scenario_host_flow.ps1', '', '-Homes 3', 0, 5.0),
-    @('host-flow-server', 'B', 'full', 'scenario_host_flow.ps1', '', '-Server -Homes 2', 0, 5.0),
+    @('host-flow', 'B', 'full', 'scenario_host_flow.ps1', '', '-Style Mixed', 0, 5.0),
+    @('host-flow-server', 'B', 'full', 'scenario_host_flow.ps1', '', '-Server -Style Classic', 0, 5.0),
     @('three-players', 'B', 'full', 'scenario_three_players.ps1', '', '', 0, 22.0)
 ) | ForEach-Object { [pscustomobject]@{ Id = $_[0]; Bed = $_[1]; Level = $_[2]; Script = $_[3]; Quick = $_[4]; Full = $_[5]; EstQuick = $_[6]; EstFull = $_[7] } }
 

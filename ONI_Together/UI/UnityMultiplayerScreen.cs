@@ -319,10 +319,10 @@ namespace ONI_Together.UI
 			LobbyEntryPrefab = entryPrefabGO.AddOrGet<LobbyEntryUI>();
 			RefreshLobbySizeButtons();
 
-			SetJoinVia(JoinMode.Steam);
-			SetHostVia(HostMode.Steam);
-			NetworkConfig.UpdateTransport(NetworkConfig.NetworkTransport.STEAMWORKS); // default to steam
-			InitSharedUniverse(); // M6: "Host shared universe" button (UnityMultiplayerScreen.SharedUniverse.cs)
+			SetJoinVia(JoinMode.LAN);
+			SetHostVia(HostMode.LAN);
+			NetworkConfig.UpdateLanTransport(); // Direct LiteNetLib by default (Steam code kept intact)
+			InitSharedUniverse(); // M6: Simplified Chinese hosting/join entry (UnityMultiplayerScreen.SharedUniverse.cs)
 
 			init = true;
 		}
@@ -544,6 +544,9 @@ namespace ONI_Together.UI
 			using var _ = Profiler.Scope();
 
 			ShowWindow();
+			Instance.SetJoinVia(JoinMode.LAN);
+			Instance.SetHostVia(HostMode.LAN);
+			Instance.RefreshDetectedHostAddress();
 			Instance.ShowMainSegment(true);
 			Instance.ShowHostSegment(false);
 			Instance.ShowLobbySegment(false);
@@ -554,6 +557,8 @@ namespace ONI_Together.UI
 			using var _ = Profiler.Scope();
 
 			ShowWindow();
+			Instance.SetHostVia(HostMode.LAN);
+			Instance.RefreshDetectedHostAddress();
 			Instance.ShowMainSegment(false);
 			Instance.ShowLobbySegment(false);
 			Instance.ShowHostSegment(true);

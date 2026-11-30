@@ -92,6 +92,36 @@ namespace ONI_Together.Patches
 						ONI_Together.Menus.MultiplayerInfoScreen.Show(canvas.transform);
 					}
 				});
+
+				// When hosting over direct LAN/Tailscale, offer a one-click copy of the shareable IP:Port.
+				if (MultiplayerSession.IsHostInSession && !NetworkConfig.IsSteamConfig())
+				{
+					try
+					{
+						var lan = Configuration.Instance?.Host?.LanSettings;
+						int port = lan != null && lan.Port > 0 ? lan.Port : 8090;
+						string endpoint = HostAddressHelper.ShareableEndpoint(lan?.Ip, port, out _);
+						string label = string.Format(STRINGS.UI.SHARED_UNIVERSE.HOST.COPY_ADDRESS_BUTTON, endpoint);
+						AddButton(__instance, label, () =>
+						{
+							try
+							{
+								GUIUtility.systemCopyBuffer = endpoint;
+								ONI_Together.Networking.OxySync.Components.OxySyncChat.AddSystemMessage(
+									string.Format(STRINGS.UI.SHARED_UNIVERSE.HOST.COPY_ADDRESS_CHAT, endpoint));
+							}
+							catch (System.Exception ex)
+							{
+								DebugConsole.LogWarning($"[PauseScreenPatch] Copy address failed: {ex.Message}");
+							}
+							PauseScreen.Instance?.Show(false);
+						});
+					}
+					catch (System.Exception ex)
+					{
+						DebugConsole.LogWarning($"[PauseScreenPatch] Adding copy-address button failed: {ex.Message}");
+					}
+				}
             }
 		}
 

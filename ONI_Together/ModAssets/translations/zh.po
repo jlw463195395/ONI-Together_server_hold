@@ -565,17 +565,17 @@ msgstr "客户端把工具操作和建筑设置作为带编号的命令发给主
 #. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.MENU_BUTTON
 msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.MENU_BUTTON"
 msgid "Host shared universe"
-msgstr "主持共享宇宙"
+msgstr "新建共享宇宙"
 
 #. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.TITLE
 msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.TITLE"
 msgid "Host a shared universe"
-msgstr "主持共享宇宙"
+msgstr "新建共享宇宙"
 
 #. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.INTRO
 msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.INTRO"
 msgid "Creates a new universe in which every player claims a home asteroid.\nEveryone can still visit and work on every asteroid."
-msgstr "新建一个宇宙，每位玩家认领一颗母星。\n所有人仍然可以访问和操作每一颗星球。"
+msgstr "创建一个多人共享宇宙，每位玩家认领一颗母星，仍可互相拜访与协作。"
 
 #. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.COLONY
 msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.COLONY"
@@ -1107,3 +1107,248 @@ msgstr "发件箱是空的。"
 msgctxt "ONI_Together.STRINGS.UI.POD_MAIL.ARRIVED_POPUP"
 msgid "Mail from {0}: {1}"
 msgstr "来自 {0} 的邮件：{1}"
+
+#. ONI_Together.STRINGS.UI.MAINMENU.MULTIPLAYER.LABEL
+msgctxt "ONI_Together.STRINGS.UI.MAINMENU.MULTIPLAYER.LABEL"
+msgid "MULTIPLAYER"
+msgstr "联机"
+
+#. ONI_Together.STRINGS.UI.PAUSESCREEN.MULTIPLAYER.LABEL
+msgctxt "ONI_Together.STRINGS.UI.PAUSESCREEN.MULTIPLAYER.LABEL"
+msgid "Multiplayer"
+msgstr "联机信息"
+
+#. ONI_Together.STRINGS.UI.PAUSESCREEN.HOSTGAME.LABEL
+msgctxt "ONI_Together.STRINGS.UI.PAUSESCREEN.HOSTGAME.LABEL"
+msgid "Host Game"
+msgstr "开服联机"
+
+#. ONI_Together.STRINGS.UI.PAUSESCREEN.DOHARDSYNC.LABEL
+msgctxt "ONI_Together.STRINGS.UI.PAUSESCREEN.DOHARDSYNC.LABEL"
+msgid "Perform Hard Sync"
+msgstr "立即全量同步"
+
+#. ONI_Together.STRINGS.UI.PAUSESCREEN.ENDSESSION.LABEL
+msgctxt "ONI_Together.STRINGS.UI.PAUSESCREEN.ENDSESSION.LABEL"
+msgid "End Session"
+msgstr "停止开服"
+
+#. ONI_Together.STRINGS.UI.PAUSESCREEN.LEAVESESSION.LABEL
+msgctxt "ONI_Together.STRINGS.UI.PAUSESCREEN.LEAVESESSION.LABEL"
+msgid "Leave Session"
+msgstr "断开连接"
+
+#. ONI_Together.STRINGS.UI.MP_SCREEN.TOPBAR.LABEL
+msgctxt "ONI_Together.STRINGS.UI.MP_SCREEN.TOPBAR.LABEL"
+msgid "Multiplayer"
+msgstr "联机"
+
+#. ONI_Together.STRINGS.UI.MP_SCREEN.MAINMENU.HOSTINGTITLE
+msgctxt "ONI_Together.STRINGS.UI.MP_SCREEN.MAINMENU.HOSTINGTITLE"
+msgid "Hosting"
+msgstr "开服"
+
+#. ONI_Together.STRINGS.UI.MP_SCREEN.MAINMENU.HOSTGAMEBUTTON.TEXT
+msgctxt "ONI_Together.STRINGS.UI.MP_SCREEN.MAINMENU.HOSTGAMEBUTTON.TEXT"
+msgid "Host Game"
+msgstr "继续已有的服"
+
+#. ONI_Together.STRINGS.UI.MP_SCREEN.MAINMENU.JOININGTITLE
+msgctxt "ONI_Together.STRINGS.UI.MP_SCREEN.MAINMENU.JOININGTITLE"
+msgid "Joining"
+msgstr "加入服务器"
+
+#. ONI_Together.STRINGS.UI.MP_SCREEN.MAINMENU.LANJOIN.DISPLAYNAME.TEXT
+msgctxt "ONI_Together.STRINGS.UI.MP_SCREEN.MAINMENU.LANJOIN.DISPLAYNAME.TEXT"
+msgid "Display Name"
+msgstr "昵称"
+
+#. ONI_Together.STRINGS.UI.MP_SCREEN.MAINMENU.LANJOIN.INPUTS.IPINPUT.TEXTAREA.PLACEHOLDER
+msgctxt "ONI_Together.STRINGS.UI.MP_SCREEN.MAINMENU.LANJOIN.INPUTS.IPINPUT.TEXTAREA.PLACEHOLDER"
+msgid "Enter IP address..."
+msgstr "输入房主 IP（如 Tailscale 100.x.x.x）..."
+
+#. ONI_Together.STRINGS.UI.MP_SCREEN.MAINMENU.LANJOIN.INPUTS.PORT.TEXTAREA.PLACEHOLDER
+msgctxt "ONI_Together.STRINGS.UI.MP_SCREEN.MAINMENU.LANJOIN.INPUTS.PORT.TEXTAREA.PLACEHOLDER"
+msgid "Enter Port..."
+msgstr "端口（默认 8090）"
+
+#. ONI_Together.STRINGS.UI.MP_SCREEN.MAINMENU.LANJOIN.JOINLANBUTTON.TEXT
+msgctxt "ONI_Together.STRINGS.UI.MP_SCREEN.MAINMENU.LANJOIN.JOINLANBUTTON.TEXT"
+msgid "Join LAN address"
+msgstr "加入服务器"
+
+#. ONI_Together.STRINGS.UI.MP_SCREEN.MAINMENU.CANCEL.TEXT
+msgctxt "ONI_Together.STRINGS.UI.MP_SCREEN.MAINMENU.CANCEL.TEXT"
+msgid "Cancel"
+msgstr "返回"
+
+#. ONI_Together.STRINGS.UI.MP_SCREEN.HOSTMENU.TITLE
+msgctxt "ONI_Together.STRINGS.UI.MP_SCREEN.HOSTMENU.TITLE"
+msgid "Host Lobby Settings"
+msgstr "继续已有存档开服"
+
+#. ONI_Together.STRINGS.UI.MP_SCREEN.HOSTMENU.LOBBYSIZE.LABEL
+msgctxt "ONI_Together.STRINGS.UI.MP_SCREEN.HOSTMENU.LOBBYSIZE.LABEL"
+msgid "Lobby Size:"
+msgstr "人数上限："
+
+#. ONI_Together.STRINGS.UI.MP_SCREEN.HOSTMENU.LANHOSTING.IPTARGET.LABEL
+msgctxt "ONI_Together.STRINGS.UI.MP_SCREEN.HOSTMENU.LANHOSTING.IPTARGET.LABEL"
+msgid "Host IP:"
+msgstr "本机联机 IP："
+
+#. ONI_Together.STRINGS.UI.MP_SCREEN.HOSTMENU.LANHOSTING.PORT.LABEL
+msgctxt "ONI_Together.STRINGS.UI.MP_SCREEN.HOSTMENU.LANHOSTING.PORT.LABEL"
+msgid "Port"
+msgstr "端口"
+
+#. ONI_Together.STRINGS.UI.MP_SCREEN.HOSTMENU.ADDITIONALSETTINGS.TEXT
+msgctxt "ONI_Together.STRINGS.UI.MP_SCREEN.HOSTMENU.ADDITIONALSETTINGS.TEXT"
+msgid "Additional Lobby Settings"
+msgstr "更多服务器设置"
+
+#. ONI_Together.STRINGS.UI.MP_SCREEN.HOSTMENU.BUTTONS.CANCEL.TEXT
+msgctxt "ONI_Together.STRINGS.UI.MP_SCREEN.HOSTMENU.BUTTONS.CANCEL.TEXT"
+msgid "Cancel"
+msgstr "返回"
+
+#. ONI_Together.STRINGS.UI.MP_SCREEN.HOSTMENU.BUTTONS.STARTHOSTING.TEXT
+msgctxt "ONI_Together.STRINGS.UI.MP_SCREEN.HOSTMENU.BUTTONS.STARTHOSTING.TEXT"
+msgid "Start Hosting"
+msgstr "选择存档并开服"
+
+#. ONI_Together.STRINGS.UI.MP_SCREEN.ADDITIONALHOSTSETTINGS.TITLE
+msgctxt "ONI_Together.STRINGS.UI.MP_SCREEN.ADDITIONALHOSTSETTINGS.TITLE"
+msgid "Additional Lobby Settings"
+msgstr "更多服务器设置"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.SCALE
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.SCALE"
+msgid "Universe scale"
+msgstr "宇宙规模"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.SCALE_STANDARD
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.SCALE_STANDARD"
+msgid "Standard (16 worlds · 6 homes)"
+msgstr "标准（16 颗星 · 6 母星）"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.SCALE_LARGE
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.SCALE_LARGE"
+msgid "Large (32 worlds · 12 homes)"
+msgstr "大宇宙（32 颗星 · 12 母星）"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.STYLE
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.STYLE"
+msgid "Home start style"
+msgstr "母星风格"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.STYLE_MOONLET
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.STYLE_MOONLET"
+msgid "Spaced Out Moonlets"
+msgstr "眼冒金星小卫星"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.STYLE_CLASSIC
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.STYLE_CLASSIC"
+msgid "Classic Asteroids (240x380)"
+msgstr "经典大星球（240×380）"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.STYLE_MIXED
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.STYLE_MIXED"
+msgid "Mixed (Classic + Moonlets)"
+msgstr "混合（经典大星 + 小卫星）"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.RESEARCH
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.RESEARCH"
+msgid "Research"
+msgstr "研究模式"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.RESEARCH_PER_PLAYER
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.RESEARCH_PER_PLAYER"
+msgid "Per-player target (shared tech tree)"
+msgstr "按玩家选目标（科技树共享）"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.RESEARCH_GLOBAL
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.RESEARCH_GLOBAL"
+msgid "One global queue (vanilla)"
+msgstr "全局共用队列（原版）"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.SCHEDULES
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.SCHEDULES"
+msgid "Schedules"
+msgstr "作息表模式"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.SCHEDULES_PER_PLAYER
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.SCHEDULES_PER_PLAYER"
+msgid "Per-player schedules (switchable)"
+msgstr "按玩家分表（可切换查看）"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.SCHEDULES_SHARED
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.SCHEDULES_SHARED"
+msgid "Shared list (vanilla)"
+msgstr "全局共用列表（原版）"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.MAIL
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.MAIL"
+msgid "Printing Pod mail"
+msgstr "打印舱互寄"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.MAIL_ON_HALF
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.MAIL_ON_HALF"
+msgid "On (0.5 cycle transit)"
+msgstr "开启（0.5 周期送达）"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.MAIL_ON_INSTANT
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.MAIL_ON_INSTANT"
+msgid "On (instant delivery)"
+msgstr "开启（即时送达）"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.MAIL_ON_ONE
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.MAIL_ON_ONE"
+msgid "On (1 cycle transit)"
+msgstr "开启（1 周期送达）"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.MAIL_ON_CUSTOM
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.MAIL_ON_CUSTOM"
+msgid "On ({0} cycle transit)"
+msgstr "开启（{0} 周期送达）"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.MAIL_OFF
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.MAIL_OFF"
+msgid "Off"
+msgstr "关闭"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.ADDR_KIND_TAILSCALE
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.ADDR_KIND_TAILSCALE"
+msgid "Tailscale"
+msgstr "Tailscale"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.ADDR_KIND_LAN
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.ADDR_KIND_LAN"
+msgid "LAN"
+msgstr "局域网"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.ADDR_KIND_LOCAL
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.ADDR_KIND_LOCAL"
+msgid "Local"
+msgstr "本机"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.DETECTED_ADDR
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.DETECTED_ADDR"
+msgid "Detected host address: {0} ({1})"
+msgstr "已自动检测本机地址：{0}（{1}）"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.LARGE_CLASSIC_RAM_HINT
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.LARGE_CLASSIC_RAM_HINT"
+msgid "Note: Large Classic peaks around 15 GB RAM during worldgen (32 GB host recommended). Large Mixed uses ~13.5 GB."
+msgstr "提示：大宇宙·经典大星球生成时约需 15 GB 内存（建议 32 GB 内存主机）；大宇宙·混合约需 13.5 GB。"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.COPY_ADDRESS_BUTTON
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.COPY_ADDRESS_BUTTON"
+msgid "Copy Server Address ({0})"
+msgstr "复制联机地址（{0}）"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.COPY_ADDRESS_CHAT
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.COPY_ADDRESS_CHAT"
+msgid "Copied server address to clipboard: {0}"
+msgstr "已复制联机地址到剪贴板：{0}"

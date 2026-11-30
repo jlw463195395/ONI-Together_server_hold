@@ -111,9 +111,15 @@ namespace ONI_Together.SharedUniverse
 				PauseWhileEmpty = server.PauseWhileEmpty,
 				ResumeWhenAllReady = server.ResumeWhenAllReady,
 				PerWorldImmigration = server.PerWorldImmigration,
+				PerPlayerResearch = server.PerPlayerResearch,
+				PerPlayerSchedules = server.PerPlayerSchedules,
+				PodMail = server.PodMail,
+				PodMailTransitCycles = PodMailRules.ClampTransitCycles(server.PodMailTransitCycles),
 				StoryTraits = string.IsNullOrWhiteSpace(server.SharedUniverseStoryTraits) ? StoryTraitSelection.NoneText : server.SharedUniverseStoryTraits,
 				CommandPipeline = server.CommandPipeline,
 				Homes = server.SharedUniverseHomes,
+				Scale = server.SharedUniverseScale,
+				StartStyle = server.SharedUniverseStartStyle,
 			};
 		}
 
@@ -134,8 +140,14 @@ namespace ONI_Together.SharedUniverse
 			server.PauseWhileEmpty = values.PauseWhileEmpty;
 			server.ResumeWhenAllReady = values.ResumeWhenAllReady;
 			server.PerWorldImmigration = values.PerWorldImmigration;
+			server.PerPlayerResearch = values.PerPlayerResearch;
+			server.PerPlayerSchedules = values.PerPlayerSchedules;
+			server.PodMail = values.PodMail;
+			server.PodMailTransitCycles = PodMailRules.ClampTransitCycles(values.PodMailTransitCycles);
 			server.SharedUniverseStoryTraits = values.StoryTraits;
 			server.CommandPipeline = values.CommandPipeline;
+			server.SharedUniverseScale = values.Scale;
+			server.SharedUniverseStartStyle = values.StartStyle;
 			if (SharedUniverseLayout.IsSupportedHomeCount(values.Homes))
 				server.SharedUniverseHomes = values.Homes;
 			config.Save();

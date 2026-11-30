@@ -26,6 +26,7 @@ namespace ONI_Together.SharedUniverse
 		private const float DialogSortKey = 100f;
 
 		private static HostUniverseOptions _options;
+		private static Shared.Networking.DetectedHostAddress _detectedAddr;
 		private static bool _friendsOnly;
 		private static string _note;
 		private static GameObject _dialog;
@@ -50,12 +51,19 @@ namespace ONI_Together.SharedUniverse
 				_onCancel = onCancel;
 				var saved = SharedUniverseSettings.Saved();
 				var lan = Configuration.Instance.Host.LanSettings;
-				_options = HostUniverseOptions.From(saved, lan.Ip, lan.Port, SteamManager.Initialized);
+				_detectedAddr = HostAddressHelper.Detect();
+				string initialIp = string.IsNullOrWhiteSpace(lan.Ip) || lan.Ip.Trim() == "127.0.0.1"
+					? _detectedAddr.Ip
+					: lan.Ip.Trim();
+				int initialPort = lan.Port > 0 && lan.Port <= 65535 ? lan.Port : 8090;
+				_options = HostUniverseOptions.From(saved, initialIp, initialPort, steamAvailable: false);
+				_options.UsePreset = true;
+				_options.Transport = HostTransport.Lan;
 				ApplyOverrides();
 				_friendsOnly = Configuration.Instance.Host.Lobby.IsPrivate;
 				_note = NewUniverseFlow.Running ? (string)HOST.BUSY : null;
 				Build();
-				DebugConsole.Log($"[SharedUniverse] Host dialog opened ({why}): {_options.Describe()}");
+				DebugConsole.Log($"[SharedUniverse] Host dialog opened ({why}): {_options.Describe()} detected={_detectedAddr.Ip}({_detectedAddr.Kind})");
 				return "opened";
 			}
 			catch (System.Exception ex)
@@ -90,8 +98,9 @@ namespace ONI_Together.SharedUniverse
 		{
 			DestroyDialog();
 			SharedUniverseSettings.Effective(out var overridden);
-			bool steam = SteamManager.Initialized;
-			if (!steam) _options.Transport = HostTransport.Lan;
+			// Direct LiteNetLib hosting UI (Steam tabs stay hidden; underlying Steam code remains intact).
+			_options.Transport = HostTransport.Lan;
+			_options.UsePreset = true;
 
 			var dialog = new PDialog("OniTogetherHostUniverse")
 			{
@@ -102,16 +111,21 @@ namespace ONI_Together.SharedUniverse
 			var body = dialog.Body;
 			body.Direction = PanelDirection.Vertical;
 			body.Alignment = TextAnchor.UpperLeft;
-			body.Spacing = 8;
+			body.Spacing = 6;
 			body.AddChild(Label("Intro", HOST.INTRO, PUITuning.Fonts.TextLightStyle));
 
-			var grid = new PGridPanel("Options") { Margin = new RectOffset(0, 0, 4, 4) };
+			string portPreview = HostUniverseOptions.TryParsePort(_options.PortText, out int pNum) ? pNum.ToString(CultureInfo.InvariantCulture) : "8090";
+			body.AddChild(Label("DetectedAddr",
+				string.Format(HOST.DETECTED_ADDR, $"{_detectedAddr.Ip}:{portPreview}", HostAddressHelper.KindLabel(_detectedAddr.Kind)),
+				PUITuning.Fonts.UILightStyle));
+
+			var grid = new PGridPanel("Options") { Margin = new RectOffset(0, 0, 2, 2) };
 			grid.AddColumn(new GridColumnSpec()).AddColumn(new GridColumnSpec(0f, 1f));
 			int row = 0;
 			void Row(string key, string label, IUIComponent control)
 			{
 				grid.AddRow(new GridRowSpec());
-				var cell = new RectOffset(4, 10, 3, 3);
+				var cell = new RectOffset(4, 10, 2, 2);
 				grid.AddChild(Label("Label_" + key, label, PUITuning.Fonts.UILightStyle), new GridComponentSpec(row, 0) { Alignment = TextAnchor.MiddleLeft, Margin = cell });
 				grid.AddChild(control, new GridComponentSpec(row, 1) { Alignment = TextAnchor.MiddleLeft, Margin = cell });
 				row++;
@@ -119,35 +133,69 @@ namespace ONI_Together.SharedUniverse
 
 			Row("colony", HOST.COLONY, Field("colony", _options.ColonyName, HOST.COLONY_HINT, NewUniverseRequest.MaxColonyNameLength, text => _options.ColonyName = text));
 			Row("seed", HOST.SEED, Field("seed", _options.SeedText, HOST.SEED_HINT, 10, text => _options.SeedText = text));
-			bool homesAvailable = VariantAvailable(_options.Homes, out string missing);
-			Row("homes", HOST.HOMES, Cycle("homes", HomesLabel(_options.Homes), null, true, () => _options.Homes = HostUniverseOptions.NextHomes(_options.Homes)));
-			bool storyLocked = (overridden & ServerModeOverride.StoryTraits) != 0;
-			Row("stories", HOST.STORIES, Cycle("stories", StoryLabel(_options.StoryTraits), Locked(storyLocked, ServerModeSettings.StoryTraitsEnv), !storyLocked,
-				() => _options.StoryTraits = HostUniverseOptions.NextStoryTraits(_options.StoryTraits)));
-			bool printLocked = (overridden & ServerModeOverride.PerWorldImmigration) != 0;
-			Row("printing", HOST.PRINTING, Cycle("printing", _options.PerWorldImmigration ? HOST.PRINTING_PER_WORLD : HOST.PRINTING_SHARED,
-				Locked(printLocked, ServerModeSettings.PerWorldImmigrationEnv), !printLocked, () => _options.PerWorldImmigration = !_options.PerWorldImmigration));
+
+			bool presetAvailable = PresetAvailable(_options.Scale, _options.StartStyle, out string missing);
+			Row("scale", HOST.SCALE, Cycle("scale", ScaleLabel(_options.Scale), null, true,
+				() => _options.Scale = HostUniverseOptions.NextScale(_options.Scale)));
+			Row("style", HOST.STYLE, Cycle("style", StyleLabel(_options.StartStyle), null, true,
+				() => _options.StartStyle = HostUniverseOptions.NextStartStyle(_options.StartStyle)));
+
 			bool roleLocked = (overridden & ServerModeOverride.Server) != 0;
 			Row("role", HOST.ROLE, Cycle("role", _options.Dedicated ? HOST.ROLE_DEDICATED : HOST.ROLE_PLAY, Locked(roleLocked, ServerModeSettings.ServerEnv), !roleLocked,
 				() => _options.Dedicated = !_options.Dedicated));
-			Row("transport", HOST.TRANSPORT, Cycle("transport", _options.Transport == HostTransport.Steam ? HOST.TRANSPORT_STEAM : HOST.TRANSPORT_LAN,
-				steam ? null : (string)HOST.STEAM_UNAVAILABLE, steam,
-				() => _options.Transport = _options.Transport == HostTransport.Steam ? HostTransport.Lan : HostTransport.Steam));
-			if (_options.Transport == HostTransport.Steam)
+
+			bool printLocked = (overridden & ServerModeOverride.PerWorldImmigration) != 0;
+			Row("printing", HOST.PRINTING, Cycle("printing", _options.PerWorldImmigration ? HOST.PRINTING_PER_WORLD : HOST.PRINTING_SHARED,
+				Locked(printLocked, ServerModeSettings.PerWorldImmigrationEnv), !printLocked, () => _options.PerWorldImmigration = !_options.PerWorldImmigration));
+
+			Row("research", HOST.RESEARCH, Cycle("research", _options.PerPlayerResearch ? HOST.RESEARCH_PER_PLAYER : HOST.RESEARCH_GLOBAL, null, true,
+				() => _options.PerPlayerResearch = !_options.PerPlayerResearch));
+
+			Row("schedules", HOST.SCHEDULES, Cycle("schedules", _options.PerPlayerSchedules ? HOST.SCHEDULES_PER_PLAYER : HOST.SCHEDULES_SHARED, null, true,
+				() => _options.PerPlayerSchedules = !_options.PerPlayerSchedules));
+
+			Row("mail", HOST.MAIL, Cycle("mail", MailLabel(_options.PodMail, _options.PodMailTransitCycles), null, true,
+				() => HostUniverseOptions.CyclePodMail(ref _options.PodMail, ref _options.PodMailTransitCycles)));
+
+			bool storyLocked = (overridden & ServerModeOverride.StoryTraits) != 0;
+			Row("stories", HOST.STORIES, Cycle("stories", StoryLabel(_options.StoryTraits), Locked(storyLocked, ServerModeSettings.StoryTraitsEnv), !storyLocked,
+				() => _options.StoryTraits = HostUniverseOptions.NextStoryTraits(_options.StoryTraits)));
+
+			int suggested = HostUniverseOptions.SuggestedLobbySize(_options.EffectiveHomeCount, _options.Dedicated, NetworkConfig.LOBBY_SIZE_MIN, NetworkConfig.LOBBY_SIZE_MAX);
+			Row("lobby", HOST.LOBBY, Field("lobby", _options.LobbySizeText, string.Format(HOST.LOBBY_HINT, suggested), 2, text => _options.LobbySizeText = text));
+			Row("ip", HOST.IP, Field("ip", _options.Ip, _detectedAddr.Ip, HostUniverseOptions.MaxIpLength, text => _options.Ip = text));
+			Row("port", HOST.PORT, Field("port", _options.PortText, "8090", 5, text => _options.PortText = text));
+
+			if (Screen.height < 840)
 			{
-				Row("friends", HOST.FRIENDS_ONLY, Cycle("friends", _friendsOnly ? HOST.ON : HOST.OFF, null, true, () => _friendsOnly = !_friendsOnly));
+				float scrollHeight = Mathf.Clamp(Screen.height - 230f, 220f, 440f);
+				var scroll = new PScrollPane("OptionsScroll")
+				{
+					Child = grid,
+					ScrollHorizontal = false,
+					ScrollVertical = true,
+					AlwaysShowVertical = true,
+					TrackSize = 8f,
+					FlexSize = new Vector2(1f, 0f),
+				};
+				scroll.AddOnRealize(go =>
+				{
+					var le = go.AddOrGet<UnityEngine.UI.LayoutElement>();
+					le.minHeight = 200f;
+					le.preferredHeight = scrollHeight;
+				});
+				body.AddChild(scroll);
 			}
 			else
 			{
-				Row("ip", HOST.IP, Field("ip", _options.Ip, "127.0.0.1", HostUniverseOptions.MaxIpLength, text => _options.Ip = text));
-				Row("port", HOST.PORT, Field("port", _options.PortText, "8080", 5, text => _options.PortText = text));
+				body.AddChild(grid);
 			}
-			int suggested = HostUniverseOptions.SuggestedLobbySize(_options.Homes, _options.Dedicated, NetworkConfig.LOBBY_SIZE_MIN, NetworkConfig.LOBBY_SIZE_MAX);
-			Row("lobby", HOST.LOBBY, Field("lobby", _options.LobbySizeText, string.Format(HOST.LOBBY_HINT, suggested), 2, text => _options.LobbySizeText = text));
-			body.AddChild(grid);
 
 			body.AddChild(Label("Next", _options.Dedicated ? HOST.NEXT_STEPS_DEDICATED : HOST.NEXT_STEPS_PLAY, PUITuning.Fonts.TextLightStyle));
-			string note = _note ?? (homesAvailable ? null : string.Format(HOST.HOMES_UNAVAILABLE, _options.Homes, missing));
+			string ramHint = (_options.Scale == UniverseScale.Large && _options.StartStyle == UniverseStartStyle.Classic)
+				? (string)HOST.LARGE_CLASSIC_RAM_HINT
+				: null;
+			string note = _note ?? (presetAvailable ? ramHint : string.Format(HOST.HOMES_UNAVAILABLE, _options.EffectiveHomeCount, missing));
 			if (!string.IsNullOrEmpty(note))
 				body.AddChild(Label("Note", note, PUITuning.Fonts.UILightStyle));
 
@@ -157,9 +205,9 @@ namespace ONI_Together.SharedUniverse
 				Alignment = TextAnchor.MiddleCenter,
 				Spacing = 10,
 				FlexSize = new Vector2(1f, 0f),
-				Margin = new RectOffset(0, 0, 6, 0),
+				Margin = new RectOffset(0, 0, 4, 0),
 			};
-			buttons.AddChild(Button("create", HOST.BUTTON_CREATE, null, homesAvailable && !NewUniverseFlow.Running, true, Create));
+			buttons.AddChild(Button("create", HOST.BUTTON_CREATE, null, presetAvailable && !NewUniverseFlow.Running, true, Create));
 			buttons.AddChild(Button("cancel", HOST.BUTTON_CANCEL, null, true, false, () => Cancel("cancel")));
 			body.AddChild(buttons);
 
@@ -232,6 +280,50 @@ namespace ONI_Together.SharedUniverse
 		}
 
 		// ---- texts ---------------------------------------------------------------------------------
+
+		private static string ScaleLabel(UniverseScale scale) =>
+			scale == UniverseScale.Large ? (string)HOST.SCALE_LARGE : (string)HOST.SCALE_STANDARD;
+
+		private static string StyleLabel(UniverseStartStyle style)
+		{
+			switch (style)
+			{
+				case UniverseStartStyle.Classic: return HOST.STYLE_CLASSIC;
+				case UniverseStartStyle.Mixed: return HOST.STYLE_MIXED;
+				default: return HOST.STYLE_MOONLET;
+			}
+		}
+
+		private static string MailLabel(bool enabled, float transitCycles)
+		{
+			if (!enabled) return HOST.MAIL_OFF;
+			if (transitCycles < 0.05f) return HOST.MAIL_ON_INSTANT;
+			if (System.Math.Abs(transitCycles - 0.5f) < 0.05f) return HOST.MAIL_ON_HALF;
+			if (System.Math.Abs(transitCycles - 1f) < 0.05f) return HOST.MAIL_ON_ONE;
+			return string.Format(HOST.MAIL_ON_CUSTOM, transitCycles.ToString("0.##", CultureInfo.InvariantCulture));
+		}
+
+		private static bool PresetAvailable(UniverseScale scale, UniverseStartStyle style, out string missing)
+		{
+			missing = string.Empty;
+			try
+			{
+				ProcGenGame.WorldGen.WaitForPendingLoadSettings();
+				if (SettingsCache.clusterLayouts?.GetClusterData(SharedUniverseLayout.ClusterIdFor(scale, style)) != null)
+					return true;
+				var off = new List<string>();
+				foreach (string dlc in SharedUniverseLayout.RequiredDlcIdsFor(scale, style))
+					if (!DlcManager.IsContentSubscribed(dlc))
+						off.Add(dlc);
+				missing = SharedUniversePatches.Db_Initialize_Patch.DlcNames(off.Count > 0 ? off : SharedUniverseLayout.RequiredDlcIdsFor(scale, style));
+				return false;
+			}
+			catch (System.Exception ex)
+			{
+				missing = ex.Message;
+				return false;
+			}
+		}
 
 		private static string HomesLabel(int homes)
 		{
@@ -329,7 +421,16 @@ namespace ONI_Together.SharedUniverse
 				Build();
 				return;
 			}
-			if (!VariantAvailable(_options.Homes, out string missing))
+			if (_options.UsePreset)
+			{
+				if (!PresetAvailable(_options.Scale, _options.StartStyle, out string missing))
+				{
+					_note = string.Format(HOST.HOMES_UNAVAILABLE, _options.EffectiveHomeCount, missing);
+					Build();
+					return;
+				}
+			}
+			else if (!VariantAvailable(_options.Homes, out string missing))
 			{
 				_note = string.Format(HOST.HOMES_UNAVAILABLE, _options.Homes, missing);
 				Build();
@@ -409,8 +510,9 @@ namespace ONI_Together.SharedUniverse
 				ShowMessage(string.Format(HOST.FAILED, line.Substring(failed.Length)));
 			else if (line.StartsWith("auto new: hosting "))
 			{
+				int port = Configuration.Instance.Host.LanSettings.Port;
 				string where = NetworkConfig.IsSteamConfig() ? (string)HOST.HOSTING_STEAM
-					: $"{Configuration.Instance.Host.LanSettings.Ip}:{Configuration.Instance.Host.LanSettings.Port}";
+					: HostAddressHelper.ShareableEndpoint(Configuration.Instance.Host.LanSettings.Ip, port, out var det) + $" ({HostAddressHelper.KindLabel(det.Kind)})";
 				try { OxySyncChat.AddSystemMessage(string.Format(HOST.HOSTING_CHAT, where)); }
 				catch (System.Exception ex) { DebugConsole.LogWarning($"[SharedUniverse] Hosting chat line: {ex.Message}"); }
 			}
@@ -451,12 +553,21 @@ namespace ONI_Together.SharedUniverse
 				["open"] = IsOpen,
 				["colony"] = _options?.ColonyName,
 				["seed"] = _options?.SeedText,
-				["homes"] = _options?.Homes,
+				["homes"] = _options?.EffectiveHomeCount,
+				["scale"] = _options?.Scale.ToString(),
+				["style"] = _options?.StartStyle.ToString(),
+				["cluster"] = _options?.EffectiveClusterId,
 				["stories"] = _options?.StoryTraits,
 				["perWorld"] = _options?.PerWorldImmigration,
+				["research"] = _options?.PerPlayerResearch,
+				["schedules"] = _options?.PerPlayerSchedules,
+				["mail"] = _options?.PodMail,
+				["mailTransit"] = _options?.PodMailTransitCycles,
 				["dedicated"] = _options?.Dedicated,
 				["transport"] = _options?.Transport.ToString(),
 				["ip"] = _options?.Ip,
+				["detectedIp"] = _detectedAddr.Ip,
+				["detectedKind"] = _detectedAddr.Kind.ToString(),
 				["port"] = _options?.PortText,
 				["lobby"] = _options?.LobbySizeText,
 				["friendsOnly"] = _friendsOnly,
@@ -498,6 +609,21 @@ namespace ONI_Together.SharedUniverse
 					ONI_Together.UI.UnityMultiplayerScreen.OpenFromMainMenu();
 					result = "menu: " + ONI_Together.UI.UnityMultiplayerScreen.PressSharedUniverseButton();
 					break;
+				case "openmenu":
+					if (MainMenu.Instance == null || Utils.IsInGame()) return "openmenu: not on the main menu";
+					ONI_Together.UI.UnityMultiplayerScreen.OpenFromMainMenu();
+					result = "openmenu: opened";
+					break;
+				case "shot":
+				{
+					string shotName = a.Length > 2 ? a[2] : "hostui";
+					string dir = System.Environment.GetEnvironmentVariable("ONI_TOGETHER_TEST_DIR");
+					if (string.IsNullOrEmpty(dir)) return "shot: ONI_TOGETHER_TEST_DIR not set";
+					string file = System.IO.Path.Combine(dir, "shot_" + shotName + ".png");
+					ScreenCapture.CaptureScreenshot(file);
+					result = $"shot: {file} ({Screen.width}x{Screen.height})";
+					break;
+				}
 				case "close":
 					result = Close("harness");
 					break;

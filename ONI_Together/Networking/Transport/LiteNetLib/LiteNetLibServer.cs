@@ -215,6 +215,16 @@ namespace ONI_Together.Networking.Transport.Lan
             }
 
             DebugConsole.Log("[LiteNetLibServer] LiteNetLib server started on port " + port);
+            try
+            {
+                string shareable = HostAddressHelper.ShareableEndpoint(ip, port, out var detected);
+                string kind = HostAddressHelper.KindLabel(detected.Kind);
+                OxySyncChat.AddSystemMessage(string.Format(STRINGS.UI.SHARED_UNIVERSE.HOST.HOSTING_CHAT, $"{shareable} ({kind})"));
+            }
+            catch (Exception ex)
+            {
+                DebugConsole.LogWarning("[LiteNetLibServer] Shareable address message failed: " + ex.Message);
+            }
 
             try
             {

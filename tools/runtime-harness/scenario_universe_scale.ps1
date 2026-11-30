@@ -86,7 +86,7 @@ try {
     $cJson = Get-OniJson host 'claims_hc0'
     $worldCount = @($wJson.worlds).Count
     $homeCount = @($cJson.homes).Count
-    $podCount = @($cJson.homes | Where-Object { $_.hasPod -eq $true }).Count
+    $podCount = @($cJson.homes | Where-Object { $_.pod -eq $true }).Count
     Check 'world and home counts match preset' ($worldCount -eq $ExpectedWorlds -and $homeCount -eq $ExpectedHomes -and $podCount -eq $ExpectedHomes) "worlds=$worldCount/$ExpectedWorlds homes=$homeCount/$ExpectedHomes homesWithPod=$podCount/$ExpectedHomes grid=$gridStr"
 
     $hostMem0 = Get-InstanceMemGb 'host'

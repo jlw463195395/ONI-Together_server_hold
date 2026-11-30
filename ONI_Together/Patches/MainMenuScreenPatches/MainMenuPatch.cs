@@ -89,10 +89,10 @@ internal static class MainMenuPatch
 			var children = buttonParent.GetComponentsInChildren<KButton>(true);
 
 			// Find Multiplayer button
-			var multiplayerBtn = children.FirstOrDefault(b => b.GetComponentInChildren<LocText>()?.text.ToUpper().Contains(ONI_Together.STRINGS.UI.MAINMENU.MULTIPLAYER.LABEL) == true);
+			var multiplayerBtn = children.FirstOrDefault(b => b.GetComponentInChildren<LocText>()?.text.ToUpper().Contains(ONI_Together.STRINGS.UI.MAINMENU.MULTIPLAYER.LABEL.ToString().ToUpper()) == true);
 
 			int siblingIndex = children.Length >= 10 ? 4 : 3;
-			multiplayerBtn.transform.SetSiblingIndex(siblingIndex);
+			multiplayerBtn?.transform.SetSiblingIndex(siblingIndex);
 		}
 	}
 

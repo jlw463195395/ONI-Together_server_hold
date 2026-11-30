@@ -30,9 +30,17 @@ namespace Shared.SharedUniverse
         /// <summary>Blank: a random seed (<see cref="ToRequest"/>).</summary>
         public string SeedText = string.Empty;
         public int Homes = SharedUniverseLayout.DefaultHomeCount;
+        /// <summary>True to resolve cluster from <see cref="Scale"/> and <see cref="StartStyle"/> (new UI); false keeps legacy <see cref="Homes"/> (2-6).</summary>
+        public bool UsePreset;
+        public UniverseScale Scale = UniverseScale.Standard;
+        public UniverseStartStyle StartStyle = UniverseStartStyle.Moonlet;
         /// <summary>Raw story-trait setting (<see cref="StoryTraitSelection"/>): none, random, all or ids.</summary>
         public string StoryTraits = StoryTraitSelection.NoneText;
         public bool PerWorldImmigration = true;
+        public bool PerPlayerResearch = true;
+        public bool PerPlayerSchedules = true;
+        public bool PodMail = true;
+        public float PodMailTransitCycles = PodMailRules.DefaultTransitCycles;
         /// <summary>The host does not play: it claims no home, the start world goes to the first claimer.</summary>
         public bool Dedicated;
         public HostTransport Transport = HostTransport.Steam;
@@ -48,8 +56,14 @@ namespace Shared.SharedUniverse
             return new HostUniverseOptions
             {
                 Homes = SharedUniverseLayout.IsSupportedHomeCount(saved.Homes) ? saved.Homes : SharedUniverseLayout.DefaultHomeCount,
+                Scale = saved.Scale,
+                StartStyle = saved.StartStyle,
                 StoryTraits = string.IsNullOrWhiteSpace(saved.StoryTraits) ? StoryTraitSelection.NoneText : saved.StoryTraits.Trim(),
                 PerWorldImmigration = saved.PerWorldImmigration,
+                PerPlayerResearch = saved.PerPlayerResearch,
+                PerPlayerSchedules = saved.PerPlayerSchedules,
+                PodMail = saved.PodMail,
+                PodMailTransitCycles = PodMailRules.ClampTransitCycles(saved.PodMailTransitCycles),
                 Dedicated = saved.DedicatedServer,
                 Transport = steamAvailable ? HostTransport.Steam : HostTransport.Lan,
                 Ip = string.IsNullOrWhiteSpace(ip) ? "127.0.0.1" : ip!.Trim(),
@@ -67,7 +81,7 @@ namespace Shared.SharedUniverse
                 return Fail(HostProblem.ColonyName, $"colony name '{name}' must be 1-{NewUniverseRequest.MaxColonyNameLength} letters, digits, spaces, '-' or '_'", out problem, out detail);
             if (!IsBlank(SeedText) && !TryParseSeed(SeedText, out _))
                 return Fail(HostProblem.Seed, $"seed '{SeedText.Trim()}' is not a whole number from 0 to {int.MaxValue}", out problem, out detail);
-            if (!SharedUniverseLayout.IsSupportedHomeCount(Homes))
+            if (!UsePreset && !SharedUniverseLayout.IsSupportedHomeCount(Homes))
                 return Fail(HostProblem.Homes, $"{Homes} homes: supported {SharedUniverseLayout.MinHomeCount}-{SharedUniverseLayout.MaxHomeCount}", out problem, out detail);
             if (!StoryTraitSelection.TryParse(StoryTraits, out _, out string storyError))
                 return Fail(HostProblem.StoryTraits, $"story traits '{StoryTraits}': {storyError}", out problem, out detail);
@@ -87,6 +101,12 @@ namespace Shared.SharedUniverse
             return true;
         }
 
+        public int EffectiveHomeCount => UsePreset ? SharedUniverseLayout.HomeCountFor(Scale) : Homes;
+
+        public string EffectiveClusterId => UsePreset
+            ? SharedUniverseLayout.ClusterIdFor(Scale, StartStyle)
+            : SharedUniverseLayout.ClusterIdFor(Homes);
+
         /// <summary>The request NewUniverseFlow runs: the chosen variant, the seed (or <paramref name="randomSeed"/> when blank), interactive unless dedicated.</summary>
         public NewUniverseRequest ToRequest(int randomSeed, int lobbyMin, int lobbyMax)
         {
@@ -95,7 +115,7 @@ namespace Shared.SharedUniverse
             var request = new NewUniverseRequest
             {
                 Seed = TryParseSeed(SeedText, out int seed) ? seed : Math.Max(0, randomSeed),
-                ClusterId = SharedUniverseLayout.ClusterIdFor(Homes),
+                ClusterId = EffectiveClusterId,
                 ColonyName = IsBlank(ColonyName) ? null : ColonyName.Trim(),
                 Transport = Transport,
                 // A host who plays picks the crew and closes the welcome message; a dedicated server's first landing is
@@ -124,8 +144,14 @@ namespace Shared.SharedUniverse
             if (Dedicated)
                 values.ResumeWhenAllReady = true;
             values.PerWorldImmigration = PerWorldImmigration;
+            values.PerPlayerResearch = PerPlayerResearch;
+            values.PerPlayerSchedules = PerPlayerSchedules;
+            values.PodMail = PodMail;
+            values.PodMailTransitCycles = PodMailRules.ClampTransitCycles(PodMailTransitCycles);
             values.StoryTraits = StoryTraitSelection.TryParse(StoryTraits, out var spec, out _) ? spec.ToString() : StoryTraitSelection.NoneText;
             values.Homes = Homes;
+            values.Scale = Scale;
+            values.StartStyle = StartStyle;
             return values;
         }
 
@@ -133,7 +159,44 @@ namespace Shared.SharedUniverse
         {
             if (!IsBlank(LobbySizeText) && int.TryParse(LobbySizeText.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int size))
                 return Clamp(size, lobbyMin, lobbyMax);
-            return SuggestedLobbySize(Homes, Dedicated, lobbyMin, lobbyMax);
+            return SuggestedLobbySize(EffectiveHomeCount, Dedicated, lobbyMin, lobbyMax);
+        }
+
+        public static UniverseScale NextScale(UniverseScale scale) =>
+            scale == UniverseScale.Standard ? UniverseScale.Large : UniverseScale.Standard;
+
+        public static UniverseStartStyle NextStartStyle(UniverseStartStyle style)
+        {
+            switch (style)
+            {
+                case UniverseStartStyle.Moonlet: return UniverseStartStyle.Classic;
+                case UniverseStartStyle.Classic: return UniverseStartStyle.Mixed;
+                default: return UniverseStartStyle.Moonlet;
+            }
+        }
+
+        /// <summary>Cycles mail preset: on 0.5 cycles -> on instant (0) -> on 1.0 cycle -> off -> on 0.5 cycles.</summary>
+        public static void CyclePodMail(ref bool enabled, ref float transitCycles)
+        {
+            if (!enabled)
+            {
+                enabled = true;
+                transitCycles = PodMailRules.DefaultTransitCycles;
+                return;
+            }
+            if (Math.Abs(transitCycles - 0.5f) < 0.05f)
+            {
+                transitCycles = 0f;
+            }
+            else if (transitCycles < 0.05f)
+            {
+                transitCycles = 1f;
+            }
+            else
+            {
+                enabled = false;
+                transitCycles = PodMailRules.DefaultTransitCycles;
+            }
         }
 
         /// <summary>One player per home; a dedicated server's own seat in the Steam lobby comes on top.</summary>
@@ -181,7 +244,9 @@ namespace Shared.SharedUniverse
         public string Describe()
         {
             string where = Transport == HostTransport.Steam ? "steam" : $"{Ip}:{PortText}";
-            return $"colony='{ColonyName}' seed='{SeedText}' homes={Homes} stories={StoryTraits} immigration={(PerWorldImmigration ? "per-world" : "shared")} " +
+            string layout = UsePreset ? $"scale={Scale} style={StartStyle}" : $"homes={Homes}";
+            return $"colony='{ColonyName}' seed='{SeedText}' {layout} stories={StoryTraits} immigration={(PerWorldImmigration ? "per-world" : "shared")} " +
+                $"research={(PerPlayerResearch ? "per-player" : "global")} schedules={(PerPlayerSchedules ? "per-player" : "shared")} mail={(PodMail ? PodMailTransitCycles.ToString("0.###", CultureInfo.InvariantCulture) : "off")} " +
                 $"role={(Dedicated ? "dedicated" : "play")} transport={where} lobby='{LobbySizeText}'";
         }
 
@@ -204,16 +269,23 @@ namespace Shared.SharedUniverse
         public bool PauseWhileEmpty;
         public bool ResumeWhenAllReady = true;
         public bool PerWorldImmigration = true;
+        public bool PerPlayerResearch = true;
+        public bool PerPlayerSchedules = true;
+        public bool PodMail = true;
+        public float PodMailTransitCycles = PodMailRules.DefaultTransitCycles;
         public string StoryTraits = StoryTraitSelection.NoneText;
         public bool CommandPipeline = true;
         public int Homes = SharedUniverseLayout.DefaultHomeCount;
+        public UniverseScale Scale = UniverseScale.Standard;
+        public UniverseStartStyle StartStyle = UniverseStartStyle.Moonlet;
 
         public ServerModeValues Clone() => (ServerModeValues)MemberwiseClone();
 
         public override string ToString()
         {
             return $"dedicated={DedicatedServer} pauseEmpty={PauseWhileEmpty} resumeReady={ResumeWhenAllReady} immigration={(PerWorldImmigration ? "per-world" : "shared")} " +
-                $"stories={StoryTraits} commands={CommandPipeline} homes={Homes}";
+                $"research={(PerPlayerResearch ? "per-player" : "global")} schedules={(PerPlayerSchedules ? "per-player" : "shared")} mail={(PodMail ? "on" : "off")} mailTransit={PodMailTransitCycles.ToString("0.###", CultureInfo.InvariantCulture)} " +
+                $"stories={StoryTraits} commands={CommandPipeline} homes={Homes} scale={Scale} style={StartStyle}";
         }
     }
 

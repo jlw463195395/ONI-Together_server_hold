@@ -1,18 +1,24 @@
-# "Host shared universe" dialog on 188 (M6). Unlike scenario_universe.ps1 the host starts WITHOUT ONI_TOGETHER_AUTO and
-# without ONI_TOGETHER_SERVER / _STORY_TRAITS / _PER_WORLD_IMMIGRATION: everything is chosen in the dialog, driven by the
-# TestHarness "hostui" command through the real controls (Multiplayer screen button, typed fields, value buttons,
-# KButton.SignalClick on Create):
-#  1. main menu -> Multiplayer -> "Host shared universe"; the dialog opens with the saved settings;
-#  2. type colony / seed, choose -Homes (2-6), story traits, printing mode, play-as-host or -Server, LAN on port 8090;
-#     a bad seed is refused with a note and nothing starts;
-#  3. Create: the settings land in config.json (hostui state "saved"), worldgen of the chosen variant; a host who plays
+# "Host shared universe" dialog on 188 (M6 Stage D). Unlike scenario_universe.ps1 the host starts WITHOUT ONI_TOGETHER_AUTO
+# and without ONI_TOGETHER_SERVER / _STORY_TRAITS / _PER_WORLD_IMMIGRATION: everything is chosen in the simplified Chinese
+# dialog, driven by the TestHarness "hostui" command through the real controls (Multiplayer screen button, typed fields,
+# value buttons, KButton.SignalClick on Create):
+#  1. main menu -> Multiplayer -> "Host shared universe" (optional dual-resolution screenshots when -CaptureShots is set);
+#  2. type colony / seed, choose -Scale (Standard=16w/6 homes, Large=32w/12 homes), -Style (Moonlet|Classic|Mixed),
+#     story traits, printing / research / schedules / pod mail modes, play-as-host or -Server, direct LAN on port 8090;
+#     verify auto-detected IP is populated and a bad seed is refused with a note;
+#  3. Create: the settings land in config.json (hostui state "saved"), worldgen of the chosen preset; a host who plays
 #     embarks with "hostui embark" and closes the welcome message ("hostui welcome"), a dedicated server does both itself;
-#  4. hosting: the claims match the variant (homes = -Homes), the listen host owns the start world, a dedicated server not;
+#  4. hosting: the claims match the chosen preset (6 or 12 homes), listen host owns the start world, dedicated server not;
 #  5. a client joins with ONI_TOGETHER_AUTO_CLAIM=first and claims a home; both sides list the same duplicants there.
-# Ends by quitting both, putting the mod's config.json copies back (the dialog stores its choices there) and restoring
-# mods.json. Parse-checked only on the control host; first real run belongs to 188 (docs/progress/2026-11-30-m6-host-flow.md).
-param([int]$Seed = 424244, [string]$Colony = 'OTHostFlowTest', [ValidateRange(2, 6)][int]$Homes = 3, [switch]$Server,
-      [ValidateSet('none', 'random', 'all')][string]$StoryTraits = 'none', [switch]$SharedImmigration, [int]$WorldGenTimeoutSec = 1800,
+# Ends by quitting both, putting the mod's config.json copies back, restoring screen prefs and mods.json.
+param([int]$Seed = 424244, [string]$Colony = 'OTHostFlowTest',
+      [ValidateSet('Standard', 'Large')][string]$Scale = 'Standard',
+      [ValidateSet('Moonlet', 'Classic', 'Mixed')][string]$Style = 'Mixed',
+      [switch]$Server,
+      [ValidateSet('none', 'random', 'all')][string]$StoryTraits = 'none',
+      [switch]$SharedImmigration, [switch]$GlobalResearch, [switch]$SharedSchedules, [switch]$DisableMail,
+      [switch]$CaptureShots,
+      [int]$WorldGenTimeoutSec = 1800,
       [string[]]$AllowErrorPattern = @())
 $ErrorActionPreference = 'Continue'
 . "$PSScriptRoot\oni_ctl.ps1"
@@ -67,13 +73,29 @@ function Get-WorldDupeIds([string]$Instance, [string]$Name, [int]$World) {
     return ((@($json) | Where-Object { $null -ne $_ -and $_.world -eq $World } | ForEach-Object { $_.netId } | Sort-Object) -join ',')
 }
 
-"MODE seed=$Seed colony=$Colony homes=$Homes server=$Server stories=$StoryTraits sharedImmigration=$SharedImmigration"
+$ExpectedHomes = if ($Scale -eq 'Large') { 12 } else { 6 }
+$ExpectedWorlds = if ($Scale -eq 'Large') { 32 } else { 16 }
+$ExpectedCluster = switch ("$Scale|$Style") {
+    'Standard|Moonlet' { 'clusters/OniTogetherSharedUniverse' }
+    'Standard|Classic' { 'clusters/OniTogetherSharedUniverseClassic' }
+    'Standard|Mixed'   { 'clusters/OniTogetherSharedUniverseMixed' }
+    'Large|Moonlet'    { 'clusters/OniTogetherSharedUniverseLarge' }
+    'Large|Classic'    { 'clusters/OniTogetherSharedUniverseLargeClassic' }
+    'Large|Mixed'      { 'clusters/OniTogetherSharedUniverseLargeMixed' }
+}
+
+"MODE seed=$Seed colony=$Colony scale=$Scale style=$Style cluster=$ExpectedCluster server=$Server stories=$StoryTraits sharedImmigration=$SharedImmigration globalResearch=$GlobalResearch sharedSchedules=$SharedSchedules disableMail=$DisableMail captureShots=$CaptureShots"
 $aborted = $false
 $savedBefore = $null
+$prefsSaved = $false
 $saveFiles = "$script:OniRoot\host\klei\OxygenNotIncluded\save_files"
 Clear-OniTest
 Start-OniLogWatch $AllowErrorPattern
 Clear-OniHarness host; Clear-OniHarness client
+if ($CaptureShots) {
+    "SCREEN " + ((& "$script:OniRoot\scripts\screen_prefs.ps1" -Mode save) -join ' | ')
+    $prefsSaved = $true
+}
 # The dialog stores its choices in the mod's config.json (PLib, mods\config\<staticID>\), which later scenarios read too
 # (a stored DedicatedServer=true would make a listen-mode scenario's host homeless): back up every copy, restore at the end.
 $configBackups = @()
@@ -89,13 +111,42 @@ try {
     if (-not (Wait-OniReady host 90)) { throw 'host harness not ready within 90 s (dev mod not loaded?)' }
     Start-Sleep -Seconds 5 # main menu settled
     "DIALOGS " + (Invoke-Oni host 'dialogs close' 20)
+
+    if ($CaptureShots) {
+        "RES_1024 " + (Invoke-Oni host 'resolution 1024 576' 20)
+        Start-Sleep -Seconds 2
+        "OPENMENU_1024 " + (Invoke-Oni host 'hostui openmenu' 20)
+        Start-Sleep -Seconds 1
+        "SHOT_MENU_1024 " + (Invoke-Oni host 'hostui shot menu_1024' 20)
+        Start-Sleep -Seconds 2
+        "MENU_1024 " + (Invoke-Oni host 'hostui menu' 30)
+        Start-Sleep -Seconds 1
+        "SHOT_HOST_1024 " + (Invoke-Oni host 'hostui shot host_1024' 20)
+        Start-Sleep -Seconds 2
+        "CLOSE_1024 " + (Invoke-Oni host 'hostui close' 20)
+        "RES_HI " + (Invoke-Oni host 'resolution 2560 1440' 20)
+        Start-Sleep -Seconds 2
+        "OPENMENU_HI " + (Invoke-Oni host 'hostui openmenu' 20)
+        Start-Sleep -Seconds 1
+        "SHOT_MENU_HI " + (Invoke-Oni host 'hostui shot menu_hi' 20)
+        Start-Sleep -Seconds 2
+    }
+
     $menu = Invoke-Oni host 'hostui menu' 30
     "MENU $menu"
     $s0 = Get-HostUi 'h0'
     Check 'dialog opens from the Multiplayer screen button' ($null -ne $s0.Json -and $s0.Json.open) $menu
     if ($null -eq $s0.Json -or -not $s0.Json.open) { throw 'host dialog did not open' }
+    if ($CaptureShots) {
+        Start-Sleep -Seconds 1
+        "SHOT_HOST_HI " + (Invoke-Oni host 'hostui shot host_hi' 20)
+        Start-Sleep -Seconds 2
+    }
     $savedBefore = $s0.Json.saved
     "SAVED BEFORE $savedBefore"
+    Check 'auto-detected host IP is populated' ("$($s0.Json.detectedIp)" -match '^\d+\.\d+\.\d+\.\d+$') ("detectedIp={0} kind={1}" -f $s0.Json.detectedIp, $s0.Json.detectedKind)
+    $btnList = @($s0.Json.buttons)
+    Check 'direct-connect UI exposes preset controls without Steam transport toggle' (($btnList -contains 'scale') -and ($btnList -contains 'style') -and ($btnList -contains 'research') -and ($btnList -contains 'schedules') -and ($btnList -contains 'mail') -and -not ($btnList -contains 'transport')) ("buttons=" + ($btnList -join ','))
 
     # --- 2. fill the dialog --------------------------------------------------------------------------
     "SET " + (Invoke-Oni host 'hostui set seed 12x' 20)
@@ -104,17 +155,23 @@ try {
     Check 'a bad seed is refused with a note' ($bad.Json.open -and "$($bad.Json.note)" -ne '' -and -not $bad.Json.flowRunning) ("note='{0}' flow={1}" -f $bad.Json.note, $bad.Json.flowRunning)
     "SET " + (Invoke-Oni host "hostui set colony $Colony" 20)
     "SET " + (Invoke-Oni host "hostui set seed $Seed" 20)
-    Check "homes set to $Homes" (Set-ByPressing 'homes' { param($j) [int]$j.homes -eq $Homes }) "homes=$Homes"
-    Check "story traits set to $StoryTraits" (Set-ByPressing 'stories' { param($j) $j.stories -eq $StoryTraits } 3) $StoryTraits
+    Check "scale set to $Scale" (Set-ByPressing 'scale' { param($j) $j.scale -eq $Scale } 3) "scale=$Scale"
+    Check "style set to $Style" (Set-ByPressing 'style' { param($j) $j.style -eq $Style } 4) "style=$Style"
+    Check "story traits set to $StoryTraits" (Set-ByPressing 'stories' { param($j) $j.stories -eq $StoryTraits } 4) $StoryTraits
     $perWorld = -not $SharedImmigration
+    $perResearch = -not $GlobalResearch
+    $perSchedules = -not $SharedSchedules
+    $mailOn = -not $DisableMail
     Check "printing per-world=$perWorld" (Set-ByPressing 'printing' { param($j) [bool]$j.perWorld -eq $perWorld } 2) "perWorld=$perWorld"
+    Check "research per-player=$perResearch" (Set-ByPressing 'research' { param($j) [bool]$j.research -eq $perResearch } 2) "research=$perResearch"
+    Check "schedules per-player=$perSchedules" (Set-ByPressing 'schedules' { param($j) [bool]$j.schedules -eq $perSchedules } 2) "schedules=$perSchedules"
+    Check "pod mail enabled=$mailOn" (Set-ByPressing 'mail' { param($j) [bool]$j.mail -eq $mailOn } 5) "mail=$mailOn"
     Check "role dedicated=$Server" (Set-ByPressing 'role' { param($j) [bool]$j.dedicated -eq $Server.IsPresent } 2) "dedicated=$Server"
-    Check 'transport LAN' (Set-ByPressing 'transport' { param($j) $j.transport -eq 'Lan' } 2) 'Lan'
     "SET " + (Invoke-Oni host 'hostui set ip 127.0.0.1' 20)
     "SET " + (Invoke-Oni host 'hostui set port 8090' 20)
     $s1 = Get-HostUi 'h1'
     "FILLED " + $s1.Line
-    Check 'fields hold the typed values' ($s1.Json.colony -eq $Colony -and $s1.Json.seed -eq "$Seed" -and $s1.Json.port -eq '8090') ("colony={0} seed={1} port={2}" -f $s1.Json.colony, $s1.Json.seed, $s1.Json.port)
+    Check 'fields hold the typed values and preset cluster' ($s1.Json.colony -eq $Colony -and $s1.Json.seed -eq "$Seed" -and $s1.Json.port -eq '8090' -and $s1.Json.cluster -eq $ExpectedCluster -and $s1.Json.transport -eq 'Lan') ("colony={0} seed={1} port={2} cluster={3} transport={4}" -f $s1.Json.colony, $s1.Json.seed, $s1.Json.port, $s1.Json.cluster, $s1.Json.transport)
 
     # --- 3. create -----------------------------------------------------------------------------------
     $t0 = Get-Date
@@ -122,7 +179,7 @@ try {
     $s2 = Get-HostUi 'h2'
     Check 'dialog closed and flow running' (-not $s2.Json.open -and $s2.Json.flowRunning) $s2.Line
     $dedicatedText = "dedicated=" + $Server.IsPresent
-    Check 'settings saved to config.json' ("$($s2.Json.saved)" -match "homes=$Homes" -and "$($s2.Json.saved)" -match $dedicatedText -and "$($s2.Json.saved)" -match "stories=$StoryTraits") $s2.Json.saved
+    Check 'settings saved to config.json' ("$($s2.Json.saved)" -match "scale=$Scale" -and "$($s2.Json.saved)" -match "style=$Style" -and "$($s2.Json.saved)" -match $dedicatedText -and "$($s2.Json.saved)" -match "stories=$StoryTraits") $s2.Json.saved
     if (-not $Server) {
         $embarkWait = Wait-OniResult host 'waiting for the player to choose the starting crew|auto new FAILED' 0 $WorldGenTimeoutSec
         if ($embarkWait -match 'FAILED') { throw "new universe failed: $embarkWait" }
@@ -137,14 +194,14 @@ try {
     @(Get-OniResultLines host | Where-Object { $_ -match 'auto new' }) | ForEach-Object { "  $_" }
     if ($hosting -notmatch 'auto new: hosting') { throw "new universe did not host after $([int]((Get-Date) - $t0).TotalSeconds) s: $hosting" }
     $settingsLine = @(Get-OniResultLines host | Where-Object { $_ -match 'auto new: settings' }) | Select-Object -Last 1
-    Check 'worldgen used the chosen variant' ($settingsLine -match ("cluster=clusters/OniTogetherSharedUniverse" + $(if ($Homes -eq 6) { ' ' } else { "H$Homes " })) -and $settingsLine -match "worlds=$($Homes + 10) ") $settingsLine
+    Check 'worldgen used the chosen preset' ($settingsLine -match ("cluster=$([regex]::Escape($ExpectedCluster)) ") -and $settingsLine -match "worlds=$ExpectedWorlds ") $settingsLine
     Check 'worldgen used the typed seed (or a retry after it)' ($settingsLine -match 'seed=\d+') $settingsLine
 
     # --- 4. the universe -----------------------------------------------------------------------------
     $h0 = Wait-Claims host 'h0' { param($j) $j.shared } 30
     "HOST CLAIMS " + $h0.Line
     $start = @($h0.Json.homes | Where-Object { $_.start }) | Select-Object -First 1
-    Check "$Homes claimable homes" ($h0.Ok -and @($h0.Json.homes).Count -eq $Homes) ("homes={0}" -f @($h0.Json.homes).Count)
+    Check "$ExpectedHomes claimable homes" ($h0.Ok -and @($h0.Json.homes).Count -eq $ExpectedHomes) ("homes={0}" -f @($h0.Json.homes).Count)
     if ($Server) { Check 'dedicated host leaves the start world free' ($null -ne $start -and "$($start.owner)" -eq '' -and $h0.Json.claimed -eq 0) $h0.Line }
     else { Check 'listen host owns the start world' ($null -ne $start -and $start.owner -eq $h0.Json.localKey -and $h0.Json.claimed -eq 1) $h0.Line }
     "IMMIGRATION " + (Invoke-Oni host 'immigration' 20)
@@ -175,6 +232,7 @@ finally {
     if (Get-Command Save-OniArtifacts -ErrorAction SilentlyContinue) { Save-OniArtifacts 'host-flow' | Select-Object -Last 1 }
     Stop-OniTest
     foreach ($f in $configBackups) { if (Test-Path "$f.m6bak") { Move-Item "$f.m6bak" $f -Force; "restored $f" } }
+    if ($prefsSaved) { "SCREEN " + ((& "$script:OniRoot\scripts\screen_prefs.ps1" -Mode restore) -join ' | ') }
     Assert-OniLogClean
 }
 "RESULT failures=$script:Failures aborted=$aborted"

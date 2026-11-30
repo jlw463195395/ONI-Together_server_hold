@@ -44,7 +44,8 @@ namespace ONI_Together.UI
 				}
 				var go = Instantiate(template.gameObject, template.parent);
 				go.name = "HostSharedUniverseButton";
-				go.transform.SetSiblingIndex(template.GetSiblingIndex() + 1);
+				// Put "新建共享宇宙" first, right above "继续已有的服" (HostGameButton).
+				go.transform.SetSiblingIndex(template.GetSiblingIndex());
 				foreach (var text in go.GetComponentsInChildren<LocText>(true))
 				{
 					text.key = string.Empty; // the prefab's key would put "Host Game" back on spawn
@@ -55,10 +56,37 @@ namespace ONI_Together.UI
 				HostSharedUniverse.ClearOnClick();
 				HostSharedUniverse.OnClick += OpenHostSharedUniverse;
 				UIUtils.AddSimpleTooltipToObject(go.transform, HOST.INTRO, alignCenter: true, onBottom: true);
+
+				// Hide Steam / Custom / Lobby tabs in the simplified direct-connect UI without deleting upstream code.
+				transform.Find("MainMenu/JoinViaButtons")?.gameObject.SetActive(false);
+				transform.Find("HostMenu/HostViaButtons")?.gameObject.SetActive(false);
+				SteamTab?.SetActive(false);
+				JoinCustomTab?.SetActive(false);
+				HostSteamTab?.SetActive(false);
+				HostCustomTab?.SetActive(false);
+				RefreshDetectedHostAddress();
 			}
 			catch (Exception ex)
 			{
-				DebugConsole.LogError($"[SharedUniverse] Adding the Host shared universe button failed: {ex}");
+				DebugConsole.LogWarning($"[SharedUniverse] Adding the Host shared universe button failed: {ex}");
+			}
+		}
+
+		internal void RefreshDetectedHostAddress()
+		{
+			try
+			{
+				var detected = ONI_Together.Networking.HostAddressHelper.Detect();
+				if (HostIPInput != null && (string.IsNullOrWhiteSpace(HostIPInput.Text) || HostIPInput.Text.Trim() == "127.0.0.1"))
+					HostIPInput.SetTextFromData(detected.Ip);
+				if (HostPortInput != null && (string.IsNullOrWhiteSpace(HostPortInput.Text) || HostPortInput.Text.Trim() == "8080"))
+					HostPortInput.SetTextFromData("8090");
+				if (JoinPortInput != null && (string.IsNullOrWhiteSpace(JoinPortInput.Text) || JoinPortInput.Text.Trim() == "8080"))
+					JoinPortInput.SetTextFromData("8090");
+			}
+			catch (Exception ex)
+			{
+				DebugConsole.LogWarning($"[SharedUniverse] Refreshing detected host address failed: {ex.Message}");
 			}
 		}
 
