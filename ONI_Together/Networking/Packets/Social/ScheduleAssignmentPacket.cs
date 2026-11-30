@@ -70,7 +70,9 @@ namespace ONI_Together.Networking.Packets.Social
 			IsApplying = true;
 			try
 			{
-                previousSchedule.Unassign(schedulable); // Unassign from the old schedule
+                // A duplicant the host just printed may reach a client before ScheduleManager.OnAddDupe gave it a
+                // schedule (null); vanilla's OnAddDupe then keeps the host's assignment.
+                previousSchedule?.Unassign(schedulable); // Unassign from the old schedule
 				newSchedule.Assign(schedulable); // Assign to the new schedule
 
 				DebugConsole.Log($"[ScheduleAssignmentPacket] Assigned {identity.name} to Schedule {ScheduleIndex}");
