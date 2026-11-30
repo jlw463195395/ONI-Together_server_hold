@@ -106,12 +106,13 @@ function Show-Schedules($Json) {
 }
 # Owner key per schedule index ("" = shared), joined, to compare host and client.
 function Get-OwnerLine($Json) { return ((@($Json.schedules) | Sort-Object { [int]$_.index } | ForEach-Object { "$($_.name)=$($_.owner)" }) -join '|') }
-# Every duplicant on $World sits in a schedule owned by $Key.
+# Every non-bionic duplicant on $World sits in a schedule owned by $Key (bionics keep vanilla's bionic default schedule).
 function Test-CrewIn($Json, [int]$World, [string]$Key) {
     $n = 0
     foreach ($s in @($Json.schedules)) {
         foreach ($d in @($s.dupes)) {
             if ([int]$d.world -ne $World) { continue }
+            if ($d.bionic -eq $true) { continue }
             $n++
             if ("$($s.owner)" -ne $Key) { return $false }
         }
@@ -123,11 +124,13 @@ function Get-AvailTechs([string]$Instance) {
     $line = Invoke-Oni $Instance 'research avail 12' 20
     $text = if ($line -match '=> avail (.*)$') { $Matches[1].Trim() } else { '' }
     $list = @()
-    foreach ($item in @($text -split ',' | Where-Object { $_ -match '^(\w+)\[(.*)\]$' })) {
+    foreach ($item in @($text -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^(\w+)\[(.*)\]$' })) {
         if ($item -match '^(\w+)\[(.*)\]$') {
+            $id = $Matches[1]
+            $costSpec = $Matches[2]
             $costs = @{}
-            foreach ($c in @($Matches[2] -split '\+' | Where-Object { $_ -match '=' })) { $kv = $c -split '='; $costs[$kv[0]] = [double]$kv[1] }
-            $list += @{ Id = $Matches[1]; Costs = $costs }
+            foreach ($c in @($costSpec -split '\+' | Where-Object { $_ -match '=' })) { $kv = $c -split '='; $costs[$kv[0]] = [double]$kv[1] }
+            $list += @{ Id = $id; Costs = $costs }
         }
     }
     return ,$list

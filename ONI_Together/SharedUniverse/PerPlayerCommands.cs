@@ -209,7 +209,8 @@ namespace ONI_Together.SharedUniverse
 					if (d == null)
 						continue;
 					int world = d.gameObject.GetMyWorldId();
-					dupes.Add(new Dictionary<string, object> { ["name"] = d.GetProperName(), ["world"] = world, ["owner"] = PerPlayerOwnership.OwnerOfWorld(world) ?? string.Empty });
+					bool bionic = d.TryGetComponent<MinionIdentity>(out var mi) && mi.model == GameTags.Minions.Models.Bionic;
+					dupes.Add(new Dictionary<string, object> { ["name"] = d.GetProperName(), ["world"] = world, ["owner"] = PerPlayerOwnership.OwnerOfWorld(world) ?? string.Empty, ["bionic"] = bionic });
 				}
 				schedules.Add(new Dictionary<string, object>
 				{
@@ -269,8 +270,10 @@ namespace ONI_Together.SharedUniverse
 				return true;
 			if (lower.StartsWith("world:") && int.TryParse(lower.Substring(6), out int world))
 			{
+				if (ClusterManager.Instance == null || ClusterManager.Instance.GetWorld(world) == null)
+					return false;
 				who = PerPlayerOwnership.OwnerOfWorld(world) ?? string.Empty;
-				return who.Length > 0;
+				return true;
 			}
 			return PlayerResearchModel.TryOwner(text, out who) && who.Length > 0;
 		}

@@ -236,8 +236,12 @@ namespace ONI_Together.SharedUniverse
 					box.SetDestinationLocal(view.Destination);
 					box.SetAutoSendLocal(view.AutoSend);
 				}
-				ApplyBlob(box.Outbox, view.World, view.Outbox, _appliedOutbox);
+				// Apply Transit BEFORE Outbox: when the host dispatches a shipment, the same GameObjects move
+				// from Outbox to Transit under the same NetIds. Applying Transit first moves them cleanly via
+				// StorageReconciler; applying Outbox first would schedule them for destruction before Transit
+				// moves them in the same frame.
 				ApplyBlob(box.Transit, view.World, view.Transit, _appliedTransit);
+				ApplyBlob(box.Outbox, view.World, view.Outbox, _appliedOutbox);
 			}
 			PodMailSideScreen.RefreshOpen();
 		}

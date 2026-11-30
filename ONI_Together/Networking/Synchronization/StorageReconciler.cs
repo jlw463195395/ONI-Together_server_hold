@@ -344,6 +344,10 @@ namespace ONI_Together.Networking.Synchronization
 								{
 									var go = localItems[step.Local];
 									storage.Remove(go, false);
+									// Unregister before deferred Unity Destroy so another ApplyNow in the same frame
+									// cannot pick up this doomed object via ElsewhereItem.
+									if (go.TryGetComponent<NetworkIdentity>(out var doomedId) && doomedId.NetId != 0)
+										NetworkIdentityRegistry.Unregister(doomedId.NetId);
 									Util.KDestroyGameObject(go);
 									removed++;
 									break;

@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using HarmonyLib;
+using ONI_Together.Networking;
 using ONI_Together.Networking.Packets.Social;
 
 namespace ONI_Together.SharedUniverse
@@ -18,8 +19,23 @@ namespace ONI_Together.SharedUniverse
 				if (state == null || minion == null || !state.IsPerPlayer)
 					return true;
 				var dupe = minion.GetComponent<Schedulable>();
-				if (dupe == null || dupe.GetSchedule() != null || minion.model == GameTags.Minions.Models.Bionic)
+				if (dupe == null || dupe.GetSchedule() != null)
 					return true;
+				if (minion.model == GameTags.Minions.Models.Bionic)
+				{
+					// Vanilla creates a Bionic default schedule on the first bionic dupe; if a client does
+					// that locally before the host's ScheduleAddPacket arrives, both peers broadcast it and
+					// swap schedule indices. Keep the bionic dupe on schedules[0] locally until the host's
+					// ScheduleAddPacket + ScheduleAssignmentPacket arrive.
+					if (MultiplayerSession.IsClient && MultiplayerSession.InActiveSession)
+					{
+						var schedules = ScheduleManager.Instance?.schedules;
+						if (schedules != null && schedules.Count > 0)
+							state.Move(dupe, schedules[0], broadcast: false);
+						return false;
+					}
+					return true;
+				}
 				var home = state.HomeScheduleOf(PerPlayerOwnership.OwnerOf(minion.gameObject));
 				if (home == null)
 					return true;
