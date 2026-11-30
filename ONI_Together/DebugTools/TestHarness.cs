@@ -229,6 +229,7 @@ namespace ONI_Together.DebugTools
 		///  netstats [NAME [reset]] | netstats reset (traffic per packet type, channel and peer; RTT; position age; M5 state)
 		///  synccfg [legacy|m5] [key=value ...] (M5 switches, live) | world N (look at world N)
 		///  cells TAG (per-world, per-chunk cell digests) | celldiff HOST_JSON CLIENT_JSON NAME [WORST]
+		///  resync [NAME [reset]] | resync reset | resync hold on|off | resync world W [PLAYER] | resync chunk W CX CY [PLAYER] | resync inject heat|mass|solid [CELL]
 		/// </summary>
 		private static string PauseStatus()
 		{
@@ -332,6 +333,9 @@ namespace ONI_Together.DebugTools
 				case "celldiff":
 					// celldiff HOST_JSON CLIENT_JSON NAME [WORST]: host vs client cell digests -> celldiff_NAME.json
 					return CellDigestDump.Diff(a[1], a[2], Path.Combine(Dir, "celldiff_" + a[3] + ".json"), a.Length > 4 ? int.Parse(a[4]) : 10);
+				case "resync":
+					// M5 chunk resync: stats and the last repairs (host) / counters (client); queue repairs; inject drift on a client
+					return Networking.Synchronization.CellResyncCommands.Execute(a, Dir);
 				case "recon":
 					// recon on|off: the host's entity reconciliation (off measures the raw event loss)
 					if (a.Length > 1) Networking.Synchronization.EntityReconciler.Enabled = a[1] != "off";

@@ -146,6 +146,7 @@ namespace ONI_Together.DebugTools
             SyncStats.ResetTotals();
             DupeWorldInterest.ResetCounters();
             CellDeltaSyncer.ResetCounters();
+            CellResyncClient.ResetCounters();
         }
 
         private static void ResolveIds()
@@ -274,6 +275,7 @@ namespace ONI_Together.DebugTools
             report["syncCost"] = SyncCost(Counters.Elapsed(now));
             report["dupeInterest"] = DupeWorldInterest.Describe();
             report["cellSync"] = CellDeltaSyncer.Describe();
+            report["cellResync"] = MultiplayerSession.IsHost ? CellDeltaSyncer.DescribeResync(10) : CellResyncClient.Describe();
             report["config"] = HighTickSettings.Describe();
             return report;
         }

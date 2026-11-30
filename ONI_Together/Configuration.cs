@@ -340,6 +340,28 @@ namespace ONI_Together
         [JsonProperty] public float CellTemperatureThresholdK { get; set; } = 1f;
         // Mass changes below this share of the cell's mass are noise (the 10 g floor always applies; 0 = floor only, as before M5).
         [JsonProperty] public float CellMassRelativeThreshold { get; set; } = 0.002f;
+        // M5 chunk resync (needs CellInterestSync): the host asks each player for digests of CellResyncBatchSize chunks of
+        // the world it views every CellResyncIntervalMs (viewport chunks again after CellResyncRecheckMs), compares them
+        // with its own and resends a chunk that mismatched CellResyncConfirmRounds times in a row (at most once per
+        // CellResyncCooldownMs, doubling while it does not hold), within CellResyncBudgetShare of the player's cell budget.
+        // Tolerances: liquid/solid mass share, gas mass share, mean temperature in K (gases twice that; 0 = off), and
+        // whether the liquids / gases present must agree. Escalation: CellResyncEscalationPercent of a world's chunks
+        // mismatched for CellResyncEscalationRounds rounds is logged; CellResyncWorldEscalation=true then resends the world.
+        [JsonProperty] public bool CellResync { get; set; } = true;
+        [JsonProperty] public int CellResyncIntervalMs { get; set; } = 1000;
+        [JsonProperty] public int CellResyncBatchSize { get; set; } = 12;
+        [JsonProperty] public int CellResyncRecheckMs { get; set; } = 5000;
+        [JsonProperty] public float CellResyncMassTolerance { get; set; } = 0.05f;
+        [JsonProperty] public float CellResyncGasMassTolerance { get; set; } = 0.25f;
+        [JsonProperty] public float CellResyncTemperatureToleranceK { get; set; } = 3f;
+        [JsonProperty] public bool CellResyncLiquidElements { get; set; } = true;
+        [JsonProperty] public bool CellResyncGasElements { get; set; } = false;
+        [JsonProperty] public int CellResyncConfirmRounds { get; set; } = 2;
+        [JsonProperty] public int CellResyncCooldownMs { get; set; } = 15000;
+        [JsonProperty] public float CellResyncBudgetShare { get; set; } = 0.25f;
+        [JsonProperty] public bool CellResyncWorldEscalation { get; set; } = false;
+        [JsonProperty] public float CellResyncEscalationPercent { get; set; } = 25f;
+        [JsonProperty] public int CellResyncEscalationRounds { get; set; } = 3;
 
         public int GetHardSyncCycleInterval()
         {

@@ -121,7 +121,7 @@ namespace ONI_Together.DebugTools
             return end;
         }
 
-        private static CellPhase[] Phases()
+        internal static CellPhase[] Phases()
         {
             var elements = ElementLoader.elements;
             var phases = new CellPhase[elements?.Count ?? 0];
@@ -157,6 +157,10 @@ namespace ONI_Together.DebugTools
                 ["elementMismatchPercent"] = Math.Round(report.ElementMismatchPercent, 3),
                 ["solidMismatch"] = report.SolidMismatch,
                 ["solidMismatchPercent"] = Math.Round(report.SolidMismatchPercent, 3),
+                ["driftedChunks"] = report.DriftChunks,
+                ["driftedPercent"] = Math.Round(report.DriftPercent, 3),
+                ["massDriftedPercent"] = Math.Round(report.MassDriftPercent, 3),
+                ["temperatureDriftedPercent"] = Math.Round(report.TemperatureDriftPercent, 3),
                 ["hostMassKg"] = Math.Round(report.HostMass, 1),
                 ["massErrorKg"] = Math.Round(report.MassError, 2),
                 ["massErrorPercent"] = Math.Round(report.MassErrorPercent, 4),
