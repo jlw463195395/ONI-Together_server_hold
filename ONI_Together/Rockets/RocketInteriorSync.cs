@@ -165,6 +165,15 @@ namespace ONI_Together.Rockets
 			Finish(result, spec, inPlace: true);
 		}
 
+		internal static void AbortForcedInPlace()
+		{
+			if (!_forcedInPlace)
+				return;
+			_forcedInPlace = false;
+			Forced = null;
+			Problem("the game threw while creating the host's interior in the door's spawn");
+		}
+
 		internal static void OnAnnouncement(RocketInteriorWorldPacket packet)
 		{
 			RocketSyncRunner.Ensure();

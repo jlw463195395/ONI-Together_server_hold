@@ -207,6 +207,14 @@ namespace ONI_Together.Rockets
 
 			public static void Postfix(GameObject craft_go, string interiorTemplateName, WorldContainer __result) =>
 				RocketInteriorSync.AfterCreate(craft_go, interiorTemplateName, __result);
+
+			/// <summary>A throw skips the postfix: the forced id and area must not leak into the next world the game makes.</summary>
+			public static System.Exception Finalizer(System.Exception __exception)
+			{
+				if (__exception != null)
+					RocketInteriorSync.AbortForcedInPlace();
+				return __exception;
+			}
 		}
 
 		[HarmonyPatch(typeof(ClusterManager), nameof(ClusterManager.GetNextWorldId))]
