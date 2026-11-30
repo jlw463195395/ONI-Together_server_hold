@@ -137,7 +137,7 @@ namespace ONI_Together.SharedUniverse
 				if (entry.Value != null)
 					stories.Add($"{entry.Value.storyId}@w{entry.Value.worldId}:{entry.Value.CurrentState}");
 			stories.Sort(System.StringComparer.Ordinal);
-			var settings = Klei.CustomSettings.CustomGameSettings.Instance != null ? Klei.CustomSettings.CustomGameSettings.Instance.GetCurrentStories() : null;
+			var settings = CustomGameSettings.Instance != null ? CustomGameSettings.Instance.GetCurrentStories() : null;
 			string chosen = settings != null ? StoryTraitSelection.Describe(settings) : "-";
 			return $"stories={stories.Count} [{string.Join(";", stories)}] settings={settings?.Count ?? 0}[{chosen}]";
 		}
