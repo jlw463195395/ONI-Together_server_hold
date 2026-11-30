@@ -42,7 +42,7 @@ namespace Shared.Rockets
             writer.Write(Q);
             writer.Write(R);
             writer.Write(PadNetId);
-            int count = Modules == null ? 0 : System.Math.Min(Modules.Count, MaxModules);
+            int count = System.Math.Min(Modules.Count, MaxModules);
             writer.Write((byte)count);
             for (int i = 0; i < count; i++)
             {
@@ -90,7 +90,7 @@ namespace Shared.Rockets
         public static void WriteList(BinaryWriter writer, IList<CraftState> crafts)
         {
             writer.Write(FormatVersion);
-            int count = crafts == null ? 0 : System.Math.Min(crafts.Count, MaxCrafts);
+            int count = System.Math.Min(crafts.Count, MaxCrafts);
             writer.Write((ushort)count);
             for (int i = 0; i < count; i++)
                 crafts[i].Write(writer);

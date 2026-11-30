@@ -73,7 +73,7 @@ namespace Shared.Rockets
         public static bool IsKnownKind(byte kind) => kind >= (byte)RocketOpKind.AddBase && kind <= (byte)RocketOpKind.SwapDown;
 
         /// <summary>Null when the op can be executed, else why not (checked by the host before it touches the game).</summary>
-        public string Validate()
+        public string? Validate()
         {
             if (!IsKnownKind((byte)Kind))
                 return $"unknown op {(byte)Kind}";
@@ -81,7 +81,7 @@ namespace Shared.Rockets
                 return "no target";
             if (NeedsPrefab(Kind) && string.IsNullOrEmpty(Prefab))
                 return "no module prefab";
-            if (Materials != null && Materials.Count > MaxMaterials)
+            if (Materials.Count > MaxMaterials)
                 return $"{Materials.Count} materials (max {MaxMaterials})";
             return null;
         }
@@ -96,7 +96,7 @@ namespace Shared.Rockets
             writer.Write(TargetNetId);
             writer.Write(TargetCell);
             writer.Write(Clip(Prefab));
-            int count = Materials == null ? 0 : System.Math.Min(Materials.Count, MaxMaterials);
+            int count = System.Math.Min(Materials.Count, MaxMaterials);
             writer.Write((byte)count);
             for (int i = 0; i < count; i++)
                 writer.Write(Clip(Materials[i]));
@@ -144,7 +144,7 @@ namespace Shared.Rockets
         }
 
         public string Describe() =>
-            $"{Outcome} {Kind} #{RequestId} target={TargetNetId}@{TargetCell}" + (NeedsPrefab(Kind) ? $" {Prefab}[{string.Join(",", Materials ?? new List<string>())}]" : string.Empty)
+            $"{Outcome} {Kind} #{RequestId} target={TargetNetId}@{TargetCell}" + (NeedsPrefab(Kind) ? $" {Prefab}[{string.Join(",", Materials)}]" : string.Empty)
             + (Outcome == RocketOpOutcome.Applied ? $" instant={Instant} craft={CraftNetId}'{CraftName}' result={ResultNetId}@{ResultCell}" : string.Empty)
             + (string.IsNullOrEmpty(Reason) ? string.Empty : $" reason={Reason}");
 

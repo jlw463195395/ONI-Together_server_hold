@@ -146,7 +146,7 @@ namespace ONI_Together.Rockets
 		/// <summary>
 		/// rocketop base PAD PREFAB | add MODULE PREFAB | convert MODULE PREFAB | remove MODULE | up MODULE | down MODULE:
 		/// the side screens' own calls with default materials. On a client they become requests to the host.
-		/// PAD/MODULE: NetId, "cell:N", "first" (pad), or "craft:NETID:top|bottom" (module).
+		/// PAD/MODULE: NetId, "cell:N", "first" (pad), or "craft:NETID:top|bottom|N" (module N from the bottom).
 		/// </summary>
 		public static string Op(string[] a)
 		{
@@ -274,7 +274,9 @@ namespace ONI_Together.Rockets
 				var modules = craft.ModuleInterface.ClusterModules.Select(r => r != null ? r.Get() : null).Where(m => m != null).OrderBy(m => Grid.PosToCell(m)).ToList();
 				if (modules.Count == 0)
 					return null;
-				return (parts.Length > 2 && parts[2] == "bottom" ? modules[0] : modules[modules.Count - 1]).gameObject;
+				string which = parts.Length > 2 ? parts[2] : "top";
+				int index = which == "bottom" ? 0 : which == "top" ? modules.Count - 1 : ParseInt(which, -1);
+				return index >= 0 && index < modules.Count ? modules[index].gameObject : null;
 			}
 			if (token.StartsWith("cell:"))
 				return RocketAssemblySync.Resolve(pad ? RocketOpKind.AddBase : RocketOpKind.Add, 0, ParseInt(token.Substring(5), -1));
