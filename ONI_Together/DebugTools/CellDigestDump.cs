@@ -121,7 +121,7 @@ namespace ONI_Together.DebugTools
             return end;
         }
 
-        private static CellPhase[] Phases()
+        internal static CellPhase[] Phases()
         {
             var elements = ElementLoader.elements;
             var phases = new CellPhase[elements?.Count ?? 0];

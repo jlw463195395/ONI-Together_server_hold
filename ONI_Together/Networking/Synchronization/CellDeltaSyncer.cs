@@ -28,7 +28,7 @@ namespace ONI_Together.Networking.Synchronization
     /// baseline (older than 10 min, other grid) from the grid at ready time, as the legacy scan did.
     /// </para>
     /// </summary>
-    internal static class CellDeltaSyncer
+    internal static partial class CellDeltaSyncer
     {
         private const float TickSeconds = 0.05f;
         private const int MaxChunksPerTick = 64;
@@ -48,6 +48,10 @@ namespace ONI_Together.Networking.Synchronization
             public CellChunkScheduler Scheduler;
             public ByteBudget Budget;
             public bool FromBaseline;
+            /// <summary>The viewport's chunk rectangle (inclusive; ViewX1 &lt; ViewX0 for none), for the resync planner.</summary>
+            public int ViewX0, ViewY0, ViewX1 = -1, ViewY1 = -1;
+            /// <summary>Chunk resync state (CellResyncHost.cs); null while CellResync is off.</summary>
+            public ResyncState Resync;
             public readonly List<WorldUpdatePacket.CellUpdate> Reliable = new List<WorldUpdatePacket.CellUpdate>();
             public readonly List<WorldUpdatePacket.CellUpdate> Unreliable = new List<WorldUpdatePacket.CellUpdate>();
             public long Chunks0, Chunks1, Chunks2, Cells, ReliableUpdates, UnreliableUpdates, TemperatureOnly, Packets, EstimatedBytes, StarvedTicks, Ticks;
@@ -147,7 +151,11 @@ namespace ONI_Together.Networking.Synchronization
                 // Rocket interiors are created and removed inside the same grid: re-read which world owns each cell.
                 _map.Clear();
                 FillMap(worlds, now);
-                foreach (var client in Clients.Values) client.Scheduler.InvalidateView();
+                foreach (var client in Clients.Values)
+                {
+                    client.Scheduler.InvalidateView();
+                    client.Resync?.Planner.InvalidateMap();
+                }
             }
 
             Gone.Clear();
@@ -175,6 +183,7 @@ namespace ONI_Together.Networking.Synchronization
                 if (Math.Abs(client.Budget.RatePerSecond - budget) > 0.5)
                     client.Budget.SetRate(budget, BurstSeconds);
                 UpdateView(client, now);
+                ResyncTick(client, now);
                 var c = client;
                 var result = client.Scheduler.Run(now, Intervals, client.Budget, MaxChunksPerTick, chunk => ScanChunk(c, chunk, thresholds));
                 client.Ticks++;
@@ -253,6 +262,7 @@ namespace ONI_Together.Networking.Synchronization
                 x1 = InterestGroupIds.ChunkOf(rect.xMax + ViewportMargin - 1, EntityDigest.ChunkSize);
                 y1 = InterestGroupIds.ChunkOf(rect.yMax + ViewportMargin - 1, EntityDigest.ChunkSize);
             }
+            client.ViewX0 = x0; client.ViewY0 = y0; client.ViewX1 = x1; client.ViewY1 = y1;
             client.Scheduler.SetView(x0, y0, x1, y1, WorldViewRegistry.GetActiveWorld(id), now);
         }
 
@@ -337,6 +347,7 @@ namespace ONI_Together.Networking.Synchronization
         public static void ResetCounters()
         {
             foreach (var client in Clients.Values) client.ResetCounters();
+            ResetResync(false);
             _errors = 0;
         }
 

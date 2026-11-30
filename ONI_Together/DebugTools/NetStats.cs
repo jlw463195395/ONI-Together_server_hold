@@ -119,6 +119,7 @@ namespace ONI_Together.DebugTools
             SyncLatency.Positions.Reset();
             DupeWorldInterest.ResetCounters();
             CellDeltaSyncer.ResetCounters();
+            CellResyncClient.ResetCounters();
         }
 
         private static void ResolveIds()
@@ -237,6 +238,7 @@ namespace ONI_Together.DebugTools
             report["positionAgeMs"] = Histogram(SyncLatency.Positions);
             report["dupeInterest"] = DupeWorldInterest.Describe();
             report["cellSync"] = CellDeltaSyncer.Describe();
+            report["cellResync"] = MultiplayerSession.IsHost ? CellDeltaSyncer.DescribeResync(10) : CellResyncClient.Describe();
             report["config"] = HighTickSettings.Describe();
             return report;
         }

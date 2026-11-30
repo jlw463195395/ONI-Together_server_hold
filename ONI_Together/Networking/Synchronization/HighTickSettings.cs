@@ -41,6 +41,36 @@ namespace ONI_Together.Networking.Synchronization
             TemperatureK = Mathf.Max(0f, Server?.CellTemperatureThresholdK ?? 0f),
         };
 
+        /// <summary>Chunk resync (CellResyncHost.cs); needs the per-player shadows of CellInterestSync.</summary>
+        public static bool CellResync => (Server?.CellResync ?? false) && CellInterestSync;
+
+        public static float CellResyncIntervalSeconds => Mathf.Clamp(Server?.CellResyncIntervalMs ?? 400, 50, 60000) / 1000f;
+
+        public static int CellResyncBatchSize => Mathf.Clamp(Server?.CellResyncBatchSize ?? 12, 1, 64);
+
+        public static float CellResyncRecheckSeconds => Mathf.Clamp(Server?.CellResyncRecheckMs ?? 5000, 100, 600000) / 1000f;
+
+        public static CellResyncTolerances CellResyncTolerances => new CellResyncTolerances
+        {
+            MassRelative = Mathf.Clamp(Server?.CellResyncMassTolerance ?? 0.05f, 0f, 10f),
+            GasMassRelative = Mathf.Clamp(Server?.CellResyncGasMassTolerance ?? 0.25f, 0f, 10f),
+            TemperatureK = Mathf.Max(0f, Server?.CellResyncTemperatureToleranceK ?? 3f),
+            Liquids = Server?.CellResyncLiquidElements ?? true,
+            Gases = Server?.CellResyncGasElements ?? false,
+        };
+
+        public static int CellResyncConfirmRounds => Mathf.Clamp(Server?.CellResyncConfirmRounds ?? 2, 1, 10);
+
+        public static float CellResyncCooldownSeconds => Mathf.Clamp(Server?.CellResyncCooldownMs ?? 15000, 0, 3600000) / 1000f;
+
+        public static float CellResyncBudgetShare => Mathf.Clamp(Server?.CellResyncBudgetShare ?? 0.25f, 0.01f, 1f);
+
+        public static bool CellResyncWorldEscalation => Server?.CellResyncWorldEscalation ?? false;
+
+        public static float CellResyncEscalationPercent => Mathf.Clamp(Server?.CellResyncEscalationPercent ?? 25f, 1f, 100f);
+
+        public static int CellResyncEscalationRounds => Mathf.Clamp(Server?.CellResyncEscalationRounds ?? 3, 1, 100);
+
         public static Dictionary<string, object> Describe()
         {
             var s = Server;
@@ -55,6 +85,21 @@ namespace ONI_Together.Networking.Synchronization
                 ["cellBudgetBytesPerSecond"] = CellBudgetBytesPerSecond,
                 ["cellTemperatureThresholdK"] = s?.CellTemperatureThresholdK ?? 0f,
                 ["cellMassRelativeThreshold"] = s?.CellMassRelativeThreshold ?? 0f,
+                ["cellResync"] = CellResync,
+                ["cellResyncIntervalMs"] = s?.CellResyncIntervalMs ?? 0,
+                ["cellResyncBatchSize"] = CellResyncBatchSize,
+                ["cellResyncRecheckMs"] = s?.CellResyncRecheckMs ?? 0,
+                ["cellResyncMassTolerance"] = s?.CellResyncMassTolerance ?? 0f,
+                ["cellResyncGasMassTolerance"] = s?.CellResyncGasMassTolerance ?? 0f,
+                ["cellResyncTemperatureToleranceK"] = s?.CellResyncTemperatureToleranceK ?? 0f,
+                ["cellResyncLiquidElements"] = s?.CellResyncLiquidElements ?? false,
+                ["cellResyncGasElements"] = s?.CellResyncGasElements ?? false,
+                ["cellResyncConfirmRounds"] = CellResyncConfirmRounds,
+                ["cellResyncCooldownMs"] = s?.CellResyncCooldownMs ?? 0,
+                ["cellResyncBudgetShare"] = CellResyncBudgetShare,
+                ["cellResyncWorldEscalation"] = CellResyncWorldEscalation,
+                ["cellResyncEscalationPercent"] = CellResyncEscalationPercent,
+                ["cellResyncEscalationRounds"] = CellResyncEscalationRounds,
                 ["serverTickRate"] = s?.TickRate.ToString() ?? "",
             };
         }
@@ -69,7 +114,9 @@ namespace ONI_Together.Networking.Synchronization
 
         /// <summary>
         /// "synccfg key=value ..." (not saved to the config file). Keys: dupeInterest, dupeHz, cellInterest,
-        /// viewportMs, worldMs, otherMs, budget (bytes/s), tempK, massRel, legacy (all M5 switches off) and m5 (all on, defaults).
+        /// viewportMs, worldMs, otherMs, budget (bytes/s), tempK, massRel; chunk resync: resync, resyncMs, resyncBatch,
+        /// resyncRecheckMs, resyncMass, resyncGasMass, resyncTempK, resyncLiquid, resyncGas, resyncConfirm, resyncCooldownMs,
+        /// resyncShare, resyncWorld, resyncEscPct, resyncEscRounds; legacy (all M5 switches off) and m5 (all defaults).
         /// </summary>
         public static string Apply(string[] args, int start)
         {
@@ -82,6 +129,7 @@ namespace ONI_Together.Networking.Synchronization
                 {
                     s.DupeWorldInterest = false;
                     s.CellInterestSync = false;
+                    s.CellResync = false;
                     continue;
                 }
                 if (arg == "m5")
@@ -96,6 +144,21 @@ namespace ONI_Together.Networking.Synchronization
                     s.CellBudgetBytesPerSecond = d.CellBudgetBytesPerSecond;
                     s.CellTemperatureThresholdK = d.CellTemperatureThresholdK;
                     s.CellMassRelativeThreshold = d.CellMassRelativeThreshold;
+                    s.CellResync = d.CellResync;
+                    s.CellResyncIntervalMs = d.CellResyncIntervalMs;
+                    s.CellResyncBatchSize = d.CellResyncBatchSize;
+                    s.CellResyncRecheckMs = d.CellResyncRecheckMs;
+                    s.CellResyncMassTolerance = d.CellResyncMassTolerance;
+                    s.CellResyncGasMassTolerance = d.CellResyncGasMassTolerance;
+                    s.CellResyncTemperatureToleranceK = d.CellResyncTemperatureToleranceK;
+                    s.CellResyncLiquidElements = d.CellResyncLiquidElements;
+                    s.CellResyncGasElements = d.CellResyncGasElements;
+                    s.CellResyncConfirmRounds = d.CellResyncConfirmRounds;
+                    s.CellResyncCooldownMs = d.CellResyncCooldownMs;
+                    s.CellResyncBudgetShare = d.CellResyncBudgetShare;
+                    s.CellResyncWorldEscalation = d.CellResyncWorldEscalation;
+                    s.CellResyncEscalationPercent = d.CellResyncEscalationPercent;
+                    s.CellResyncEscalationRounds = d.CellResyncEscalationRounds;
                     continue;
                 }
                 int eq = arg.IndexOf('=');
@@ -115,6 +178,21 @@ namespace ONI_Together.Networking.Synchronization
                     case "budget": s.CellBudgetBytesPerSecond = (int)number; break;
                     case "tempk": s.CellTemperatureThresholdK = number; break;
                     case "massrel": s.CellMassRelativeThreshold = number; break;
+                    case "resync": s.CellResync = flag; break;
+                    case "resyncms": s.CellResyncIntervalMs = (int)number; break;
+                    case "resyncbatch": s.CellResyncBatchSize = (int)number; break;
+                    case "resyncrecheckms": s.CellResyncRecheckMs = (int)number; break;
+                    case "resyncmass": s.CellResyncMassTolerance = number; break;
+                    case "resyncgasmass": s.CellResyncGasMassTolerance = number; break;
+                    case "resynctempk": s.CellResyncTemperatureToleranceK = number; break;
+                    case "resyncliquid": s.CellResyncLiquidElements = flag; break;
+                    case "resyncgas": s.CellResyncGasElements = flag; break;
+                    case "resyncconfirm": s.CellResyncConfirmRounds = (int)number; break;
+                    case "resynccooldownms": s.CellResyncCooldownMs = (int)number; break;
+                    case "resyncshare": s.CellResyncBudgetShare = number; break;
+                    case "resyncworld": s.CellResyncWorldEscalation = flag; break;
+                    case "resyncescpct": s.CellResyncEscalationPercent = number; break;
+                    case "resyncescrounds": s.CellResyncEscalationRounds = (int)number; break;
                     default: return $"unknown key '{key}'";
                 }
             }
