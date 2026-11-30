@@ -125,6 +125,15 @@ try {
     "CLIENT READY after {0:N0}s: {1}" -f $c.Seconds, $c.Status
     if (-not $c.Ok) { throw 'client did not get into the game' }
     $p0 = Wait-Picker client 'p0' { param($j) $j.open -and $j.step -eq 'homes' } 60
+    # Story traits are part of the save: the client shows what the host generated.
+    $hs = (Invoke-Oni host 'stories' 20) -replace '^.*=> ', ''
+    $cs = (Invoke-Oni client 'stories' 20) -replace '^.*=> ', ''
+    "STORIES host: $hs"
+    "STORIES client: $cs"
+    $wantStories = if ($StoryTraits -eq '' -or $StoryTraits -eq 'none') { '^stories=0 ' } else { '^stories=[1-9]\d* ' }
+    $hList = if ($hs -match '^(stories=\d+ \[[^\]]*\])') { $Matches[1] } else { 'none' }
+    $cList = if ($cs -match '^(stories=\d+ \[[^\]]*\])') { $Matches[1] } else { 'none' }
+    Check 'story traits match on host and client' ($hList -eq $cList -and $hList -match $wantStories) ("host='{0}' client='{1}'" -f $hList, $cList)
     "PICKER " + $p0.Line
     Check 'picker opened by itself after joining' ($p0.Ok -and $p0.Json.autoOpened) ("open={0} step={1} phase={2} auto={3}" -f $p0.Json.open, $p0.Json.step, $p0.Json.phase, $p0.Json.autoOpened)
     if (-not $p0.Ok) { throw 'the picker did not open' }

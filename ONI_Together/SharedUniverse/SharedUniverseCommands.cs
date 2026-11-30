@@ -123,6 +123,25 @@ namespace ONI_Together.SharedUniverse
 			return HomePickerScreen.Command(a, writeJson);
 		}
 
+		/// <summary>
+		/// stories: the story traits of the loaded game as StoryManager holds them (story, world, state; saved with the colony,
+		/// so host and client can be compared) and the new-game settings that chose them (CustomGameSettings.GetCurrentStories).
+		/// </summary>
+		public static string Stories()
+		{
+			var manager = StoryManager.Instance;
+			if (manager == null)
+				return "no StoryManager (not in a game)";
+			var stories = new List<string>();
+			foreach (var entry in manager.GetStoryInstances())
+				if (entry.Value != null)
+					stories.Add($"{entry.Value.storyId}@w{entry.Value.worldId}:{entry.Value.CurrentState}");
+			stories.Sort(System.StringComparer.Ordinal);
+			var settings = Klei.CustomSettings.CustomGameSettings.Instance != null ? Klei.CustomSettings.CustomGameSettings.Instance.GetCurrentStories() : null;
+			string chosen = settings != null ? StoryTraitSelection.Describe(settings) : "-";
+			return $"stories={stories.Count} [{string.Join(";", stories)}] settings={settings?.Count ?? 0}[{chosen}]";
+		}
+
 		/// <summary>save [PATH]: SaveLoader.Save to the active save file (or PATH), so a scenario can reload the colony.</summary>
 		public static string Save(string[] a)
 		{

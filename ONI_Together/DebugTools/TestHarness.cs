@@ -197,7 +197,7 @@ namespace ONI_Together.DebugTools
 		///  entities NAME (every live networked object + the entity journal, see EntityDump)
 		///  entdiff HOST_JSON CLIENT_JSON NAME [DETAIL] (per-object diff of two entity dumps)
 		///  claims [NAME] | claim WORLD|first [random] [force] | save [PATH]  (shared-universe claim flow)
-		///  worlds [NAME] (every world: start, discovered, printing pods, duplicants)
+		///  worlds [NAME] (every world: start, discovered, printing pods, duplicants) | stories (story traits of the game)
 		///  picker [state NAME|open|menu|close|select W|crew|claim|later|reroll I|rename I NAME|confirm|back|esc|shot NAME]  (home picker UI)
 		/// </summary>
 		private static string PauseStatus()
@@ -225,6 +225,8 @@ namespace ONI_Together.DebugTools
 					return ONI_Together.SharedUniverse.SharedUniverseCommands.Worlds(a, WriteJson);
 				case "save":
 					return ONI_Together.SharedUniverse.SharedUniverseCommands.Save(a);
+				case "stories":
+					return ONI_Together.SharedUniverse.SharedUniverseCommands.Stories();
 				case "picker":
 					return ONI_Together.SharedUniverse.SharedUniverseCommands.Picker(a, WriteJson);
 				case "xy":
