@@ -20,7 +20,7 @@
 #     wire cell too), both sides match; back to the pipeline ("commands mode config").
 # Quits both, restores mods.json, the screen settings and (warehouse) the save; artifacts in D:\oni-test\runs\<time>-commands.
 param([int]$Radius = 12, [int]$Burst = 6, [switch]$Universe, [int]$Seed = 424244, [string]$Colony = 'OTCommandsTest',
-      [int]$WorldGenTimeoutSec = 1800)
+      [int]$WorldGenTimeoutSec = 1800, [string[]]$AllowErrorPattern = @())
 $ErrorActionPreference = 'Continue'
 . D:\oni-test\scripts\oni_ctl.ps1
 $script:Failures = 0
@@ -360,6 +360,7 @@ $aborted = $false
 $save = "$script:OniRoot\host\klei\OxygenNotIncluded\save_files\warehouse\warehouse.sav"
 $saveFiles = "$script:OniRoot\host\klei\OxygenNotIncluded\save_files"
 Clear-OniTest
+Start-OniLogWatch $AllowErrorPattern
 Clear-OniHarness host; Clear-OniHarness client
 "SCREEN " + ((& "$script:OniRoot\scripts\screen_prefs.ps1" -Mode save) -join ' | ')
 if ($Universe) {
@@ -464,5 +465,7 @@ finally {
     }
     "SCREEN " + ((& "$script:OniRoot\scripts\screen_prefs.ps1" -Mode restore) -join ' | ')
     "ARTIFACTS $run"
+    Assert-OniLogClean
     "RESULT failures=$script:Failures aborted=$aborted"
+    if ($aborted -or $script:Failures -gt 0) { exit 1 }
 }

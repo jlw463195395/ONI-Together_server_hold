@@ -26,7 +26,7 @@
 # mods.json and the screen settings; artifacts go to D:\oni-test\runs\<time>-immigration.
 param([int]$Seed = 424244, [string]$Colony = 'OTImmigrationTest', [int]$WorldGenTimeoutSec = 1800, [switch]$Server,
       [switch]$SharedImmigration, [switch]$SkipReload, [switch]$SkipSwitch, [string]$OldSave = '',
-      [string]$PackageCritter = 'SquirrelBaby')
+      [string]$PackageCritter = 'SquirrelBaby', [string[]]$AllowErrorPattern = @())
 $ErrorActionPreference = 'Continue'
 . D:\oni-test\scripts\oni_ctl.ps1
 $script:Failures = 0
@@ -312,6 +312,7 @@ $aborted = $false
 $quitDone = $false
 $saveFiles = "$script:OniRoot\host\klei\OxygenNotIncluded\save_files"
 Clear-OniTest
+Start-OniLogWatch $AllowErrorPattern
 Clear-OniHarness host; Clear-OniHarness client
 "SCREEN " + ((& "$script:OniRoot\scripts\screen_prefs.ps1" -Mode save) -join ' | ')
 if ($OldSave -eq '') {
@@ -623,5 +624,7 @@ finally {
     "SCREEN " + ((& "$script:OniRoot\scripts\screen_prefs.ps1" -Mode restore) -join ' | ')
     Save-Phase 'final'
     "ARTIFACTS $run"
+    Assert-OniLogClean
     "RESULT failures=$script:Failures aborted=$aborted"
+    if ($aborted -or $script:Failures -gt 0) { exit 1 }
 }

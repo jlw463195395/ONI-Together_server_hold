@@ -13,7 +13,8 @@
 # Screenshots of the picker land in D:\oni-test\client\harness\shot_*.png (copied to D:\oni-test\runs\<time>\ with both
 # harness folders and Player.logs). Ends by quitting both and restoring mods.json.
 param([int]$Seed = 424242, [string]$Colony = 'OTClaimUiTest', [int]$WorldGenTimeoutSec = 1800, [switch]$Server,
-      [ValidateSet('cards', 'random')][string]$Crew = 'cards', [string]$StoryTraits = '', [int]$ShotWidth = 1024, [int]$ShotHeight = 576)
+      [ValidateSet('cards', 'random')][string]$Crew = 'cards', [string]$StoryTraits = '', [int]$ShotWidth = 1024, [int]$ShotHeight = 576,
+      [string[]]$AllowErrorPattern = @())
 $ErrorActionPreference = 'Continue'
 . D:\oni-test\scripts\oni_ctl.ps1
 $script:Failures = 0
@@ -85,6 +86,7 @@ function Compare-RowsWithClaims($Picker, $Claims) {
 $aborted = $false
 $saveFiles = "$script:OniRoot\host\klei\OxygenNotIncluded\save_files"
 Clear-OniTest
+Start-OniLogWatch $AllowErrorPattern
 Clear-OniHarness host; Clear-OniHarness client
 # The game keeps a changed window size in Unity's prefs (HKCU, shared with the normal game): saved here, put back at the end.
 & "$script:OniRoot\scripts\screen_prefs.ps1" -Mode save | Select-Object -First 1
@@ -316,5 +318,7 @@ finally {
         Remove-Item "$script:OniRoot\client\harness-session1" -Recurse -Force -ErrorAction SilentlyContinue
     }
     & "$script:OniRoot\scripts\screen_prefs.ps1" -Mode restore | Select-Object -First 1
+    Assert-OniLogClean
     "RESULT failures=$script:Failures aborted=$aborted"
+    if ($aborted -or $script:Failures -gt 0) { exit 1 }
 }

@@ -69,6 +69,7 @@ function Clear-OniTest {
 # Enable only the dev mod right before each launch (the other instance's boot may have rewritten
 # mods.json), then start exactly one instance in the desktop session.
 function Start-OniInstance([string]$Instance, [switch]$Server) {
+    Step-OniLogLaunch $Instance
     & "$script:OniRoot\scripts\oni_mods.ps1" -Mode enable | Select-String 'mod_load_in_progress|ONI_Together_dev'
     if ($Server) { & "$script:OniRoot\scripts\oni_task.ps1" -Instance $Instance -Server }
     else { & "$script:OniRoot\scripts\oni_task.ps1" -Instance $Instance }
@@ -99,4 +100,123 @@ function Get-OniJson([string]$Instance, [string]$Name) {
     $path = "$script:OniRoot\$Instance\harness\$Name.json"
     if (Test-Path $path) { return [IO.File]::ReadAllText($path, [Text.Encoding]::UTF8) | ConvertFrom-Json }
     return $null
+}
+
+# --- Player.log [ERROR] check (every scenario) ---------------------------------------------------------------------
+# ONI shows any logged error as a crash screen, so a scenario fails when the Player.log of either instance gains a line
+# with the literal, case-sensitive token [ERROR] while it runs. Start-OniLogWatch (right after Clear-OniTest) skips what
+# the logs already hold; Start-OniInstance reads the rest of the instance's log before every launch, because the new
+# process rewrites Player.log (a Player-prev.log that changed since the last look is read too, in case Unity rotated
+# the log); Assert-OniLogClean (finally block, after both instances quit) reads the rest, prints the first 10 lines per
+# instance and records one Check per instance through the scenario's own Check. $AllowErrorPattern: regexes (-match)
+# for known benign [ERROR] lines, counted as allowed=N instead of failing; default none.
+$script:OniLogWatch = $null
+
+function Get-OniFileStamp([string]$Path) {
+    $item = Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue
+    if ($null -eq $item) { return '' }
+    return '{0}|{1}' -f $item.Length, $item.LastWriteTimeUtc.Ticks
+}
+
+function Start-OniLogWatch([string[]]$AllowErrorPattern = @()) {
+    # Clear-OniTest has just killed leftovers: let them die before the starting offsets are taken.
+    Get-Process OxygenNotIncluded -ErrorAction SilentlyContinue | Wait-Process -Timeout 15 -ErrorAction SilentlyContinue
+    $script:OniLogWatch = @{ Allow = @($AllowErrorPattern | Where-Object { $_ -ne $null -and $_ -ne '' }) }
+    foreach ($instance in 'host', 'client') {
+        $log = "$script:OniRoot\$instance\Player.log"
+        $item = Get-Item -LiteralPath $log -ErrorAction SilentlyContinue
+        $script:OniLogWatch[$instance] = @{
+            Offset = [long]$(if ($item) { $item.Length } else { 0 }); Stamp = (Get-OniFileStamp $log); Relaunched = $false
+            Prev = (Get-OniFileStamp "$script:OniRoot\$instance\Player-prev.log"); Launches = 0; Errors = 0; Allowed = 0
+            Lines = (New-Object Collections.ArrayList); Problems = (New-Object Collections.ArrayList)
+        }
+    }
+    $allow = if ($script:OniLogWatch.Allow.Count -gt 0) { $script:OniLogWatch.Allow -join ' ; ' } else { 'none' }
+    "LOGCHECK watching both Player.logs for [ERROR]; allowed patterns: $allow"
+}
+
+# Records the [ERROR] lines of $Text (complete lines) for $Instance.
+function Add-OniLogErrors([string]$Instance, [string]$Text) {
+    if ($Text.IndexOf('[ERROR]', [StringComparison]::Ordinal) -lt 0) { return }
+    $w = $script:OniLogWatch[$Instance]
+    foreach ($match in [regex]::Matches($Text, '[^\r\n]*\[ERROR\][^\r\n]*')) {
+        $line = $match.Value.Trim()
+        $allowed = $false
+        foreach ($pattern in $script:OniLogWatch.Allow) { if ($line -match $pattern) { $allowed = $true; break } }
+        if ($allowed) { $w.Allowed++; continue }
+        $w.Errors++
+        if ($w.Lines.Count -lt 10) { [void]$w.Lines.Add(('launch {0}: {1}' -f $w.Launches, $line.Substring(0, [Math]::Min(300, $line.Length)))) }
+    }
+}
+
+# Scans $Path from byte $From (start over if the file got shorter) in 1M-char blocks; returns the end offset.
+function Read-OniLogErrors([string]$Instance, [string]$Path, [long]$From) {
+    $stream = [IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite, Delete')
+    try {
+        if ($From -gt $stream.Length) { $From = 0 }
+        [void]$stream.Seek($From, 'Begin')
+        $reader = New-Object IO.StreamReader($stream, [Text.Encoding]::UTF8, $false, 65536)
+        $buffer = New-Object char[] 1048576
+        $carry = ''
+        do {
+            $read = $reader.Read($buffer, 0, $buffer.Length)
+            $text = $carry
+            if ($read -gt 0) { $text += [string]::new($buffer, 0, $read); $cut = $text.LastIndexOf([char]10) } else { $cut = $text.Length - 1 }
+            $carry = $text.Substring($cut + 1)
+            if ($cut -ge 0) { Add-OniLogErrors $Instance $text.Substring(0, $cut + 1) }
+        } while ($read -gt 0)
+        return $stream.Position
+    } finally { $stream.Dispose() }
+}
+
+# Reads what $Instance's Player.log gained since the last scan; prints a line when it holds new [ERROR] lines.
+function Update-OniLogWatch([string]$Instance) {
+    if ($null -eq $script:OniLogWatch) { return }
+    $w = $script:OniLogWatch[$Instance]
+    $log = "$script:OniRoot\$Instance\Player.log"
+    $prev = "$script:OniRoot\$Instance\Player-prev.log"
+    $before = $w.Errors
+    try {
+        $prevStamp = Get-OniFileStamp $prev
+        if ($prevStamp -ne '' -and $prevStamp -ne $w.Prev) {
+            # Unity moved the log being read to Player-prev.log: finish it there, then read the new Player.log from 0.
+            [void](Read-OniLogErrors $Instance $prev $w.Offset)
+            $w.Prev = Get-OniFileStamp $prev
+            $w.Offset = [long]0; $w.Relaunched = $false
+        }
+        $stamp = Get-OniFileStamp $log
+        if ($stamp -ne '') {
+            # A launch since the last scan rewrote the file: its new content starts at 0.
+            if ($w.Relaunched -and $stamp -ne $w.Stamp) { $w.Offset = [long]0; $w.Relaunched = $false }
+            $w.Offset = [long](Read-OniLogErrors $Instance $log $w.Offset)
+            $w.Stamp = Get-OniFileStamp $log
+        }
+    } catch {
+        [void]$w.Problems.Add(('{0}: {1}' -f $Instance, $_.Exception.Message))
+    }
+    if ($w.Errors -gt $before) { "LOGCHECK $Instance launch $($w.Launches): $($w.Errors - $before) new [ERROR] line(s) (listed at the end)" }
+}
+
+# Start-OniInstance: finish the previous session's log before the new process rewrites it.
+function Step-OniLogLaunch([string]$Instance) {
+    if ($null -eq $script:OniLogWatch) { return }
+    Update-OniLogWatch $Instance
+    $w = $script:OniLogWatch[$Instance]
+    $w.Launches++
+    $w.Relaunched = $true
+}
+
+# Finally block of every scenario, after both instances quit: one Check per instance (fails on any [ERROR] line not
+# allowed by $AllowErrorPattern, or on a log that could not be read).
+function Assert-OniLogClean {
+    if ($null -eq $script:OniLogWatch) { return }
+    foreach ($instance in 'host', 'client') {
+        Update-OniLogWatch $instance
+        $w = $script:OniLogWatch[$instance]
+        if ($w.Launches -gt 0 -and -not (Test-Path "$script:OniRoot\$instance\Player.log")) { [void]$w.Problems.Add("$instance Player.log missing") }
+        foreach ($line in $w.Lines) { "  LOGERROR $instance $line" }
+        if ($w.Errors -gt $w.Lines.Count) { "  LOGERROR $instance ... and $($w.Errors - $w.Lines.Count) more" }
+        foreach ($problem in $w.Problems) { "  LOGCHECK unreadable: $problem" }
+        Check "no [ERROR] in the $instance Player.log" ($w.Errors -eq 0 -and $w.Problems.Count -eq 0) ("errors={0} allowed={1} launches={2}" -f $w.Errors, $w.Allowed, $w.Launches)
+    }
 }

@@ -10,6 +10,7 @@
 # (plus the [SharedUniverse] log lines) to D:\oni-test\runs\<time>-identity.
 # The host writes its running game back to warehouse.sav at every join (SaveHelper.GetWorldSave), and
 # the listen host keeps running between the quit and the rejoin, so the save is put back at the end.
+param([string[]]$AllowErrorPattern = @())
 $ErrorActionPreference = 'Continue'
 . D:\oni-test\scripts\oni_ctl.ps1
 function Get-Field([string]$Line, [string]$Name) { if ($Line -match "$Name=(\S+)") { return $Matches[1] }; return '' }
@@ -77,6 +78,7 @@ $run = 'D:\oni-test\runs\' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-identity'
 New-Item -ItemType Directory -Force $run | Out-Null
 $aborted = $false
 Clear-OniTest
+Start-OniLogWatch $AllowErrorPattern
 $save = 'D:\oni-test\host\klei\OxygenNotIncluded\save_files\warehouse\warehouse.sav'
 Copy-Item $save "$run\warehouse.sav.before"
 Remove-Item D:\oni-test\host\harness\*, D:\oni-test\client\harness\* -Force -ErrorAction SilentlyContinue
@@ -158,5 +160,7 @@ finally {
         Get-ChildItem $root -Recurse -Filter 'player_key.txt' -ErrorAction SilentlyContinue | ForEach-Object { "KEYFILE {0} = {1}" -f $_.FullName, (Get-Content $_.FullName -Raw).Trim() }
     }
     "ARTIFACTS $run"
+    Assert-OniLogClean
     "RESULT failures=$script:Failures aborted=$aborted"
+    if ($aborted -or $script:Failures -gt 0) { exit 1 }
 }

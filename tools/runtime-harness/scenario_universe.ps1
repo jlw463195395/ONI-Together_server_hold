@@ -14,7 +14,7 @@
 # both sides. Ends by quitting both instances and restoring mods.json; harness folders and Player.logs go to
 # D:\oni-test\runs\<time>-universe.
 param([int]$Seed = 424242, [string]$Colony = 'OTUniverseTest', [int]$WorldGenTimeoutSec = 1800, [int]$RunMinutes = 3,
-    [switch]$Server, [switch]$SkipReload)
+    [switch]$Server, [switch]$SkipReload, [string[]]$AllowErrorPattern = @())
 $ErrorActionPreference = 'Continue'
 . D:\oni-test\scripts\oni_ctl.ps1
 function Get-Field([string]$Line, [string]$Name) { if ($Line -match "$Name=(\S+)") { return $Matches[1] }; return '' }
@@ -174,6 +174,7 @@ $aborted = $false
 $quitDone = $false
 $saveFiles = "$script:OniRoot\host\klei\OxygenNotIncluded\save_files"
 Clear-OniTest
+Start-OniLogWatch $AllowErrorPattern
 Clear-OniHarness host; Clear-OniHarness client
 Get-ChildItem $saveFiles -Directory -Filter "$Colony*" -ErrorAction SilentlyContinue | ForEach-Object { "removing old colony folder $($_.FullName)"; Remove-Item $_.FullName -Recurse -Force }
 try {
@@ -495,5 +496,7 @@ finally {
     Remove-Item "$script:OniRoot\host\env.txt", "$script:OniRoot\client\env.txt" -Force -ErrorAction SilentlyContinue
     Save-Phase 'final'
     "ARTIFACTS $run"
+    Assert-OniLogClean
     "RESULT failures=$script:Failures aborted=$aborted"
+    if ($aborted -or $script:Failures -gt 0) { exit 1 }
 }

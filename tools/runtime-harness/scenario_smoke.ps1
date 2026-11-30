@@ -1,11 +1,16 @@
 # Host + client smoke on 188: join, run 45 s at 3x, pause, settle, compare clocks and entity census, quit, restore mods.json.
-param([int]$RunSeconds = 45, [switch]$NoReconcile)
+param([int]$RunSeconds = 45, [switch]$NoReconcile, [string[]]$AllowErrorPattern = @())
 $ErrorActionPreference = 'Continue'
 . D:\oni-test\scripts\oni_ctl.ps1
 function Get-Field([string]$Line, [string]$Name) { if ($Line -match "$Name=(\S+)") { return $Matches[1] }; return '' }
+$script:Failures = 0
+function Check([string]$Name, [bool]$Ok, [string]$Detail) {
+    if ($Ok) { "PASS $Name :: $Detail" } else { $script:Failures++; "FAIL $Name :: $Detail" }
+}
 
 $aborted = $false
 Clear-OniTest
+Start-OniLogWatch $AllowErrorPattern
 Remove-Item D:\oni-test\host\harness\*, D:\oni-test\client\harness\* -Force -ErrorAction SilentlyContinue
 try {
     Start-OniInstance host
@@ -83,5 +88,7 @@ finally {
         & D:\oni-test\scripts\oni_mods.ps1 -Mode restore
     }
     Save-OniArtifacts
-    "RESULT aborted=$aborted"
+    Assert-OniLogClean
+    "RESULT failures=$script:Failures aborted=$aborted"
+    if ($aborted -or $script:Failures -gt 0) { exit 1 }
 }

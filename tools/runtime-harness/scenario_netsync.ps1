@@ -15,10 +15,15 @@ param([int]$RunMinutes = 5, [int]$SampleSeconds = 60, [int]$Speed = 2, [int]$Top
     [switch]$Legacy, [switch]$NoDupeInterest, [switch]$NoCellInterest, [double]$TempK = -1, [double]$MassRel = -1,
     [int]$Budget = 0, [int]$ViewportMs = 0, [int]$WorldMs = 0, [int]$OtherMs = 0, [double]$DupeHz = 0, [string]$SyncCfg = '',
     [int]$ClientWorld = -1, [switch]$NoCellDiff,
-    [switch]$Universe, [int]$Seed = 424242, [string]$Colony = 'OTNetSync', [int]$WorldGenTimeoutSec = 1800, [switch]$Server)
+    [switch]$Universe, [int]$Seed = 424242, [string]$Colony = 'OTNetSync', [int]$WorldGenTimeoutSec = 1800, [switch]$Server,
+    [string[]]$AllowErrorPattern = @())
 $ErrorActionPreference = 'Continue'
 . D:\oni-test\scripts\oni_ctl.ps1
 $inv = [Globalization.CultureInfo]::InvariantCulture
+$script:Failures = 0
+function Check([string]$Name, [bool]$Ok, [string]$Detail) {
+    if ($Ok) { "PASS $Name :: $Detail" } else { $script:Failures++; "FAIL $Name :: $Detail" }
+}
 function Wait-Status([string]$Instance, [string]$Pattern, [int]$TimeoutSec) {
     $t0 = Get-Date; $deadline = $t0.AddSeconds($TimeoutSec); $s = ''
     while ((Get-Date) -lt $deadline) {
@@ -124,6 +129,7 @@ function Invoke-CellDiff([string]$Tag) {
 
 $aborted = $false
 Clear-OniTest
+Start-OniLogWatch $AllowErrorPattern
 $save = "$script:OniRoot\host\klei\OxygenNotIncluded\save_files\warehouse\warehouse.sav"
 $saveBackup = "$script:OniRoot\runs\netsync-warehouse.sav.before"
 "SCREEN " + ((& "$script:OniRoot\scripts\screen_prefs.ps1" -Mode save) -join ' | ')
@@ -252,5 +258,7 @@ finally {
         Rename-Item $dir "$(Split-Path $dir -Leaf)-netsync" -ErrorAction SilentlyContinue
         "ARTIFACTS $dir-netsync"
     } else { $saved }
-    "RESULT aborted=$aborted synccfg=$syncArgs"
+    Assert-OniLogClean
+    "RESULT failures=$script:Failures aborted=$aborted synccfg=$syncArgs"
+    if ($aborted -or $script:Failures -gt 0) { exit 1 }
 }

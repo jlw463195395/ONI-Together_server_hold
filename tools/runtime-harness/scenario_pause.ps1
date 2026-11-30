@@ -1,7 +1,7 @@
 # Pause policy on 188: the host resumes by itself once the client is ready, one toggle pauses and
 # resumes (from the host and from the client), and with -Server the host pauses when the client leaves.
 # Ends with the usual clock/census comparison, quits both instances and restores mods.json.
-param([int]$RunSeconds = 20, [switch]$Server)
+param([int]$RunSeconds = 20, [switch]$Server, [string[]]$AllowErrorPattern = @())
 $ErrorActionPreference = 'Continue'
 . D:\oni-test\scripts\oni_ctl.ps1
 function Get-Field([string]$Line, [string]$Name) { if ($Line -match "$Name=(\S+)") { return $Matches[1] }; return '' }
@@ -25,6 +25,7 @@ function Wait-Status([string]$Instance, [string]$Pattern, [int]$TimeoutSec) {
 $clientQuit = $false
 $aborted = $false
 Clear-OniTest
+Start-OniLogWatch $AllowErrorPattern
 Remove-Item D:\oni-test\host\harness\*, D:\oni-test\client\harness\* -Force -ErrorAction SilentlyContinue
 try {
     Start-OniInstance host -Server:$Server
@@ -106,5 +107,7 @@ finally {
         Stop-OniProcesses
         & D:\oni-test\scripts\oni_mods.ps1 -Mode restore
     }
+    Assert-OniLogClean
     "RESULT failures=$script:Failures aborted=$aborted"
+    if ($aborted -or $script:Failures -gt 0) { exit 1 }
 }
