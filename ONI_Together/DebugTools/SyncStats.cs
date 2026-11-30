@@ -17,6 +17,10 @@ namespace ONI_Together.DebugTools
 			public int LastItemCount;
 			public int LastPacketBytes;
 			public float LastDurationMs;
+			// Since the last ResetTotals (NetStats "netstats reset"): runs, summed and longest duration.
+			public long Runs;
+			public double TotalDurationMs;
+			public float MaxDurationMs;
 
 			public float TimeRemaining => Mathf.Max(0, Interval - (Time.unscaledTime - LastSyncTime));
 		}
@@ -54,6 +58,20 @@ namespace ONI_Together.DebugTools
 			metric.LastItemCount = itemCount;
 			metric.LastPacketBytes = packetBytes;
 			metric.LastDurationMs = durationMs;
+			metric.Runs++;
+			metric.TotalDurationMs += durationMs;
+			if (durationMs > metric.MaxDurationMs) metric.MaxDurationMs = durationMs;
+		}
+
+		/// <summary>Clears the run totals of every metric (NetStats.Reset).</summary>
+		public static void ResetTotals()
+		{
+			foreach (var metric in AllMetrics)
+			{
+				metric.Runs = 0;
+				metric.TotalDurationMs = 0;
+				metric.MaxDurationMs = 0;
+			}
 		}
 
 		/// <summary>

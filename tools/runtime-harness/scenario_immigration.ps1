@@ -11,7 +11,9 @@
 #     client opens its pod and the host locks the client's cards; on a listen server the host opens the start world's pod
 #     at the same time (two screens, two option sets).
 #  4. the client prints at its home (only that world is consumed), the host prints at the start world, the client rejects
-#     its next printables; both sides count the new duplicants; per-entity diff 0.
+#     its next printables; both sides count the new duplicants; the host delivers a critter care package at the start
+#     world ("immigration package", -PackageCritter) and runs a few seconds: the critter exists once on each side (the
+#     host's); per-entity diff 0.
 #  5. printables left open at the client home, save, quit, reload: the save holds every home's timer as before, no second
 #     migration; the client rejoins, gets every home's state and prints the kept printables; per-entity diff 0.
 #  6. switch (-SkipSwitch skips): reload with ONI_TOGETHER_PER_WORLD_IMMIGRATION=0, vanilla's shared timer continues from
@@ -23,7 +25,8 @@
 # interval, the client joins and copies the host, and a reload keeps the migrated data. Ends by quitting both, restoring
 # mods.json and the screen settings; artifacts go to D:\oni-test\runs\<time>-immigration.
 param([int]$Seed = 424244, [string]$Colony = 'OTImmigrationTest', [int]$WorldGenTimeoutSec = 1800, [switch]$Server,
-      [switch]$SharedImmigration, [switch]$SkipReload, [switch]$SkipSwitch, [string]$OldSave = '')
+      [switch]$SharedImmigration, [switch]$SkipReload, [switch]$SkipSwitch, [string]$OldSave = '',
+      [string]$PackageCritter = 'SquirrelBaby')
 $ErrorActionPreference = 'Continue'
 . D:\oni-test\scripts\oni_ctl.ps1
 $script:Failures = 0
@@ -47,6 +50,10 @@ function Set-OniEnv([string]$Instance, [hashtable]$Vars) {
 # -Recurse: a subfolder left in harness\ made Remove-Item fail and commands.txt survive.
 function Clear-OniHarness([string]$Instance) {
     Remove-Item "$script:OniRoot\$Instance\harness\*", "$script:OniRoot\$Instance\env.txt" -Recurse -Force -ErrorAction SilentlyContinue
+}
+function Get-PrefabCount($Census, [string]$Prefab) {
+    if ($null -eq $Census -or $null -eq $Census.prefabs) { return -1 }
+    $row = $Census.prefabs.$Prefab; if ($null -eq $row) { return 0 }; return [int]@($row)[0]
 }
 function Get-Field([string]$Line, [string]$Name) { if ($Line -match "$Name=(\S+)") { return $Matches[1] }; return '' }
 function Count-Log([string]$Instance, [string]$Pattern) {
@@ -494,6 +501,22 @@ try {
         Check 'reject ends the client home cycle' $h8.Ok (Show-Pod (Get-Pod $h8.Json $clientHome))
         $c8 = Wait-Pods client 'c8' { param($j) -not (Get-Pod $j $clientHome).available -and [int](Get-Pod $j $clientHome).spawnIdx -eq 2 } 15
         Check 'client sees the rejection' $c8.Ok (Show-Pod (Get-Pod $c8.Json $clientHome))
+
+        # --- 7b. a critter care package printed by the host: only the host spawns the critter, the client gets that one
+        # (before the fix the client's copy of the package spawned its own critter and the host's never reached it).
+        Invoke-Oni host 'census pk0' 30 | Out-Null; Invoke-Oni client 'census pk0' 30 | Out-Null
+        $pk0h = Get-PrefabCount (Get-OniJson host 'census_pk0') $PackageCritter; $pk0c = Get-PrefabCount (Get-OniJson client 'census_pk0') $PackageCritter
+        $pkg = Invoke-Oni host "immigration package $start $PackageCritter 1" 20
+        "CARE PACKAGE $pkg"
+        Set-HostPaused $false | Out-Null
+        Start-Sleep -Seconds 12
+        Set-HostPaused $true | Out-Null
+        Start-Sleep -Seconds 2
+        Invoke-Oni host 'census pk1' 30 | Out-Null; Invoke-Oni client 'census pk1' 30 | Out-Null
+        $pk1h = Get-PrefabCount (Get-OniJson host 'census_pk1') $PackageCritter; $pk1c = Get-PrefabCount (Get-OniJson client 'census_pk1') $PackageCritter
+        Check 'a critter care package spawns its critter once, on both sides' ($pkg -match 'delivered ' -and $pk1h -eq $pk0h + 1 -and $pk1c -eq $pk1h) ("{0}: host {1} -> {2}, client {3} -> {4}" -f $PackageCritter, $pk0h, $pk1h, $pk0c, $pk1c)
+        Show-LogLines client 'CarePackage|SpawnPrefabPacket.*Squirrel' 4
+
         Start-Sleep -Seconds 3
         $e = Invoke-EntDiff 'prints'
         $e.Lines

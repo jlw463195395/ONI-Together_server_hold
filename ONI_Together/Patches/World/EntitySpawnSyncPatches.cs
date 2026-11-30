@@ -212,6 +212,49 @@ namespace ONI_Together.Patches.World
 			}
 		}
 
+		// --- Care package contents (printing pod) ---
+
+		// The pod's delivery is a CarePackage object (CarePackageInfo.Deliver; the host sends it as a
+		// TelepadEntitySpawnPacket) whose state machine spawns the contents when it opens. Clients ran that too: a
+		// critter package printed by the host left a client-only critter next to the host's one, which never reached
+		// the client (188, scenario_immigration, SquirrelBaby x1). Only the host spawns the contents; items reach clients
+		// through Pickupable.OnSpawn like every host item, critters (which that path skips) are broadcast here.
+		[HarmonyPatch(typeof(CarePackage), "SpawnContents")]
+		internal static class CarePackage_SpawnContents_Patch
+		{
+			static bool Prefix()
+			{
+				if (!MultiplayerSession.InActiveSession)
+					return true;
+
+				if (MultiplayerSession.IsClient)
+					return false;
+
+				BeginCapture();
+				return true;
+			}
+
+			static void Postfix()
+			{
+				if (!_capturingHostSpawns)
+					return;
+				_capturingHostSpawns = false;
+				if (_capturedSpawns == null)
+					return;
+				for (int i = 0; i < _capturedSpawns.Count; i++)
+				{
+					var go = _capturedSpawns[i];
+					if (go == null || go.IsNullOrDestroyed())
+						continue;
+					bool itemPath = go.GetComponent<Pickupable>() != null && go.GetComponent<CreatureBrain>() == null
+						&& go.GetComponent<Health>() == null && go.GetComponent<MinionIdentity>() == null;
+					if (!itemPath)
+						SpawnUtils.BroadcastSpawn(go, go.activeSelf);
+				}
+				_capturedSpawns.Clear();
+			}
+		}
+
 		// --- Critter butcher drops (meat, eggshell, etc.) ---
 
 		[HarmonyPatch(typeof(Butcherable), nameof(Butcherable.CreateDrops))]

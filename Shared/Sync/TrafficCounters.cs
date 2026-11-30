@@ -151,5 +151,8 @@ namespace Shared.Sync
     {
         /// <summary>Client: age of a duplicant/critter position update when it is applied (host send time to apply).</summary>
         public static readonly LatencyHistogram Positions = new LatencyHistogram(2.0, 1000);
+
+        /// <summary>Test harness: frame time (unscaled delta) of this instance, 1 ms buckets.</summary>
+        public static readonly LatencyHistogram Frames = new LatencyHistogram(1.0, 1000);
     }
 }

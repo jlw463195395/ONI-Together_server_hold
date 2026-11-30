@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using ONI_Together.Networking;
+using ONI_Together.Networking.Components;
 using ONI_Together.Networking.Packets.Social;
 using ONI_Together.Patches.GamePatches;
 using Shared.SharedUniverse;
@@ -18,6 +19,7 @@ namespace ONI_Together.SharedUniverse
 	///  immigration reject            Reject All (the host also confirms the dialog)
 	///  immigration close             the screen's close button
 	///  immigration view WORLD        makes WORLD the active (viewed) world
+	///  immigration package WORLD ID [QTY]  HOST test hook: delivers care package ID x QTY at WORLD's pod, as a print does
 	/// The JSON lists per world the pod's main status item ("NewDuplicantsAvailable", ":quiet" for the copy without the
 	/// notification), its "printables available" notifications and whether the pod notifies this player.
 	/// </summary>
@@ -35,6 +37,7 @@ namespace ONI_Together.SharedUniverse
 				case "reject": return Reject();
 				case "close": return Close();
 				case "view": return View(a);
+				case "package": return Package(a);
 			}
 			string line = Describe();
 			if (a.Length > 1)
@@ -216,6 +219,27 @@ namespace ONI_Together.SharedUniverse
 				return $"selected {label}; proceed disabled";
 			screen.proceedButton.SignalClick(KKeyCode.Mouse0);
 			return $"picked {index} {label} at w{world}";
+		}
+
+		private static string Package(string[] a)
+		{
+			if (a.Length < 4 || !int.TryParse(a[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out int world))
+				return "usage: immigration package <worldId> <prefab or element id> [quantity]";
+			float quantity = 1f;
+			if (a.Length > 4 && !float.TryParse(a[4], NumberStyles.Float, CultureInfo.InvariantCulture, out quantity))
+				return "bad quantity " + a[4];
+			if (MultiplayerSession.IsClient)
+				return "host only (the host prints)";
+			var pad = GameUtil.GetTelepad(world);
+			if (pad == null)
+				return $"w{world} has no printing pod";
+			if (Assets.GetPrefab(a[3]) == null && ElementLoader.FindElementByName(a[3]) == null)
+				return $"unknown care package content {a[3]}";
+			// Telepad.OnAcceptDelivery: the delivery lands on the pod's cell (CarePackageDeliverPatch tells the clients).
+			var position = Grid.CellToPosCBC(Grid.PosToCell(pad), Grid.SceneLayer.Move);
+			var go = new CarePackageInfo(a[3], quantity, null, string.Empty).Deliver(position);
+			int netId = go != null && go.TryGetComponent<NetworkIdentity>(out var identity) ? identity.NetId : 0;
+			return $"delivered {a[3]} x{quantity.ToString("0.#", CultureInfo.InvariantCulture)} at w{world} package={netId}";
 		}
 
 		private static string Reject()

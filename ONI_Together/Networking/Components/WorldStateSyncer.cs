@@ -833,7 +833,7 @@ namespace ONI_Together.Networking.Components
 			int packetSize = ONI_Together.Misc.World.WorldUpdateBatcher.Flush();
 
 			sw.Stop();
-			SyncStats.RecordSync(SyncStats.Gas, cellsScanned, packetSize, sw.ElapsedMilliseconds);
+			SyncStats.RecordSync(SyncStats.Gas, cellsScanned, packetSize, (float)sw.Elapsed.TotalMilliseconds);
 		}
 
 		/// <summary>

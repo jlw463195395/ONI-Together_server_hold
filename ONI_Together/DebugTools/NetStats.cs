@@ -117,6 +117,8 @@ namespace ONI_Together.DebugTools
                 _errors = 0;
             }
             SyncLatency.Positions.Reset();
+            SyncLatency.Frames.Reset();
+            SyncStats.ResetTotals();
             DupeWorldInterest.ResetCounters();
             CellDeltaSyncer.ResetCounters();
         }
@@ -235,6 +237,8 @@ namespace ONI_Together.DebugTools
             report["links"] = Links();
             report["transportBytesPerSec"] = TransportRates();
             report["positionAgeMs"] = Histogram(SyncLatency.Positions);
+            report["frameMs"] = Histogram(SyncLatency.Frames);
+            report["syncCost"] = SyncCost(Counters.Elapsed(now));
             report["dupeInterest"] = DupeWorldInterest.Describe();
             report["cellSync"] = CellDeltaSyncer.Describe();
             report["config"] = HighTickSettings.Describe();
@@ -248,6 +252,27 @@ namespace ONI_Together.DebugTools
             var top = (report["types"] as List<object> ?? new List<object>()).Take(5)
                 .Select(o => o is Dictionary<string, object> r ? $"{r["dir"]} {r["type"]}{(string.IsNullOrEmpty(r["inner"] as string) ? "" : "(" + r["inner"] + ")")} {r["channel"]} {r["bytesPerSec"]}B/s" : "");
             return $"elapsed={report["elapsed"]} sent={Rate(report["sent"])} received={Rate(report["received"])} top: {string.Join("; ", top)}";
+        }
+
+        /// <summary>Test harness (TestHarnessBehaviour.Update): one frame's unscaled duration.</summary>
+        public static void RecordFrame(float seconds) => SyncLatency.Frames.Record(seconds * 1000.0);
+
+        /// <summary>Main-thread cost of the periodic syncers since the last reset (SyncStats run totals).</summary>
+        private static Dictionary<string, object> SyncCost(double elapsed)
+        {
+            var cost = new Dictionary<string, object>();
+            foreach (var metric in SyncStats.AllMetrics)
+            {
+                if (metric.Runs == 0 || metric == SyncStats.AnimResyncRequest) continue; // that one records its retry interval
+                cost[metric.Name] = new Dictionary<string, object>
+                {
+                    ["runs"] = metric.Runs,
+                    ["totalMs"] = Math.Round(metric.TotalDurationMs, 1),
+                    ["maxMs"] = Math.Round(metric.MaxDurationMs, 2),
+                    ["msPerSec"] = Math.Round(elapsed > 1e-6 ? metric.TotalDurationMs / elapsed : 0.0, 3),
+                };
+            }
+            return cost;
         }
 
         private static object TransportRates()

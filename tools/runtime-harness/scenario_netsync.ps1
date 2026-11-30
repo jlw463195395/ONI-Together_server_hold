@@ -3,12 +3,15 @@
 # sample, RTT, age of position updates, the M5 state) and, unless -NoCellDiff, the game pauses for a cell drift sample
 # ("cells" on both sides, "celldiff" host vs client: chunks with other elements, mass and temperature error, worst
 # chunks). Prints bandwidth per packet type and the drift metrics; artifacts: D:\oni-test\runs\<time>-netsync\.
+# Also per sample: RTT, the age of position updates on the client (host send to apply), frame time of both instances and
+# the main-thread cost of the periodic syncers (SyncStats run totals: "Gas/Liquid" is the legacy scan or CellDeltaSyncer).
+# The warehouse save and the screen settings are restored at the end (the host rewrites the save when the client joins).
 # Switches (host, live through "synccfg", nothing saved): -Legacy (every M5 behaviour off: duplicants broadcast at
 # 30 Hz, the 1.5 s legacy cell scan), -NoDupeInterest, -NoCellInterest, -TempK, -MassRel, -Budget (bytes/s per player),
 # -ViewportMs, -WorldMs, -OtherMs, -DupeHz, -SyncCfg 'key=value ...' (passed as is).
 # World: the warehouse save; -ClientWorld N makes the client look at world N. -Universe generates the shared universe
 # (-Seed) instead; the client claims the first free home (ONI_TOGETHER_AUTO_CLAIM=first) and looks at it.
-param([int]$RunMinutes = 5, [int]$SampleSeconds = 60, [int]$Speed = 2, [int]$TopTypes = 12,
+param([int]$RunMinutes = 5, [int]$SampleSeconds = 60, [int]$Speed = 2, [int]$TopTypes = 14,
     [switch]$Legacy, [switch]$NoDupeInterest, [switch]$NoCellInterest, [double]$TempK = -1, [double]$MassRel = -1,
     [int]$Budget = 0, [int]$ViewportMs = 0, [int]$WorldMs = 0, [int]$OtherMs = 0, [double]$DupeHz = 0, [string]$SyncCfg = '',
     [int]$ClientWorld = -1, [switch]$NoCellDiff,
@@ -49,6 +52,20 @@ function Get-SyncArgs {
 $script:Agg = @{ host = @{}; client = @{} }
 $script:AggSeconds = @{ host = 0.0; client = 0.0 }
 $script:Drift = @()
+$script:Samples = @()
+function Add-Sample([int]$N, $H, $C) {
+    $rec = [ordered]@{ n = $N }
+    foreach ($pair in @(@('h', $H), @('c', $C))) {
+        $who = $pair[0]; $j = $pair[1]
+        if ($null -eq $j) { continue }
+        $rec["${who}Sent"] = [double]$j.sent.bytesPerSec; $rec["${who}Received"] = [double]$j.received.bytesPerSec
+        $rec["${who}Rtt"] = (@($j.links) | ForEach-Object { $_.rttMs }) -join ','
+        if ($null -ne $j.frameMs -and $j.frameMs.count -gt 0) { $rec["${who}Fps"] = [Math]::Round($j.frameMs.count / [Math]::Max(1.0, [double]$j.elapsed), 1); $rec["${who}FrameP50"] = $j.frameMs.p50; $rec["${who}FrameP95"] = $j.frameMs.p95; $rec["${who}FrameP99"] = $j.frameMs.p99 }
+        if ($null -ne $j.syncCost) { foreach ($p in $j.syncCost.PSObject.Properties) { $rec["${who}Cost:" + $p.Name] = $p.Value.msPerSec } }
+        if ($null -ne $j.positionAgeMs -and $j.positionAgeMs.count -gt 0) { $rec["${who}AgeN"] = $j.positionAgeMs.count; $rec["${who}AgeP50"] = $j.positionAgeMs.p50; $rec["${who}AgeP95"] = $j.positionAgeMs.p95; $rec["${who}AgeP99"] = $j.positionAgeMs.p99; $rec["${who}AgeMax"] = $j.positionAgeMs.max }
+    }
+    $script:Samples += [pscustomobject]$rec
+}
 function Add-Window([string]$Who, $J) {
     if ($null -eq $J) { return }
     $script:AggSeconds[$Who] += [double]$J.elapsed
@@ -69,8 +86,11 @@ function Show-NetStats([string]$Who, $J) {
     }
     foreach ($p in @($J.peers)) { "    peer {0} {1,-8} {2,-10} {3,9:N1} msg/s {4,11:N0} B/s" -f $p.peer, $p.dir, $p.channel, [double]$p.msgsPerSec, [double]$p.bytesPerSec }
     foreach ($l in @($J.links)) { "    link {0} rtt={1} ms loss={2}% world={3} reported={4}" -f $l.peer, $l.rttMs, $l.lossPct, $l.activeWorld, $l.worldReported }
-    $a = $J.positionAge
-    if ($a.count -gt 0) { "    position age: n={0} mean={1} p50={2} p95={3} p99={4} max={5} ms (negative={6})" -f $a.count, $a.mean, $a.p50, $a.p95, $a.p99, $a.max, $a.negative }
+    $a = $J.positionAgeMs
+    if ($null -ne $a -and $a.count -gt 0) { "    position age: n={0} mean={1} p50={2} p95={3} p99={4} max={5} ms (negative={6})" -f $a.count, $a.mean, $a.p50, $a.p95, $a.p99, $a.max, $a.negative }
+    $f = $J.frameMs
+    if ($null -ne $f -and $f.count -gt 0) { "    frame: n={0} fps={1:N1} mean={2} p50={3} p95={4} p99={5} max={6} ms" -f $f.count, ($f.count / [Math]::Max(1.0, [double]$J.elapsed)), $f.mean, $f.p50, $f.p95, $f.p99, $f.max }
+    if ($null -ne $J.syncCost) { "    sync cost (ms/s, runs, max ms): " + (($J.syncCost.PSObject.Properties | ForEach-Object { "{0}={1}/{2}/{3}" -f $_.Name, $_.Value.msPerSec, $_.Value.runs, $_.Value.maxMs }) -join ' ') }
     if ($J.host) {
         $d = $J.dupeInterest
         "    dupe interest: enabled={0} tracked={1} fullRate={2} skipped={3} snapshots={4} sends={5} switch={6}" -f $d.enabled, $d.tracked, $d.fullRateSends, $d.skippedSends, $d.snapshotsBuilt, $d.snapshotSends, $d.switchSends
@@ -104,6 +124,10 @@ function Invoke-CellDiff([string]$Tag) {
 
 $aborted = $false
 Clear-OniTest
+$save = "$script:OniRoot\host\klei\OxygenNotIncluded\save_files\warehouse\warehouse.sav"
+$saveBackup = "$script:OniRoot\runs\netsync-warehouse.sav.before"
+"SCREEN " + ((& "$script:OniRoot\scripts\screen_prefs.ps1" -Mode save) -join ' | ')
+if (-not $Universe) { Copy-Item $save $saveBackup -Force }
 foreach ($i in 'host', 'client') { Remove-Item "$script:OniRoot\$i\harness\*", "$script:OniRoot\$i\env.txt" -Force -ErrorAction SilentlyContinue }
 $syncArgs = Get-SyncArgs
 "NETSYNC run={0} min, sample every {1} s, speed {2}, universe={3}, synccfg: {4}" -f $RunMinutes, $SampleSeconds, $Speed, $Universe, $syncArgs
@@ -171,6 +195,7 @@ try {
         $cj = Get-OniJson client "netstats_c$n"
         Add-Window 'host' $hj
         Add-Window 'client' $cj
+        Add-Sample $n $hj $cj
         Show-NetStats 'host' $hj
         Show-NetStats 'client' $cj
         if (-not $NoCellDiff) {
@@ -183,13 +208,18 @@ try {
     foreach ($who in 'host', 'client') {
         $secs = [Math]::Max(1.0, $script:AggSeconds[$who])
         "TOTAL $who over {0:N0} s of running (cell samples excluded):" -f $script:AggSeconds[$who]
-        $rows = @($script:Agg[$who].GetEnumerator() | Sort-Object { - $_.Value[0] } | Select-Object -First $TopTypes)
-        foreach ($r in $rows) { $k = $r.Key -split '\|'; "    {0,-8} {1,-10} {2,-46} {3,9:N1} msg/s {4,11:N0} B/s" -f $k[0], $k[1], $k[2], ($r.Value[1] / $secs), ($r.Value[0] / $secs) }
+        foreach ($dir in 'sent', 'received') {
+            $rows = @($script:Agg[$who].GetEnumerator() | Where-Object { $_.Key.StartsWith("$dir|") } | Sort-Object { - $_.Value[0] } | Select-Object -First $TopTypes)
+            foreach ($r in $rows) { $k = $r.Key -split '\|'; "    TYPE {0} {1,-8} {2,-10} {3,-46} {4,9:N1} msg/s {5,11:N0} B/s" -f $who, $k[0], $k[1], $k[2], ($r.Value[1] / $secs), ($r.Value[0] / $secs) }
+        }
         $sent = 0.0; $received = 0.0
         foreach ($r in $script:Agg[$who].GetEnumerator()) { if ($r.Key.StartsWith('sent|')) { $sent += $r.Value[0] } else { $received += $r.Value[0] } }
         "    all sent {0:N0} B/s, all received {1:N0} B/s" -f ($sent / $secs), ($received / $secs)
     }
+    "SAMPLES (h = host, c = client; B/s, RTT ms, fps, frame ms, sync cost ms/s, position age ms):"
+    foreach ($r in $script:Samples) { "  SAMPLE " + (($r.PSObject.Properties | ForEach-Object { "{0}={1}" -f $_.Name, $_.Value }) -join ' ') }
     if ($script:Drift.Count -gt 0) {
+        foreach ($d in $script:Drift) { "  DRIFTROW elem%={0} solid%={1} mass%={2} chunkMassP95%={3} tempMeanK={4} tempP95K={5} tempMaxK={6} matched={7} hostOnly={8} clientOnly={9}" -f $d.elementMismatchPercent, $d.solidMismatchPercent, $d.massErrorPercent, $d.chunkMassErrorP95Percent, $d.temperatureErrorMeanK, $d.temperatureErrorP95K, $d.temperatureErrorMaxK, $d.matched, $d.hostOnly, $d.clientOnly }
         "DRIFT per sample (elementMismatch % / massErr % / tempErrMean K / tempErrP95 K): " + (($script:Drift | ForEach-Object { "{0}/{1}/{2}/{3}" -f $_.elementMismatchPercent, $_.massErrorPercent, $_.temperatureErrorMeanK, $_.temperatureErrorP95K }) -join '  ')
         "DRIFT last: " + $script:Drift[$script:Drift.Count - 1].summary
     }
@@ -207,6 +237,13 @@ finally {
         Stop-OniProcesses
         & D:\oni-test\scripts\oni_mods.ps1 -Mode restore
     }
+    if (-not $Universe -and (Test-Path $saveBackup)) {
+        if (-not (Get-Process OxygenNotIncluded -ErrorAction SilentlyContinue)) {
+            Copy-Item $saveBackup $save -Force
+            "save restored identical=" + ((Get-FileHash $save).Hash -eq (Get-FileHash $saveBackup).Hash)
+        } else { 'save NOT restored: ONI still running' }
+    }
+    "SCREEN " + ((& "$script:OniRoot\scripts\screen_prefs.ps1" -Mode restore) -join ' | ')
     $saved = Save-OniArtifacts
     if ($saved -match '^ARTIFACTS (.+)$' -and (Test-Path $Matches[1])) {
         $dir = $Matches[1]

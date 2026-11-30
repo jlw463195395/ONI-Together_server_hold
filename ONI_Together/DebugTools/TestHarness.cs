@@ -791,6 +791,7 @@ namespace ONI_Together.DebugTools
 	{
 		private void Update()
 		{
+			NetStats.RecordFrame(Time.unscaledDeltaTime);
 			TestHarness.Tick();
 		}
 	}
