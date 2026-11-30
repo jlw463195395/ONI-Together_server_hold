@@ -20,6 +20,8 @@
 | `scenario_identity.ps1` | 玩家身份（M4 基础；`m4/claim-flow` 合并前叫 `scenario_universe.ps1`）：仓库存档，加入后主机 `universe` 里两名玩家在线、键是各自的 `guid:` 键；客户端退出再加入后映射回同一个键、玩家数不变；两边退出、主机重新读档（加入时写回的存档）后两个键都在（离线），客户端再加入是 `Reconnected` 而不是 `NewPlayer`；结束时把 `warehouse.sav` 恢复成开始前的样子；每个阶段的 `harness\`、`Player.log` 和 `[SharedUniverse]` 日志行存到 `D:\oni-test\runs\<时间>-identity\` |
 | `scenario_universe.ps1` | 共享宇宙端到端（`[-Seed 424242] [-RunMinutes 3] [-Server] [-SkipReload]`）：主机无点击新建宇宙（`ONI_TOGETHER_AUTO=new\|种子\|ip\|端口\|殖民地名`，坏种子自动换下一个）→ `worlds` 核对 16 颗星、6 个打印舱各在一颗母星上、第一批复制人只在起始世界 → 客户端加入并自动认领第一颗空母星（`ONI_TOGETHER_AUTO_CLAIM=first`，客户端自己掷初始复制人）→ 两边的复制人 NetId、是否在打印舱旁、已发现的星球、`claims` 逐项一致，暂停后逐对象 diff → 主机 `claim first random` 认领另一颗 → 拒绝路径（客户端本地拒绝、`claim … force` 让主机拒绝、主机认领别人的星和第二颗）→ `save` → 退出 → 主机读档、客户端重进（自动认领仍开着）：认领、母星、复制人都在且没有重复打印 → 3 倍速跑 `-RunMinutes` 分钟（三颗星上都有复制人）→ 时钟、清单、逐对象 diff（全部星球）、两边各两次 `toggle`；产物存到 `D:\oni-test\runs\<时间>-universe\`（每个阶段的 `harness\` 和 `Player.log`） |
 
+| `scenario_commands.ps1` | M3 命令管线（`[-Radius 12] [-Burst 6]`，**只做过语法检查，还没在 188 上跑过**）：仓库存档、暂停；主机在打印舱附近放虚拟障碍（`commands obstacle add`）和一块只在主机上的砖（`commands obstacle build Tile …`）；客户端连发挖掘、建梯子、电线、拖地、优先级、拆除+取消、菜单拆除+取消、收获关/开、侧边栏设置（含无效目标和不存在的设置）以及故意无效的操作；检查无待确认、无超时、`lost=0`、主机恰好执行客户端发出的条数、拒绝到达并在客户端撤销，两边区域导出逐格一致、`entdiff` 差异为 0，最后 `commands mode off` 切旧路径再切回；产物在 `D:\oni-test\runs\<时间>-commands\` |
+
 路径按测试机 188 写死（游戏在 `D:\steam\steamapps\common\OxygenNotIncluded`，测试副本在 `D:\oni-test`），换机器时修改脚本顶部的变量。
 
 ```bash
@@ -53,4 +55,5 @@ ssh $H 'powershell -NoProfile -ExecutionPolicy Bypass -File D:\oni-test\scripts\
 - 玩家键（M4 基础）：LAN 下每个实例的 `guid:` 键存在各自重定向的 Klei 根下，`D:\oni-test\<实例>\klei\OxygenNotIncluded\mods\config\ONI_Together\player_key.txt`（真实 Documents 下没有）；删掉它就换一个新玩家。`universe` 打印本机键、星团、存档里的玩家名单（`键=名字@连接号|offline home=母星`）和可认领星球。
 - 主机在每次有人加入时把当前状态写回 `warehouse.sav`（`SaveHelper.GetWorldSave`），所以测试存档会随运行慢慢变化，现在也带着玩家名单；M4 合并前的存档备份在 `D:\oni-test\save-backup\warehouse-pre-m4\`。
 - 共享宇宙命令：`claims [NAME]`（主机：权威母星表；客户端：认领状态机）、`claim 世界|first [random] [force]`（`force` 让客户端跳过本地检查，测主机的拒绝）、`save [路径]`、`worlds [NAME]`（每颗星：起始、已发现、打印舱及其格子、还压在世界生成里的打印舱 `pendingPods`、在世复制人、偏移和尺寸；主客两边都能用）。
+- 命令管线（M3）：`commands [NAME]` 打印本实例的计数（客户端：`pending` / `accepted` / `partial` / `rejected` / `timedOut` / `lost` / 最老待确认时长 / 最近拒绝；主机：每个玩家的期望序号、重复、丢失序号、拒绝格数），`NAME` 另写 `commands_NAME.json`；`commands mode on|off|config`（主机实时切换客户端走命令还是旧包）；`commands obstacle add 格…|clear|list|build 预制体 格 元素`（主机专用障碍）；`commands setting 格 设置名 值 [NetId]`（原始侧边栏命令）；`commands tool mop|prioritize|harvest|menudecon|menucancel 格 [参数]`；`commands flush`。区域导出 `dumpc` / `dump` 也列出拖地标记层 `MopPlacer`。
 - 测试工具写出的 JSON 是无 BOM 的 UTF-8；在 Windows PowerShell 5.1 里要按 UTF-8 读（`Get-OniJson` 已这样做），否则中文的世界名和复制人名会让 `ConvertFrom-Json` 报错。

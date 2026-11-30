@@ -173,7 +173,7 @@ namespace Shared.Commands
             return true;
         }
 
-        public static byte[] Of(Action<BinaryWriter> write)
+        public static byte[] Of(System.Action<BinaryWriter> write)
         {
             using var ms = new MemoryStream();
             using (var writer = new BinaryWriter(ms))
