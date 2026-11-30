@@ -17,6 +17,19 @@ namespace ONI_Together.Networking
 		private static int _lookupFailCount = 0;
 		private static float _lastFailLogTime = 0f;
 
+		// Lookup failures by the packet being dispatched (PacketHandler / BulkSenderPacket set DispatchContext).
+		// The old once-per-second log printed whichever id failed when the second rolled over, so the same few
+		// ids "repeated every second" although ~18 lookups/s failed (play test 2026-11-30). Now: the first three
+		// failures, then one summary per 30 s naming the packets; netstats "lookupFailures" has the totals.
+		private const float FailSummaryInterval = 30f;
+		private const int MaxFailContexts = 48;
+		private sealed class FailStats { public long Total; public int Window; public int LastNetId; }
+		private static readonly Dictionary<string, FailStats> FailsByContext = new Dictionary<string, FailStats>();
+		private static int _windowFailures;
+
+		/// <summary>Name of the packet whose OnDispatched is running (null outside packet dispatch).</summary>
+		public static string DispatchContext;
+
 		public static int Count => identities?.Count ?? 0;
 
 		public static int Register(NetworkIdentity entity)
@@ -132,10 +145,16 @@ namespace ONI_Together.Networking
 			if (!found)
 			{
 				_lookupFailCount++;
-				if (_lookupFailCount <= 3 || _lookupFailCount % 500 == 0 || Time.unscaledTime - _lastFailLogTime > 1f)
+				RecordFailure(netId);
+				if (_lookupFailCount <= 3)
 				{
 					_lastFailLogTime = Time.unscaledTime;
-					DebugConsole.LogWarning($"[Registry] Lookup failed (#{_lookupFailCount}): NetId {netId} not found. Count: {identities.Count}");
+					DebugConsole.LogWarning($"[Registry] Lookup failed (#{_lookupFailCount}): NetId {netId} not found ({DispatchContext ?? "no packet"}). Count: {identities.Count}");
+				}
+				else if (Time.unscaledTime - _lastFailLogTime > FailSummaryInterval)
+				{
+					_lastFailLogTime = Time.unscaledTime;
+					LogFailureSummary();
 				}
 			}
 			
@@ -147,6 +166,51 @@ namespace ONI_Together.Networking
 			}
 			
 			return found;
+		}
+
+		private static void RecordFailure(int netId)
+		{
+			_windowFailures++;
+			string key = DispatchContext ?? "(no packet)";
+			if (!FailsByContext.TryGetValue(key, out var stats))
+			{
+				if (FailsByContext.Count >= MaxFailContexts)
+					key = "(other)";
+				if (!FailsByContext.TryGetValue(key, out stats))
+					FailsByContext[key] = stats = new FailStats();
+			}
+			stats.Total++;
+			stats.Window++;
+			stats.LastNetId = netId;
+		}
+
+		private static void LogFailureSummary()
+		{
+			var parts = new List<string>();
+			foreach (var kv in FailsByContext)
+			{
+				if (kv.Value.Window == 0) continue;
+				parts.Add($"{kv.Key} x{kv.Value.Window} (last NetId {kv.Value.LastNetId})");
+				kv.Value.Window = 0;
+			}
+			parts.Sort(StringComparer.Ordinal);
+			DebugConsole.LogWarning($"[Registry] {_windowFailures} lookup failures since the last summary (total {_lookupFailCount}, registered {identities.Count}): {string.Join("; ", parts)}");
+			_windowFailures = 0;
+		}
+
+		/// <summary>netstats "lookupFailures": failed lookups by the packet that made them.</summary>
+		public static Dictionary<string, object> DescribeFailures()
+		{
+			var byPacket = new Dictionary<string, object>();
+			foreach (var kv in FailsByContext)
+				byPacket[kv.Key] = new Dictionary<string, object> { ["count"] = kv.Value.Total, ["lastNetId"] = kv.Value.LastNetId };
+			return new Dictionary<string, object> { ["total"] = _lookupFailCount, ["byPacket"] = byPacket };
+		}
+
+		public static void ResetFailureStats()
+		{
+			FailsByContext.Clear();
+			_windowFailures = 0;
 		}
 
 		[API_Method]
@@ -177,11 +241,13 @@ namespace ONI_Together.Networking
 
 			identities.Clear();
 			_lookupFailCount = 0;
+			ResetFailureStats();
 			// TODO Rope into 1
 			GroundItemPickedUpPacket.ClearPending();
 			StorageItemPacket.ClearPending();
 
 			PlayAnimPacket.ClearState();
+			ColonyDiagnostic_Patches.ClearState();
 		}
 
 		public static IEnumerable<NetworkIdentity> AllIdentities => identities.Values;

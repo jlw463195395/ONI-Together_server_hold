@@ -54,6 +54,9 @@ namespace ONI_Together.Networking.Packets.DuplicantActions
 		{
 			using var _ = Profiler.Scope();
 
+			if (NetId == 0)
+				return; // an older host's update for a duplicant it had not registered yet (see ChoreConsumerPatch)
+
 			// First try normal registry lookup
 			if (!NetworkIdentityRegistry.TryGet(NetId, out var identity) || identity == null)
 			{

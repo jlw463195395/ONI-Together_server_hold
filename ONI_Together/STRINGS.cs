@@ -871,6 +871,31 @@ namespace ONI_Together
 				}
 			}
 
+			// In-game sync HUD, toggled with Shift+F3 (ONI_Together/DebugTools/SyncHud.cs).
+			public class SYNC_HUD
+			{
+				public static LocString TITLE = "Sync HUD (Shift+F3)";
+				public static LocString ROLE_HOST = "Host";
+				public static LocString ROLE_CLIENT = "Client";
+				public static LocString NOT_IN_SESSION = "Not in a multiplayer session.";
+				public static LocString TICK = "Server tick: {0} TPS configured, {1:F1}/s measured";
+				public static LocString TICK_CLIENT = "Server tick: {0} TPS configured (host's setting applies)";
+				public static LocString SPEED = "Game speed: {0}";
+				public static LocString PAUSED = "paused";
+				public static LocString RTT = "RTT: {0}";
+				public static LocString TRAFFIC_IN = "In: {0:F1} KB/s, {1:F0} packets/s";
+				public static LocString TRAFFIC_OUT = "Out: {0:F1} KB/s, {1:F0} packets/s";
+				public static LocString POSITIONS = "Position updates: {0:F0}/s, drawn {1:F0} ms behind";
+				public static LocString POSITIONS_HOST = "Duplicant updates sent: {0:F0}/s full rate, {1:F0}/s off-world snapshots";
+				public static LocString ENTITY_EVENTS = "Last minute: {0} snaps, {1} resyncs, {2} holds, {3} anim overrides";
+				public static LocString CELL_SYNC = "Cell sync ({0}): view {1} ms, world {2} ms, other {3} ms";
+				public static LocString CELL_TIERS = "Player {0}: chunks {1} / {2} / {3}, budget {4:F0} B/s";
+				public static LocString COMMANDS = "Commands: {0} pending, {1} rejected, {2} lost";
+				public static LocString COMMANDS_OFF = "Commands: pipeline off";
+				public static LocString CLOCK = "Host clock: {0:+0;-0} ms vs. this PC";
+				public static LocString CLOCK_UNKNOWN = "Host clock: no position sample yet";
+			}
+
 			// Shared universe: home picker (ONI_Together/SharedUniverse/HomePickerScreen.cs, HomeCrewScreen.cs) and claim messages.
 			public class SHARED_UNIVERSE
 			{

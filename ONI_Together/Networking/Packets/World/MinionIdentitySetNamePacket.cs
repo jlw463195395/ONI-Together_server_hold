@@ -48,6 +48,8 @@ namespace ONI_Together.Networking.Packets.World
 		{
 			using var _ = Profiler.Scope();
 
+			if (NetId == 0)
+				return; // an older host's name for a duplicant it had not registered yet
 			if (!NetworkIdentityRegistry.TryGetComponent<MinionIdentity>(NetId, out var identity))
 			{
 				DebugConsole.LogWarning("Could not find MinionIdentity with net id " + NetId);

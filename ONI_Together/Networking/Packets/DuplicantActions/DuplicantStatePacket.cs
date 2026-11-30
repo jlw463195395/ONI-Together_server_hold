@@ -71,7 +71,8 @@ namespace ONI_Together.Networking.Packets.DuplicantActions
 				(KAnim.PlayMode)AnimPlayMode,
 				AnimSpeed,
 				AnimElapsedTime,
-				nameof(DuplicantStatePacket));
+				nameof(DuplicantStatePacket),
+				NetId);
 		}
 	}
 

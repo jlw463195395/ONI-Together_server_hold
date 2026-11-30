@@ -69,11 +69,25 @@ namespace ONI_Together.Networking.Packets.Core
 			if (!NetworkIdentityRegistry.TryGet(EntityNetId, out var networkEntity))
 			{
 				DebugConsole.LogWarning("Could not find entity with net id " + EntityNetId + " to toggle AnimationOverride " + Kanim + " to " + (AddingOverride ? "on" : "off"));
+				return; // used to fall through into a NullReferenceException
 			}
 			if (!networkEntity.TryGetComponent<KAnimControllerBase>(out var kbac))
 			{
 				DebugConsole.LogWarning("Could not find KAnimControllerBaseon entity " + networkEntity.gameObject.GetProperName());
+				return;
 			}
+			// Same FIFO as the entity's PlayAnimPackets (no host stamp: right after the anims already waiting),
+			// so an override is never removed before the held-back anim that plays from it.
+			if (networkEntity.TryGetComponent(out ONI_Together.Networking.OxySync.Components.OxySyncEntityPositionHandler handler))
+				handler.DeferVisual(0, () => Apply(kbac));
+			else
+				Apply(kbac);
+		}
+
+		private void Apply(KAnimControllerBase kbac)
+		{
+			if (kbac == null)
+				return;
 			if (AddingOverride)
 			{
 				KAnimControllerBase_Patches.AddKanimOverride(kbac, Kanim, Priority);

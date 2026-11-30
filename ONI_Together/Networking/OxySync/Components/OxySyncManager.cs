@@ -323,6 +323,7 @@ namespace ONI_Together.Networking.OxySync.Components
             if (_tickAccumulator < GameServer.TickInterval)
                 return;
             _tickAccumulator -= GameServer.TickInterval;
+            ONI_Together.DebugTools.NetStats.RecordServerTick();
 
             var sw = Stopwatch.StartNew();
             int totalChanges = 0;

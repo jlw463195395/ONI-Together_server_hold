@@ -85,16 +85,31 @@ namespace Shared.OxySync
             if (!useSnapshotInterpolation || timestamp == 0) return;
 
             if (fieldHash == NetPositionHash || fieldHash == NetRotationHash || fieldHash == NetScaleHash)
-            {
-                // Host send time to apply (both use UTC ms; exact when host and client share a machine).
-                if (fieldHash == NetPositionHash)
-                    Shared.Sync.SyncLatency.Positions.Record(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - timestamp);
-                AddSnapshot(timestamp);
-            }
+                AddSnapshot(timestamp, fieldHash == NetPositionHash);
         }
 
         private static readonly double StopwatchTicksToMs = 1000.0 / System.Diagnostics.Stopwatch.Frequency;
         private static long GetLocalTimeMs() => (long)(System.Diagnostics.Stopwatch.GetTimestamp() * StopwatchTicksToMs);
+
+        /// <summary>The local clock the interpolation runs on (Stopwatch, ms).</summary>
+        public static long LocalTimeMs => GetLocalTimeMs();
+
+        /// <summary>How far behind the newest sample the entity is drawn: base buffer plus the adaptive jitter margin.</summary>
+        public long CurrentBufferMs => Math.Max(150L, (long)(SyncInterval * bufferTimeMultiplier * 1000)) + (long)_jitterEstimateMs;
+
+        /// <summary>
+        /// Local time (LocalTimeMs) at which an event the host stamped at <paramref name="hostTimestamp"/> (UTC ms, the
+        /// clock of SyncVar and PlayAnimPacket timestamps) lines up with the interpolated position: the host-to-local
+        /// offset of this entity plus the current buffer. False while no position sample has set the offset yet.
+        /// </summary>
+        public bool TryGetPlaybackDue(long hostTimestamp, out long dueLocalMs)
+        {
+            dueLocalMs = 0;
+            if (!useSnapshotInterpolation || !_hasClockOffset || hostTimestamp == 0)
+                return false;
+            dueLocalMs = hostTimestamp + (long)_clockOffsetMs + CurrentBufferMs;
+            return true;
+        }
 
         protected void ResetSnapshots(Vector3 position, Quaternion rotation, Vector3 scale)
         {
@@ -105,16 +120,21 @@ namespace Shared.OxySync
             _lastHostTimestamp = 0;
         }
 
-        private void AddSnapshot(long hostTimestamp)
+        private void AddSnapshot(long hostTimestamp, bool isPosition)
         {
             // Drop truly out-of-order UDP packets based on the host's own monotonic clock.
             if (hostTimestamp < _lastHostTimestamp)
+            {
+                Shared.Sync.EntitySyncCounters.OutOfOrderDrops++;
                 return;
+            }
 
             long localNow = GetLocalTimeMs();
             double measuredOffset = localNow - hostTimestamp;
             if (!_hasClockOffset || Math.Abs(measuredOffset - _clockOffsetMs) > 1000.0)
             {
+                if (_hasClockOffset)
+                    Shared.Sync.EntitySyncCounters.ClockResets++;
                 _clockOffsetMs = measuredOffset;
                 _jitterEstimateMs = 0.0;
                 _hasClockOffset = true;
@@ -135,6 +155,19 @@ namespace Shared.OxySync
                     _jitterEstimateMs = Math.Min(130.0, _jitterEstimateMs + (delta - _jitterEstimateMs) * 0.15);
                 }
                 _jitterEstimateMs *= 0.995;
+            }
+
+            Shared.Sync.EntitySyncCounters.LastClockOffsetMs = _clockOffsetMs;
+            Shared.Sync.EntitySyncCounters.HasClockOffset = true;
+
+            if (isPosition)
+            {
+                // Position age without the hosts' wall-clock skew: the offset estimate is the minimum envelope of
+                // (local clock - host stamp), i.e. skew plus the fastest one-way trip, so the excess over it is the
+                // queueing delay of this sample; adding half the round trip approximates that fastest trip.
+                // (Comparing the host's UTC stamp with the client's UTC clock measured clock skew between machines.)
+                Shared.Sync.SyncLatency.Positions.Record(Math.Max(0.0, measuredOffset - _clockOffsetMs) + Shared.Sync.EntitySyncCounters.RttHalfMs);
+                Shared.Sync.EntitySyncCounters.Samples++;
             }
 
             long adjustedTimestamp = hostTimestamp + (long)_clockOffsetMs;
@@ -241,6 +274,7 @@ namespace Shared.OxySync
 
                 if (dist > snapThreshold)
                 {
+                    Shared.Sync.EntitySyncCounters.Snaps++;
                     ApplyTargetPosition(desired);
                 }
                 else if (interpolatePosition)
@@ -338,9 +372,10 @@ namespace Shared.OxySync
 
             // Minimum 150ms buffer + adaptive jitter margin (up to 280ms) prevents buffer underruns
             // at 30 Hz (0.033s) when Steam P2P relay jitter spikes.
-            long baseBufferMs = Math.Max(150L, (long)(SyncInterval * bufferTimeMultiplier * 1000));
-            long bufferMs = baseBufferMs + (long)_jitterEstimateMs;
+            long bufferMs = CurrentBufferMs;
             long playbackTime = now - bufferMs;
+            Shared.Sync.EntitySyncCounters.BufferMsSum += bufferMs;
+            Shared.Sync.EntitySyncCounters.BufferFrames++;
 
             int index = -1;
             for (int i = 0; i < _snapshots.Count - 1; i++)
@@ -374,8 +409,11 @@ namespace Shared.OxySync
                         var prev = _snapshots[_snapshots.Count - 2];
                         long dtMs = last.timestamp - prev.timestamp;
                         long extraMs = playbackTime - last.timestamp;
+                        if (extraMs > 100 && extraMs <= 1000 && dtMs > 5 && dtMs <= 250)
+                            Shared.Sync.EntitySyncCounters.Holds++; // still moving, but the next sample is late
                         if (dtMs > 5 && dtMs <= 250 && extraMs > 0 && extraMs <= 100)
                         {
+                            Shared.Sync.EntitySyncCounters.Extrapolations++;
                             float ratio = (float)extraMs / dtMs;
                             Vector3 delta = last.position - prev.position;
                             if (delta.sqrMagnitude < 4f)
@@ -416,6 +454,7 @@ namespace Shared.OxySync
                 return;
 
             _lastRequestTime = Time.unscaledTime;
+            Shared.Sync.EntitySyncCounters.ResyncRequests++;
             CallCommand(nameof(CmdRequestPositionSync), LocalUserIdQuery?.Invoke() ?? 0);
         }
 
@@ -439,6 +478,7 @@ namespace Shared.OxySync
         [TargetRpc]
         protected void TargetReceivePosition(Vector3 position, Quaternion rotation, Vector3 scale)
         {
+            Shared.Sync.EntitySyncCounters.ResyncApplied++;
             _netPosition = position;
             _netRotation = rotation;
             _netScale = scale;

@@ -15,7 +15,7 @@ namespace ONI_Together.Networking.Packets.World
 	/// </summary>
 	public class GroundItemPickedUpPacket : IPacket
 	{
-		private static readonly HashSet<int> PendingPickupNetIds = [];
+		private static readonly PendingRemovals PendingPickupNetIds = new PendingRemovals(nameof(GroundItemPickedUpPacket));
 
 		public int NetId;
 
@@ -32,6 +32,8 @@ namespace ONI_Together.Networking.Packets.World
 			PendingPickupNetIds.Clear();
 			DebugConsole.Log($"[PendingPickup] cleared count={n}");
 		}
+
+		internal static Dictionary<string, object> DescribePending() => PendingRemovals.Describe();
 
 		public void Serialize(BinaryWriter writer)
 		{
@@ -52,11 +54,82 @@ namespace ONI_Together.Networking.Packets.World
 			if (!NetworkIdentityRegistry.TryGetComponent<Pickupable>(NetId, out var pickupable))
 			{
 				PendingPickupNetIds.Add(NetId);
-				DebugConsole.LogWarning($"[GroundItemPickedUpPacket] Pickupable NetId {NetId} not yet registered; queued pending removal");
 				return;
 			}
 
 			Util.KDestroyGameObject(pickupable.gameObject);
 		}
+	}
+
+	/// <summary>
+	/// Client: NetIds the host removed (picked up, stored, destroyed) before this client spawned them. A spawn
+	/// that arrives later (DeferredDrops holds a drop up to 3 s while its cell is still solid here) consumes the
+	/// entry instead of creating the item. Play test 2026-11-30: 150+ such removals per session, almost all for
+	/// items the host never broadcast (spawned straight into a storage, e.g. the split a duplicant takes from a
+	/// stack: PickupableOnSpawnPatch skips items with a storage), so their spawn never comes. Reliable packets
+	/// share one ordered channel, so a pickup cannot overtake the spawn it follows. Entries now expire after
+	/// 60 s instead of staying for the whole session, and one summary per minute replaces the per-item warning.
+	/// </summary>
+	internal sealed class PendingRemovals
+	{
+		private const float ExpirySeconds = 60f;
+		private const float SummaryInterval = 60f;
+		private static long _queued, _consumed, _expired;
+		private static int _window;
+		private static float _lastSummary;
+		private readonly string _name;
+		private readonly Dictionary<int, float> _ids = new Dictionary<int, float>();
+		private readonly List<int> _scratch = new List<int>();
+		private float _lastExpire;
+
+		public PendingRemovals(string name) { _name = name; }
+
+		public int Count => _ids.Count;
+
+		public void Add(int netId)
+		{
+			float now = UnityEngine.Time.unscaledTime;
+			if (now - _lastExpire > 10f)
+			{
+				_lastExpire = now;
+				Expire(now);
+			}
+			_ids[netId] = now;
+			_queued++;
+			_window++;
+			if (_queued <= 3)
+				DebugConsole.LogWarning($"[{_name}] Pickupable NetId {netId} not yet registered; queued pending removal");
+			else if (now - _lastSummary > SummaryInterval)
+			{
+				DebugConsole.LogWarning($"[PendingPickup] {_window} removals of items this client never spawned since the last summary (total {_queued}, consumed by a late spawn {_consumed}, expired {_expired})");
+				_window = 0;
+				_lastSummary = now;
+			}
+		}
+
+		public bool Remove(int netId)
+		{
+			if (!_ids.Remove(netId)) return false;
+			_consumed++;
+			return true;
+		}
+
+		public void Clear() => _ids.Clear();
+
+		private void Expire(float now)
+		{
+			_scratch.Clear();
+			foreach (var kv in _ids)
+				if (now - kv.Value > ExpirySeconds) _scratch.Add(kv.Key);
+			foreach (int id in _scratch) _ids.Remove(id);
+			_expired += _scratch.Count;
+		}
+
+		public static Dictionary<string, object> Describe() => new Dictionary<string, object>
+		{
+			["queued"] = _queued,
+			["consumedByLateSpawn"] = _consumed,
+			["expired"] = _expired,
+		};
 	}
 }

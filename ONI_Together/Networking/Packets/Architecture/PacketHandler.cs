@@ -103,7 +103,16 @@ namespace ONI_Together.Networking.Packets.Architecture
 		{
 			using var _ = Profiler.Scope();
 
-			packet.OnDispatched();
+			string outer = NetworkIdentityRegistry.DispatchContext;
+			NetworkIdentityRegistry.DispatchContext = packet.GetType().Name;
+			try
+			{
+				packet.OnDispatched();
+			}
+			finally
+			{
+				NetworkIdentityRegistry.DispatchContext = outer;
+			}
 		}
 	}
 

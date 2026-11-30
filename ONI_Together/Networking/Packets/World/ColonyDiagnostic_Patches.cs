@@ -1,52 +1,113 @@
 ﻿using HarmonyLib;
 using ONI_Together.Networking.Packets.Events;
-using System;
 using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
 using Shared.Profiling;
+using UnityEngine;
 using static ColonyDiagnostic;
 
 namespace ONI_Together.Networking.Packets.World
 {
+	/// <summary>
+	/// Colony diagnostics (the top-left "Idle", "Breathability", ... rows) on clients show the host's results.
+	/// Clients run no duplicant AI, so their own evaluation is meaningless.
+	///
+	/// Play test 2026-11-30: on the same asteroid the host showed "Idle" and the client "Breathability". Every
+	/// world has its own diagnostic objects, but the host sent each Evaluate() result keyed by class name only,
+	/// so on the client the last world evaluated (any of the 16 asteroids) set the result of that diagnostic on
+	/// every world; the per-chore-group diagnostics also collapsed onto one entry. It also sent every evaluation,
+	/// ~140 reliable packets/s. Now:
+	/// - host: ColonyDiagnostic.SetResult (the final LatestResult, after subclass overrides) is sent as
+	///   (world, ColonyDiagnostic.id) when it changed, and again every RefreshSeconds so late joiners catch up;
+	/// - client: the result is cached per (world, id), applied to that diagnostic at once, and substituted
+	///   whenever the client's own Sim4000ms sets a result; no data yet shows ONI's "no data" result.
+	/// </summary>
 	internal class ColonyDiagnostic_Patches
 	{
-		static Dictionary<string, DiagnosticResult> CachedResults = [];
-		internal static void OnPacketReceived(DiagnosticPacket diagnosticPacket)
+		private const float RefreshSeconds = 30f;
+
+		private struct Sent
+		{
+			public DiagnosticResult.Opinion Opinion;
+			public string Message;
+			public float Time;
+		}
+
+		private static readonly Dictionary<(int World, string Id), DiagnosticResult> CachedResults = new Dictionary<(int, string), DiagnosticResult>();
+		private static readonly Dictionary<(int World, string Id), Sent> LastSent = new Dictionary<(int, string), Sent>();
+
+		internal static void ClearState()
+		{
+			CachedResults.Clear();
+			LastSent.Clear();
+		}
+
+		internal static void OnPacketReceived(DiagnosticPacket packet)
 		{
 			using var _ = Profiler.Scope();
 
-			CachedResults[diagnosticPacket.DiagnosticType] = diagnosticPacket.ToResult();
+			var result = packet.ToResult();
+			CachedResults[(packet.WorldId, packet.DiagnosticId)] = result;
+
+			var utility = ColonyDiagnosticUtility.Instance;
+			if (utility == null || ClusterManager.Instance == null || ClusterManager.Instance.GetWorld(packet.WorldId) == null)
+				return;
+			try
+			{
+				utility.GetDiagnostic(packet.DiagnosticId, packet.WorldId)?.SetResult(result);
+			}
+			catch (KeyNotFoundException)
+			{
+				// The world's diagnostics are not created yet; the cache applies at its first Sim4000ms.
+			}
 		}
+
+		private static bool TryGetCached(ColonyDiagnostic diagnostic, out DiagnosticResult result) =>
+			CachedResults.TryGetValue((diagnostic.worldID, diagnostic.id), out result);
 
 		[HarmonyPatch(typeof(ColonyDiagnostic), nameof(ColonyDiagnostic.Evaluate))]
 		public class ColonyDiagnostic_Evaluate_Patch
 		{
+			// Client: skip the local evaluation (the result is replaced in SetResult anyway).
 			public static bool Prefix(ColonyDiagnostic __instance, ref DiagnosticResult __result)
 			{
 				using var _ = Profiler.Scope();
 
 				if (!MultiplayerSession.IsClient)
 					return true;
-				var typeName = __instance.GetType().Name;
-				if (!CachedResults.TryGetValue(typeName, out var cached))
-					__result = new DiagnosticResult(DiagnosticResult.Opinion.Normal, "");
-				else
-					__result = cached;
+				__result = TryGetCached(__instance, out var cached) ? cached : ColonyDiagnosticUtility.NoDataResult;
 				return false;
-			}
-			public static void Postfix(ColonyDiagnostic __instance, DiagnosticResult __result)
-			{
-				using var _ = Profiler.Scope();
-
-				if (MultiplayerSession.IsHostInSession)
-				{
-					var typeName = __instance.GetType().Name;
-					PacketSender.SendToAllClients(new DiagnosticPacket(typeName, __result));
-				}
 			}
 		}
 
+		[HarmonyPatch(typeof(ColonyDiagnostic), nameof(ColonyDiagnostic.SetResult))]
+		public class ColonyDiagnostic_SetResult_Patch
+		{
+			public static void Prefix(ColonyDiagnostic __instance, ref DiagnosticResult result)
+			{
+				using var _ = Profiler.Scope();
+
+				if (!MultiplayerSession.IsClient)
+					return;
+				result = TryGetCached(__instance, out var cached) ? cached : ColonyDiagnosticUtility.NoDataResult;
+			}
+
+			public static void Postfix(ColonyDiagnostic __instance, DiagnosticResult result)
+			{
+				using var _ = Profiler.Scope();
+
+				if (!MultiplayerSession.IsHostInSession || MultiplayerSession.ConnectedPlayers.Count == 0)
+					return;
+
+				var key = (__instance.worldID, __instance.id);
+				float now = Time.unscaledTime;
+				string message = result.Message ?? string.Empty;
+				if (LastSent.TryGetValue(key, out var last) && last.Opinion == result.opinion
+					&& last.Message == message && now - last.Time < RefreshSeconds)
+					return;
+
+				LastSent[key] = new Sent { Opinion = result.opinion, Message = message, Time = now };
+				PacketSender.SendToAllClients(new DiagnosticPacket(__instance.worldID, __instance.id, result));
+			}
+		}
 	}
 }

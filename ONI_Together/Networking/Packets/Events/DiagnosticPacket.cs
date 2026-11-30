@@ -1,55 +1,56 @@
 ﻿using ONI_Together.Networking.Packets.Architecture;
 using ONI_Together.Networking.Packets.World;
-using Shared.Interfaces.Networking;
-using System;
-using System.Collections.Generic;
 using System.IO;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
 using Shared.Profiling;
 using static ColonyDiagnostic;
-using static ColonyDiagnostic.DiagnosticResult;
 
 namespace ONI_Together.Networking.Packets.Events
 {
-	internal class DiagnosticPacket : IPacket//, IBulkablePacket
+	/// <summary>
+	/// Host -> clients: the latest result of one colony diagnostic of one world (ColonyDiagnostic_Patches).
+	/// Wire format (protocol 10): world id (int32), diagnostic id (string, ColonyDiagnostic.id, e.g.
+	/// "IdleDiagnostic" or "ChoreGroupDiagnostic_Dig"), opinion (int32), message (string).
+	/// Protocol 9 sent no world and keyed by class name, so every world's result overwrote the others on clients.
+	/// </summary>
+	internal class DiagnosticPacket : IPacket
 	{
-		public int MaxPackSize => 500;
-
-		public uint IntervalMs => 1000;
-
-		public string DiagnosticType;
-		public Opinion DiagnosticOpinion;
+		public int WorldId;
+		public string DiagnosticId;
+		public DiagnosticResult.Opinion DiagnosticOpinion;
 		public string DiagnosticMsg;
-		public DiagnosticPacket(string diagnosticTypeName, DiagnosticResult diagnosticResult)
+
+		public DiagnosticPacket(int worldId, string diagnosticId, DiagnosticResult diagnosticResult)
 		{
 			using var _ = Profiler.Scope();
 
-			DiagnosticType = diagnosticTypeName;
+			WorldId = worldId;
+			DiagnosticId = diagnosticId ?? string.Empty;
 			DiagnosticOpinion = diagnosticResult.opinion;
-			DiagnosticMsg = diagnosticResult.Message;
+			DiagnosticMsg = diagnosticResult.Message ?? string.Empty;
 		}
+
 		public DiagnosticPacket() { }
 
 		public void Deserialize(BinaryReader reader)
 		{
 			using var _ = Profiler.Scope();
 
-			DiagnosticType = reader.ReadString();
-			DiagnosticOpinion = (Opinion)reader.ReadInt32();
+			WorldId = reader.ReadInt32();
+			DiagnosticId = reader.ReadString();
+			DiagnosticOpinion = (DiagnosticResult.Opinion)reader.ReadInt32();
 			DiagnosticMsg = reader.ReadString();
 		}
-
 
 		public void Serialize(BinaryWriter writer)
 		{
 			using var _ = Profiler.Scope();
 
-			writer.Write(DiagnosticType);
-			writer.Write((int) DiagnosticOpinion);
-			writer.Write(DiagnosticMsg);
+			writer.Write(WorldId);
+			writer.Write(DiagnosticId ?? string.Empty);
+			writer.Write((int)DiagnosticOpinion);
+			writer.Write(DiagnosticMsg ?? string.Empty);
 		}
+
 		public void OnDispatched()
 		{
 			using var _ = Profiler.Scope();
@@ -59,11 +60,14 @@ namespace ONI_Together.Networking.Packets.Events
 
 			ColonyDiagnostic_Patches.OnPacketReceived(this);
 		}
+
 		public DiagnosticResult ToResult()
 		{
 			using var _ = Profiler.Scope();
 
-			return new DiagnosticResult(DiagnosticOpinion, DiagnosticMsg);
+			// ColonyDiagnosticScreen asserts on Unset.
+			var opinion = DiagnosticOpinion == DiagnosticResult.Opinion.Unset ? DiagnosticResult.Opinion.Normal : DiagnosticOpinion;
+			return new DiagnosticResult(opinion, DiagnosticMsg);
 		}
 	}
 }

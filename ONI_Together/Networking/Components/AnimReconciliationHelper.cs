@@ -15,13 +15,24 @@ namespace ONI_Together.Networking.Components
 	internal static class AnimReconciliationHelper
 	{
 		private const float DriftThreshold = 0.6f;
+		// The reliable PlayAnimPacket stream is authoritative; a periodic state packet only fills in when the
+		// stream has been quiet this long (entity spawned or joined late, anim lost while unregistered).
+		private const float RecentAnimSeconds = 2f;
 
-		internal static void Reconcile(KBatchedAnimController kbac, HashedString animHash, KAnim.PlayMode playMode, float animSpeed, float elapsedTime, string source)
+		internal static void Reconcile(KBatchedAnimController kbac, HashedString animHash, KAnim.PlayMode playMode, float animSpeed, float elapsedTime, string source, int netId = 0)
 		{
 			try
 			{
+				if (netId != 0 && (PlayAnimPacket.ReceivedRecently(netId, RecentAnimSeconds)
+					|| (kbac.TryGetComponent(out ONI_Together.Networking.OxySync.Components.OxySyncEntityPositionHandler handler) && handler.HasPendingVisuals)))
+				{
+					Shared.Sync.AnimSyncCounters.ReconcileSkipped++;
+					return;
+				}
+
 				if (kbac.currentAnim != animHash)
 				{
+					Shared.Sync.AnimSyncCounters.ReconcileOverrides++;
 					KAnimControllerBase_Patches.AllowAnims();
 					try
 					{
@@ -44,7 +55,10 @@ namespace ONI_Together.Networking.Components
 
 				float localElapsed = kbac.GetElapsedTime();
 				if (Mathf.Abs(localElapsed - elapsedTime) > DriftThreshold)
+				{
+					Shared.Sync.AnimSyncCounters.ReconcileElapsedFixes++;
                     TrySetElapsedTime(kbac, elapsedTime);
+				}
             }
             catch (Exception ex)
 			{

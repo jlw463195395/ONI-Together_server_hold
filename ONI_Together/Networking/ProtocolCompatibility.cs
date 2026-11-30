@@ -37,7 +37,10 @@ namespace ONI_Together.Networking
 		// world the player looks at) changes the packet registry; WorldUpdatePacket is sent per player
 		// (and may carry temperature-only changes), and players looking at another world receive the
 		// host's duplicants as low-rate SyncVarBatchPacket snapshots instead of 30 Hz deltas.
-		public const int CurrentProtocolVersion = 9;
+		// Version 10 is fix/playtest-1 (play test 2026-11-30): DiagnosticPacket carries the world id and the
+		// diagnostic's own id (world int32 first, then id, opinion, message), so a version-9 peer would read
+		// it misaligned. m4/rockets and m3/storage, which had planned 10 and 11, move to 11 and 12.
+		public const int CurrentProtocolVersion = 10;
 
 		private static int? _packetFingerprint;
 		private static string _modVersion;

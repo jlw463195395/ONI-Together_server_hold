@@ -35,7 +35,19 @@ namespace ONI_Together.Patches.World
 
 				if (ApplyingPacket)
 					return;
-				PacketSender.SendToAllOtherPeers(new MinionIdentitySetNamePacket(__instance.GetNetId(), name));
+				int netId = __instance.GetNetId();
+				if (netId == 0)
+				{
+					// Named while still being printed (see ChoreConsumerPatch): send the name once it has a NetId.
+					if (MultiplayerSession.IsHost && __instance.TryGetComponent<ONI_Together.Networking.Components.NetworkIdentity>(out var identity))
+					{
+						var minion = __instance;
+						ONI_Together.Patches.Duplicant.SendWhenRegistered.Schedule(identity, "name", () =>
+							PacketSender.SendToAllOtherPeers(new MinionIdentitySetNamePacket(identity.NetId, minion.name)));
+					}
+					return;
+				}
+				PacketSender.SendToAllOtherPeers(new MinionIdentitySetNamePacket(netId, name));
 			}
 		}
 	}

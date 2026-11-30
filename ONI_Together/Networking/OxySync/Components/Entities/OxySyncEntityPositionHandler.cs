@@ -1,7 +1,9 @@
+using System.Collections.Generic;
 using KSerialization;
 using ONI_Together.Networking.Components;
 using Shared.OxySync;
 using Shared.OxySync.Attributes;
+using Shared.Sync;
 using UnityEngine;
 
 namespace ONI_Together.Networking.OxySync.Components
@@ -27,11 +29,34 @@ namespace ONI_Together.Networking.OxySync.Components
         private const int VIEWPORT_MARGIN = 2;
         private const float STALE_THRESHOLD = 2f;
         private const float HEARTBEAT_INTERVAL = 1f;
+        // A visual event is never held back longer than this, whatever the buffer estimate says.
+        private const long MAX_VISUAL_DELAY_MS = 600;
         private float _lastSyncReceivedTime;
         private float _lastHeartbeatTime;
         private Vector3 _lastPosition;
 
         private bool _isMinion;
+
+        private static readonly int FlipXHash = nameof(_netFlipX).GetHashCode();
+        private static readonly int FlipYHash = nameof(_netFlipY).GetHashCode();
+
+        // Client: facing, nav type and animation changes arrive on time, but the position is drawn
+        // CurrentBufferMs behind the host (snapshot interpolation). Applied at once they ran ahead of the body:
+        // a duplicant turned or started its walk / idle / ladder anim 150-300 ms before it moved or stopped
+        // (play test 2026-11-30, "twitching" client duplicants). They now wait in this FIFO until the
+        // interpolated position reaches their host time.
+        private struct PendingVisual
+        {
+            public long Due;
+            public System.Action Apply;
+        }
+        private readonly Queue<PendingVisual> _pendingVisuals = new Queue<PendingVisual>();
+        private long _lastVisualDue;
+        private long _applyingTimestamp;
+        private bool _shownFlipX;
+        private bool _shownFlipY;
+
+        public bool HasPendingVisuals => _pendingVisuals.Count > 0;
 
         public override void OnSpawn()
         {
@@ -51,6 +76,15 @@ namespace ONI_Together.Networking.OxySync.Components
             _lastHeartbeatTime = Time.unscaledTime;
             _lastSyncReceivedTime = Time.unscaledTime;
             _lastPosition = transform.position;
+            _shownFlipX = _netFlipX;
+            _shownFlipY = _netFlipY;
+        }
+
+        public override void OnCleanUp()
+        {
+            EntitySyncCounters.VisualsDropped += _pendingVisuals.Count;
+            _pendingVisuals.Clear();
+            base.OnCleanUp();
         }
 
         [Server]
@@ -89,23 +123,88 @@ namespace ONI_Together.Networking.OxySync.Components
 
         public override void ApplySyncVar(int fieldHash, object value, long timestamp)
         {
-            base.ApplySyncVar(fieldHash, value, timestamp);
+            _applyingTimestamp = timestamp;
+            try
+            {
+                base.ApplySyncVar(fieldHash, value, timestamp);
+            }
+            finally
+            {
+                _applyingTimestamp = 0;
+            }
             _lastSyncReceivedTime = Time.unscaledTime;
+
+            if (fieldHash == FlipXHash || fieldHash == FlipYHash)
+            {
+                bool flipX = _netFlipX, flipY = _netFlipY;
+                DeferVisual(timestamp, () => ShowFlip(flipX, flipY));
+            }
+        }
+
+        /// <summary>
+        /// Client: run <paramref name="apply"/> when the interpolated position reaches the host time
+        /// <paramref name="hostTimestamp"/> (UTC ms; 0 = no stamp: right after the events already waiting).
+        /// Events keep their arrival order. Runs at once when nothing is waiting and no delay applies.
+        /// </summary>
+        public void DeferVisual(long hostTimestamp, System.Action apply)
+        {
+            if (apply == null) return;
+            long now = LocalTimeMs;
+            if (!isActiveAndEnabled || !TryGetPlaybackDue(hostTimestamp, out long due))
+                due = now;
+            if (due < _lastVisualDue) due = _lastVisualDue;
+            if (due > now + MAX_VISUAL_DELAY_MS) due = now + MAX_VISUAL_DELAY_MS;
+
+            if (due <= now && _pendingVisuals.Count == 0)
+            {
+                apply();
+                return;
+            }
+
+            _lastVisualDue = due;
+            _pendingVisuals.Enqueue(new PendingVisual { Due = due, Apply = apply });
+            EntitySyncCounters.VisualsDeferred++;
+        }
+
+        private void FlushVisuals(bool all)
+        {
+            if (_pendingVisuals.Count == 0) return;
+            long now = LocalTimeMs;
+            while (_pendingVisuals.Count > 0 && (all || _pendingVisuals.Peek().Due <= now))
+            {
+                var visual = _pendingVisuals.Dequeue();
+                EntitySyncCounters.VisualsApplied++;
+                try
+                {
+                    visual.Apply();
+                }
+                catch (System.Exception ex)
+                {
+                    ONI_Together.DebugTools.DebugConsole.LogWarning($"[OxySyncEntityPositionHandler] deferred visual failed on {name}: {ex.Message}");
+                }
+            }
+        }
+
+        private void ShowFlip(bool flipX, bool flipY)
+        {
+            _shownFlipX = flipX;
+            _shownFlipY = flipY;
         }
 
         [Client]
         protected override void ClientUpdate()
         {
             base.ClientUpdate();
+            FlushVisuals(all: false);
 
             if (facing != null)
             {
-                facing.SetFacing(_netFlipX);
+                facing.SetFacing(_shownFlipX);
             }
             if (kbac != null)
             {
-                kbac.FlipX = _netFlipX;
-                kbac.FlipY = _netFlipY;
+                kbac.FlipX = _shownFlipX;
+                kbac.FlipY = _shownFlipY;
             }
         }
 
@@ -131,12 +230,18 @@ namespace ONI_Together.Networking.OxySync.Components
         [TargetRpc]
         private void TargetRpcReceiveFullState(Vector3 position, bool flipX, bool flipY, NavType navType)
         {
+            EntitySyncCounters.ResyncApplied++;
+            // The reply is the host's current state: whatever was still held back is older.
+            FlushVisuals(all: true);
+            _lastVisualDue = 0;
+
             // Keep cached sync fields and snapshot buffer in sync so ClientUpdate
             // does not snap the entity right back to the stale pre-resync position.
             _netPosition = position;
             _netFlipX = flipX;
             _netFlipY = flipY;
             _netNavType = navType;
+            ShowFlip(flipX, flipY);
             ResetSnapshots(position, _netRotation, _netScale);
 
             transform.SetPosition(position);
@@ -159,8 +264,13 @@ namespace ONI_Together.Networking.OxySync.Components
 
         private void OnNavTypeChanged(NavType old, NavType current)
         {
-            if (navigator != null)
-                navigator.SetCurrentNavType(current);
+            if (navigator == null) return;
+            var nav = navigator;
+            DeferVisual(_applyingTimestamp, () =>
+            {
+                if (nav != null)
+                    nav.SetCurrentNavType(current);
+            });
         }
     }
 }

@@ -71,18 +71,30 @@ public class PlayAnimPacket : IPacket
 	}
 
 	private static readonly Dictionary<int, long> LastIdUpdates = [];
+	private static readonly Dictionary<int, float> LastReceiveTimes = [];
 
 	// Invariant #6: bound long-lived collections. Prune per-entity entry on cleanup,
 	// clear the whole map on session teardown via NetworkIdentityRegistry.Clear().
 	public static void ForgetNetId(int netId)
 	{
 		LastIdUpdates.Remove(netId);
+		LastReceiveTimes.Remove(netId);
 	}
 
 	public static void ClearState()
 	{
 		LastIdUpdates.Clear();
+		LastReceiveTimes.Clear();
 	}
+
+	/// <summary>
+	/// Client: a PlayAnimPacket for the entity arrived less than <paramref name="seconds"/> ago. The periodic,
+	/// unreliable state packets (DuplicantStatePacket, AnimSyncPacket) must not override the reliable,
+	/// ordered anim stream then: they were sampled at another moment and restarted or replaced anims
+	/// (clearing ONI's anim queue), one source of the play test's wrong client animations.
+	/// </summary>
+	public static bool ReceivedRecently(int netId, float seconds) =>
+		LastReceiveTimes.TryGetValue(netId, out var time) && Time.unscaledTime - time < seconds;
 
 	public void OnDispatched()
 	{
@@ -96,9 +108,12 @@ public class PlayAnimPacket : IPacket
 
 		// Keep the last event time per entity so older anim packets cannot rewind newer state.
 		if (LastIdUpdates.TryGetValue(NetId, out var lastTimeStamp) && lastTimeStamp > TimeStamp)
+		{
+			Shared.Sync.AnimSyncCounters.PlayStale++;
 			return;
+		}
 		LastIdUpdates[NetId] = TimeStamp;
-
+		LastReceiveTimes[NetId] = Time.unscaledTime;
 
 		if (!AnimHashes.Any())
 		{
@@ -106,25 +121,21 @@ public class PlayAnimPacket : IPacket
 			return;
 		}
 
-		//// Check for DuplicantClientController first (for duplicants)
-		//var clientController = go.GetComponent<DuplicantClientController>();
-		//if (clientController != null)
-		//{
-		//	if (IsMulti)
-		//	{
-		//		var hashedStrings = AnimHashes.ConvertAll(hash => new HashedString(hash)).ToArray();
-		//		clientController.OnAnimationsReceived(hashedStrings, Mode);
-		//	}
-		//	else
-		//	{
-		//		clientController.OnAnimationReceived(new HashedString(SingleAnimHash), Mode, Speed, IsQueue);
-		//	}
-		//	return;
-		//}
-
-		//// Fallback: direct animation control for non-duplicant entities
 		if (!go.TryGetComponent(out KBatchedAnimController kbac))
 			return;
+
+		// Duplicants and critters are drawn a buffer behind the host (snapshot interpolation); the anim waits
+		// for the same host time so it starts when the body gets there, not 150-300 ms early.
+		if (go.TryGetComponent(out ONI_Together.Networking.OxySync.Components.OxySyncEntityPositionHandler handler))
+			handler.DeferVisual(TimeStamp, () => Apply(kbac));
+		else
+			Apply(kbac);
+	}
+
+	private void Apply(KBatchedAnimController kbac)
+	{
+		if (kbac == null)
+			return; // destroyed while the anim was held back
 
 		if (MultipleAnims)
 		{
@@ -140,36 +151,24 @@ public class PlayAnimPacket : IPacket
 		}
 		else
 		{
-			if (IsQueue)
+			KAnimControllerBase_Patches.AllowAnims();
+			try
 			{
-				KAnimControllerBase_Patches.AllowAnims();
-				try
-				{
+				if (IsQueue)
 					kbac.Queue(AnimHashes.FirstOrDefault(), Mode, Speed, TimeOffset);
-				}
-				finally
-				{
-					KAnimControllerBase_Patches.ForbidAnims();
-				}
-			}
-			else
-			{
-				KAnimControllerBase_Patches.AllowAnims();
-				try
-				{
+				else
 					kbac.Play(AnimHashes.FirstOrDefault(), Mode, Speed, TimeOffset);
-				}
-				finally
-				{
-					KAnimControllerBase_Patches.ForbidAnims();
-				}
 			}
-
+			finally
+			{
+				KAnimControllerBase_Patches.ForbidAnims();
+			}
 		}
-		ForceAnimUpdate(kbac);
-		if (go.TryGetComponent<AnimStateSyncer>(out var syncer))
-			syncer.MarkSnapshotReceived();
 		// Force updates for animation to tick properly
+		ForceAnimUpdate(kbac);
+		Shared.Sync.AnimSyncCounters.PlayApplied++;
+		if (kbac.TryGetComponent<AnimStateSyncer>(out var syncer))
+			syncer.MarkSnapshotReceived();
 	}
 
 	private void ForceAnimUpdate(KBatchedAnimController kbac)

@@ -16,7 +16,7 @@ namespace ONI_Together.Networking.Packets.World
     /// </summary>
     public class StorageItemPacket : IPacket, IBulkablePacket
     {
-        private static readonly HashSet<int> PendingPickupNetIds = [];
+        private static readonly PendingRemovals PendingPickupNetIds = new PendingRemovals("StoreItemPacket");
 
         public int NetId;
         public int StorageNetId;
@@ -88,7 +88,6 @@ namespace ONI_Together.Networking.Packets.World
             if (!NetworkIdentityRegistry.TryGetComponent<Pickupable>(NetId, out var pickupable))
             {
                 PendingPickupNetIds.Add(NetId);
-                DebugConsole.LogWarning($"[StoreItemPacket] Pickupable NetId {NetId} not yet registered; queued pending removal");
                 return;
             }
 

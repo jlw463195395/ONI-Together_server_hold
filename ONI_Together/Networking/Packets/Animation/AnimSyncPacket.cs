@@ -54,7 +54,8 @@ namespace ONI_Together.Networking.Packets.Animation
 				(KAnim.PlayMode)Mode,
 				Speed,
 				ElapsedTime,
-				nameof(AnimSyncPacket));
+				nameof(AnimSyncPacket),
+				NetId);
 
 			if (kbac.TryGetComponent<AnimStateSyncer>(out var syncer))
 				syncer.MarkSnapshotReceived();

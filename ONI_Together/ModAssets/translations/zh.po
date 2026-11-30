@@ -346,3 +346,103 @@ msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CHAT.REFUSED"
 msgid "Claim refused: {0}"
 msgstr "认领被拒绝：{0}"
 
+
+#. ONI_Together.STRINGS.UI.SYNC_HUD.TITLE
+msgctxt "ONI_Together.STRINGS.UI.SYNC_HUD.TITLE"
+msgid "Sync HUD (Shift+F3)"
+msgstr "同步面板（Shift+F3）"
+
+#. ONI_Together.STRINGS.UI.SYNC_HUD.ROLE_HOST
+msgctxt "ONI_Together.STRINGS.UI.SYNC_HUD.ROLE_HOST"
+msgid "Host"
+msgstr "主机"
+
+#. ONI_Together.STRINGS.UI.SYNC_HUD.ROLE_CLIENT
+msgctxt "ONI_Together.STRINGS.UI.SYNC_HUD.ROLE_CLIENT"
+msgid "Client"
+msgstr "客户端"
+
+#. ONI_Together.STRINGS.UI.SYNC_HUD.NOT_IN_SESSION
+msgctxt "ONI_Together.STRINGS.UI.SYNC_HUD.NOT_IN_SESSION"
+msgid "Not in a multiplayer session."
+msgstr "当前不在联机会话中。"
+
+#. ONI_Together.STRINGS.UI.SYNC_HUD.TICK
+msgctxt "ONI_Together.STRINGS.UI.SYNC_HUD.TICK"
+msgid "Server tick: {0} TPS configured, {1:F1}/s measured"
+msgstr "服务器 tick：设定 {0} TPS，实测 {1:F1}/秒"
+
+#. ONI_Together.STRINGS.UI.SYNC_HUD.TICK_CLIENT
+msgctxt "ONI_Together.STRINGS.UI.SYNC_HUD.TICK_CLIENT"
+msgid "Server tick: {0} TPS configured (host's setting applies)"
+msgstr "服务器 tick：设定 {0} TPS（以主机设置为准）"
+
+#. ONI_Together.STRINGS.UI.SYNC_HUD.SPEED
+msgctxt "ONI_Together.STRINGS.UI.SYNC_HUD.SPEED"
+msgid "Game speed: {0}"
+msgstr "游戏速度：{0}"
+
+#. ONI_Together.STRINGS.UI.SYNC_HUD.PAUSED
+msgctxt "ONI_Together.STRINGS.UI.SYNC_HUD.PAUSED"
+msgid "paused"
+msgstr "已暂停"
+
+#. ONI_Together.STRINGS.UI.SYNC_HUD.RTT
+msgctxt "ONI_Together.STRINGS.UI.SYNC_HUD.RTT"
+msgid "RTT: {0}"
+msgstr "往返延迟：{0}"
+
+#. ONI_Together.STRINGS.UI.SYNC_HUD.TRAFFIC_IN
+msgctxt "ONI_Together.STRINGS.UI.SYNC_HUD.TRAFFIC_IN"
+msgid "In: {0:F1} KB/s, {1:F0} packets/s"
+msgstr "下行：{0:F1} KB/秒，{1:F0} 包/秒"
+
+#. ONI_Together.STRINGS.UI.SYNC_HUD.TRAFFIC_OUT
+msgctxt "ONI_Together.STRINGS.UI.SYNC_HUD.TRAFFIC_OUT"
+msgid "Out: {0:F1} KB/s, {1:F0} packets/s"
+msgstr "上行：{0:F1} KB/秒，{1:F0} 包/秒"
+
+#. ONI_Together.STRINGS.UI.SYNC_HUD.POSITIONS
+msgctxt "ONI_Together.STRINGS.UI.SYNC_HUD.POSITIONS"
+msgid "Position updates: {0:F0}/s, drawn {1:F0} ms behind"
+msgstr "位置更新：{0:F0}/秒，显示滞后 {1:F0} 毫秒"
+
+#. ONI_Together.STRINGS.UI.SYNC_HUD.POSITIONS_HOST
+msgctxt "ONI_Together.STRINGS.UI.SYNC_HUD.POSITIONS_HOST"
+msgid "Duplicant updates sent: {0:F0}/s full rate, {1:F0}/s off-world snapshots"
+msgstr "已发复制人更新：全速 {0:F0}/秒，其他星球快照 {1:F0}/秒"
+
+#. ONI_Together.STRINGS.UI.SYNC_HUD.ENTITY_EVENTS
+msgctxt "ONI_Together.STRINGS.UI.SYNC_HUD.ENTITY_EVENTS"
+msgid "Last minute: {0} snaps, {1} resyncs, {2} holds, {3} anim overrides"
+msgstr "最近一分钟：瞬移 {0}，重同步 {1}，停顿 {2}，动画覆盖 {3}"
+
+#. ONI_Together.STRINGS.UI.SYNC_HUD.CELL_SYNC
+msgctxt "ONI_Together.STRINGS.UI.SYNC_HUD.CELL_SYNC"
+msgid "Cell sync ({0}): view {1} ms, world {2} ms, other {3} ms"
+msgstr "格子同步（{0}）：视野 {1} 毫秒，本星球 {2} 毫秒，其他 {3} 毫秒"
+
+#. ONI_Together.STRINGS.UI.SYNC_HUD.CELL_TIERS
+msgctxt "ONI_Together.STRINGS.UI.SYNC_HUD.CELL_TIERS"
+msgid "Player {0}: chunks {1} / {2} / {3}, budget {4:F0} B/s"
+msgstr "玩家 {0}：区块 {1} / {2} / {3}，预算 {4:F0} B/秒"
+
+#. ONI_Together.STRINGS.UI.SYNC_HUD.COMMANDS
+msgctxt "ONI_Together.STRINGS.UI.SYNC_HUD.COMMANDS"
+msgid "Commands: {0} pending, {1} rejected, {2} lost"
+msgstr "指令：待确认 {0}，被拒 {1}，丢失 {2}"
+
+#. ONI_Together.STRINGS.UI.SYNC_HUD.COMMANDS_OFF
+msgctxt "ONI_Together.STRINGS.UI.SYNC_HUD.COMMANDS_OFF"
+msgid "Commands: pipeline off"
+msgstr "指令：指令管线已关闭"
+
+#. ONI_Together.STRINGS.UI.SYNC_HUD.CLOCK
+msgctxt "ONI_Together.STRINGS.UI.SYNC_HUD.CLOCK"
+msgid "Host clock: {0:+0;-0} ms vs. this PC"
+msgstr "主机时钟：比本机 {0:+0;-0} 毫秒"
+
+#. ONI_Together.STRINGS.UI.SYNC_HUD.CLOCK_UNKNOWN
+msgctxt "ONI_Together.STRINGS.UI.SYNC_HUD.CLOCK_UNKNOWN"
+msgid "Host clock: no position sample yet"
+msgstr "主机时钟：尚无位置样本"

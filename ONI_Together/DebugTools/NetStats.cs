@@ -37,6 +37,27 @@ namespace ONI_Together.DebugTools
         private static ulong _rxPeer;
         private static TrafficChannel _rxChannel = TrafficChannel.Unknown;
         private static long _errors;
+        private static long _serverTicks;
+
+        /// <summary>Host: one OxySync server tick ran (OxySyncManager.Update).</summary>
+        public static void RecordServerTick() => _serverTicks++;
+
+        /// <summary>Server ticks since the process started (the sync HUD takes differences).</summary>
+        public static long ServerTicks => _serverTicks;
+
+        /// <summary>Totals since the last reset, for rate sampling (the sync HUD).</summary>
+        public static void ReadTotals(out long sentMsgs, out long sentBytes, out long receivedMsgs, out long receivedBytes)
+        {
+            lock (Gate)
+            {
+                var sent = Counters.Total(TrafficDirection.Sent);
+                var received = Counters.Total(TrafficDirection.Received);
+                sentMsgs = sent.Messages;
+                sentBytes = sent.Bytes;
+                receivedMsgs = received.Messages;
+                receivedBytes = received.Bytes;
+            }
+        }
 
         private static double Now => Clock.Elapsed.TotalSeconds;
 
@@ -118,6 +139,10 @@ namespace ONI_Together.DebugTools
             }
             SyncLatency.Positions.Reset();
             SyncLatency.Frames.Reset();
+            EntitySyncCounters.Reset();
+            AnimSyncCounters.Reset();
+            NetworkIdentityRegistry.ResetFailureStats();
+            _ticksAtReset = _serverTicks;
             SyncStats.ResetTotals();
             DupeWorldInterest.ResetCounters();
             CellDeltaSyncer.ResetCounters();
@@ -236,13 +261,70 @@ namespace ONI_Together.DebugTools
             }
             report["links"] = Links();
             report["transportBytesPerSec"] = TransportRates();
+            // Skew-free since playtest-1: queueing delay above the fastest sample (per-entity minimum envelope of
+            // local clock - host stamp) plus half the RTT. The old UTC(client) - UTC(host) measured clock skew.
             report["positionAgeMs"] = Histogram(SyncLatency.Positions);
+            double window = Counters.Elapsed(now);
+            report["entitySync"] = EntitySync(window);
+            report["anims"] = Anims(window);
+            report["serverTicksPerSec"] = Math.Round(TrafficCounters.Rate(_serverTicks - _ticksAtReset, window), 2);
+            report["lookupFailures"] = NetworkIdentityRegistry.DescribeFailures();
+            report["pendingRemovals"] = ONI_Together.Networking.Packets.World.GroundItemPickedUpPacket.DescribePending();
             report["frameMs"] = Histogram(SyncLatency.Frames);
             report["syncCost"] = SyncCost(Counters.Elapsed(now));
             report["dupeInterest"] = DupeWorldInterest.Describe();
             report["cellSync"] = CellDeltaSyncer.Describe();
             report["config"] = HighTickSettings.Describe();
             return report;
+        }
+
+        private static long _ticksAtReset;
+
+        private static double PerMinute(long count, double elapsed) => Math.Round(elapsed > 1e-6 ? count * 60.0 / elapsed : 0.0, 1);
+
+        /// <summary>Client: how host-synced entities moved (EntitySyncCounters), totals and per minute.</summary>
+        private static Dictionary<string, object> EntitySync(double elapsed)
+        {
+            var c = new Dictionary<string, object>
+            {
+                ["samples"] = EntitySyncCounters.Samples,
+                ["samplesPerSec"] = Math.Round(TrafficCounters.Rate(EntitySyncCounters.Samples, elapsed), 1),
+                ["meanBufferMs"] = EntitySyncCounters.BufferFrames > 0 ? Math.Round((double)EntitySyncCounters.BufferMsSum / EntitySyncCounters.BufferFrames, 1) : 0.0,
+                ["rttHalfMs"] = Math.Round(EntitySyncCounters.RttHalfMs, 1),
+            };
+            void Add(string name, long n)
+            {
+                c[name] = n;
+                c[name + "PerMin"] = PerMinute(n, elapsed);
+            }
+            Add("snaps", EntitySyncCounters.Snaps);
+            Add("resyncRequests", EntitySyncCounters.ResyncRequests);
+            Add("resyncApplied", EntitySyncCounters.ResyncApplied);
+            Add("holds", EntitySyncCounters.Holds);
+            Add("extrapolations", EntitySyncCounters.Extrapolations);
+            Add("outOfOrderDrops", EntitySyncCounters.OutOfOrderDrops);
+            Add("clockResets", EntitySyncCounters.ClockResets);
+            Add("visualsDeferred", EntitySyncCounters.VisualsDeferred);
+            Add("visualsApplied", EntitySyncCounters.VisualsApplied);
+            Add("visualsDropped", EntitySyncCounters.VisualsDropped);
+            return c;
+        }
+
+        /// <summary>Client: animation packets applied to host-synced entities (AnimSyncCounters), totals and per minute.</summary>
+        private static Dictionary<string, object> Anims(double elapsed)
+        {
+            var c = new Dictionary<string, object>();
+            void Add(string name, long n)
+            {
+                c[name] = n;
+                c[name + "PerMin"] = PerMinute(n, elapsed);
+            }
+            Add("playApplied", AnimSyncCounters.PlayApplied);
+            Add("playStale", AnimSyncCounters.PlayStale);
+            Add("reconcileOverrides", AnimSyncCounters.ReconcileOverrides);
+            Add("reconcileElapsedFixes", AnimSyncCounters.ReconcileElapsedFixes);
+            Add("reconcileSkipped", AnimSyncCounters.ReconcileSkipped);
+            return c;
         }
 
         /// <summary>One line for the harness result: totals and the five heaviest rows.</summary>
