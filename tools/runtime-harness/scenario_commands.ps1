@@ -87,7 +87,7 @@ function Get-CellKey($Cell) {
     $parts = @()
     foreach ($l in $script:Layers) {
         $o = Get-Layer $Cell $l
-        if ($o) { $parts += ('{0}={1}/{2}/p{3}/d{4}/u{5}/h{6}' -f $l, $o.prefab, $o.state, $o.prio, [bool]$o.deconstruct, [bool]$o.uproot, $o.harvest) }
+        if ($o) { $parts += ('{0}={1}/{2}/p{3}/d{4}/u{5}/h{6}/c{7}/w{8}/s{9}' -f $l, $o.prefab, $o.state, $o.prio, [bool]$o.deconstruct, [bool]$o.uproot, $o.harvest, $o.cap, $o.water, $o.sweepOnly) }
     }
     return ($parts -join ' ')
 }
@@ -203,12 +203,27 @@ function Invoke-Battery([int]$Pod, [string]$Tag, [switch]$HostWire, [int]$HostVi
     $buildCells = Select-Cells $open $Burst $used
     $buildObstacle = (Select-Cells $open 1 $used)[0]; $realObstacle = (Select-Cells $open 1 $used)[0]; $air = (Select-Cells $open 1 $used)[0]
     $single = Select-Cells $open 3 $used
+    # a storage locker (1x2, on a floor) only the host builds; the entity reconciliation brings it to the client, whose
+    # side-screen settings on it are the valid ones of the settings burst
+    $locker = -1
+    foreach ($x in $open) { $below = $byCell[$x - $script:Width]; if (-not $used.ContainsKey($x) -and $openSet.ContainsKey($x + $script:Width) -and -not $used.ContainsKey($x + $script:Width) -and $below -and $below.solid) { $locker = $x; $used[$x] = $true; $used[$x + $script:Width] = $true; break } }
     $empty = (Select-Cells $open 1 $used)[0]; $legacyBuild = (Select-Cells $open 1 $used)[0]; $legacyWire = (Select-Cells $open 1 $used)[0]; $hostCell = (Select-Cells $open 1 $used)[0]
     "PICK ${Tag}: dig=[$($digCells -join ',')] obstacle=$digObstacle rock=$rock ladders=[$($buildCells -join ',')] virtual=$buildObstacle real=$realObstacle air=$air path=[$($path -join ',')] single=[$($single -join ',')] uproot=$uproot/$uprootGround harvest=[$($harvestCells -join ',')] buildings=[$($buildings | Select-Object -First 3)] storage=[$($storage | Select-Object -First 1)]"
 
     # --- 2. host-only obstacles; 3. bursts from the client ---
     Send host "commands obstacle add $digObstacle $buildObstacle"
     Send host "commands obstacle build Tile $realObstacle SandStone"
+    if ($locker -ge 0) {
+        $r = Invoke-Oni host "commands obstacle build StorageLocker $locker SandStone" 30
+        "  host> host-only locker: " + (Short $r 120)
+        if ($r -notmatch 'host-only') { $locker = -1 }
+    }
+    if ($locker -ge 0) {
+        $t0 = Get-Date; $box = $null
+        do { $d = Get-Dump client "k$Tag" $locker 0; $box = Get-Layer (@($d.cells) | Select-Object -First 1) 'Building'; if ($box -and $box.prefab -match 'StorageLocker') { break }; $box = $null; Start-Sleep -Seconds 2 } while (((Get-Date) - $t0).TotalSeconds -lt 60)
+        Check "$Tag host-only storage locker reached the client" ($null -ne $box) ("cell {0} after {1:N0}s" -f $locker, ((Get-Date) - $t0).TotalSeconds)
+        if ($null -eq $box) { $locker = -1 } else { $storage = @($locker) + $storage }
+    } else { 'INFO no floor for a storage locker: valid side-screen settings only if the region has one' }
     Send-Burst client (@($digCells | ForEach-Object { "dig $_" }) + @("dig $digObstacle", "dig $air")) 'dig'
     Send-Burst client (@($buildCells | ForEach-Object { "build Ladder $_ SandStone" }) + @("build Ladder $buildObstacle SandStone", "build Ladder $realObstacle SandStone", "build Ladder $rock SandStone")) 'build'
     $utility = @("ubuild Wire Copper $($single[0])", "ubuild LiquidConduit SandStone $($single[1])", "ubuild GasConduit SandStone $($single[2])")
@@ -299,6 +314,10 @@ function Invoke-Battery([int]$Pod, [string]$Tag, [switch]$HostWire, [int]$HostVi
         $h0 = Get-Layer $hc[$harvestCells[0]] 'Plants'; $c0 = Get-Layer $cc[$harvestCells[0]] 'Plants'
         Check "$Tag harvest off on both" ($h0 -and $h0.harvest -eq $false -and $c0 -and $c0.harvest -eq $false) "cell $($harvestCells[0]) host=$($h0.harvest) client=$($c0.harvest)"
     } else { 'INFO no harvestable plant in the region' }
+    if ($storage.Count -gt 0) {
+        $hs = Get-Layer $hc[$storage[0]] 'Building'; $cs = Get-Layer $cc[$storage[0]] 'Building'
+        Check "$Tag storage settings applied on both (filter Water, capacity 12345, sweep only)" ($hs -and $hs.water -and [double]$hs.cap -eq 12345 -and $hs.sweepOnly -and $cs -and $cs.water -and [double]$cs.cap -eq 12345 -and $cs.sweepOnly) ("cell {0}: host [{1}] client [{2}]" -f $storage[0], (Get-CellKey $hc[$storage[0]]), (Get-CellKey $cc[$storage[0]]))
+    }
     if ($buildings.Count -gt 2) { Check "$Tag menu deconstruct kept on both" ((Get-Layer $hc[$buildings[2]] 'Building').deconstruct -and (Get-Layer $cc[$buildings[2]] 'Building').deconstruct) "cell $($buildings[2])" }
     $e = Invoke-EntDiff $Tag
     $e.Lines

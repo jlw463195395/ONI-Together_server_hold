@@ -687,6 +687,16 @@ namespace ONI_Together.DebugTools
 					if (uprootable != null && uprootable.IsMarkedForUproot) obj["uproot"] = true;
 					var harvest = go.GetComponent<HarvestDesignatable>();
 					if (harvest != null) obj["harvest"] = harvest.HarvestWhenReady;
+					// side-screen state the command scenario sets on a storage locker (capacity, filter probe, sweep only)
+					var capacity = go.GetComponent<IUserControlledCapacity>();
+					if (capacity != null) obj["cap"] = Math.Round(capacity.UserMaxCapacity, 1);
+					var filterable = go.GetComponent<TreeFilterable>();
+					if (filterable != null)
+					{
+						obj["water"] = filterable.ContainsTag(new Tag("Water"));
+						var storage = go.GetComponent<Storage>();
+						if (storage != null) obj["sweepOnly"] = storage.GetOnlyFetchMarkedItems();
+					}
 					var primary = go.GetComponent<PrimaryElement>();
 					if (primary != null) { obj["pel"] = primary.ElementID.ToString(); obj["pmass"] = Math.Round(primary.Mass, 1); }
 					entry[layer.ToString()] = obj;
