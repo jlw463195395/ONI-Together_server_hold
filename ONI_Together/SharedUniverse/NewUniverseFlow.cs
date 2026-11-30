@@ -148,13 +148,13 @@ namespace ONI_Together.SharedUniverse
 				if (Time.realtimeSinceStartup > deadline) { Fail(report, step, screen == null ? "no MinionSelectScreen" : "the starting duplicants were never rolled"); yield break; }
 				yield return new WaitForSecondsRealtime(0.5f);
 			}
-			yield return new WaitForSecondsRealtime(2f); // as long as a player would look at the cards
 			string crew = null;
 			if (request.Interactive)
 			{
-				// Host dialog: name the colony, then the player rolls the crew and presses Embark themselves.
-				error = Guard(() => screen != null ? NameColony(screen, request) : "the duplicant screen closed");
-				if (error != null) { Fail(report, step, error); yield break; }
+				// Host dialog: name the colony right away (the player may embark at any moment), then the player rolls the crew
+				// and presses Embark themselves. A name the game refuses is not fatal: the player can still name it on the screen.
+				error = Guard(() => screen != null && !(Game.Instance != null && Game.Instance.baseAlreadyCreated) ? NameColony(screen, request) : null);
+				if (error != null) report($"auto new: colony name not applied ({error}); the player names the colony");
 				report($"auto new: waiting for the player to choose the starting crew and embark (colony '{SaveGame.Instance?.BaseName}')");
 				while (Game.Instance == null || !Game.Instance.baseAlreadyCreated)
 				{
@@ -165,6 +165,7 @@ namespace ONI_Together.SharedUniverse
 			}
 			else
 			{
+				yield return new WaitForSecondsRealtime(2f); // as long as a player would look at the cards
 				error = Guard(() => screen != null ? Embark(screen, request, out crew) : "the duplicant screen closed");
 				if (error != null) { Fail(report, step, error); yield break; }
 			}
