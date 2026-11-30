@@ -22,6 +22,7 @@ static class HighTickSyncTests
         ("scheduler: a refilled chunk map rebuilds the tiers of the same view", SchedulerMapRefill),
         ("byte budget refills to capacity and carries debt", BudgetRefill),
         ("off-world schedule: phase, slots, skipped slots", OffWorldSlots),
+        ("off-world schedule: a slot sends only after a change", OffWorldOnlyChanges),
         ("viewer tier: full rate on the same or an unknown world", ViewerTierRule),
     };
 
@@ -416,6 +417,29 @@ static class HighTickSyncTests
         Equal(0, s.Count);
         True(s.IsDue(7, 0, 0));                 // no interval: always due
         True(OffWorldSchedule.Phase(1, 1) != OffWorldSchedule.Phase(2, 1) || OffWorldSchedule.Phase(1, 1) != OffWorldSchedule.Phase(3, 1));
+    }
+
+    static void OffWorldOnlyChanges()
+    {
+        var s = new OffWorldSchedule();
+        double phase = OffWorldSchedule.Phase(42, 0.25);
+        False(s.TakeDue(42, 10, 0.25, out bool changed));        // first sight
+        False(changed);
+        True(s.TakeDue(42, 10 + phase, 0.25, out changed));      // due, but nothing changed: no snapshot
+        False(changed);
+        s.MarkChanged(42);
+        s.MarkChanged(42);                                      // a burst is one change
+        False(s.TakeDue(42, 10 + phase + 0.1, 0.25, out changed)); // not due yet: the mark waits
+        False(changed);
+        True(s.TakeDue(42, 10 + phase + 0.25, 0.25, out changed));
+        True(changed);
+        True(s.TakeDue(42, 10 + phase + 0.5, 0.25, out changed)); // consumed by the last slot
+        False(changed);
+        s.MarkChanged(42);
+        s.Forget(42);                                           // forgetting drops the mark too
+        False(s.TakeDue(42, 20, 0.25, out changed));
+        True(s.TakeDue(42, 20 + phase, 0.25, out changed));
+        False(changed);
     }
 
     static void ViewerTierRule()

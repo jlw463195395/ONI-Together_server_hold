@@ -15,7 +15,8 @@ namespace ONI_Together.Networking.OxySync
     /// (WorldViewRegistry). Players on other worlds get a full snapshot of the behaviour at a low rate instead
     /// (positions DupeOffWorldHz, vitals every 5 s), so UI that lists the duplicants of every world (vitals, the
     /// world selector's counts, "jump to") stays current; a player who switches worlds gets that world's
-    /// snapshots at once. Players whose world is unknown keep the full rate. Off (DupeWorldInterest=false):
+    /// snapshots at once. A slot only sends when the behaviour changed since the last snapshot (an idle duplicant
+    /// sends nothing; its 1 s heartbeat still counts as a change). Players whose world is unknown keep the full rate. Off (DupeWorldInterest=false):
     /// OxySync broadcasts as before.
     /// </summary>
     internal static class DupeWorldInterest
@@ -35,7 +36,7 @@ namespace ONI_Together.Networking.OxySync
         private static readonly List<MultiplayerPlayer> Recipients = new List<MultiplayerPlayer>();
         private static double _nextCleanup;
 
-        public static long FullRateSends, SkippedSends, SnapshotsBuilt, SnapshotSends, SwitchSends;
+        public static long FullRateSends, SkippedSends, SnapshotsBuilt, SnapshotSends, SwitchSends, UnchangedSlots;
 
         public static bool Enabled => HighTickSettings.DupeWorldInterest && MultiplayerSession.IsHost;
 
@@ -49,9 +50,11 @@ namespace ONI_Together.Networking.OxySync
         public static bool TrySendDelta(ISyncBehaviour behaviour, IPacket packet, PacketSendMode mode)
         {
             if (!Enabled) return false;
-            if (GetTrack(behaviour) == null) return false;
+            var track = GetTrack(behaviour);
+            if (track == null) return false;
             int world = behaviour.GetMyWorldId();
             if (world < 0) return false;
+            bool skipped = false;
             foreach (var player in MultiplayerSession.ConnectedPlayers.Values)
             {
                 if (!IsRecipient(player)) continue;
@@ -63,8 +66,10 @@ namespace ONI_Together.Networking.OxySync
                 else
                 {
                     SkippedSends++;
+                    skipped = true;
                 }
             }
+            if (skipped) Schedule.MarkChanged(track.Key);
             return true;
         }
 
@@ -114,7 +119,9 @@ namespace ONI_Together.Networking.OxySync
                 int world = behaviour.GetMyWorldId();
                 if (world < 0) continue; // between worlds: the broadcast path sends it
 
-                bool due = Schedule.IsDue(track.Key, now, track.IsTransform ? fast : HighTickSettings.DupeOffWorldSlowSeconds);
+                bool slot = Schedule.TakeDue(track.Key, now, track.IsTransform ? fast : HighTickSettings.DupeOffWorldSlowSeconds, out bool changed);
+                bool due = slot && changed;
+                if (slot && !changed) UnchangedSlots++;
                 if (!due && SwitchedTo.Count == 0) continue;
 
                 IPacket snapshot = null;
@@ -191,7 +198,7 @@ namespace ONI_Together.Networking.OxySync
 
         public static void ResetCounters()
         {
-            FullRateSends = SkippedSends = SnapshotsBuilt = SnapshotSends = SwitchSends = 0;
+            FullRateSends = SkippedSends = SnapshotsBuilt = SnapshotSends = SwitchSends = UnchangedSlots = 0;
         }
 
         public static Dictionary<string, object> Describe() => new Dictionary<string, object>
@@ -203,6 +210,7 @@ namespace ONI_Together.Networking.OxySync
             ["snapshotsBuilt"] = SnapshotsBuilt,
             ["snapshotSends"] = SnapshotSends,
             ["switchSends"] = SwitchSends,
+            ["unchangedSlots"] = UnchangedSlots,
             ["views"] = WorldViewRegistry.Describe(),
         };
     }

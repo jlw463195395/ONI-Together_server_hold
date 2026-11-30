@@ -52,7 +52,7 @@ function Get-SyncArgs {
 $script:Agg = @{ host = @{}; client = @{} }
 $script:AggSeconds = @{ host = 0.0; client = 0.0 }
 $script:Drift = @()
-$script:Samples = @()
+$script:SampleRows = @()  # not $script:Samples: PowerShell names are case-insensitive and $samples is the loop count
 function Add-Sample([int]$N, $H, $C) {
     $rec = [ordered]@{ n = $N }
     foreach ($pair in @(@('h', $H), @('c', $C))) {
@@ -64,7 +64,7 @@ function Add-Sample([int]$N, $H, $C) {
         if ($null -ne $j.syncCost) { foreach ($p in $j.syncCost.PSObject.Properties) { $rec["${who}Cost:" + $p.Name] = $p.Value.msPerSec } }
         if ($null -ne $j.positionAgeMs -and $j.positionAgeMs.count -gt 0) { $rec["${who}AgeN"] = $j.positionAgeMs.count; $rec["${who}AgeP50"] = $j.positionAgeMs.p50; $rec["${who}AgeP95"] = $j.positionAgeMs.p95; $rec["${who}AgeP99"] = $j.positionAgeMs.p99; $rec["${who}AgeMax"] = $j.positionAgeMs.max }
     }
-    $script:Samples += [pscustomobject]$rec
+    $script:SampleRows += [pscustomobject]$rec
 }
 function Add-Window([string]$Who, $J) {
     if ($null -eq $J) { return }
@@ -93,7 +93,7 @@ function Show-NetStats([string]$Who, $J) {
     if ($null -ne $J.syncCost) { "    sync cost (ms/s, runs, max ms): " + (($J.syncCost.PSObject.Properties | ForEach-Object { "{0}={1}/{2}/{3}" -f $_.Name, $_.Value.msPerSec, $_.Value.runs, $_.Value.maxMs }) -join ' ') }
     if ($J.host) {
         $d = $J.dupeInterest
-        "    dupe interest: enabled={0} tracked={1} fullRate={2} skipped={3} snapshots={4} sends={5} switch={6}" -f $d.enabled, $d.tracked, $d.fullRateSends, $d.skippedSends, $d.snapshotsBuilt, $d.snapshotSends, $d.switchSends
+        "    dupe interest: enabled={0} tracked={1} fullRate={2} skipped={3} snapshots={4} sends={5} switch={6} unchangedSlots={7}" -f $d.enabled, $d.tracked, $d.fullRateSends, $d.skippedSends, $d.snapshotsBuilt, $d.snapshotSends, $d.switchSends, $d.unchangedSlots
         $c = $J.cellSync
         "    cell sync: mode={0} chunks={1} baselineAge={2}s errors={3} {4}; last scan cells={5} ms={6}" -f $c.mode, $c.chunks, $c.baselineAgeS, $c.errors, $c.lastError, $c.lastScan.cells, $c.lastScan.ms
         foreach ($p in @($c.clients)) {
@@ -217,7 +217,7 @@ try {
         "    all sent {0:N0} B/s, all received {1:N0} B/s" -f ($sent / $secs), ($received / $secs)
     }
     "SAMPLES (h = host, c = client; B/s, RTT ms, fps, frame ms, sync cost ms/s, position age ms):"
-    foreach ($r in $script:Samples) { "  SAMPLE " + (($r.PSObject.Properties | ForEach-Object { "{0}={1}" -f $_.Name, $_.Value }) -join ' ') }
+    foreach ($r in $script:SampleRows) { "  SAMPLE " + (($r.PSObject.Properties | ForEach-Object { "{0}={1}" -f $_.Name, $_.Value }) -join ' ') }
     if ($script:Drift.Count -gt 0) {
         foreach ($d in $script:Drift) { "  DRIFTROW elem%={0} solid%={1} mass%={2} chunkMassP95%={3} tempMeanK={4} tempP95K={5} tempMaxK={6} matched={7} hostOnly={8} clientOnly={9}" -f $d.elementMismatchPercent, $d.solidMismatchPercent, $d.massErrorPercent, $d.chunkMassErrorP95Percent, $d.temperatureErrorMeanK, $d.temperatureErrorP95K, $d.temperatureErrorMaxK, $d.matched, $d.hostOnly, $d.clientOnly }
         "DRIFT per sample (elementMismatch % / massErr % / tempErrMean K / tempErrP95 K): " + (($script:Drift | ForEach-Object { "{0}/{1}/{2}/{3}" -f $_.elementMismatchPercent, $_.massErrorPercent, $_.temperatureErrorMeanK, $_.temperatureErrorP95K }) -join '  ')
@@ -226,7 +226,7 @@ try {
 }
 catch {
     $aborted = $true
-    Stop-OniTest $_.Exception.Message
+    Stop-OniTest ($_.Exception.Message + ' ' + ($_.InvocationInfo.PositionMessage -replace '\s+', ' '))
 }
 finally {
     if (-not $aborted) {
@@ -237,6 +237,8 @@ finally {
         Stop-OniProcesses
         & D:\oni-test\scripts\oni_mods.ps1 -Mode restore
     }
+    $deadline = (Get-Date).AddSeconds(30)
+    while ((Get-Date) -lt $deadline -and (Get-Process OxygenNotIncluded -ErrorAction SilentlyContinue)) { Start-Sleep -Seconds 1 }
     if (-not $Universe -and (Test-Path $saveBackup)) {
         if (-not (Get-Process OxygenNotIncluded -ErrorAction SilentlyContinue)) {
             Copy-Item $saveBackup $save -Force

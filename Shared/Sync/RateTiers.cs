@@ -18,11 +18,15 @@ namespace Shared.Sync
     /// <summary>
     /// Host: when each entity's low-rate snapshot for players on other worlds is due. Each entity keeps a fixed
     /// phase inside the interval (from its id), so a crew's snapshots spread over the interval instead of going
-    /// out in one tick. A missed slot is skipped, never repeated.
+    /// out in one tick. A missed slot is skipped, never repeated. A slot only carries a snapshot when the entity
+    /// changed since the last one (<see cref="MarkChanged"/>, <see cref="TakeDue"/>): an idle duplicant costs
+    /// nothing (188, shared universe: unconditional 4 Hz snapshots of the host's crew cost more than the 30 Hz deltas
+    /// they replaced).
     /// </summary>
     public sealed class OffWorldSchedule
     {
         private readonly Dictionary<long, double> _next = new Dictionary<long, double>();
+        private readonly HashSet<long> _changed = new HashSet<long>();
 
         public int Count => _next.Count;
 
@@ -42,6 +46,21 @@ namespace Shared.Sync
             return true;
         }
 
+        /// <summary>A change of the entity went to the players viewing its world only; the others need a snapshot.</summary>
+        public void MarkChanged(long entityId) => _changed.Add(entityId);
+
+        /// <summary>
+        /// <see cref="IsDue"/>, and whether the entity changed since the last due slot (<paramref name="changed"/>;
+        /// the mark is consumed by a due slot, so a snapshot goes out once per change burst and slot).
+        /// </summary>
+        public bool TakeDue(long entityId, double now, double intervalSeconds, out bool changed)
+        {
+            changed = false;
+            if (!IsDue(entityId, now, intervalSeconds)) return false;
+            changed = _changed.Remove(entityId);
+            return true;
+        }
+
         /// <summary>Offset of an entity inside the interval, in [0, interval).</summary>
         public static double Phase(long entityId, double intervalSeconds)
         {
@@ -49,8 +68,16 @@ namespace Shared.Sync
             return (h % 1024UL) / 1024.0 * intervalSeconds;
         }
 
-        public void Forget(long entityId) => _next.Remove(entityId);
+        public void Forget(long entityId)
+        {
+            _next.Remove(entityId);
+            _changed.Remove(entityId);
+        }
 
-        public void Clear() => _next.Clear();
+        public void Clear()
+        {
+            _next.Clear();
+            _changed.Clear();
+        }
     }
 }
