@@ -266,6 +266,18 @@ namespace ONI_Together.Patches.GamePatches
 			// Wait for end of frame to ensure proper initialization
 			yield return SequenceUtil.WaitForNextFrame;
 			container.SetMinion(stats);
+			// A reroll mod (DGSM) wires the button of the cards ImmigrantScreen.Initialize built; cards rebuilt
+			// here got vanilla's starter-pool handler from OnSpawn (CharacterContainer) or none (care packages).
+			// Rebind to the immigrant reroll, which our Reshuffle patches broadcast.
+			if (container.reshuffleButton != null && container.reshuffleButton.gameObject.activeSelf)
+			{
+				container.reshuffleButton.ClearOnClick();
+				container.reshuffleButton.onClick += () =>
+				{
+					container.DeselectDeliverable();
+					container.Reshuffle(false);
+				};
+			}
 			DebugConsole.Log($"[ImmigrantScreen] SetMinionDelayed: Set minion '{stats.Name}' in container");
 		}
 		static IEnumerator SetCarePackageInfoDelayed(CarePackageContainer carePackageContainer, CarePackageInfo pkg)
@@ -294,6 +306,15 @@ namespace ONI_Together.Patches.GamePatches
 			carePackageContainer.ClearEntryIcons();
 			carePackageContainer.SetAnimator();
 			carePackageContainer.SetInfoText();
+			if (carePackageContainer.reshuffleButton != null && carePackageContainer.reshuffleButton.gameObject.activeSelf)
+			{
+				carePackageContainer.reshuffleButton.ClearOnClick();
+				carePackageContainer.reshuffleButton.onClick += () =>
+				{
+					carePackageContainer.DeselectDeliverable();
+					carePackageContainer.Reshuffle(false);
+				};
+			}
 			DebugConsole.Log($"[ImmigrantScreen] SetCarePackageInfoDelayed: Set care package '{pkg.id}' in container");
 		}
 
@@ -313,12 +334,18 @@ namespace ONI_Together.Patches.GamePatches
 			bool canRerollCarePackages = false, canRerollMinions = false;
 			foreach (var cont in instance.containers)
 			{
-				if(cont is CharacterContainer cc)
-					if(cc.reshuffleButton.gameObject.activeSelf)
+				// Braced: the old nested ifs bound the else to the inner if, so care packages never kept their
+				// reroll button after a refresh (seen with DGSM's reroll buttons, play test 2026-11-30).
+				if (cont is CharacterContainer cc)
+				{
+					if (cc.reshuffleButton.gameObject.activeSelf)
 						canRerollMinions = true;
-				else if(cont is CarePackageContainer cpc)
-					if(cpc.reshuffleButton.gameObject.activeSelf)
+				}
+				else if (cont is CarePackageContainer cpc)
+				{
+					if (cpc.reshuffleButton.gameObject.activeSelf)
 						canRerollCarePackages = true;
+				}
 			}
 			///Clearing existing containers
 			instance.containers.ForEach(delegate (ITelepadDeliverableContainer cc)
