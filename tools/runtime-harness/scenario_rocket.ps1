@@ -17,7 +17,7 @@
 #  4. crew released on B; every crew duplicant is on the same world on both sides (and whether one stepped onto B)
 #  5. client camera on B's pad; cargo, fog, POIs identical; rockets compare; per-entity diff 0
 param([int]$World = -1, [string]$Engine = 'KeroseneEngineClusterSmall', [string]$Habitat = 'HabitatModuleSmall', [string]$Cargo = 'SolidCargoBaySmall', [switch]$SkipReload,
-    [switch]$Flight, [int]$Seed = 424242, [string]$Colony = 'OTRocketFlight', [string]$Extra = 'SmallOxidizerTank,SolidCargoBaySmall',
+    [switch]$Flight, [int]$Seed = 424244, [string]$Colony = 'OTRocketFlight', [string]$Extra = 'SmallOxidizerTank,SolidCargoBaySmall',
     [string]$CargoItem = 'Iron', [int]$CargoKg = 200, [int]$BoardSeconds = 240, [int]$WorldGenTimeoutSec = 1800,
     [string[]]$AllowErrorPattern = @())
 $ErrorActionPreference = 'Continue'

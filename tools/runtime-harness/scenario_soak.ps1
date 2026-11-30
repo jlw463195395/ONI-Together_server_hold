@@ -14,7 +14,7 @@
 # Player.log, an unresponsive server, low disk (-MinFreeDiskGB) or commit; keeps every log, harness folder (per client
 # session) and save. Ends with a save, reload and one rejoin (-SkipFinalReload), and restores mods.json, the screen
 # prefs and warehouse.sav. Console output also goes to console.log in the run folder (SSH may drop during 24 hours).
-param([double]$Hours = 2, [string]$Clients = 'client,client2', [switch]$Universe, [int]$Seed = 424242, [ValidateRange(4, 6)][int]$Homes = 6,
+param([double]$Hours = 2, [string]$Clients = 'client,client2', [switch]$Universe, [int]$Seed = 424244, [ValidateRange(4, 6)][int]$Homes = 6,
     [string]$Save = '', [int]$OnlineMinutes = 25, [int]$OfflineMinutes = 5, [int]$HardLeaveEvery = 0,
     [int]$SampleMinutes = 10, [int]$DiffMinutes = 30, [int]$AutosaveMinutes = 30, [int]$ActivityMinutes = 5, [int]$Speed = 2,
     [string]$Window = '1024x576', [int]$MinCommitGB = 7, [int]$MinFreeDiskGB = 3, [int]$MaxJoinFailures = 3,

@@ -13,7 +13,7 @@
 # -RunMinutes at speed 3 with crews on two worlds, then clocks, census, per-entity diff (all worlds) and pause/resume from
 # both sides. Ends by quitting both instances and restoring mods.json; harness folders and Player.logs go to
 # D:\oni-test\runs\<time>-universe.
-param([int]$Seed = 424242, [string]$Colony = 'OTUniverseTest', [int]$WorldGenTimeoutSec = 1800, [int]$RunMinutes = 3,
+param([int]$Seed = 424244, [string]$Colony = 'OTUniverseTest', [int]$WorldGenTimeoutSec = 1800, [int]$RunMinutes = 3,
     [switch]$Server, [switch]$SkipReload, [string[]]$AllowErrorPattern = @())
 $ErrorActionPreference = 'Continue'
 . "$PSScriptRoot\oni_ctl.ps1"

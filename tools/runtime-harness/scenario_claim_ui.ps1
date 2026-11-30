@@ -12,7 +12,7 @@
 # the picker stays closed for a player with a home, and the menu shows that home.
 # Screenshots of the picker land in D:\oni-test\client\harness\shot_*.png (copied to D:\oni-test\runs\<time>\ with both
 # harness folders and Player.logs). Ends by quitting both and restoring mods.json.
-param([int]$Seed = 424242, [string]$Colony = 'OTClaimUiTest', [int]$WorldGenTimeoutSec = 1800, [switch]$Server,
+param([int]$Seed = 424244, [string]$Colony = 'OTClaimUiTest', [int]$WorldGenTimeoutSec = 1800, [switch]$Server,
       [ValidateSet('cards', 'random')][string]$Crew = 'cards', [string]$StoryTraits = '', [int]$ShotWidth = 1024, [int]$ShotHeight = 576,
       [string[]]$AllowErrorPattern = @())
 $ErrorActionPreference = 'Continue'

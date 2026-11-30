@@ -23,7 +23,7 @@ param([int]$RunMinutes = 5, [int]$SampleSeconds = 60, [int]$Speed = 2, [int]$Top
     [int]$Budget = 0, [int]$ViewportMs = 0, [int]$WorldMs = 0, [int]$OtherMs = 0, [double]$DupeHz = 0, [string]$SyncCfg = '',
     [int]$ClientWorld = -1, [switch]$NoCellDiff,
     [string]$Resync = '', [string]$DriftMinutes = '', [switch]$Inject, [int]$InjectWaitSec = 30,
-    [switch]$Universe, [int]$Seed = 424242, [string]$Colony = 'OTNetSync', [int]$WorldGenTimeoutSec = 1800, [switch]$Server,
+    [switch]$Universe, [int]$Seed = 424244, [string]$Colony = 'OTNetSync', [int]$WorldGenTimeoutSec = 1800, [switch]$Server,
     [string[]]$AllowErrorPattern = @())
 $ErrorActionPreference = 'Continue'
 . "$PSScriptRoot\oni_ctl.ps1"

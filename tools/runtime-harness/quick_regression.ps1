@@ -75,7 +75,8 @@ foreach ($s in $plan) {
     $code = $LASTEXITCODE
     $minutes = ((Get-Date) - $start).TotalMinutes
     $text = [IO.File]::ReadAllText($log)
-    $result = if ($text -match 'RESULT[^\r\n]*') { $Matches[0] } else { 'no RESULT line' }
+    # Case-sensitive and at a line start: -match also took "results=0 rejected" from a COMMANDS line.
+    $result = if ($text -cmatch '(?m)^RESULT[^\r\n]*') { $Matches[0] } else { 'no RESULT line' }
     $rows += [pscustomobject]@{ Id = $s.Id; Minutes = [Math]::Round($minutes, 1); Exit = $code
         Pass = ([regex]::Matches($text, '(?m)^PASS ')).Count; Fail = ([regex]::Matches($text, '(?m)^FAIL ')).Count; Result = $result }
     "--- {0}: exit={1} {2:N1} min pass={3} fail={4}" -f $s.Id, $code, $minutes, $rows[-1].Pass, $rows[-1].Fail

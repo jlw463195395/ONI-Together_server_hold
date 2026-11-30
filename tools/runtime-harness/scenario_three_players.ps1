@@ -17,7 +17,7 @@
 #        keys and crews, no picker, no claim processed again, per-entity diff 0 (and the rocket still on B).
 # -Clients: 1 to 3 instance names (setup_188.ps1 -Instance client2,client3). Memory: see docs/progress/
 # 2026-11-30-harness-multi-soak.md (four instances of a 16-world universe need about 22 GB of commit).
-param([int]$Seed = 424242, [string]$Colony = 'OTThreePlayers', [ValidateRange(4, 6)][int]$Homes = 6,
+param([int]$Seed = 424244, [string]$Colony = 'OTThreePlayers', [ValidateRange(4, 6)][int]$Homes = 6,
     [string]$Clients = 'client,client2,client3', [int]$WorldGenTimeoutSec = 1800, [int]$RunMinutes = 3,
     [switch]$SkipRun, [switch]$SkipRocket, [switch]$SkipReload, [switch]$ClientPairs,
     [string]$Engine = 'KeroseneEngineClusterSmall', [string]$Habitat = 'HabitatModuleSmall', [string]$Extra = 'SmallOxidizerTank,SolidCargoBaySmall',
