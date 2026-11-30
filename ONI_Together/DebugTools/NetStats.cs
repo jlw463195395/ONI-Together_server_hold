@@ -311,7 +311,17 @@ namespace ONI_Together.DebugTools
             Add("visualsDeferred", EntitySyncCounters.VisualsDeferred);
             Add("visualsApplied", EntitySyncCounters.VisualsApplied);
             Add("visualsDropped", EntitySyncCounters.VisualsDropped);
+            Add("resyncServed", EntitySyncCounters.ResyncServed);
+            Add("commandsUnresolved", EntitySyncCounters.CommandsUnresolved);
+            c["resyncTargets"] = TopTargets(EntitySyncCounters.ResyncTargets);
+            c["commandTargets"] = TopTargets(EntitySyncCounters.CommandTargets);
             return c;
+        }
+
+        private static List<object> TopTargets(Dictionary<int, (string Name, long Count)> table)
+        {
+            return table.OrderByDescending(p => p.Value.Count).Take(8)
+                .Select(p => (object)$"{p.Key} {p.Value.Name} x{p.Value.Count}").ToList();
         }
 
         /// <summary>Client: animation packets applied to host-synced entities (AnimSyncCounters), totals and per minute.</summary>

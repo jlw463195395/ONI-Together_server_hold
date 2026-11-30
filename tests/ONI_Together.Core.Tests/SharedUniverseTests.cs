@@ -19,6 +19,7 @@ static class SharedUniverseTests
         ("out-of-range chunk parts are rejected or clamped", ChunkIdsRange),
         ("rect collects overlapping chunks once, clipped", ChunkRectCollects),
         ("empty or inverted rect collects nothing", ChunkRectEmpty),
+        ("a cell is in the rect's chunks exactly when CollectRect has its chunk", ChunkOverlapsRectMatchesCollect),
         ("group descriptions", ChunkDescribe),
         ("steam and guid keys normalize and persist", KeysNormalize),
         ("malformed keys are rejected", KeysRejectMalformed),
@@ -154,6 +155,32 @@ static class SharedUniverseTests
         InterestGroupIds.CollectRect(0, 50, 50, 80, 40, 16, ids);
         InterestGroupIds.CollectRect(300, 0, 0, 16, 16, 16, ids);
         Equal(0, ids.Count);
+    }
+
+    // Play test 1: the host subscribes a client to the chunks its camera rect overlaps, but the client asked for a position
+    // resync of every stale entity up to two chunks beyond its view; entities there never get updates, so each was
+    // re-requested every 2 s for good. The client now asks only inside the subscribed chunks (ChunkOverlapsRect).
+    static void ChunkOverlapsRectMatchesCollect()
+    {
+        var rects = new[] { (10, 20, 40, 33), (0, 0, 16, 16), (17, 5, 18, 6), (100, 40, 357, 200), (5, 5, 5, 9) };
+        foreach (var (x0, y0, x1, y1) in rects)
+        {
+            var ids = new HashSet<int>();
+            InterestGroupIds.CollectRect(3, x0, y0, x1, y1, 16, ids);
+            for (int y = 0; y < 260; y += 3)
+                for (int x = 0; x < 420; x += 3)
+                {
+                    bool expected = ids.Contains(InterestGroupIds.ForCell(3, x, y, 16));
+                    if (InterestGroupIds.ChunkOverlapsRect(x, y, x0, y0, x1, y1, 16) != expected)
+                        throw new System.Exception($"rect {x0},{y0}-{x1},{y1} cell {x},{y}: expected {expected}");
+                }
+        }
+        // A 2-chunk ring around the view rect [100, 357) x [40, 200) is outside: chunks 6..22 x 2..12 only.
+        True(!InterestGroupIds.ChunkOverlapsRect(100 - 17, 120, 100, 40, 357, 200, 16), "left ring");
+        True(!InterestGroupIds.ChunkOverlapsRect(357 + 20, 120, 100, 40, 357, 200, 16), "right ring");
+        True(!InterestGroupIds.ChunkOverlapsRect(200, 200 + 10, 100, 40, 357, 200, 16), "top ring");
+        True(InterestGroupIds.ChunkOverlapsRect(96, 120, 100, 40, 357, 200, 16), "same chunk as the left edge");
+        True(InterestGroupIds.ChunkOverlapsRect(367, 199, 100, 40, 357, 200, 16), "same chunk as the right edge");
     }
 
     static void ChunkDescribe()

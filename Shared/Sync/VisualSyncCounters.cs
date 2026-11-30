@@ -35,11 +35,50 @@ namespace Shared.Sync
         public static double LastClockOffsetMs;
         public static bool HasClockOffset;
 
+        /// <summary>Host: position requests answered (OxySyncEntityPositionHandler.OnServerPositionRequest).</summary>
+        public static long ResyncServed;
+        /// <summary>Host: OxySync commands whose NetId / behaviour id resolved to nothing.</summary>
+        public static long CommandsUnresolved;
+
+        /// <summary>Client: which entities were asked for (NetId -> name, count); host: where commands landed (NetId -> behaviour type, count).</summary>
+        public static readonly System.Collections.Generic.Dictionary<int, (string Name, long Count)> ResyncTargets = new System.Collections.Generic.Dictionary<int, (string, long)>();
+        public static readonly System.Collections.Generic.Dictionary<int, (string Name, long Count)> CommandTargets = new System.Collections.Generic.Dictionary<int, (string, long)>();
+        private const int MaxTargets = 64;
+
+        public static void RecordTarget(System.Collections.Generic.Dictionary<int, (string Name, long Count)> table, int netId, string name)
+        {
+            if (table.TryGetValue(netId, out var entry))
+                table[netId] = (entry.Name, entry.Count + 1);
+            else if (table.Count < MaxTargets)
+                table[netId] = (name ?? "?", 1);
+        }
+
         public static void Reset()
         {
             Samples = OutOfOrderDrops = ClockResets = Snaps = Teleports = ResyncRequests = ResyncApplied = 0;
             Extrapolations = Holds = BufferMsSum = BufferFrames = 0;
             VisualsDeferred = VisualsApplied = VisualsDropped = 0;
+            ResyncServed = CommandsUnresolved = 0;
+            ResyncTargets.Clear();
+            CommandTargets.Clear();
+        }
+    }
+
+    /// <summary>
+    /// Client: how long an entity waits before asking the host for its position again while earlier requests went
+    /// unanswered. A request nobody answers (the host lacks the entity or the request lands elsewhere) used to repeat
+    /// every 0.5 s for good; it now backs off 0.5, 1, 2, 4, 8, 16, then 30 s. Any update from the host resets it.
+    /// </summary>
+    public static class ResyncBackoff
+    {
+        public const double BaseSeconds = 0.5;
+        public const double MaxSeconds = 30.0;
+
+        public static double DelayAfter(int unansweredRequests)
+        {
+            if (unansweredRequests <= 1) return BaseSeconds;
+            if (unansweredRequests >= 8) return MaxSeconds;
+            return System.Math.Min(MaxSeconds, BaseSeconds * (1 << (unansweredRequests - 1)));
         }
     }
 

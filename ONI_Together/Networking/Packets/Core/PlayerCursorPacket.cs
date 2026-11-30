@@ -242,10 +242,12 @@ namespace ONI_Together.Networking.Packets.Core
 
 		private void UpdateChunkSubscriptions(ulong playerId, PlayerCursor cursor, int worldId)
 		{
+			// ViewMax is the camera's top-right cell itself (inclusive); the rect is exclusive, so +1 keeps its chunk
+			// (the client's resync rule, OxySyncEntityPositionHandler.ShouldRequestPosition, uses the same rect).
 			var newChunks = new HashSet<int>(
 				WorldChunkHelper.GetChunkGroupIdsInRect(
 					worldId, cursor.ViewMinX, cursor.ViewMinY,
-					cursor.ViewMaxX, cursor.ViewMaxY));
+					cursor.ViewMaxX + 1, cursor.ViewMaxY + 1));
 
 			foreach (var g in newChunks)
 				if (!cursor.SubscribedChunks.Contains(g))

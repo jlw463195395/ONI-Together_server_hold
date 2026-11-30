@@ -219,14 +219,11 @@ namespace ONI_Together.Networking.Components
 					if (!syncer.TryBuildSnapshot(out var packet, out var activityKey))
 						continue;
 
-                    if (!_syncStates.ContainsKey(syncer))
-                    {
-                        DebugConsole.LogError($"Syncer not registered: {syncer}");
-                        continue;
-                    }
-
                     // Reliable: resync responses are small and low-frequency; a dropped
                     // response otherwise cascades into another client retry loop.
+                    // A syncer the shard sweep has not visited yet has no state; UpdateObservedState creates it. (This
+                    // used to log "Syncer not registered" and drop the reply, e.g. for tree branches a joining client
+                    // asked about: a soft [ERROR] line in the host log and a client left retrying.)
                     PacketSender.SendToPlayer(kvp.Key, packet, PacketSendMode.Reliable);
 					UpdateObservedState(syncer, activityKey, now);
 					_syncStates[syncer].LastSentTime = now;

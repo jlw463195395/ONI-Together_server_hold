@@ -70,7 +70,8 @@ namespace Shared.OxySync
         public int NetScaleHash { get; private set; }
 
         protected float _lastRequestTime;
-        protected const float REQUEST_COOLDOWN = 0.5f;
+        /// <summary>Position requests sent since the last update from the host (ResyncBackoff).</summary>
+        protected int _unansweredRequests;
         private const float POSITION_EPSILON_SQR = 1e-8f;
 
         public override void OnSpawn()
@@ -90,6 +91,7 @@ namespace Shared.OxySync
         public override void ApplySyncVar(int fieldHash, object value, long timestamp)
         {
             base.ApplySyncVar(fieldHash, value, timestamp);
+            _unansweredRequests = 0;
 
             if (!useSnapshotInterpolation || timestamp == 0) return;
 
@@ -484,11 +486,13 @@ namespace Shared.OxySync
         {
             if (!ShouldRequestPosition()) return;
 
-            if (Time.unscaledTime - _lastRequestTime < REQUEST_COOLDOWN)
+            if (Time.unscaledTime - _lastRequestTime < Shared.Sync.ResyncBackoff.DelayAfter(_unansweredRequests))
                 return;
 
             _lastRequestTime = Time.unscaledTime;
+            _unansweredRequests++;
             Shared.Sync.EntitySyncCounters.ResyncRequests++;
+            Shared.Sync.EntitySyncCounters.RecordTarget(Shared.Sync.EntitySyncCounters.ResyncTargets, NetId, name);
             CallCommand(nameof(CmdRequestPositionSync), LocalUserIdQuery?.Invoke() ?? 0);
         }
 
@@ -513,6 +517,7 @@ namespace Shared.OxySync
         protected void TargetReceivePosition(Vector3 position, Quaternion rotation, Vector3 scale)
         {
             Shared.Sync.EntitySyncCounters.ResyncApplied++;
+            _unansweredRequests = 0;
             _netPosition = position;
             _netRotation = rotation;
             _netScale = scale;

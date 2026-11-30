@@ -385,7 +385,7 @@ namespace ONI_Together.Networking.OxySync.Components
 
         private int ProcessBehaviourTick(ISyncBehaviour behaviour, float now)
         {
-            if (now - behaviour.LastSyncTime < behaviour.SyncInterval)
+            if (!Shared.Sync.SyncCadence.IsDue(now - behaviour.LastSyncTime, behaviour.SyncInterval, GameServer.TickInterval))
                 return 0;
 
             behaviour.LastSyncTime = now;

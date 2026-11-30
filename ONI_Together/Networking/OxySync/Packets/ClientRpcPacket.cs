@@ -54,7 +54,14 @@ namespace ONI_Together.Networking.OxySync.Packets
             if (!SyncBehaviourResolver.TryResolve(NetId, BehaviourId, out var behaviour))
                 return;
 
-            behaviour.InvokeClientRpc(MethodHash, Args);
+            // A target id marks a [TargetRpc] (NetworkBehaviour.CallTargetRpc), registered apart from the [ClientRpc]s.
+            // Looking it up among the ClientRpcs found nothing, so no TargetRpc ever ran on a client: position resync
+            // replies (TargetRpcReceiveFullState) and the chat history were dropped, and a stale entity was re-requested
+            // every 0.5 s forever (play test 1: ~7 CommandPacket/s up, ~8 ClientRpcPacket/s down).
+            if (TargetPlayerId != ulong.MaxValue)
+                behaviour.InvokeTargetRpc(MethodHash, Args);
+            else
+                behaviour.InvokeClientRpc(MethodHash, Args);
         }
     }
 }
