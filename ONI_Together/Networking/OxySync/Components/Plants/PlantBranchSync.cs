@@ -165,6 +165,7 @@ namespace ONI_Together.Networking.OxySync.Components
 			SetMaturity(branch.gameObject, data.Maturity);
 			branch.StartSM();
 			trunk.gameObject.Trigger(TreeBranchCountChanged, branch);
+			DebugConsole.Log($"[PlantBranch] Grew {data.Prefab} #{data.BranchNetId} in slot {slot} of the trunk at {data.TrunkCell} (maturity {data.Maturity:F2})");
 		}
 
 		private static void SetMaturity(GameObject go, float maturity)

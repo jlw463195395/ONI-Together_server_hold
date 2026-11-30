@@ -18,7 +18,8 @@
 | `scenario_smoke.ps1` | 加入 → 3 倍速运行 → 暂停稳定 → 对比时钟、实体清单和逐对象 diff（`entities` / `entdiff`）→ 退出 → 恢复 `mods.json` → 两边的 `harness\` 和 `Player.log` 存到 `D:\oni-test\runs\<时间>\`；`-NoReconcile` 关掉主机的实体对账，测只靠事件的分叉 |
 | `scenario_pause.ps1` | 暂停策略：加入后主机自动恢复、主机和客户端各一次 `toggle` 暂停/恢复、对比时钟和清单、客户端退出后（`-Server`）主机自动暂停 |
 | `scenario_identity.ps1` | 玩家身份（M4 基础；`m4/claim-flow` 合并前叫 `scenario_universe.ps1`）：仓库存档，加入后主机 `universe` 里两名玩家在线、键是各自的 `guid:` 键；客户端退出再加入后映射回同一个键、玩家数不变；两边退出、主机重新读档（加入时写回的存档）后两个键都在（离线），客户端再加入是 `Reconnected` 而不是 `NewPlayer`；结束时把 `warehouse.sav` 恢复成开始前的样子；每个阶段的 `harness\`、`Player.log` 和 `[SharedUniverse]` 日志行存到 `D:\oni-test\runs\<时间>-identity\` |
-| `scenario_universe.ps1` | 共享宇宙端到端（`[-Seed 424242] [-RunMinutes 3] [-Server] [-SkipReload]`）：主机无点击新建宇宙（`ONI_TOGETHER_AUTO=new\|种子\|ip\|端口\|殖民地名`，坏种子自动换下一个）→ `worlds` 核对 16 颗星、6 个打印舱各在一颗母星上、第一批复制人只在起始世界 → 客户端加入并自动认领第一颗空母星（`ONI_TOGETHER_AUTO_CLAIM=first`，客户端自己掷初始复制人）→ 两边的复制人 NetId、是否在打印舱旁、已发现的星球、`claims` 逐项一致，暂停后逐对象 diff → 主机 `claim first random` 认领另一颗 → 拒绝路径（客户端本地拒绝、`claim … force` 让主机拒绝、主机认领别人的星和第二颗）→ `save` → 退出 → 主机读档、客户端重进（自动认领仍开着）：认领、母星、复制人都在且没有重复打印 → 3 倍速跑 `-RunMinutes` 分钟（三颗星上都有复制人）→ 时钟、清单、逐对象 diff（全部星球）、两边各两次 `toggle`；产物存到 `D:\oni-test\runs\<时间>-universe\`（每个阶段的 `harness\` 和 `Player.log`） |
+| `scenario_universe.ps1` | 共享宇宙端到端（`[-Seed 424242] [-RunMinutes 3] [-Server] [-SkipReload]`）：主机无点击新建宇宙（`ONI_TOGETHER_AUTO=new\|种子\|ip\|端口\|殖民地名`，坏种子自动换下一个）→ `worlds` 核对 16 颗星、6 个打印舱各在一颗母星上、第一批复制人只在起始世界 → **监听模式**：主机开服前已认领起始世界（`claimed=1`），客户端加入并自动认领第一颗空母星（`ONI_TOGETHER_AUTO_CLAIM=first`，客户端自己掷初始复制人），主机自己的 `claim first random` 得到 `AlreadyHasHome`；**`-Server`（专用服务器）**：起始世界空闲，客户端（玩家 A）用 `ONI_TOGETHER_AUTO_CLAIM=<起始世界>` 接手世界生成的复制人（不打印），退出后以玩家 B（`ONI_TOGETHER_PLAYER_KEY`）重进并认领第一颗空母星 → 每次认领后两边的复制人 NetId、是否在打印舱旁、已发现的星球、`claims` 逐项一致，暂停后逐对象 diff → 拒绝路径（客户端本地拒绝、`claim … force` 让主机拒绝、主机认领别人的星和第二颗）→ `save` → 退出 → 主机读档、玩家 A 重进（自动认领仍开着）：认领、母星、复制人都在且没有重复打印，逐对象 diff → 3 倍速跑 `-RunMinutes` 分钟（两颗母星上都有复制人）→ 时钟、清单、逐对象 diff（全部星球）、两边各两次 `toggle`；产物存到 `D:\oni-test\runs\<时间>-universe\`（每个阶段的 `harness\` 和 `Player.log`） |
+| `scenario_claim_ui.ps1` | 选母星界面（`[-Seed 424242] [-Server] [-Crew cards\|random] [-StoryTraits <设置>]`）：新建宇宙（监听主机拥有起始世界 / `-Server` 起始世界空闲，结果行 `dedicated=`、`stories=`）→ 客户端**不带**自动认领加入：界面自己打开，6 行与客户端 `claims` 一致，主客 `stories` 一致 → 真实按钮：稍后、暂停菜单「母星」、Esc（关列表，不开暂停菜单）→ 监听：`-Crew cards` 打开卡片、重掷、返回、再打开、Esc 回列表、再打开、改名、确认（打印出的名字与卡片一致）/ `-Crew random` 主机掷；`-Server`：接手起始世界（不打印）→ 界面关闭、相机切到母星、不能再认领 → 客户端退出重进：有母星的玩家不弹界面，菜单仍可打开；截图 `shot_homes/crew/home/hashome.png`，产物存到 `D:\oni-test\runs\<时间>\` |
 
 路径按测试机 188 写死（游戏在 `D:\steam\steamapps\common\OxygenNotIncluded`，测试副本在 `D:\oni-test`），换机器时修改脚本顶部的变量。
 
@@ -32,7 +33,8 @@ ssh $H 'powershell -NoProfile -ExecutionPolicy Bypass -File D:\oni-test\scripts\
 ssh $H 'powershell -NoProfile -ExecutionPolicy Bypass -File D:\oni-test\scripts\scenario_smoke.ps1 -RunSeconds 45'
 ssh $H 'powershell -NoProfile -ExecutionPolicy Bypass -File D:\oni-test\scripts\scenario_pause.ps1 -Server -RunSeconds 20'
 ssh $H 'powershell -NoProfile -ExecutionPolicy Bypass -File D:\oni-test\scripts\scenario_identity.ps1'
-ssh $H 'powershell -NoProfile -ExecutionPolicy Bypass -File D:\oni-test\scripts\scenario_universe.ps1 -Seed 424242'   # 新建宇宙（世界生成可能要几分钟）
+ssh $H 'powershell -NoProfile -ExecutionPolicy Bypass -File D:\oni-test\scripts\scenario_universe.ps1 -Seed 424242'   # 新建宇宙（世界生成可能要几分钟）；加 -Server 为专用服务器
+ssh $H 'powershell -NoProfile -ExecutionPolicy Bypass -File D:\oni-test\scripts\scenario_claim_ui.ps1 -Seed 424244'   # 选母星界面；-Crew random、-Server、-StoryTraits random
 ```
 
 更新构建：8ka 的 `mod-output/ONI_Together_dev` 经控制机中转，`scp -r` 到测试机的 `D:/oni-test/deploy/<commit>/`，再运行 `deploy_mod.ps1 -Source D:\oni-test\deploy\<commit>\ONI_Together_dev -Expected <sha256>`。
@@ -53,4 +55,5 @@ ssh $H 'powershell -NoProfile -ExecutionPolicy Bypass -File D:\oni-test\scripts\
 - 玩家键（M4 基础）：LAN 下每个实例的 `guid:` 键存在各自重定向的 Klei 根下，`D:\oni-test\<实例>\klei\OxygenNotIncluded\mods\config\ONI_Together\player_key.txt`（真实 Documents 下没有）；删掉它就换一个新玩家。`universe` 打印本机键、星团、存档里的玩家名单（`键=名字@连接号|offline home=母星`）和可认领星球。
 - 主机在每次有人加入时把当前状态写回 `warehouse.sav`（`SaveHelper.GetWorldSave`），所以测试存档会随运行慢慢变化，现在也带着玩家名单；M4 合并前的存档备份在 `D:\oni-test\save-backup\warehouse-pre-m4\`。
 - 共享宇宙命令：`claims [NAME]`（主机：权威母星表；客户端：认领状态机）、`claim 世界|first [random] [force]`（`force` 让客户端跳过本地检查，测主机的拒绝）、`save [路径]`、`worlds [NAME]`（每颗星：起始、已发现、打印舱及其格子、还压在世界生成里的打印舱 `pendingPods`、在世复制人、偏移和尺寸；主客两边都能用）。
+- 选母星界面命令：`picker`（一行状态）、`picker state NAME`（写 `picker_NAME.json`）、`open` / `menu`（暂停菜单的「母星」项）/ `close` / `later`、`select W`、`crew` / `claim`、`reroll I`、`rename I 名字`（卡片自己的改名按钮、输入、回车）、`confirm` / `back`、`esc`（经 `KScreenManager` 的 Esc 键，结果里有 `pauseMenu=`）、`shot NAME`（`ScreenCapture`，写 `shot_NAME.png`；全屏 D3D 用 GDI 截图是白的，要用这个）。按钮一律 `KButton.SignalClick`，置灰的按钮返回 `button disabled`。`stories`：本局的故事特质（`StoryManager` 里的故事、所在星球、状态，随存档保存，主客可比）和新游戏设置。
 - 测试工具写出的 JSON 是无 BOM 的 UTF-8；在 Windows PowerShell 5.1 里要按 UTF-8 读（`Get-OniJson` 已这样做），否则中文的世界名和复制人名会让 `ConvertFrom-Json` 报错。

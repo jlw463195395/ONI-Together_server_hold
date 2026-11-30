@@ -149,6 +149,13 @@ function Save-Phase([string]$Phase) {
         Copy-Item "$script:OniRoot\$instance\Player.log" "$run\$Phase-$instance-Player.log" -ErrorAction SilentlyContinue
     }
 }
+# Tree branches on the client (PlantBranchSync): grown from the host's reports, adopted, refused, or self-destroyed
+# for want of a trunk (the M4 claim-flow loss: a branch spawned without its trunk).
+function Get-BranchLog([string]$Tag) {
+    $missing = Count-Log client 'missing trunk reference'
+    "BRANCHES $Tag client: grown={0} adopted={1} gaveUp={2} refused={3} missingTrunk={4} occupied={5}" -f (Count-Log client '\[PlantBranch\] Grew'), (Count-Log client '\[PlantBranch\] Slot .* takes the host'), (Count-Log client '\[PlantBranch\] Gave up'), (Count-Log client '\[PlantBranch\] Not growing'), $missing, (Count-Log client 'SetOccupyGridSpace already occupied')
+    Check "no branch without a trunk on the client ($Tag)" ($missing -eq 0) "missingTrunk=$missing"
+}
 function Show-LogLines([string]$Instance, [string]$Pattern, [int]$Max) {
     @(Select-String -Path "$script:OniRoot\$Instance\Player.log" -Pattern $Pattern -ErrorAction SilentlyContinue | Select-Object -First $Max) |
         ForEach-Object { $t = $_.Line.Trim(); "  LOG {0}: {1}" -f $Instance, $t.Substring(0, [Math]::Min(230, $t.Length)) }
@@ -268,6 +275,7 @@ try {
     $e = Invoke-EntDiff 'claim'
     $e.Lines
     Check 'per-entity diff 0 after the client claim' ($e.Divergent -eq 0) "divergent=$($e.Divergent)"
+    Get-BranchLog 'claim'
     $p = Test-Toggle host 'False'
     Check 'host resumes after the claim diff' $p.Ok $p.Detail
     # --- 3. the second home (listen: the host's start world, claimed before hosting; dedicated: player B); refusals ---
@@ -312,6 +320,7 @@ try {
         $e = Invoke-EntDiff 'claim2'
         $e.Lines
         Check 'per-entity diff 0 after the second claim' ($e.Divergent -eq 0) "divergent=$($e.Divergent)"
+        Get-BranchLog 'claim2'
         $p = Test-Toggle host 'False'
         Check 'host resumes after the second claim diff' $p.Ok $p.Detail
         $clientHome = $homeB; $clientKey = $keyB # the player connected for the refusals below
@@ -414,6 +423,7 @@ try {
         $e = Invoke-EntDiff 'rejoin'
         $e.Lines
         Check 'per-entity diff 0 after reload and rejoin' ($e.Divergent -eq 0) "divergent=$($e.Divergent)"
+        Get-BranchLog 'rejoin'
 
         # --- 5. both run at speed 3 with crews on two worlds, then compare ---------------------------------
         $s5 = Invoke-Oni host 'status' 20
@@ -448,6 +458,7 @@ try {
         $e = Invoke-EntDiff 'run'
         $e.Lines
         Check 'per-entity diff 0 after the run (all worlds)' ($e.Divergent -eq 0) "divergent=$($e.Divergent)"
+        Get-BranchLog 'run'
         $hd5 = Get-Dupes host 'h5'; $cd5 = Get-Dupes client 'c5'
         $perWorld = foreach ($wid in (@($start.world, $homeA, $homeB) | Sort-Object -Unique)) { "w{0}: host={1} client={2} same={3}" -f $wid, (Get-WorldDupes $hd5 $wid).Count, (Get-WorldDupes $cd5 $wid).Count, ((Get-NetIds (Get-WorldDupes $hd5 $wid)) -eq (Get-NetIds (Get-WorldDupes $cd5 $wid))) }
         Check 'after the run: same crews on the same worlds' ((Get-NetIds $hd5) -eq $allIds -and (Get-NetIds $cd5) -eq $allIds -and @($perWorld | Where-Object { $_ -match 'same=False' }).Count -eq 0) ($perWorld -join '; ')
