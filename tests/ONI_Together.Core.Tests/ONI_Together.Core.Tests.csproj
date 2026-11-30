@@ -15,6 +15,7 @@
     <Compile Include="../../Shared/Diagnostics/EntityOrigin.cs" Link="Production/EntityOrigin.cs" />
     <Compile Include="../../Shared/Sync/CellGatedQueue.cs" Link="Production/CellGatedQueue.cs" />
     <Compile Include="../../Shared/Sync/EntityDigest.cs" Link="Production/EntityDigest.cs" />
+    <Compile Include="../../Shared/Sync/PlantBranchSlots.cs" Link="Production/PlantBranchSlots.cs" />
     <Compile Include="../../Shared/OxySync/InterestGroupIds.cs" Link="Production/InterestGroupIds.cs" />
     <Compile Include="../../Shared/SharedUniverse/*.cs" LinkBase="Production/SharedUniverse" />
   </ItemGroup>

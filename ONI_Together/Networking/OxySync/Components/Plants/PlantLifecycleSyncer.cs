@@ -74,6 +74,15 @@ namespace ONI_Together.Networking.OxySync.Components
             if (!CanBroadcast)
                 return;
 
+            // A branch lives with its trunk: report trunk and slot, never a stand-alone plant (PlantBranchSync).
+            if (receptacleOverride == null && growing != null && PlantBranchSync.IsBranch(growing.gameObject))
+            {
+                if (PlantBranchSync.TryDescribe(growing.gameObject, out var branch))
+                    CallClientRpc(nameof(RpcSpawnBranch), branch.BranchNetId, branch.TrunkNetId, branch.TrunkCell, branch.BranchCell,
+                        branch.Slot, branch.Prefab ?? string.Empty, branch.Maturity);
+                return;
+            }
+
             if (!TryBuildPlantData(growing, out var data, receptacleOverride))
                 return;
 
@@ -89,6 +98,16 @@ namespace ONI_Together.Networking.OxySync.Components
 
             if (!CanBroadcast)
                 return;
+
+            // By NetId or by trunk and slot: the generic removal falls back to the receptacle's occupant, which for the
+            // branch of a planted tree is the trunk.
+            if (growing != null && PlantBranchSync.IsBranch(growing.gameObject))
+            {
+                if (PlantBranchSync.TryDescribe(growing.gameObject, out var branch))
+                    CallClientRpc(nameof(RpcRemoveBranch), branch.BranchNetId, branch.TrunkNetId, branch.TrunkCell, branch.BranchCell,
+                        branch.Slot, branch.Prefab ?? string.Empty);
+                return;
+            }
 
             if (!TryBuildPlantData(growing, out var data))
                 return;
@@ -153,6 +172,77 @@ namespace ONI_Together.Networking.OxySync.Components
 
             if (Game.Instance != null)
                 Game.Instance.StartCoroutine(RetryRemovePlant(data));
+        }
+
+        /// <summary>A branch the host's trunk grew in <paramref name="slot"/> (see PlantBranchSync).</summary>
+        [ClientRpc(SendMode = (int)PacketSendMode.ReliableImmediate)]
+        private void RpcSpawnBranch(int branchNetId, int trunkNetId, int trunkCell, int branchCell, int slot, string branchPrefab, float maturity)
+        {
+            using var _ = Profiler.Scope();
+
+            if (MultiplayerSession.IsHost || Grid.WidthInCells == 0)
+                return;
+
+            var data = new PlantBranchSync.BranchData
+            {
+                BranchNetId = branchNetId,
+                TrunkNetId = trunkNetId,
+                TrunkCell = trunkCell,
+                BranchCell = branchCell,
+                Slot = slot,
+                Prefab = branchPrefab,
+                Maturity = maturity,
+            };
+            bool retry;
+            try
+            {
+                IsApplyingState = true;
+                if (PlantBranchSync.TrySpawn(data, 0, out retry))
+                    return;
+            }
+            catch (System.Exception ex)
+            {
+                DebugConsole.LogError($"[PlantBranch] Error growing {data}: {ex}");
+                return;
+            }
+            finally
+            {
+                IsApplyingState = false;
+            }
+            if (retry && Game.Instance != null)
+                Game.Instance.StartCoroutine(PlantBranchSync.RetrySpawn(data));
+        }
+
+        [ClientRpc(SendMode = (int)PacketSendMode.ReliableImmediate)]
+        private void RpcRemoveBranch(int branchNetId, int trunkNetId, int trunkCell, int branchCell, int slot, string branchPrefab)
+        {
+            using var _ = Profiler.Scope();
+
+            if (MultiplayerSession.IsHost || Grid.WidthInCells == 0)
+                return;
+
+            var data = new PlantBranchSync.BranchData
+            {
+                BranchNetId = branchNetId,
+                TrunkNetId = trunkNetId,
+                TrunkCell = trunkCell,
+                BranchCell = branchCell,
+                Slot = slot,
+                Prefab = branchPrefab,
+            };
+            try
+            {
+                IsApplyingState = true;
+                PlantBranchSync.Remove(data);
+            }
+            catch (System.Exception ex)
+            {
+                DebugConsole.LogError($"[PlantBranch] Error removing {data}: {ex}");
+            }
+            finally
+            {
+                IsApplyingState = false;
+            }
         }
 
         private static IEnumerator RetrySpawnPlant(PlantData data)

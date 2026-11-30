@@ -43,7 +43,8 @@ namespace ONI_Together.Patches.World.Plants
 					return;
 				if (PlantLifecycleSyncer.IsApplyingState || __instance == null)
 					return;
-				if (!__instance.IsWildPlanted())
+				// Branches are reported with their trunk, planted tree or wild (PlantBranchSync).
+				if (!__instance.IsWildPlanted() && !PlantBranchSync.IsBranch(__instance.gameObject))
 					return;
 
 				PlantLifecycleSyncer.Instance?.BroadcastSpawn(__instance);
