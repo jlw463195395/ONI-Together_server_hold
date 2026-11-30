@@ -86,7 +86,10 @@ namespace ONI_Together.Networking.Packets.Core
 
 			if (player == null)
 			{
-				DebugConsole.LogError("Tried to update ready state for a null player", false);
+				// Normal while joining: the client sends Loading and closes its first connection to load the save, and the
+				// host may handle the status after the disconnect removed that player (188: about every other join). It used
+				// to be a soft "-[ERROR]" log line, which the runtime scenarios count as a failure.
+				DebugConsole.Log($"[ClientReadyStatusPacket] {Status} from {SenderId}, who is no longer connected; ignored");
 				return;
 			}
 
