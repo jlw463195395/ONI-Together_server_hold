@@ -100,7 +100,7 @@ static class PerPlayerTests
 
     static void Routing()
     {
-        Func<int, string?> owners = id => id == 1 ? KeyA : id == 2 ? KeyB : null;
+        System.Func<int, string?> owners = id => id == 1 ? KeyA : id == 2 ? KeyB : null;
         Equal(KeyA, ResearchRouting.RouteOwner(1, owners, KeyHost));
         Equal(KeyB, ResearchRouting.RouteOwner(2, owners, KeyHost));
         Equal(KeyHost, ResearchRouting.RouteOwner(7, owners, KeyHost));
@@ -322,7 +322,7 @@ static class PerPlayerTests
 
     // ---- helpers ------------------------------------------------------------------------------
 
-    static T RoundTrip<T>(Action<BinaryWriter> write, Func<BinaryReader, T> read)
+    static T RoundTrip<T>(System.Action<BinaryWriter> write, System.Func<BinaryReader, T> read)
     {
         var ms = new MemoryStream();
         using (var w = new BinaryWriter(ms, System.Text.Encoding.UTF8, true))
@@ -331,7 +331,7 @@ static class PerPlayerTests
         return read(new BinaryReader(ms));
     }
 
-    static void Throws(Action action)
+    static void Throws(System.Action action)
     {
         try { action(); }
         catch (InvalidDataException) { return; }

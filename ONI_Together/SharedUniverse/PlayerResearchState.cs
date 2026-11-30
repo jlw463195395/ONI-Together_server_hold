@@ -41,6 +41,9 @@ namespace ONI_Together.SharedUniverse
 		private bool _mirrorPending;
 		private bool _broadcastPending;
 		private bool _flushing;
+		private bool _uiDirty;
+		private int _defaultOwnerFrame = -1;
+		private string _defaultOwnerCached = ResearchRouting.Unowned;
 		private string _hostDefaultOwner = ResearchRouting.Unowned;
 		private readonly Dictionary<string, string> _hostNames = new Dictionary<string, string>(System.StringComparer.Ordinal);
 		private readonly Dictionary<string, TechInstance> _activeCache = new Dictionary<string, TechInstance>(System.StringComparer.Ordinal);
@@ -145,7 +148,13 @@ namespace ONI_Together.SharedUniverse
 		{
 			if (!IsAuthority)
 				return _hostDefaultOwner;
-			return ResearchRouting.DefaultOwner(SharedUniverseSettings.IsDedicatedServer, PerPlayerOwnership.LocalKey, PerPlayerOwnership.HomeOwnersInFirstSeenOrder());
+			// Stations ask several times per frame; the registry and claims change far less often.
+			if (_defaultOwnerFrame != UnityEngine.Time.frameCount)
+			{
+				_defaultOwnerFrame = UnityEngine.Time.frameCount;
+				_defaultOwnerCached = ResearchRouting.DefaultOwner(SharedUniverseSettings.IsDedicatedServer, PerPlayerOwnership.LocalKey, PerPlayerOwnership.HomeOwnersInFirstSeenOrder());
+			}
+			return _defaultOwnerCached;
 		}
 
 		/// <summary>The queue vanilla shows here: the local player's, except on a dedicated server (the default owner's).</summary>
@@ -156,7 +165,11 @@ namespace ONI_Together.SharedUniverse
 			return PerPlayerOwnership.LocalKey;
 		}
 
-		public string RouteOwner(int worldId) => ResearchRouting.RouteOwner(worldId, PerPlayerOwnership.OwnerOfWorld, DefaultOwner());
+		public string RouteOwner(int worldId)
+		{
+			string owner = ResearchRouting.RouteOwner(worldId, PerPlayerOwnership.OwnerOfWorld, null);
+			return owner.Length > 0 ? owner : DefaultOwner();
+		}
 
 		public bool TryGetHostName(string key, out string name) => _hostNames.TryGetValue(key ?? string.Empty, out name);
 
@@ -177,7 +190,12 @@ namespace ONI_Together.SharedUniverse
 			return active;
 		}
 
-		private void Invalidate() => _activeCache.Clear();
+		private void Invalidate()
+		{
+			_activeCache.Clear();
+			_defaultOwnerFrame = -1;
+			_uiDirty = true;
+		}
 
 		// ---- host operations ------------------------------------------------------------------------
 
@@ -204,6 +222,7 @@ namespace ONI_Together.SharedUniverse
 			}
 			using (ResearchScope.Outer())
 				research.NotifyResearchCenters(GameHashes.ResearchPointsChanged, null);
+			_uiDirty = true;
 			Flush();
 		}
 
@@ -360,7 +379,7 @@ namespace ONI_Together.SharedUniverse
 		/// <summary>Runs the deferred mirror and broadcast once no station scope is open.</summary>
 		public void Flush()
 		{
-			if (_inMirror || _flushing || ResearchScope.Depth > 0)
+			if (_inMirror || _flushing || ResearchScope.Depth > 0 || !(_mirrorPending || _broadcastPending || _uiDirty))
 				return;
 			_flushing = true;
 			try
@@ -372,7 +391,8 @@ namespace ONI_Together.SharedUniverse
 				}
 				if (_broadcastPending && IsAuthority)
 					Broadcast(true);
-				ResearchUi.Refresh();
+				if (_uiDirty && ResearchUi.Refresh(throttled: true))
+					_uiDirty = false;
 			}
 			finally
 			{

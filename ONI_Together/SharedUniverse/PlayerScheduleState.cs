@@ -253,23 +253,45 @@ namespace ONI_Together.SharedUniverse
 					usage[current] = usage.TryGetValue(current, out int n) ? n + 1 : 1;
 			}
 			var home = state.HomeScheduleOf(key);
-			bool created = false;
+			string how = "kept";
 			if (home == null)
 			{
 				Schedule template = null;
 				foreach (var pair in usage)
 					if (template == null || pair.Value > usage[template])
 						template = pair.Key;
-				var blocks = template != null ? template.GetBlocks() : Schedule.GetScheduleBlocksFromGroupDefaults(Db.Get().ScheduleGroups.allGroups);
-				home = state.CreateSchedule(string.Format(PER_PLAYER.SCHEDULE_NAME_FORMAT, PerPlayerOwnership.NameOf(key)), blocks, template?.alarmActivated ?? true, key);
-				created = true;
+				if (template != null && state.OwnerOf(template) == null && OnlyHolds(template, residents))
+				{
+					// The colony's own shared schedule (the worldgen crew's "Default Schedule"): the claimer takes it over.
+					state.SetOwnerLocal(template, key);
+					home = template;
+					how = "adopted";
+				}
+				else
+				{
+					var blocks = template != null ? template.GetBlocks() : Schedule.GetScheduleBlocksFromGroupDefaults(Db.Get().ScheduleGroups.allGroups);
+					home = state.CreateSchedule(string.Format(PER_PLAYER.SCHEDULE_NAME_FORMAT, PerPlayerOwnership.NameOf(key)), blocks, template?.alarmActivated ?? true, key);
+					how = "created";
+				}
 			}
 			int moved = 0;
 			foreach (var dupe in residents)
 				if (state.Move(dupe, home, broadcast: true))
 					moved++;
 			state.BroadcastFull();
-			DebugConsole.Log($"[PerPlayer] Home w{worldId} of {PlayerKey.Abbreviate(key)}: schedule '{home.name}'{(created ? " created" : string.Empty)}, {moved} duplicants moved in.");
+			DebugConsole.Log($"[PerPlayer] Home w{worldId} of {PlayerKey.Abbreviate(key)}: schedule '{home.name}' {how}, {moved} duplicants moved in.");
+		}
+
+		/// <summary>Every duplicant assigned to the schedule is one of <paramref name="residents"/>.</summary>
+		private static bool OnlyHolds(Schedule schedule, List<Schedulable> residents)
+		{
+			foreach (var r in schedule.GetAssigned())
+			{
+				var dupe = r?.Get();
+				if (dupe != null && !residents.Contains(dupe))
+					return false;
+			}
+			return true;
 		}
 
 		/// <summary>Adds a schedule with these blocks and owner here and on every other peer.</summary>

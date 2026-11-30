@@ -52,26 +52,34 @@ namespace ONI_Together.SharedUniverse
 			}
 		}
 
-		/// <summary>Updates (and on first use creates) the label; hides it in global mode.</summary>
-		public static void Refresh()
+		private static float _lastRefresh = -10f;
+
+		/// <summary>
+		/// Updates (and on first use creates) the label; hides it in global mode. Only while the screen is shown;
+		/// <paramref name="throttled"/> (points arriving) at most twice a second. False when it skipped a throttled update.
+		/// </summary>
+		public static bool Refresh(bool throttled = false)
 		{
 			try
 			{
 				var screen = Screen;
-				if (screen == null)
-					return;
+				if (screen == null || !screen.IsScreenActive())
+					return true;
+				if (throttled && UnityEngine.Time.unscaledTime - _lastRefresh < 0.5f)
+					return false;
+				_lastRefresh = UnityEngine.Time.unscaledTime;
 				var state = PlayerResearchState.Instance;
 				bool show = state != null && state.IsPerPlayer;
 				if (!show)
 				{
 					if (_label != null)
 						_label.SetActive(false);
-					return;
+					return true;
 				}
 				if (_label == null || _labelScreen != screen)
 					Create(screen);
 				if (_label == null)
-					return;
+					return true;
 				_label.SetActive(true);
 				var text = _label.GetComponentInChildren<LocText>();
 				if (text != null)
@@ -82,6 +90,7 @@ namespace ONI_Together.SharedUniverse
 			{
 				Warn("label", ex);
 			}
+			return true;
 		}
 
 		public static string BuildText(PlayerResearchState state)
