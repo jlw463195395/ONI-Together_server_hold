@@ -16,6 +16,28 @@ namespace ONI_Together.Patches.GamePatches
 	// Note: ImmigrantScreen logic is complex. This is a partial implementation.
 	// We need to sync the containers (Care Packages / Duplicants)
 
+	/// <summary>
+	/// Safety net for the card coroutine CharacterContainer.SetAttributes: in a session a card can be rebuilt
+	/// from synced options while it runs. A NullReferenceException there would be shown as a crash screen;
+	/// end the coroutine quietly instead.
+	/// </summary>
+	[HarmonyPatch]
+	public static class CharacterContainerSetAttributesGuard
+	{
+		static System.Reflection.MethodBase TargetMethod() =>
+			AccessTools.EnumeratorMoveNext(AccessTools.Method(typeof(CharacterContainer), "SetAttributes"));
+
+		static System.Exception Finalizer(System.Exception __exception)
+		{
+			if (__exception is System.NullReferenceException && MultiplayerSession.InActiveSession)
+			{
+				DebugConsole.LogWarning("[ImmigrantScreen] a printing-pod card was rebuilt while it set its attributes; skipped");
+				return null;
+			}
+			return __exception;
+		}
+	}
+
 	public static class ImmigrantScreenPatch
 	{
 		// Options locked for the current cycle (first opener wins), keyed by the printing pod's world when the shared
@@ -365,7 +387,15 @@ namespace ONI_Together.Patches.GamePatches
 			///Clearing existing containers
 			instance.containers.ForEach(delegate (ITelepadDeliverableContainer cc)
 			{
-				Object.Destroy(cc.GetGameObject());
+				var go = cc.GetGameObject();
+				if (go == null) return;
+				// A card can still run its own coroutines (CharacterContainer.SetAttributes after a reroll);
+				// stop them before the card goes away, or they hit destroyed UI and ONI shows a crash screen
+				// (play test with friends: two quick DGSM rerolls, then the host's refreshed options arrived).
+				foreach (var behaviour in go.GetComponentsInChildren<MonoBehaviour>(true))
+					if (behaviour != null) behaviour.StopAllCoroutines();
+				go.SetActive(false);
+				Object.Destroy(go);
 			});
 			instance.containers.Clear();
 
