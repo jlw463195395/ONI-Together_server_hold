@@ -210,6 +210,9 @@ namespace ONI_Together.Networking.Synchronization
 					if (item.NetId != 0) claimed[item.NetId] = StorageKey(s.HolderNetId, s.Index);
 			foreach (var s in state.Storages)
 				Queue.Enqueue(new Pending { Entry = s, Claimed = claimed });
+			// Right away while the frame budget lasts: a store or removal packet right behind this state must land on top of
+			// it, not be undone by it a frame later.
+			Drain();
 		}
 
 		private static long StorageKey(int holder, int index) => ((long)holder << 8) | (uint)index;
@@ -217,9 +220,14 @@ namespace ONI_Together.Networking.Synchronization
 		/// <summary>Client, every frame: apply queued storage states within the frame budget.</summary>
 		internal static void ClientTick()
 		{
+			Budget.NewFrame();
+			Drain();
+		}
+
+		private static void Drain()
+		{
 			if (Queue.Count == 0) return;
 			if (MultiplayerSession.IsHost || !Utils.IsInGame()) { Queue.Clear(); return; }
-			Budget.NewFrame();
 			while (Queue.Count > 0)
 			{
 				var pending = Queue.Peek();
