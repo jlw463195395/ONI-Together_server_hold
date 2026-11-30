@@ -45,8 +45,15 @@ namespace ONI_Together.Networking.OxySync.Packets
             if (!MultiplayerSession.IsHost) return;
 
             if (!SyncBehaviourResolver.TryResolve(NetId, BehaviourId, out var behaviour))
+            {
+                Shared.Sync.EntitySyncCounters.CommandsUnresolved++;
+                Shared.Sync.EntitySyncCounters.RecordTarget(Shared.Sync.EntitySyncCounters.CommandTargets, NetId, "(unresolved)");
                 return;
+            }
 
+            // netstats "commandTargets": which object each NetId's commands reached (play-test lead: unanswered requests).
+            Shared.Sync.EntitySyncCounters.RecordTarget(Shared.Sync.EntitySyncCounters.CommandTargets, NetId,
+                $"{behaviour.UnderlyingType?.Name} on {(behaviour.GameObject != null ? behaviour.GameObject.name : "?")}");
             behaviour.InvokeCommand(MethodHash, Args);
         }
     }

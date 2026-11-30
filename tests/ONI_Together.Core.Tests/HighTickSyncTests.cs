@@ -25,7 +25,31 @@ static class HighTickSyncTests
         ("off-world schedule: a slot sends only after a change", OffWorldOnlyChanges),
         ("viewer tier: full rate on the same or an unknown world", ViewerTierRule),
         ("sync cadence: a 30 Hz behaviour sends at ~30 Hz whether ticks come at 31, 60 or 128 per second", SyncCadenceRates),
+        ("resync backoff: unanswered position requests slow to one per 30 s", ResyncBackoffSchedule),
     };
+
+    static void ResyncBackoffSchedule()
+    {
+        Equal(0.5, ResyncBackoff.DelayAfter(0));
+        Equal(0.5, ResyncBackoff.DelayAfter(1));
+        Equal(1.0, ResyncBackoff.DelayAfter(2));
+        Equal(16.0, ResyncBackoff.DelayAfter(6));
+        Equal(30.0, ResyncBackoff.DelayAfter(7));
+        Equal(30.0, ResyncBackoff.DelayAfter(1000));
+        // Requests in 10 minutes from one entity nobody answers: was 1200 (every 0.5 s), now 7 + (600 - 31.5) / 30.
+        double t = 0; int requests = 0, unanswered = 0;
+        while (t < 600) { requests++; unanswered++; t += ResyncBackoff.DelayAfter(unanswered); }
+        True(requests <= 30);
+        // The table keeps the first 64 targets and counts repeats.
+        EntitySyncCounters.Reset();
+        for (int i = 0; i < 100; i++) EntitySyncCounters.RecordTarget(EntitySyncCounters.ResyncTargets, i, "e" + i);
+        EntitySyncCounters.RecordTarget(EntitySyncCounters.ResyncTargets, 5, "other");
+        Equal(64, EntitySyncCounters.ResyncTargets.Count);
+        Equal(2L, EntitySyncCounters.ResyncTargets[5].Count);
+        Equal("e5", EntitySyncCounters.ResyncTargets[5].Name);
+        EntitySyncCounters.Reset();
+        Equal(0, EntitySyncCounters.ResyncTargets.Count);
+    }
 
     // Sends of a behaviour with send interval `interval` over 10 s when the sync tick runs every `tick` seconds
     // (OxySyncManager.ProcessBehaviourTick with float unscaled time, as in the game).

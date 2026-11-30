@@ -231,6 +231,7 @@ namespace ONI_Together.Networking.OxySync.Components
             bool flipX = kbac != null && kbac.FlipX;
             bool flipY = kbac != null && kbac.FlipY;
             NavType navType = navigator != null && navigator.CurrentNavType != NavType.NumNavTypes ? navigator.CurrentNavType : NavType.Floor;
+            EntitySyncCounters.ResyncServed++;
             CallTargetRpc(requesterId, nameof(TargetRpcReceiveFullState), transform.position, flipX, flipY, navType);
         }
 
@@ -238,6 +239,7 @@ namespace ONI_Together.Networking.OxySync.Components
         private void TargetRpcReceiveFullState(Vector3 position, bool flipX, bool flipY, NavType navType)
         {
             EntitySyncCounters.ResyncApplied++;
+            _unansweredRequests = 0;
             // The reply is the host's current state: whatever was still held back is older.
             FlushVisuals(all: true);
             _lastVisualDue = 0;
