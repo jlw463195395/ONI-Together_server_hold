@@ -237,7 +237,10 @@ namespace ONI_Together.Networking.Components
 			SyncSandboxMode();
 
 			if (!MultiplayerSession.IsHost)
+			{
+				ONI_Together.Networking.Synchronization.WorldViewRegistry.ClientTick();
 				return;
+			}
 
 			// Update game info even when no clients connected (for lobby browser)
 			// This runs every 5 seconds regardless of client count

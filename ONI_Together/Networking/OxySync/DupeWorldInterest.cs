@@ -1,0 +1,209 @@
+using System;
+using System.Collections.Generic;
+using ONI_Together.Misc;
+using ONI_Together.Networking.OxySync.Packets;
+using ONI_Together.Networking.Packets.Architecture;
+using ONI_Together.Networking.Synchronization;
+using Shared.OxySync;
+using Shared.Sync;
+
+namespace ONI_Together.Networking.OxySync
+{
+    /// <summary>
+    /// Host (M5 high-tick sync): duplicant state that OxySync broadcasts (interest group -1: the position handler
+    /// at 30 Hz and the vitals) goes at full rate only to the players viewing the duplicant's world
+    /// (WorldViewRegistry). Players on other worlds get a full snapshot of the behaviour at a low rate instead
+    /// (positions DupeOffWorldHz, vitals every 5 s), so UI that lists the duplicants of every world (vitals, the
+    /// world selector's counts, "jump to") stays current; a player who switches worlds gets that world's
+    /// snapshots at once. Players whose world is unknown keep the full rate. Off (DupeWorldInterest=false):
+    /// OxySync broadcasts as before.
+    /// </summary>
+    internal static class DupeWorldInterest
+    {
+        private sealed class Track
+        {
+            public ISyncBehaviour Behaviour;
+            public long Key;
+            public bool IsTransform;
+        }
+
+        private static readonly Dictionary<ISyncBehaviour, Track> Tracks = new Dictionary<ISyncBehaviour, Track>();
+        private static readonly List<Track> TrackList = new List<Track>();
+        private static readonly HashSet<ISyncBehaviour> NotDupes = new HashSet<ISyncBehaviour>();
+        private static readonly OffWorldSchedule Schedule = new OffWorldSchedule();
+        private static readonly Dictionary<ulong, int> SwitchedTo = new Dictionary<ulong, int>();
+        private static readonly List<MultiplayerPlayer> Recipients = new List<MultiplayerPlayer>();
+        private static double _nextCleanup;
+
+        public static long FullRateSends, SkippedSends, SnapshotsBuilt, SnapshotSends, SwitchSends;
+
+        public static bool Enabled => HighTickSettings.DupeWorldInterest && MultiplayerSession.IsHost;
+
+        private static bool IsRecipient(MultiplayerPlayer player) =>
+            player != null && player.PlayerId != MultiplayerSession.HostUserID && player.Connection != null && player.ProtocolVerified;
+
+        /// <summary>
+        /// OxySyncManager: a change set of a group -1 behaviour. Returns true when this sent it (to the players
+        /// viewing the duplicant's world); false leaves it to the normal broadcast.
+        /// </summary>
+        public static bool TrySendDelta(ISyncBehaviour behaviour, IPacket packet, PacketSendMode mode)
+        {
+            if (!Enabled) return false;
+            if (GetTrack(behaviour) == null) return false;
+            int world = behaviour.GetMyWorldId();
+            if (world < 0) return false;
+            foreach (var player in MultiplayerSession.ConnectedPlayers.Values)
+            {
+                if (!IsRecipient(player)) continue;
+                if (ViewerTier.FullRate(WorldViewRegistry.GetActiveWorld(player.PlayerId), world))
+                {
+                    PacketSender.SendToPlayer(player.PlayerId, packet, mode);
+                    FullRateSends++;
+                }
+                else
+                {
+                    SkippedSends++;
+                }
+            }
+            return true;
+        }
+
+        /// <summary>Host: a player reported a new active world; its duplicants get a snapshot at the next tick.</summary>
+        public static void OnViewerWorldChanged(ulong playerId, int world)
+        {
+            if (world >= 0) SwitchedTo[playerId] = world;
+        }
+
+        /// <summary>OxySyncManager, every server tick after the change sets: the low-rate snapshots.</summary>
+        public static void Tick(double now)
+        {
+            if (!Enabled)
+            {
+                SwitchedTo.Clear();
+                return;
+            }
+            if (now >= _nextCleanup)
+            {
+                _nextCleanup = now + 10.0;
+                NotDupes.RemoveWhere(b => b == null || b.IsDestroyed);
+            }
+            if (TrackList.Count == 0) return;
+
+            Recipients.Clear();
+            foreach (var player in MultiplayerSession.ConnectedPlayers.Values)
+                if (IsRecipient(player)) Recipients.Add(player);
+            if (Recipients.Count == 0)
+            {
+                SwitchedTo.Clear();
+                return;
+            }
+
+            double fast = 1.0 / HighTickSettings.DupeOffWorldHz;
+            for (int i = TrackList.Count - 1; i >= 0; i--)
+            {
+                var track = TrackList[i];
+                var behaviour = track.Behaviour;
+                if (behaviour == null || behaviour.IsDestroyed)
+                {
+                    Tracks.Remove(behaviour);
+                    TrackList.RemoveAt(i);
+                    Schedule.Forget(track.Key);
+                    continue;
+                }
+                if (behaviour.NetId == 0) continue;
+                int world = behaviour.GetMyWorldId();
+                if (world < 0) continue; // between worlds: the broadcast path sends it
+
+                bool due = Schedule.IsDue(track.Key, now, track.IsTransform ? fast : HighTickSettings.DupeOffWorldSlowSeconds);
+                if (!due && SwitchedTo.Count == 0) continue;
+
+                IPacket snapshot = null;
+                foreach (var player in Recipients)
+                {
+                    bool offWorld = !ViewerTier.FullRate(WorldViewRegistry.GetActiveWorld(player.PlayerId), world);
+                    bool switched = SwitchedTo.TryGetValue(player.PlayerId, out int to) && to == world;
+                    if (!(due && offWorld) && !switched) continue;
+                    if (snapshot == null)
+                    {
+                        snapshot = BuildSnapshot(behaviour);
+                        if (snapshot == null) break;
+                        SnapshotsBuilt++;
+                    }
+                    PacketSender.SendToPlayer(player.PlayerId, snapshot, PacketSendMode.Unreliable);
+                    SnapshotSends++;
+                    if (switched) SwitchSends++;
+                }
+            }
+            SwitchedTo.Clear();
+        }
+
+        private static Track GetTrack(ISyncBehaviour behaviour)
+        {
+            if (behaviour == null) return null;
+            if (Tracks.TryGetValue(behaviour, out var track)) return track;
+            if (NotDupes.Contains(behaviour)) return null;
+            var go = behaviour.GameObject;
+            if (go == null || !go.TryGetComponent<MinionIdentity>(out _))
+            {
+                NotDupes.Add(behaviour);
+                return null;
+            }
+            track = new Track
+            {
+                Behaviour = behaviour,
+                Key = ((long)behaviour.NetId << 16) ^ (uint)behaviour.BehaviourId,
+                IsTransform = behaviour is NativeSyncBehaviour native && native.Native is NetworkTransform,
+            };
+            Tracks[behaviour] = track;
+            TrackList.Add(track);
+            return track;
+        }
+
+        /// <summary>Every broadcast SyncVar of the behaviour, as one packet (a field with its own interest group is left out).</summary>
+        private static IPacket BuildSnapshot(ISyncBehaviour behaviour)
+        {
+            behaviour.RefreshSyncVars();
+            int count = behaviour.SyncVarCount;
+            if (count == 0) return null;
+            var updates = new List<(int Hash, Variant Value)>(count);
+            for (int i = 0; i < count; i++)
+            {
+                var field = behaviour.GetSyncVar(i);
+                int group = field.InterestGroup == -1 ? behaviour.InterestGroup : field.InterestGroup;
+                if (group != -1) continue;
+                updates.Add((field.Hash, VariantHelper.ObjectToVariant(field.GetValue())));
+            }
+            if (updates.Count == 0) return null;
+            long timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            if (updates.Count == 1)
+            {
+                return new SyncVarPacket
+                {
+                    NetId = behaviour.NetId,
+                    BehaviourId = behaviour.BehaviourId,
+                    FieldHash = updates[0].Hash,
+                    Value = updates[0].Value,
+                    Timestamp = timestamp,
+                };
+            }
+            return new SyncVarBatchPacket(behaviour.NetId, behaviour.BehaviourId, updates) { Timestamp = timestamp };
+        }
+
+        public static void ResetCounters()
+        {
+            FullRateSends = SkippedSends = SnapshotsBuilt = SnapshotSends = SwitchSends = 0;
+        }
+
+        public static Dictionary<string, object> Describe() => new Dictionary<string, object>
+        {
+            ["enabled"] = Enabled,
+            ["tracked"] = TrackList.Count,
+            ["fullRateSends"] = FullRateSends,
+            ["skippedSends"] = SkippedSends,
+            ["snapshotsBuilt"] = SnapshotsBuilt,
+            ["snapshotSends"] = SnapshotSends,
+            ["switchSends"] = SwitchSends,
+            ["views"] = WorldViewRegistry.Describe(),
+        };
+    }
+}
