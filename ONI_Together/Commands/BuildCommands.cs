@@ -158,18 +158,16 @@ namespace ONI_Together.Commands
 			return site;
 		}
 
-		/// <summary>0 nothing of this building, 1 its construction site, 2 the finished building, on its layers in the cell.</summary>
+		/// <summary>
+		/// 0 nothing of this building, 1 its construction site, 2 the finished building, on its layers in the cell. A
+		/// replacement site (a tile replacing a tile of the same building in another material) counts before the tile
+		/// it replaces, so a refused replacement is told apart from the tile that was already there.
+		/// </summary>
 		public static byte State(BuildingDef def, int cell, ObjectLayer layer, out GameObject found)
 		{
 			found = null;
 			if (def == null || !Grid.IsValidCell(cell))
 				return 0;
-			var go = Grid.Objects[cell, (int)layer];
-			if (IsOf(go, def))
-			{
-				found = go;
-				return (byte)(go.GetComponent<Constructable>() != null ? 1 : 2);
-			}
 			if (def.ReplacementLayer != ObjectLayer.NumLayers)
 			{
 				var replacement = Grid.Objects[cell, (int)def.ReplacementLayer];
@@ -178,6 +176,12 @@ namespace ONI_Together.Commands
 					found = replacement;
 					return 1;
 				}
+			}
+			var go = Grid.Objects[cell, (int)layer];
+			if (IsOf(go, def))
+			{
+				found = go;
+				return (byte)(go.GetComponent<Constructable>() != null ? 1 : 2);
 			}
 			return 0;
 		}
