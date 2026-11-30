@@ -448,6 +448,7 @@ public static class SaveHelper
 
 		var path = SaveLoader.GetActiveSaveFilePath();
 		SaveLoader.Instance.Save(path); // Saves current state to that file
+		ONI_Together.Networking.Synchronization.CellDeltaSyncer.OnTransferSaveTaken(); // M5: the joiner's cell baseline
 		return File.ReadAllBytes(path);
 	}
 

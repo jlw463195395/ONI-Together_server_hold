@@ -51,6 +51,7 @@ namespace ONI_Together.Networking.Transport.Steam
                     size = bytes.Length
                 });
                 NetIdActivityTracker.RecordOutgoing(packet, bytes.Length);
+                NetStats.RecordSent(conn, packet, bytes.Length, isReliable);
                 return true;
             }
 
@@ -109,6 +110,7 @@ namespace ONI_Together.Networking.Transport.Steam
                             size = item.bytes.Length
                         });
                         NetIdActivityTracker.RecordOutgoing(item.packet, item.bytes.Length);
+                        NetStats.RecordSent(item.conn, item.packet, item.bytes.Length, (item.sendFlags & 8) != 0);
                     }
                     else if (result == EResult.k_EResultLimitExceeded)
                     {

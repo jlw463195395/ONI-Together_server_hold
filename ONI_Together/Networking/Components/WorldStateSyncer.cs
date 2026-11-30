@@ -268,13 +268,26 @@ namespace ONI_Together.Networking.Components
 
 			try
 			{
-				// Adaptive gas sync based on FPS and client count
-				_effectiveGasInterval = GAS_SYNC_INTERVAL * GetSyncMultiplier();
-
-				if (Time.unscaledTime - _lastGasSyncTime > _effectiveGasInterval)
+				if (ONI_Together.Networking.Synchronization.CellDeltaSyncer.Enabled)
 				{
-					_lastGasSyncTime = Time.unscaledTime;
-					SyncGasLiquid();
+					// M5: per-player cell deltas by interest. Dropping the legacy shadow means a switch
+					// back to the legacy scan starts from the grid instead of a burst of stale changes.
+					_shadowElements = null;
+					_shadowMass = null;
+					ONI_Together.Networking.Synchronization.CellDeltaSyncer.Tick();
+				}
+				else
+				{
+					ONI_Together.Networking.Synchronization.CellDeltaSyncer.Release();
+
+					// Adaptive gas sync based on FPS and client count
+					_effectiveGasInterval = GAS_SYNC_INTERVAL * GetSyncMultiplier();
+
+					if (Time.unscaledTime - _lastGasSyncTime > _effectiveGasInterval)
+					{
+						_lastGasSyncTime = Time.unscaledTime;
+						SyncGasLiquid();
+					}
 				}
 
 				// Staggered syncs - one per second (each runs every 4s but distributed)

@@ -347,6 +347,7 @@ namespace ONI_Together.Networking.Transport.External
 
                 try
                 {
+                    ONI_Together.DebugTools.NetStats.SetReceiveContext(senderId);
                     PacketHandler.HandleIncoming(payload);
                 }
                 catch (Exception ex)

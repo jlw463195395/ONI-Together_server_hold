@@ -87,6 +87,9 @@ namespace ONI_Together.Networking.Packets.Architecture
 					: throw new InvalidOperationException($"No packet registered for type {type}");
 		}
 
+        /// <summary>The registered type of a packet id (NetStats names its rows with it).</summary>
+        public static bool TryGetPacketType(int id, out Type type) => _PacketTypes.TryGetValue(id, out type);
+
         public static int GetPacketId(IPacket packet)
         {
 	        using var scope = Profiler.Scope();

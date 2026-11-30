@@ -194,6 +194,7 @@ namespace ONI_Together.Networking.Transport.Steam
 
                     try
                     {
+                        NetStats.SetReceiveContext(MultiplayerSession.HostUserID, (msg.m_nFlags & 8) != 0);
                         PacketHandler.HandleIncoming(data);
                     }
                     catch (Exception ex)

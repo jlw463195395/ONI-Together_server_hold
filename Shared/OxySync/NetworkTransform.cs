@@ -86,6 +86,9 @@ namespace Shared.OxySync
 
             if (fieldHash == NetPositionHash || fieldHash == NetRotationHash || fieldHash == NetScaleHash)
             {
+                // Host send time to apply (both use UTC ms; exact when host and client share a machine).
+                if (fieldHash == NetPositionHash)
+                    Shared.Sync.SyncLatency.Positions.Record(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - timestamp);
                 AddSnapshot(timestamp);
             }
         }

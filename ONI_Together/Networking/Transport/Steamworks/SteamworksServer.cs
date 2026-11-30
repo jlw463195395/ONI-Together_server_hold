@@ -225,6 +225,7 @@ namespace ONI_Together.Networking.Transport.Steam
 
                     try
                     {
+                        NetStats.SetReceiveContext(msg.m_identityPeer.GetSteamID64(), (msg.m_nFlags & 8) != 0);
                         PacketHandler.HandleIncoming(bytes);
                     }
                     catch (Exception ex)

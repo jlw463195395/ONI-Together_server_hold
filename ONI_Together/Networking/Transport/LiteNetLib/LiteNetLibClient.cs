@@ -54,7 +54,7 @@ namespace ONI_Together.Networking.Transport.Lan
         public static int MaxServerCapacity { get; internal set; } = 16;
         public override bool IsLoadingReconnect { get; set; }
 
-        private static readonly ConcurrentQueue<byte[]> _incomingPackets = new ConcurrentQueue<byte[]>();
+        private static readonly ConcurrentQueue<(byte[] data, bool reliable)> _incomingPackets = new ConcurrentQueue<(byte[], bool)>();
 
         // Network health
         private const int JITTER_SAMPLE_COUNT = 20;
@@ -320,7 +320,7 @@ namespace ONI_Together.Networking.Transport.Lan
         private void OnNetworkReceive(NetPeer peer, NetPacketReader reader, byte channelNumber, DeliveryMethod deliveryMethod)
         {
             byte[] rawData = reader.GetRemainingBytes();
-            _incomingPackets.Enqueue(rawData);
+            _incomingPackets.Enqueue((rawData, deliveryMethod != DeliveryMethod.Unreliable && deliveryMethod != DeliveryMethod.Sequenced));
         }
 
         private void OnNetworkError(IPEndPoint endPoint, SocketError socketError)
@@ -367,11 +367,12 @@ namespace ONI_Together.Networking.Transport.Lan
         {
             using var _ = Profiler.Scope();
 
-            while (_incomingPackets.TryDequeue(out var data))
+            while (_incomingPackets.TryDequeue(out var received))
             {
                 try
                 {
-                    PacketHandler.HandleIncoming(data);
+                    NetStats.SetReceiveContext(MultiplayerSession.HostUserID, received.reliable);
+                    PacketHandler.HandleIncoming(received.data);
                 }
                 catch (Exception ex)
                 {
