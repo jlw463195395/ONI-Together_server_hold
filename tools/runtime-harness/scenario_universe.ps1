@@ -155,6 +155,11 @@ function Get-BranchLog([string]$Tag) {
     $missing = Count-Log client 'missing trunk reference'
     "BRANCHES $Tag client: grown={0} adopted={1} gaveUp={2} refused={3} missingTrunk={4} occupied={5}" -f (Count-Log client '\[PlantBranch\] Grew'), (Count-Log client '\[PlantBranch\] Slot .* takes the host'), (Count-Log client '\[PlantBranch\] Gave up'), (Count-Log client '\[PlantBranch\] Not growing'), $missing, (Count-Log client 'SetOccupyGridSpace already occupied')
     Check "no branch without a trunk on the client ($Tag)" ($missing -eq 0) "missingTrunk=$missing"
+    # The printing pod's bonus delivery for bionic starters is spawned by the host only (TelepadBonusDeliveryClientPatch).
+    $hostBonus = @(Select-String -Path "$script:OniRoot\host\harness\entities_h$Tag.json" -Pattern 'SpawnExtraPowerBanks' -AllMatches -ErrorAction SilentlyContinue | ForEach-Object { $_.Matches.Count } | Measure-Object -Sum).Sum
+    $clientBonus = @(Select-String -Path "$script:OniRoot\client\harness\entities_c$Tag.json" -Pattern 'SpawnExtraPowerBanks' -AllMatches -ErrorAction SilentlyContinue | ForEach-Object { $_.Matches.Count } | Measure-Object -Sum).Sum
+    "BONUS $Tag journal births from SpawnExtraPowerBanks: host={0} client={1}" -f [int]$hostBonus, [int]$clientBonus
+    Check "no client-local bonus delivery ($Tag)" ([int]$clientBonus -eq 0) "client=$([int]$clientBonus)"
 }
 function Show-LogLines([string]$Instance, [string]$Pattern, [int]$Max) {
     @(Select-String -Path "$script:OniRoot\$Instance\Player.log" -Pattern $Pattern -ErrorAction SilentlyContinue | Select-Object -First $Max) |
