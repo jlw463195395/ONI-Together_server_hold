@@ -459,8 +459,9 @@ namespace ONI_Together.SharedUniverse
 		}
 
 		/// <summary>
-		/// hostui [state NAME|open|menu|close|set FIELD TEXT..|press KEY|esc]: FIELD = colony, seed, ip, port, lobby (typed into the
-		/// field and confirmed like Enter); KEY = homes, stories, printing, role, transport, friends, create, cancel.
+		/// hostui [state NAME|open|menu|close|set FIELD TEXT..|press KEY|esc|embark|welcome]: FIELD = colony, seed, ip, port, lobby
+		/// (typed into the field and confirmed like Enter); KEY = homes, stories, printing, role, transport, friends, create, cancel;
+		/// embark / welcome press the duplicant screen's Embark and close the welcome message during an interactive creation.
 		/// </summary>
 		public static string Command(string[] a, System.Func<string, object, string> writeJson)
 		{
@@ -509,6 +510,25 @@ namespace ONI_Together.SharedUniverse
 					result = $"pressed {key}";
 					break;
 				}
+				case "embark":
+				{
+					// The duplicant screen's Embark button, as a player presses it after choosing the crew.
+					var minions = Object.FindFirstObjectByType<MinionSelectScreen>();
+					if (minions == null) return "embark: no duplicant screen";
+					minions.OnProceed();
+					result = $"embark: pressed (colony '{SaveGame.Instance?.BaseName}')";
+					break;
+				}
+				case "welcome":
+				{
+					// Closes the welcome message (Escape does the same) once the initial save has started.
+					var wattson = Object.FindFirstObjectByType<WattsonMessage>(FindObjectsInactive.Include);
+					if (wattson == null || !wattson.IsActive()) return "welcome: no welcome message";
+					if (!wattson.initialSaveStarted) return "welcome: the initial save has not started yet";
+					wattson.Deactivate();
+					result = "welcome: closed";
+					break;
+				}
 				case "esc":
 				{
 					var manager = KScreenManager.Instance;
@@ -521,7 +541,7 @@ namespace ONI_Together.SharedUniverse
 					break;
 				}
 				default:
-					return "usage: hostui [state NAME|open|menu|close|set FIELD TEXT|press KEY|esc]";
+					return "usage: hostui [state NAME|open|menu|close|set FIELD TEXT|press KEY|esc|embark|welcome]";
 			}
 			return result + " | " + Describe();
 		}
