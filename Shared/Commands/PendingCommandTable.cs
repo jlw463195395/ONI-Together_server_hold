@@ -26,6 +26,9 @@ namespace Shared.Commands
             /// <summary>Whatever the caller needs to correct or resend it (payload, envelope).</summary>
             public object? Tag;
 
+            /// <summary>Which part of its aspect the command changes (a Setting command: which setting); 0 = all of it.</summary>
+            public int Part;
+
             public bool Touches(int cell) => Array.BinarySearch(Cells, cell) >= 0;
         }
 
@@ -95,7 +98,7 @@ namespace Shared.Commands
         }
 
         /// <summary>Registers a sent command; false (and counted as dropped) when the table is full.</summary>
-        public bool Add(uint sequence, PlayerCommandKind kind, int[]? cells, double now, object? tag)
+        public bool Add(uint sequence, PlayerCommandKind kind, int[]? cells, double now, object? tag, int part = 0)
         {
             Sent++;
             if (_pending.Count >= _maxPending)
@@ -113,6 +116,7 @@ namespace Shared.Commands
                 LastSentAt = now,
                 Cells = sorted,
                 Tag = tag,
+                Part = part,
             };
             return true;
         }
@@ -164,13 +168,19 @@ namespace Shared.Commands
         /// True when a command newer than <paramref name="sequence"/> still waits for an answer about this cell and changes
         /// a part of it that <paramref name="kind"/> also changes (<see cref="CommandAspectMap"/>); its result settles it.
         /// </summary>
-        public bool HasNewerTouching(int cell, uint sequence, PlayerCommandKind kind)
+        /// Two commands that each name a different <paramref name="part"/> (two different settings of one building) do not
+        /// settle each other: 188 sent a storage filter, a capacity and a sweep-only change in one burst, and only the last
+        /// one's host value reached the client.
+        public bool HasNewerTouching(int cell, uint sequence, PlayerCommandKind kind, int part = 0)
         {
             var aspects = CommandAspectMap.Of(kind);
             foreach (var entry in _pending.Values)
             {
-                if (entry.Sequence > sequence && (CommandAspectMap.Of(entry.Kind) & aspects) != 0 && entry.Touches(cell))
-                    return true;
+                if (entry.Sequence <= sequence || (CommandAspectMap.Of(entry.Kind) & aspects) == 0 || !entry.Touches(cell))
+                    continue;
+                if (part != 0 && entry.Part != 0 && part != entry.Part)
+                    continue;
+                return true;
             }
             return false;
         }

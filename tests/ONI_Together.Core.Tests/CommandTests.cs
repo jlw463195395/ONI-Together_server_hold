@@ -412,6 +412,19 @@ static class CommandTests
         True(table.HasNewerTouching(11, 0, PlayerCommandKind.Build), "a pending cancel can remove sites");
         table.TryComplete(Result(1, 2, CommandStatus.Accepted), 0, out _);
         False(table.HasNewerTouching(11, 1, PlayerCommandKind.Dig));
+
+        // settings of one building: a newer change of another setting does not hold back this one's host value (188)
+        var settings = new PendingCommandTable();
+        settings.Reset(1);
+        settings.Add(1, PlayerCommandKind.Setting, new[] { 50 }, 0, null, part: 111);
+        settings.Add(2, PlayerCommandKind.Setting, new[] { 50 }, 0, null, part: 222);
+        settings.Add(3, PlayerCommandKind.Setting, new[] { 50 }, 0, null, part: 111);
+        True(settings.HasNewerTouching(50, 1, PlayerCommandKind.Setting, 111), "a newer change of the same setting");
+        False(settings.HasNewerTouching(50, 2, PlayerCommandKind.Setting, 222), "only other settings are newer");
+        True(settings.HasNewerTouching(50, 2, PlayerCommandKind.Setting, 0), "part 0 means every setting");
+        settings.Add(4, PlayerCommandKind.Setting, new[] { 50 }, 0, null);
+        True(settings.HasNewerTouching(50, 3, PlayerCommandKind.Setting, 111), "a newer command of unknown part touches all");
+        False(settings.HasNewerTouching(50, 3, PlayerCommandKind.Dig, 111), "another aspect");
     }
 
     static void PendingResendAndTimeout()

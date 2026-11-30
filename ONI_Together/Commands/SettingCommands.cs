@@ -35,6 +35,32 @@ namespace ONI_Together.Commands
 		private static readonly int Checkbox = "Checkbox".GetHashCode();
 		private static readonly int QueueToggleable = "QueueToggleable".GetHashCode();
 		private static readonly int UprootPlant = "UprootPlant".GetHashCode();
+		private static readonly int StorageFilterSet = "StorageFilterSet".GetHashCode();
+
+		/// <summary>
+		/// Which setting a Setting command changes (PendingCommandTable part): a newer pending change of another setting
+		/// of the building does not settle this one. The add / remove / set of a storage filter are one setting, as are the
+		/// tag and element filters; 0 (unreadable) stands for every setting.
+		/// </summary>
+		internal static int PartOf(byte[] data)
+		{
+			try
+			{
+				var packet = Read(data);
+				if (packet == null)
+					return 0;
+				int hash = packet.ConfigHash;
+				if (hash == StorageFilterAdd || hash == StorageFilterRemove || hash == StorageFilterSet)
+					return StorageFilterAdd;
+				if (hash == FilterTag || hash == FilterTagString || hash == FilterElement)
+					return FilterTag;
+				return hash;
+			}
+			catch (System.Exception)
+			{
+				return 0;
+			}
+		}
 
 		private static AccessTools.FieldRef<Toggleable, List<KeyValuePair<IToggleHandler, Chore>>> _toggleTargets;
 		private static bool _toggleTargetsTried;

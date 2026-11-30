@@ -211,12 +211,10 @@ function Invoke-Battery([int]$Pod, [string]$Tag, [switch]$HostWire, [int]$HostVi
     "PICK ${Tag}: dig=[$($digCells -join ',')] obstacle=$digObstacle rock=$rock ladders=[$($buildCells -join ',')] virtual=$buildObstacle real=$realObstacle air=$air path=[$($path -join ',')] single=[$($single -join ',')] uproot=$uproot/$uprootGround harvest=[$($harvestCells -join ',')] buildings=[$($buildings | Select-Object -First 3)] storage=[$($storage | Select-Object -First 1)]"
 
     # --- 2. host-only obstacles; 3. bursts from the client ---
-    Send host "commands obstacle add $digObstacle $buildObstacle"
-    Send host "commands obstacle build Tile $realObstacle SandStone"
     if ($locker -ge 0) {
-        $r = Invoke-Oni host "commands obstacle build StorageLocker $locker SandStone" 30
-        "  host> host-only locker: " + (Short $r 120)
-        if ($r -notmatch 'host-only') { $locker = -1 }
+        $built = Invoke-Oni host "commands obstacle build StorageLocker $locker SandStone" 30
+        "  host> host-only locker: " + (Short $built 120)
+        if ($built -notmatch 'host-only') { $locker = -1 }
     }
     if ($locker -ge 0) {
         $t0 = Get-Date; $box = $null
@@ -224,6 +222,9 @@ function Invoke-Battery([int]$Pod, [string]$Tag, [switch]$HostWire, [int]$HostVi
         Check "$Tag host-only storage locker reached the client" ($null -ne $box) ("cell {0} after {1:N0}s" -f $locker, ((Get-Date) - $t0).TotalSeconds)
         if ($null -eq $box) { $locker = -1 } else { $storage = @($locker) + $storage }
     } else { 'INFO no floor for a storage locker: valid side-screen settings only if the region has one' }
+    # the obstacles last: while waiting for the locker the reconciliation would bring the host tile to the client as well
+    Send host "commands obstacle add $digObstacle $buildObstacle"
+    Send host "commands obstacle build Tile $realObstacle SandStone"
     Send-Burst client (@($digCells | ForEach-Object { "dig $_" }) + @("dig $digObstacle", "dig $air")) 'dig'
     Send-Burst client (@($buildCells | ForEach-Object { "build Ladder $_ SandStone" }) + @("build Ladder $buildObstacle SandStone", "build Ladder $realObstacle SandStone", "build Ladder $rock SandStone")) 'build'
     $utility = @("ubuild Wire Copper $($single[0])", "ubuild LiquidConduit SandStone $($single[1])", "ubuild GasConduit SandStone $($single[2])")

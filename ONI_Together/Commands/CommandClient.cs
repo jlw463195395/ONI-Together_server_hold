@@ -22,6 +22,7 @@ namespace ONI_Together.Commands
 		{
 			public CommandEnvelope Envelope;
 			public CellCommandPayload Payload;
+			public int Part;
 		}
 
 		private sealed class Link
@@ -162,7 +163,9 @@ namespace ONI_Together.Commands
 				Kind = batch.Kind,
 				Payload = batch.Payload.ToBytes(),
 			};
-			_table.Add(sequence, batch.Kind, batch.Payload.DistinctCells(), Time.unscaledTime, new Sent { Envelope = envelope, Payload = batch.Payload });
+			// A setting command holds one setting: which one, so a newer change of another setting does not hold its result back.
+			int part = batch.Kind == PlayerCommandKind.Setting && batch.Payload.Entries.Count == 1 ? SettingCommandHandler.PartOf(batch.Payload.Entries[0].Data) : 0;
+			_table.Add(sequence, batch.Kind, batch.Payload.DistinctCells(), Time.unscaledTime, new Sent { Envelope = envelope, Payload = batch.Payload, Part = part }, part);
 			PacketSender.SendToHost(new PlayerCommandPacket { Envelope = envelope });
 		}
 
@@ -243,7 +246,7 @@ namespace ONI_Together.Commands
 							QueueLink(cellHandler, outcome.Cell, sent.Payload.Header, own.Data, outcome.NetId);
 						continue;
 					}
-					if (_table.HasNewerTouching(outcome.Cell, result.Sequence, result.Kind))
+					if (_table.HasNewerTouching(outcome.Cell, result.Sequence, result.Kind, sent.Part))
 					{
 						ConvergeSkipped++;
 						continue;
