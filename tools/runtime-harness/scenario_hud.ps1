@@ -4,10 +4,10 @@
 # shot_hud_host.png / shot_hud_client.png (ScreenCapture, includes the IMGUI box). "hud off" / "hud toggle" switch it.
 # Frame caps: "fps" on both (targetFrameRate, vSyncCount, refresh rate, focus), then netstats frameMs / serverTicksPerSec /
 # position samples for -ProbeSeconds at 3x speed as launched, and again after "fps <TargetFps> 0" on the host (vsync off),
-# unless -NoVsyncProbe. Quits both, restores mods.json; artifacts in D:\oni-test\runs\<time>-hud\.
+# unless -NoVsyncProbe. Quits both, restores mods.json; artifacts in <root>\runs\<time>-hud\.
 param([int]$ProbeSeconds = 20, [switch]$Server, [switch]$NoVsyncProbe, [int]$TargetFps = 60, [string[]]$AllowErrorPattern = @())
 $ErrorActionPreference = 'Continue'
-. D:\oni-test\scripts\oni_ctl.ps1
+. "$PSScriptRoot\oni_ctl.ps1"
 $script:Failures = 0
 function Check([string]$Name, [bool]$Ok, [string]$Detail) {
     if ($Ok) { "PASS $Name :: $Detail" } else { $script:Failures++; "FAIL $Name :: $Detail" }
@@ -40,7 +40,7 @@ function Show-Probe([string]$Tag) {
 $aborted = $false
 Clear-OniTest
 Start-OniLogWatch $AllowErrorPattern
-Remove-Item D:\oni-test\host\harness\*, D:\oni-test\client\harness\* -Force -ErrorAction SilentlyContinue
+Remove-Item "$script:OniRoot\host\harness\*", "$script:OniRoot\client\harness\*" -Force -ErrorAction SilentlyContinue
 try {
     Start-OniInstance host -Server:$Server
     if (-not (Wait-OniReady host 90)) { throw 'host harness not ready within 90 s (dev mod not loaded?)' }
@@ -111,14 +111,14 @@ finally {
         $deadline = (Get-Date).AddSeconds(60)
         while ((Get-Date) -lt $deadline -and (Get-Process OxygenNotIncluded -ErrorAction SilentlyContinue)) { Start-Sleep -Seconds 2 }
         Stop-OniProcesses
-        & D:\oni-test\scripts\oni_mods.ps1 -Mode restore
+        & "$script:OniRoot\scripts\oni_mods.ps1" -Mode restore
     }
     else { $script:Failures++ }
-    $run = "D:\oni-test\runs\" + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-hud'
+    $run = "$script:OniRoot\runs\" + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-hud'
     New-Item -ItemType Directory -Force $run | Out-Null
     foreach ($instance in 'host', 'client') {
-        Copy-Item "D:\oni-test\$instance\harness" "$run\$instance-harness" -Recurse -ErrorAction SilentlyContinue
-        Copy-Item "D:\oni-test\$instance\Player.log" "$run\$instance-Player.log" -ErrorAction SilentlyContinue
+        Copy-Item "$script:OniRoot\$instance\harness" "$run\$instance-harness" -Recurse -ErrorAction SilentlyContinue
+        Copy-Item "$script:OniRoot\$instance\Player.log" "$run\$instance-Player.log" -ErrorAction SilentlyContinue
     }
     "ARTIFACTS $run"
     Assert-OniLogClean
