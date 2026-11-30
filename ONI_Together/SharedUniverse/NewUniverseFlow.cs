@@ -173,6 +173,14 @@ namespace ONI_Together.SharedUniverse
 			if (error != null) { Fail(report, step, "dismissing the welcome message: " + error); yield break; }
 			report($"auto new: initial save {savePath} ({new FileInfo(savePath).Length / 1024} KB)");
 
+			// The host's player key follows the transport (steam:<id> while Steam is the transport, guid:<...> on LAN,
+			// LocalPlayerKey), so switch to the LAN transport before the start world is claimed for the host: 188, first
+			// listen-mode run of the merge, the start world went to steam:<id> and the host then hosted as guid:<...>,
+			// homeless (its own "claim first" printed a second colony).
+			step = "transport";
+			error = Guard(() => UseLanTransport(request));
+			if (error != null) { Fail(report, step, error); yield break; }
+
 			step = "host home";
 			string home = null;
 			error = Guard(() => { home = HomeClaimService.EnsureListenHostHome("new universe"); return null; });
@@ -180,7 +188,7 @@ namespace ONI_Together.SharedUniverse
 			report($"auto new: host home {home ?? (SharedUniverseSettings.IsDedicatedServer ? "none (dedicated server)" : "unchanged")}");
 
 			step = "host";
-			error = Guard(() => StartHosting(request));
+			error = Guard(() => { NetworkConfig.StartServer(); return null; });
 			if (error != null) { Fail(report, step, error); yield break; }
 			deadline = Time.realtimeSinceStartup + 60f;
 			while (!(MultiplayerSession.InActiveSession && MultiplayerSession.IsHost))
@@ -347,14 +355,13 @@ namespace ONI_Together.SharedUniverse
 			return $"could not use colony name '{colonyName}' (save folders taken?)";
 		}
 
-		private static string StartHosting(NewUniverseRequest request)
+		private static string UseLanTransport(NewUniverseRequest request)
 		{
 			Configuration.Instance.Host.LanSettings.Ip = request.Ip;
 			Configuration.Instance.Host.LanSettings.Port = request.Port;
 			Configuration.Instance.Host.LanSettings.Transport = LanTransportType.LiteNetLib;
 			NetworkConfig.UpdateLanTransport();
-			NetworkConfig.StartServer();
-			return null;
+			return NetworkConfig.IsSteamConfig() ? "still on the Steam transport after selecting LiteNetLib" : null;
 		}
 
 		private static string Summary()
