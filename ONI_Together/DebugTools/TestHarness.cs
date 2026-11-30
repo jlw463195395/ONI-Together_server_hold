@@ -223,6 +223,7 @@ namespace ONI_Together.DebugTools
 		///  worlds [NAME] (every world: start, discovered, printing pods, duplicants) | stories (story traits of the game)
 		///  dialogs [close] (the game's confirm dialogs; close presses their OK) | resolution [W H] (windowed size)
 		///  picker [state NAME|open|menu|close|select W|crew|claim|later|reroll I|rename I NAME|confirm|back|esc|shot NAME]  (home picker UI)
+		///  rockets [NAME] | rocketbuild findpad|pad CELL|PAD [ENGINE] [HABITAT] | rocketop base|add|convert|remove|up|down TARGET [PREFAB]  (rocket sync, see RocketCommands)
 		/// </summary>
 		private static string PauseStatus()
 		{
@@ -257,6 +258,12 @@ namespace ONI_Together.DebugTools
 					return ONI_Together.SharedUniverse.SharedUniverseCommands.Resolution(a);
 				case "picker":
 					return ONI_Together.SharedUniverse.SharedUniverseCommands.Picker(a, WriteJson);
+				case "rockets":
+					return ONI_Together.Rockets.RocketCommands.Rockets(a, WriteJson);
+				case "rocketbuild":
+					return ONI_Together.Rockets.RocketCommands.Build(a);
+				case "rocketop":
+					return ONI_Together.Rockets.RocketCommands.Op(a);
 				case "xy":
 				{
 					int cell = ParseCell(a[1]);

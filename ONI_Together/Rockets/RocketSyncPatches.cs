@@ -1,0 +1,290 @@
+using System.Collections.Generic;
+using HarmonyLib;
+using ONI_Together.Networking;
+using ONI_Together.Networking.Components;
+using Shared.Rockets;
+using UnityEngine;
+
+namespace ONI_Together.Rockets
+{
+	/// <summary>What a rocket op's prefix saw before the game's method ran (the target can move or go during the call).</summary>
+	internal struct RocketOpState
+	{
+		public bool Instant;
+		public int TargetNetId;
+		public int TargetCell;
+
+		public static RocketOpState Capture(RocketOpKind kind, GameObject target) => new RocketOpState
+		{
+			Instant = RocketAssemblySync.LocalInstant(kind),
+			TargetNetId = RocketAssemblySync.NetIdOf(target),
+			TargetCell = target != null ? Grid.PosToCell(target) : -1,
+		};
+	}
+
+	internal static class RocketSyncPatches
+	{
+		// --- craft identity: the Clustercraft carries a saved NetworkIdentity like buildings do ---
+
+		[HarmonyPatch(typeof(Clustercraft), nameof(Clustercraft.OnPrefabInit))]
+		internal static class Clustercraft_OnPrefabInit_Patch
+		{
+			public static void Postfix(Clustercraft __instance) => __instance.gameObject.AddOrGet<NetworkIdentity>();
+		}
+
+		// --- assembly: side-screen calls (client -> request, host -> broadcast) ---
+
+		[HarmonyPatch(typeof(LaunchPad), nameof(LaunchPad.AddBaseModule))]
+		internal static class LaunchPad_AddBaseModule_Patch
+		{
+			public static bool Prefix(LaunchPad __instance, BuildingDef moduleDefID, IList<Tag> elements, ref GameObject __result, out RocketOpState __state)
+			{
+				__state = RocketOpState.Capture(RocketOpKind.AddBase, __instance.gameObject);
+				if (!RocketAssemblySync.ClientMustRedirect)
+					return true;
+				RocketAssemblySync.Request(RocketOpKind.AddBase, __instance.gameObject, moduleDefID, elements);
+				__result = null;
+				return false;
+			}
+
+			public static void Postfix(LaunchPad __instance, BuildingDef moduleDefID, IList<Tag> elements, GameObject __result, RocketOpState __state) =>
+				RocketAssemblySync.OnHostApplied(RocketOpKind.AddBase, __state.TargetNetId, __state.TargetCell, __instance.gameObject, moduleDefID, elements, __result, __state.Instant);
+		}
+
+		[HarmonyPatch(typeof(ReorderableBuilding), nameof(ReorderableBuilding.AddModule))]
+		internal static class ReorderableBuilding_AddModule_Patch
+		{
+			public static bool Prefix(ReorderableBuilding __instance, BuildingDef def, IList<Tag> buildMaterials, ref GameObject __result, out RocketOpState __state)
+			{
+				__state = RocketOpState.Capture(RocketOpKind.Add, __instance.gameObject);
+				if (!RocketAssemblySync.ClientMustRedirect)
+					return true;
+				RocketAssemblySync.Request(RocketOpKind.Add, __instance.gameObject, def, buildMaterials);
+				__result = null;
+				return false;
+			}
+
+			public static void Postfix(ReorderableBuilding __instance, BuildingDef def, IList<Tag> buildMaterials, GameObject __result, RocketOpState __state) =>
+				RocketAssemblySync.OnHostApplied(RocketOpKind.Add, __state.TargetNetId, __state.TargetCell, __instance.gameObject, def, buildMaterials, __result, __state.Instant);
+		}
+
+		[HarmonyPatch(typeof(ReorderableBuilding), nameof(ReorderableBuilding.ConvertModule))]
+		internal static class ReorderableBuilding_ConvertModule_Patch
+		{
+			public static bool Prefix(ReorderableBuilding __instance, BuildingDef toModule, IList<Tag> materials, ref GameObject __result, out RocketOpState __state)
+			{
+				__state = RocketOpState.Capture(RocketOpKind.Convert, __instance.gameObject);
+				if (!RocketAssemblySync.ClientMustRedirect)
+				{
+					RocketAssemblySync.OwnDestruction(__instance.gameObject);
+					return true;
+				}
+				RocketAssemblySync.Request(RocketOpKind.Convert, __instance.gameObject, toModule, materials);
+				__result = null;
+				return false;
+			}
+
+			public static void Postfix(ReorderableBuilding __instance, BuildingDef toModule, IList<Tag> materials, GameObject __result, RocketOpState __state) =>
+				RocketAssemblySync.OnHostApplied(RocketOpKind.Convert, __state.TargetNetId, __state.TargetCell, __instance.gameObject, toModule, materials, __result, __state.Instant);
+		}
+
+		[HarmonyPatch(typeof(ReorderableBuilding), nameof(ReorderableBuilding.RemoveModule))]
+		internal static class ReorderableBuilding_RemoveModule_Patch
+		{
+			public static bool Prefix(ReorderableBuilding __instance, out RocketOpState __state)
+			{
+				__state = RocketOpState.Capture(RocketOpKind.Remove, __instance.gameObject);
+				if (!RocketAssemblySync.ClientMustRedirect)
+				{
+					RocketAssemblySync.OwnDestruction(__instance.gameObject);
+					return true;
+				}
+				RocketAssemblySync.Request(RocketOpKind.Remove, __instance.gameObject, null, null);
+				return false;
+			}
+
+			public static void Postfix(ReorderableBuilding __instance, RocketOpState __state) =>
+				RocketAssemblySync.OnHostApplied(RocketOpKind.Remove, __state.TargetNetId, __state.TargetCell, __instance.gameObject, null, null, null, __state.Instant);
+		}
+
+		[HarmonyPatch(typeof(ReorderableBuilding), nameof(ReorderableBuilding.SwapWithAbove))]
+		internal static class ReorderableBuilding_SwapWithAbove_Patch
+		{
+			public static bool Prefix(ReorderableBuilding __instance, out RocketOpState __state)
+			{
+				__state = RocketOpState.Capture(RocketOpKind.SwapUp, __instance.gameObject);
+				if (!RocketAssemblySync.ClientMustRedirect)
+					return true;
+				RocketAssemblySync.Request(RocketOpKind.SwapUp, __instance.gameObject, null, null);
+				return false;
+			}
+
+			public static void Postfix(ReorderableBuilding __instance, RocketOpState __state) =>
+				RocketAssemblySync.OnHostApplied(RocketOpKind.SwapUp, __state.TargetNetId, __state.TargetCell, __instance.gameObject, null, null, null, __state.Instant);
+		}
+
+		[HarmonyPatch(typeof(ReorderableBuilding), nameof(ReorderableBuilding.SwapWithBelow))]
+		internal static class ReorderableBuilding_SwapWithBelow_Patch
+		{
+			public static bool Prefix(ReorderableBuilding __instance, out RocketOpState __state)
+			{
+				__state = RocketOpState.Capture(RocketOpKind.SwapDown, __instance.gameObject);
+				if (!RocketAssemblySync.ClientMustRedirect)
+					return true;
+				RocketAssemblySync.Request(RocketOpKind.SwapDown, __instance.gameObject, null, null);
+				return false;
+			}
+
+			public static void Postfix(ReorderableBuilding __instance, RocketOpState __state) =>
+				RocketAssemblySync.OnHostApplied(RocketOpKind.SwapDown, __state.TargetNetId, __state.TargetCell, __instance.gameObject, null, null, null, __state.Instant);
+		}
+
+		/// <summary>The module calls place with the active-world rule; lifted for served requests and replays only.</summary>
+		[HarmonyPatch(typeof(BuildingDef), nameof(BuildingDef.TryPlace), new[] { typeof(GameObject), typeof(Vector3), typeof(Orientation), typeof(IList<Tag>), typeof(string), typeof(bool), typeof(int) })]
+		internal static class BuildingDef_TryPlace_Patch
+		{
+			public static void Prefix(ref bool restrictToActiveWorld)
+			{
+				if (RocketAssemblySync.AnyWorldPlacement)
+					restrictToActiveWorld = false;
+			}
+		}
+
+		/// <summary>Deconstruction refunds are the host's while a client replays a Convert.</summary>
+		[HarmonyPatch(typeof(Deconstructable), nameof(Deconstructable.SpawnItemsFromConstruction), new[] { typeof(float), typeof(byte), typeof(int), typeof(WorkerBase) })]
+		internal static class Deconstructable_SpawnItemsFromConstruction_Patch
+		{
+			public static bool Prefix(ref List<GameObject> __result)
+			{
+				if (RocketAssemblySync.NoRefunds == 0 || !MultiplayerSession.IsClient)
+					return true;
+				__result = new List<GameObject>();
+				RocketInteriorSync.SkippedSpawns++;
+				return false;
+			}
+		}
+
+		[HarmonyPatch(typeof(CraftModuleInterface), nameof(CraftModuleInterface.AddModule))]
+		internal static class CraftModuleInterface_AddModule_Patch
+		{
+			public static void Postfix(CraftModuleInterface __instance) => RocketCraftStateSync.MarkDirty(__instance.GetComponent<Clustercraft>());
+		}
+
+		[HarmonyPatch(typeof(CraftModuleInterface), nameof(CraftModuleInterface.RemoveModule))]
+		internal static class CraftModuleInterface_RemoveModule_Patch
+		{
+			public static void Postfix(CraftModuleInterface __instance) => RocketCraftStateSync.MarkDirty(__instance.GetComponent<Clustercraft>());
+		}
+
+		// --- interior worlds ---
+
+		[HarmonyPatch(typeof(ClustercraftExteriorDoor), nameof(ClustercraftExteriorDoor.OnSpawn))]
+		internal static class ClustercraftExteriorDoor_OnSpawn_Patch
+		{
+			public static void Prefix(ClustercraftExteriorDoor __instance) => RocketInteriorSync.CurrentDoor = __instance;
+
+			/// <summary>On a client a habitat whose module has no craft (built without its site) used to throw here.</summary>
+			public static System.Exception Finalizer(ClustercraftExteriorDoor __instance, System.Exception __exception)
+			{
+				RocketInteriorSync.CurrentDoor = null;
+				if (__exception == null || !MultiplayerSession.IsClient)
+					return __exception;
+				RocketInteriorSync.DoorSpawnFailed(__instance, __exception);
+				return null;
+			}
+		}
+
+		[HarmonyPatch(typeof(ClusterManager), nameof(ClusterManager.CreateRocketInteriorWorld))]
+		internal static class ClusterManager_CreateRocketInteriorWorld_Patch
+		{
+			public static bool Prefix(GameObject craft_go, string interiorTemplateName, System.Action callback, ref WorldContainer __result)
+			{
+				if (RocketInteriorSync.MayCreate(craft_go, interiorTemplateName, callback))
+					return true;
+				__result = null;
+				return false;
+			}
+
+			public static void Postfix(GameObject craft_go, string interiorTemplateName, WorldContainer __result) =>
+				RocketInteriorSync.AfterCreate(craft_go, interiorTemplateName, __result);
+		}
+
+		[HarmonyPatch(typeof(ClusterManager), nameof(ClusterManager.GetNextWorldId))]
+		internal static class ClusterManager_GetNextWorldId_Patch
+		{
+			public static bool Prefix(ref int __result)
+			{
+				if (!RocketInteriorSync.Forced.HasValue)
+					return true;
+				__result = RocketInteriorSync.Forced.Value.WorldId;
+				return false;
+			}
+		}
+
+		/// <summary>The game's free-space pick for a new interior; a client creating the host's world gets the host's area.</summary>
+		[HarmonyPatch(typeof(BestFit), nameof(BestFit.GetGridOffset))]
+		internal static class BestFit_GetGridOffset_Patch
+		{
+			public static bool Prefix(Vector2I newWorldSize, ref Vector2I newWorldOffset, ref Vector2I __result)
+			{
+				if (!RocketInteriorSync.Forced.HasValue)
+					return true;
+				var spec = RocketInteriorSync.Forced.Value;
+				newWorldOffset = new Vector2I(spec.OffsetX, spec.OffsetY);
+				// Same answer shape as the game's: the grid size the new world needs (the check above rejects a taller grid).
+				__result = new Vector2I(Grid.WidthInCells, System.Math.Max(newWorldSize.y + spec.OffsetY, Grid.HeightInCells));
+				if (newWorldSize.x != spec.Width || newWorldSize.y != spec.Height)
+					RocketInteriorSync.Mismatched++;
+				return false;
+			}
+		}
+
+		[HarmonyPatch(typeof(ClusterManager), nameof(ClusterManager.DestoryRocketInteriorWorld))]
+		internal static class ClusterManager_DestoryRocketInteriorWorld_Patch
+		{
+			public static void Prefix(int world_id, ClustercraftExteriorDoor door) => RocketInteriorSync.OnHostDestroying(world_id, door);
+		}
+
+		// --- interior teardown on clients: the host's results arrive as entities ---
+
+		[HarmonyPatch(typeof(WorldContainer), nameof(WorldContainer.SpacePodAllDupes))]
+		internal static class WorldContainer_SpacePodAllDupes_Patch
+		{
+			public static bool Prefix() => SkipOnClient();
+		}
+
+		[HarmonyPatch(typeof(WorldContainer), nameof(WorldContainer.TransferResourcesToParentWorld))]
+		internal static class WorldContainer_TransferResourcesToParentWorld_Patch
+		{
+			public static bool Prefix() => SkipOnClient();
+		}
+
+		[HarmonyPatch(typeof(WorldContainer), nameof(WorldContainer.TransferResourcesToDebris))]
+		internal static class WorldContainer_TransferResourcesToDebris_Patch
+		{
+			public static bool Prefix() => SkipOnClient();
+		}
+
+		/// <summary>Interior buildings go without the refund spawn on clients (the host's refunds reach them as items).</summary>
+		[HarmonyPatch(typeof(WorldContainer), nameof(WorldContainer.TransferBuildingMaterials))]
+		internal static class WorldContainer_TransferBuildingMaterials_Patch
+		{
+			public static bool Prefix(WorldContainer __instance, ref HashSet<int> noRefundTiles)
+			{
+				if (!MultiplayerSession.IsClient)
+					return true;
+				noRefundTiles = new HashSet<int>();
+				RocketInteriorSync.DeleteBuildingsWithoutRefund(__instance);
+				return false;
+			}
+		}
+
+		private static bool SkipOnClient()
+		{
+			if (!MultiplayerSession.IsClient)
+				return true;
+			RocketInteriorSync.SkippedSpawns++;
+			return false;
+		}
+	}
+}

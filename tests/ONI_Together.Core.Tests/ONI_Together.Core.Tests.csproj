@@ -18,5 +18,6 @@
     <Compile Include="../../Shared/Sync/PlantBranchSlots.cs" Link="Production/PlantBranchSlots.cs" />
     <Compile Include="../../Shared/OxySync/InterestGroupIds.cs" Link="Production/InterestGroupIds.cs" />
     <Compile Include="../../Shared/SharedUniverse/*.cs" LinkBase="Production/SharedUniverse" />
+    <Compile Include="../../Shared/Rockets/*.cs" LinkBase="Production/Rockets" />
   </ItemGroup>
 </Project>
