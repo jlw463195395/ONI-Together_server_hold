@@ -150,6 +150,7 @@ namespace ONI_Together.Networking.Synchronization
 		{
 			EntityReconciler.EnsureRunner();
 			StorageReconciler.Reset();
+			DuplicantDeathSync.EnsureRunner();
 		}
 
 		[HarmonyPatch(typeof(Pickupable), nameof(Pickupable.OnSpawn))]

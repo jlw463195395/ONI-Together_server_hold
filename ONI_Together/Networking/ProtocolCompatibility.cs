@@ -57,7 +57,10 @@ namespace ONI_Together.Networking
 		//   that an older client cannot load;
 		// - integration: SyncFeatureFlagsPacket (host -> client: the runtime feature switches, FeatureFlags); a rocket
 		//   interior's cell resend goes through chunk resync when it is on.
-		public const int CurrentProtocolVersion = 11;
+		// Version 14 is hotfix/friends-1 with duplicant death sync (new DuplicantDeathPacket). 11-13 are taken
+		// by integration/20261130b, m6/per-player and m6/pod-mail; the next merge takes the highest number + 1.
+		// Version 15 is integration/20261130b (11) with hotfix/friends-1 (14: duplicant death sync) merged in.
+		public const int CurrentProtocolVersion = 15;
 
 		private static int? _packetFingerprint;
 		private static string _modVersion;

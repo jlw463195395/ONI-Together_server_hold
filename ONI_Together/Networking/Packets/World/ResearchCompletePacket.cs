@@ -67,15 +67,16 @@ namespace ONI_Together.Networking.Packets.World
 							.GetValue();
 					}
 
-					if (researchScreen != null)
+					if (researchScreen != null && Research.Instance != null)
 					{
-						// Call OnActiveResearchChanged to update visuals
+						// OnActiveResearchChanged expects the research queue as its event data; null made it throw
+						// on every completed research (play test with friends).
 						HarmonyLib.Traverse.Create(researchScreen)
 							.Method("OnActiveResearchChanged", new Type[] { typeof(object) })
-							.GetValue(new object[] { null });
+							.GetValue(new object[] { Research.Instance.GetResearchQueue() });
 					}
 				}
-				catch (Exception ex) { DebugConsole.LogError($"[ResearchCompletePacket] Error refreshing research screen: {ex}"); }
+				catch (Exception ex) { DebugConsole.LogWarning($"[ResearchCompletePacket] Could not refresh the research screen: {ex.GetBaseException().Message}"); }
 			}
 			catch (Exception ex)
 			{
