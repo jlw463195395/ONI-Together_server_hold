@@ -110,6 +110,33 @@ namespace ONI_Together.SharedUniverse
 			}
 		}
 
+		/// <summary>
+		/// Debug instant-build mode completes the clicked queue by adding points until vanilla's queue is empty; a client
+		/// adds none (the host owns progress) and would loop forever. The host completes the local player's queue, bounded.
+		/// </summary>
+		[HarmonyPatch(typeof(Research), nameof(Research.CompleteQueue))]
+		internal static class Research_CompleteQueue_Patch
+		{
+			public static bool Prefix()
+			{
+				var state = PlayerResearchState.Instance;
+				if (state == null || !state.IsPerPlayer)
+					return true;
+				if (!state.IsAuthority)
+					return false;
+				string owner = state.DisplayOwner();
+				for (int guard = 0; guard < 256; guard++)
+				{
+					var ti = state.ActiveInstanceOf(owner);
+					if (ti == null)
+						break;
+					foreach (var cost in new System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<string, float>>(ti.tech.costsByResearchTypeID))
+						state.AddPoints(owner, cost.Key, cost.Value);
+				}
+				return false;
+			}
+		}
+
 		/// <summary>The local research screen (or vanilla's own queue logic) changed vanilla's queue: that is the local player's choice.</summary>
 		[HarmonyPatch(typeof(Research), nameof(Research.SetActiveResearch))]
 		internal static class Research_SetActiveResearch_Patch
