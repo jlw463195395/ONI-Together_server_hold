@@ -54,14 +54,14 @@ namespace ONI_Together.Rockets
 		private static readonly List<RemovalCheck> RemovalChecks = new List<RemovalCheck>();
 		private static readonly Dictionary<int, float> LastCreated = new Dictionary<int, float>();
 
-		internal static int Announced, Received, Created, CreatedInPlace, AlreadyPresent, Deferrals, Conflicts, Rejected, GaveUp, Mismatched, DestroyAnnounced, DestroyFallbacks, Orphans, DoorGuards, SkippedSpawns;
+		internal static int Announced, Received, Created, CreatedInPlace, AlreadyPresent, Deferrals, Conflicts, Rejected, GaveUp, Mismatched, DestroyAnnounced, DestroyFallbacks, Orphans, DoorGuards, SkippedSpawns, DoorDedupes;
 		internal static string LastProblem = string.Empty;
 
 		internal static int PendingCount => Pending.Count;
 		internal static int DeferredCount => Deferred.Count;
 
 		internal static string Describe() =>
-			$"interiors announced={Announced} received={Received} created={Created}+{CreatedInPlace} present={AlreadyPresent} deferred={Deferrals} pending={Pending.Count}/{Deferred.Count} conflicts={Conflicts} rejected={Rejected} gaveUp={GaveUp} mismatched={Mismatched} destroyAnnounced={DestroyAnnounced} destroyFallbacks={DestroyFallbacks} orphans={Orphans} doorGuards={DoorGuards} skippedSpawns={SkippedSpawns}"
+			$"interiors announced={Announced} received={Received} created={Created}+{CreatedInPlace} present={AlreadyPresent} deferred={Deferrals} pending={Pending.Count}/{Deferred.Count} conflicts={Conflicts} rejected={Rejected} gaveUp={GaveUp} mismatched={Mismatched} destroyAnnounced={DestroyAnnounced} destroyFallbacks={DestroyFallbacks} orphans={Orphans} doorGuards={DoorGuards} skippedSpawns={SkippedSpawns} doorDedupes={DoorDedupes}"
 			+ (LastProblem.Length > 0 ? $" lastProblem='{LastProblem}'" : string.Empty);
 
 		/// <summary>Session over or the game unloaded: nothing pending survives into the next one.</summary>
@@ -468,6 +468,52 @@ namespace ONI_Together.Rockets
 				return null;
 			var module = door.GetComponent<RocketModuleCluster>();
 			return module != null && module.CraftInterface != null ? module.CraftInterface.gameObject : null;
+		}
+
+		internal static ClustercraftInteriorDoor FindInteriorDoor(int worldId)
+		{
+			if (worldId < 0 || ClusterManager.Instance == null)
+				return null;
+			var world = ClusterManager.Instance.GetWorld(worldId);
+			if (world == null || !world.IsModuleInterior)
+				return null;
+			foreach (var door in global::Components.ClusterCraftInteriorDoors.Items)
+			{
+				if (door != null && door.GetMyWorldId() == worldId)
+					return door;
+			}
+			return null;
+		}
+
+		/// <summary>Client: template stamped the interior door before the host's SpawnPrefabPacket arrived; adopt the host NetId onto it.</summary>
+		internal static bool TryAdoptHostDoorNetId(int cell, int hostNetId)
+		{
+			if (!MultiplayerSession.IsClient || hostNetId == 0 || !Grid.IsValidCell(cell))
+				return false;
+			int worldId = Grid.WorldIdx[cell];
+			var existing = FindInteriorDoor(worldId);
+			if (existing == null)
+				return false;
+			RocketAssemblySync.TakeNetId(existing.gameObject, hostNetId);
+			DoorDedupes++;
+			DebugConsole.Log($"[Rockets] Adopted host NetId {hostNetId} onto client interior door in w{worldId}");
+			return true;
+		}
+
+		/// <summary>Client: host's SpawnPrefabPacket already spawned the interior door; skip the template's second copy.</summary>
+		internal static bool TryReuseExistingHostDoor(int cell, out GameObject existingDoorGo)
+		{
+			existingDoorGo = null;
+			if (!MultiplayerSession.IsClient || !Grid.IsValidCell(cell))
+				return false;
+			int worldId = Grid.WorldIdx[cell];
+			var existing = FindInteriorDoor(worldId);
+			if (existing == null)
+				return false;
+			DoorDedupes++;
+			existingDoorGo = existing.gameObject;
+			DebugConsole.Log($"[Rockets] Skipping template interior door in w{worldId} (host door netId={RocketAssemblySync.NetIdOf(existingDoorGo)} already present)");
+			return true;
 		}
 
 		private static void Problem(string message)

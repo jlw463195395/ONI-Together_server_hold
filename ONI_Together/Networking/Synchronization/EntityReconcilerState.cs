@@ -150,6 +150,7 @@ namespace ONI_Together.Networking.Synchronization
 		{
 			EntityReconciler.EnsureRunner();
 			StorageReconciler.Reset();
+			CritterRemovalSync.Reset();
 			DuplicantDeathSync.EnsureRunner();
 		}
 

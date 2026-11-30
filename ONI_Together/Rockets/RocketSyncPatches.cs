@@ -178,6 +178,21 @@ namespace ONI_Together.Rockets
 
 		// --- interior worlds ---
 
+		[HarmonyPatch(typeof(TemplateLoader), nameof(TemplateLoader.PlaceOtherEntities))]
+		internal static class TemplateLoader_PlaceOtherEntities_Patch
+		{
+			public static bool Prefix(TemplateClasses.Prefab prefab, int root_cell, ref GameObject __result)
+			{
+				if (prefab == null || prefab.id != ClustercraftInteriorDoorConfig.ID)
+					return true;
+				int cell = Grid.OffsetCell(root_cell, prefab.location_x, prefab.location_y);
+				if (!RocketInteriorSync.TryReuseExistingHostDoor(cell, out var existing))
+					return true;
+				__result = existing;
+				return false;
+			}
+		}
+
 		[HarmonyPatch(typeof(ClustercraftExteriorDoor), nameof(ClustercraftExteriorDoor.OnSpawn))]
 		internal static class ClustercraftExteriorDoor_OnSpawn_Patch
 		{

@@ -151,7 +151,11 @@ namespace ONI_Together.Networking.Synchronization
 
 		private sealed class Runner : MonoBehaviour
 		{
-			private void Update() => HostTick();
+			private void Update()
+			{
+				HostTick();
+				CritterRemovalSync.FlushHost();
+			}
 		}
 	}
 

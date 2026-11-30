@@ -108,6 +108,17 @@ namespace ONI_Together.Networking.Components
 		{
 			using var _ = Profiler.Scope();
 
+			if (NetId != 0
+				&& MultiplayerSession.IsHostInSession
+				&& MultiplayerSession.SessionHasPlayers
+				&& !App.IsExiting
+				&& !Game.IsQuitting()
+				&& !GameServerHardSync.IsHardSyncInProgress
+				&& (TryGetComponent<CreatureBrain>(out _) || (TryGetComponent<KPrefabID>(out var kpid) && kpid.HasTag(GameTags.Creature))))
+			{
+				ONI_Together.Networking.Synchronization.CritterRemovalSync.QueueHostRemoval(NetId);
+			}
+
 			RemoteProgressRegistry.Clear(NetId);
 			NetworkIdentityRegistry.Unregister(NetId);
 			//DebugConsole.Log($"[NetworkIdentity] Unregistered NetId {NetId} for {gameObject.name}");

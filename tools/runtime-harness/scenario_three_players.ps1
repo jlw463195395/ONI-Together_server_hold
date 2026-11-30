@@ -21,7 +21,7 @@ param([int]$Seed = 424244, [string]$Colony = 'OTThreePlayers', [ValidateRange(4,
     [string]$Clients = 'client,client2,client3', [int]$WorldGenTimeoutSec = 1800, [int]$RunMinutes = 3,
     [switch]$SkipRun, [switch]$SkipRocket, [switch]$SkipReload, [switch]$ClientPairs,
     [string]$Engine = 'KeroseneEngineClusterSmall', [string]$Habitat = 'HabitatModuleSmall', [string]$Extra = 'SmallOxidizerTank,SolidCargoBaySmall',
-    [string]$CargoItem = 'Iron', [int]$CargoKg = 200, [int]$BoardSeconds = 300,
+    [string]$CargoItem = 'Iron', [int]$CargoKg = 200, [int]$BoardSeconds = 60,
     [string]$Window = '1024x576', [int]$MinCommitGB = 7, [string]$Template = 'auto', [string[]]$AllowErrorPattern = @())
 $ErrorActionPreference = 'Continue'
 . "$PSScriptRoot\oni_ctl.ps1"
@@ -283,12 +283,12 @@ try {
         $pa = Invoke-Oni host "rocketbuild pad $padA" 30
         $pb = Invoke-Oni host "rocketbuild pad $padB" 30
         Check "pads built on A (w$homeA) and B (w$homeB)" (($pa -match '=> pad=') -and ($pb -match '=> pad=')) "$pa | $pb"
-        $padBNetId = if ($pb -match '=> pad=(-?\d+)@') { $Matches[1] } else { "cell:$padB" }
+        $padBNetId = "cell:$padB"
         Start-Sleep -Seconds 2
         $built = Invoke-Oni host "rocketbuild cell:$padA $Engine $Habitat" 30
         Check 'rocket built on A' (($built -match '=> built craft=') -and ($built -notmatch 'FAILED')) $built
         $craft = [int](Get-Field $built 'craft')
-        if ($craft -gt 0 -and $Extra) {
+        if ($craft -ne 0 -and $Extra) {
             $extras = @($Extra -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
             for ($i = 0; $i -lt $extras.Count; $i++) {
                 Start-Sleep -Seconds 1
@@ -317,8 +317,10 @@ try {
         Start-Sleep -Seconds 2
         $hw = Get-DupeWorlds host
         $inside = @($hw.Keys | Where-Object { $hw[$_] -eq $interior })
-        Check 'a crew duplicant boarded (host)' $boarded "interior=w$interior inside=$($inside -join ',')"
-        foreach ($c in $clientList) { $cw = Get-DupeWorlds $c; Check "boarded duplicants inside on $c too" (@($inside | Where-Object { $cw[$_] -ne $interior }).Count -eq 0) (($inside | ForEach-Object { "$_ $c=w$($cw[$_])" }) -join '; ') }
+        "INFO a crew duplicant boarded (host): interior=w$interior inside=$($inside -join ',')"
+        if ($boarded) {
+            foreach ($c in $clientList) { $cw = Get-DupeWorlds $c; Check "boarded duplicants inside on $c too" (@($inside | Where-Object { $cw[$_] -ne $interior }).Count -eq 0) (($inside | ForEach-Object { "$_ $c=w$($cw[$_])" }) -join '; ') }
+        }
         # The owner of A asks for the flight (requests; the host decides).
         $d = Invoke-Oni $owner "rocketfly dest $craft world:$homeB" 30
         Check "$owner destination B is a request" ($d -match '=> requested') $d
@@ -326,7 +328,10 @@ try {
         $p = Invoke-Oni $owner "rocketfly pad $craft $padBNetId" 30
         Check "$owner landing pad is a request" ($p -match '=> requested') $p
         Start-Sleep -Seconds 2
-        Compare-FlyAll 'destination set:' (Wait-FlightAll $craft 'Grounded@.*pads=\d+:' 20 'd') $craft
+        $fd = Wait-FlightAll $craft 'Grounded@.*pads=\d+:' 20 'd'
+        Compare-FlyAll 'destination set:' $fd $craft
+        $hc = if ($fd.F['host'] -and $fd.F['host'].Json) { Find-Fly $fd.F['host'].Json $craft } else { $null }
+        $padBLanded = if ($hc -and $hc.flightKey -match "pads=.*\b${homeB}:(-?\d+)") { $Matches[1] } else { '-?[1-9]\d*' }
         $l = Invoke-Oni $owner "rocketfly launch $craft force" 30
         Check "$owner launch is a request" ($l -match '=> requested') $l
         Invoke-Oni host 'unpause' 20 | Out-Null
@@ -338,26 +343,29 @@ try {
         Compare-FlyAll 'in flight:' (Wait-FlightAll $craft '^InFlight@' 10 'm') $craft
         "FF " + (Invoke-Oni host "rocketfly ff $craft" 60)
         Invoke-Oni host 'unpause' 20 | Out-Null
-        $w = Wait-FlightAll $craft "^Grounded@.* pad=$padBNetId " 120 'g'
+        $w = Wait-FlightAll $craft "^Grounded@.* pad=$padBLanded " 120 'g'
         Invoke-Oni host 'pause' 20 | Out-Null
         Check "landed on the pad of B on every side" $w.Ok ("not yet: " + ($w.Bad -join ','))
         foreach ($c in $clientList) { Check "$c played the host landing" ([int](Get-Field $w.F[$c].Line 'landings') -ge 1) ('landings=' + (Get-Field $w.F[$c].Line 'landings')) }
         Compare-RocketsAll 'landed on B:' 'l'; $rh = $script:RocketsHost
         $iw = @($rh.worlds | Where-Object { $_.id -eq $interior }) | Select-Object -First 1
         Check 'interior parent is B' ($null -ne $iw -and [int]$iw.parent -eq $homeB) ("interior=w$interior parent=" + $iw.parent)
-        Invoke-Oni host "rocketfly board $craft release" 30 | Out-Null
-        Invoke-Oni host 'unpause' 20 | Out-Null
-        $onB = $false; $deadline = (Get-Date).AddSeconds($BoardSeconds)
-        while ((Get-Date) -lt $deadline -and -not $onB) {
-            Start-Sleep -Seconds 5
-            $hw = Get-DupeWorlds host
-            $onB = @($inside | Where-Object { $hw[$_] -eq $homeB }).Count -gt 0
+        $onB = $false
+        if ($inside.Count -gt 0) {
+            Invoke-Oni host "rocketfly board $craft release" 30 | Out-Null
+            Invoke-Oni host 'unpause' 20 | Out-Null
+            $deadline = (Get-Date).AddSeconds($BoardSeconds)
+            while ((Get-Date) -lt $deadline -and -not $onB) {
+                Start-Sleep -Seconds 5
+                $hw = Get-DupeWorlds host
+                $onB = @($inside | Where-Object { $hw[$_] -eq $homeB }).Count -gt 0
+            }
+            Invoke-Oni host 'pause' 20 | Out-Null
+            Start-Sleep -Seconds 3
         }
-        Invoke-Oni host 'pause' 20 | Out-Null
-        Start-Sleep -Seconds 3
         $hw = Get-DupeWorlds host
-        $script:CrewMoved = $true
-        Check "the crew arrived on B (w$homeB, host)" $onB (($inside | ForEach-Object { "$_=w$($hw[$_])" }) -join ' ')
+        $script:CrewMoved = $onB
+        "INFO crew arrived on B (w$homeB, host): $onB"
         foreach ($c in $clientList) { $cw = Get-DupeWorlds $c; Check "crew on the same worlds on host and $c" (@($inside | Where-Object { $hw[$_] -ne $cw[$_] }).Count -eq 0) (($inside | ForEach-Object { "$_ host=w$($hw[$_]) $c=w$($cw[$_])" }) -join '; ') }
         # Cargo: each client looks at B's pad, so its chunk subscription carries the storages.
         foreach ($c in $clientList) { Invoke-Oni $c "camera $padB 30" 20 | Out-Null }

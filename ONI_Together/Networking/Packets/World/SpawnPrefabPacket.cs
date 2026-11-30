@@ -5,6 +5,7 @@ using ONI_Together.Networking.Components;
 using ONI_Together.Networking.OxySync.Components;
 using ONI_Together.Networking.Packets.Architecture;
 using ONI_Together.Networking.Synchronization;
+using ONI_Together.Rockets;
 using ONI_Together.Scripts.Creatures;
 using ONI_Together.Scripts.Duplicants;
 using Shared.Profiling;
@@ -171,6 +172,14 @@ public class SpawnPrefabPacket : IPacket
                 {
                     DebugConsole.LogWarning($"[SpawnPrefabPacket] Prefab not found (Name: '{PrefabName}', Hash: {Hash})");
                     return;
+                }
+
+                // Client rocket interiors: if the template already spawned the interior door, adopt the host NetId onto it.
+                if (prefab.GetComponent<ClustercraftInteriorDoor>() != null)
+                {
+                    int doorCell = Grid.PosToCell(Position);
+                    if (RocketInteriorSync.TryAdoptHostDoorNetId(doorCell, NetId))
+                        return;
                 }
 
                 // If this is a building prefab, it must be constructed via BuildingDef.Build to properly initialize PrimaryElement

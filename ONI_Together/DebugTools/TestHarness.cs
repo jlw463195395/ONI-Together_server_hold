@@ -234,6 +234,7 @@ namespace ONI_Together.DebugTools
 		///  resync [NAME [reset]] | resync reset | resync hold on|off | resync world W [PLAYER] | resync chunk W CX CY [PLAYER] | resync inject heat|mass|solid [CELL]
 		///  rockets [NAME] | rocketbuild findpad|pad CELL|above MODULE PREFAB|PAD [ENGINE] [HABITAT] | rocketop base|add|convert|remove|up|down TARGET [PREFAB] | rocketfly ... (rocket sync, see RocketCommands / RocketFlightCommands)
 		///  kill NETID|NAME [DEATH_ID] | deaths  (duplicant death sync test and counters)
+		///  critters  (host-to-client critter removal counters)
 		/// </summary>
 		private static string PauseStatus()
 		{
@@ -667,6 +668,8 @@ namespace ONI_Together.DebugTools
 					return KillDupe(a);
 				case "deaths":
 					return Networking.Synchronization.DuplicantDeathSync.Describe();
+				case "critters":
+					return Networking.Synchronization.CritterRemovalSync.Describe();
 				case "dump":
 					return WriteJson("dump_" + a[1], DumpRegion(int.Parse(a[2]), int.Parse(a[3]), int.Parse(a[4]), int.Parse(a[5])));
 				default:
