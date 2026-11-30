@@ -224,6 +224,7 @@ namespace ONI_Together.DebugTools
 		///  dialogs [close] (the game's confirm dialogs; close presses their OK) | resolution [W H] (windowed size)
 		///  picker [state NAME|open|menu|close|select W|crew|claim|later|reroll I|rename I NAME|confirm|back|esc|shot NAME]  (home picker UI)
 		///  immigration [NAME|time WORLD SECS|open WORLD|cards|pick I|reject|close]  (per-world printing pods)
+		///  hostui [state NAME|open|menu|close|set FIELD TEXT|press KEY|esc]  (Host shared universe dialog, main menu)
 		///  commands [NAME] | commands mode on|off|config | commands obstacle add CELL.. | clear | list
 		///  commands obstacle build PREFAB CELL ELEMENT | commands setting CELL HASHNAME VALUE [NETID]  (command pipeline, see CommandHarness)
 		/// </summary>
@@ -260,6 +261,8 @@ namespace ONI_Together.DebugTools
 					return ONI_Together.SharedUniverse.SharedUniverseCommands.Resolution(a);
 				case "picker":
 					return ONI_Together.SharedUniverse.SharedUniverseCommands.Picker(a, WriteJson);
+				case "hostui":
+					return ONI_Together.SharedUniverse.HostUniverseScreen.Command(a, WriteJson);
 				case "immigration":
 					return ONI_Together.SharedUniverse.WorldImmigrationCommands.Run(a, WriteJson);
 				case "commands":

@@ -2,10 +2,14 @@ using Shared.SharedUniverse;
 
 namespace ONI_Together.SharedUniverse
 {
-	/// <summary>Server settings of the shared universe (config.json <c>Host.Server</c>, with environment overrides for tests and server launches).</summary>
+	/// <summary>
+	/// Server settings of the shared universe (config.json <c>Host.Server</c>, with environment overrides for tests and server
+	/// launches). The host dialog and the settings screens read and write them through <see cref="Saved"/> / <see cref="Store"/>
+	/// and show <see cref="Effective"/>; the environment keeps winning (<see cref="ServerModeSettings"/>).
+	/// </summary>
 	internal static class SharedUniverseSettings
 	{
-		public const string StoryTraitsEnv = "ONI_TOGETHER_STORY_TRAITS";
+		public const string StoryTraitsEnv = ServerModeSettings.StoryTraitsEnv;
 
 		/// <summary>
 		/// The host does not play: it claims no home, and the start world (with the duplicants created at worldgen) is
@@ -18,14 +22,14 @@ namespace ONI_Together.SharedUniverse
 		{
 			get
 			{
-				string env = System.Environment.GetEnvironmentVariable(StoryTraitsEnv);
-				if (!string.IsNullOrWhiteSpace(env))
-					return env.Trim();
+				string env = ServerModeSettings.StoryTraitsOverride(System.Environment.GetEnvironmentVariable(StoryTraitsEnv));
+				if (env != null)
+					return env;
 				return Configuration.Instance?.Host?.Server?.SharedUniverseStoryTraits ?? StoryTraitSelection.NoneText;
 			}
 		}
 
-		public const string PerWorldImmigrationEnv = "ONI_TOGETHER_PER_WORLD_IMMIGRATION";
+		public const string PerWorldImmigrationEnv = ServerModeSettings.PerWorldImmigrationEnv;
 
 		/// <summary>
 		/// Per-world printing pods in a shared universe (default), or vanilla's one timer for every pod. Applied when a save
@@ -36,15 +40,51 @@ namespace ONI_Together.SharedUniverse
 		{
 			get
 			{
-				string env = System.Environment.GetEnvironmentVariable(PerWorldImmigrationEnv)?.Trim().ToLowerInvariant();
-				if (env == "1" || env == "true" || env == "per-world")
-					return true;
-				if (env == "0" || env == "false" || env == "shared")
-					return false;
-				return Configuration.Instance?.Host?.Server?.PerWorldImmigration ?? true;
+				bool? env = ServerModeSettings.ParsePerWorld(System.Environment.GetEnvironmentVariable(PerWorldImmigrationEnv));
+				return env ?? (Configuration.Instance?.Host?.Server?.PerWorldImmigration ?? true);
 			}
 		}
 
 		public static string Describe() => $"dedicated={IsDedicatedServer} stories={StoryTraits} immigration={(PerWorldImmigration ? "per-world" : "shared")}";
+
+		/// <summary>The saved values (config.json), without environment overrides.</summary>
+		public static ServerModeValues Saved()
+		{
+			var server = Configuration.Instance?.Host?.Server ?? new ServerSettings();
+			return new ServerModeValues
+			{
+				DedicatedServer = server.DedicatedServer,
+				PauseWhileEmpty = server.PauseWhileEmpty,
+				ResumeWhenAllReady = server.ResumeWhenAllReady,
+				PerWorldImmigration = server.PerWorldImmigration,
+				StoryTraits = string.IsNullOrWhiteSpace(server.SharedUniverseStoryTraits) ? StoryTraitSelection.NoneText : server.SharedUniverseStoryTraits,
+				CommandPipeline = server.CommandPipeline,
+				Homes = server.SharedUniverseHomes,
+			};
+		}
+
+		/// <summary>What this process runs with, and which values an environment variable decides.</summary>
+		public static ServerModeValues Effective(out ServerModeOverride overridden)
+		{
+			return ServerModeSettings.Effective(Saved(), System.Environment.GetEnvironmentVariable, out overridden);
+		}
+
+		/// <summary>Writes the values to config.json (the same file the mod's options and Host screen use).</summary>
+		public static void Store(ServerModeValues values)
+		{
+			var config = Configuration.Instance;
+			if (config == null || values == null)
+				return;
+			var server = config.Host.Server;
+			server.DedicatedServer = values.DedicatedServer;
+			server.PauseWhileEmpty = values.PauseWhileEmpty;
+			server.ResumeWhenAllReady = values.ResumeWhenAllReady;
+			server.PerWorldImmigration = values.PerWorldImmigration;
+			server.SharedUniverseStoryTraits = values.StoryTraits;
+			server.CommandPipeline = values.CommandPipeline;
+			if (SharedUniverseLayout.IsSupportedHomeCount(values.Homes))
+				server.SharedUniverseHomes = values.Homes;
+			config.Save();
+		}
 	}
 }

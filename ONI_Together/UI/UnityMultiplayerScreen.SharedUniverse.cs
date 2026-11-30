@@ -1,0 +1,141 @@
+using System;
+using System.Collections.Generic;
+using ONI_Together.DebugTools;
+using ONI_Together.SharedUniverse;
+using ONI_Together.UI.lib;
+using Shared.SharedUniverse;
+using UI.lib.UI.FUI;
+using UI.lib.UIcmp;
+using UnityEngine;
+using UnityEngine.EventSystems;
+using HOST = ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST;
+using SERVER_MODE_TITLES = ONI_Together.STRINGS.UI.CONFIGURATION.TITLES.SERVER_MODE;
+using SERVER_MODE_TIPS = ONI_Together.STRINGS.UI.CONFIGURATION.TOOLTIPS.SERVER_MODE;
+
+namespace ONI_Together.UI
+{
+	/// <summary>
+	/// M6 additions to the multiplayer screen, kept out of the upstream file (one call each in <c>Init</c> and
+	/// <c>ShowLobbySettings</c>): the "Host shared universe" button under "Host Game" on the main-menu page, and the
+	/// server-mode / shared-universe settings in the additional host settings. Values go to config.json (Host.Server);
+	/// a setting an environment variable decides for this process is shown greyed out with the variable in its tooltip.
+	/// </summary>
+	internal partial class UnityMultiplayerScreen
+	{
+		FButton HostSharedUniverse;
+
+		/// <summary>The cloned button (TestHarness <c>hostui menu</c> presses it).</summary>
+		internal static FButton SharedUniverseButton => Instance != null ? Instance.HostSharedUniverse : null;
+
+		void InitSharedUniverse()
+		{
+			try
+			{
+				var template = transform.Find("MainMenu/HostGameButton");
+				if (template == null)
+				{
+					DebugConsole.LogWarning("[SharedUniverse] No MainMenu/HostGameButton to clone; the Host shared universe button is missing.");
+					return;
+				}
+				var go = Instantiate(template.gameObject, template.parent);
+				go.name = "HostSharedUniverseButton";
+				go.transform.SetSiblingIndex(template.GetSiblingIndex() + 1);
+				foreach (var text in go.GetComponentsInChildren<LocText>(true))
+				{
+					text.key = string.Empty; // the prefab's key would put "Host Game" back on spawn
+					text.SetText(HOST.MENU_BUTTON);
+					break;
+				}
+				HostSharedUniverse = go.AddOrGet<FButton>();
+				HostSharedUniverse.ClearOnClick();
+				HostSharedUniverse.OnClick += OpenHostSharedUniverse;
+				UIUtils.AddSimpleTooltipToObject(go.transform, HOST.INTRO, alignCenter: true, onBottom: true);
+			}
+			catch (Exception ex)
+			{
+				DebugConsole.LogError($"[SharedUniverse] Adding the Host shared universe button failed: {ex}");
+			}
+		}
+
+		void OpenHostSharedUniverse()
+		{
+			Show(false);
+			HostUniverseScreen.Open("multiplayer menu", onCancel: OpenFromMainMenu);
+		}
+
+		/// <summary>TestHarness: presses the button the way a left click does (falls back to its action when the window has no focus).</summary>
+		internal static string PressSharedUniverseButton()
+		{
+			if (Instance == null || !Instance.isActiveAndEnabled || SharedUniverseButton == null)
+				return "no Host shared universe button (open the Multiplayer screen first)";
+			bool wasOpen = HostUniverseScreen.IsOpen;
+			var data = new PointerEventData(UnityEngine.EventSystems.EventSystem.current) { button = PointerEventData.InputButton.Left };
+			SharedUniverseButton.OnPointerUp(data);
+			if (!wasOpen && HostUniverseScreen.IsOpen)
+				return "pressed";
+			Instance.OpenHostSharedUniverse();
+			return $"pressed (window without focus: ran the button's action; focused={KInputManager.isFocused})";
+		}
+
+		void ShowSharedUniverseSettings()
+		{
+			var values = SharedUniverseSettings.Effective(out var overridden);
+			bool server = (overridden & ServerModeOverride.Server) != 0;
+
+			AddServerToggle("SU_Dedicated", SERVER_MODE_TITLES.DEDICATED_SERVER, SERVER_MODE_TIPS.DEDICATED_SERVER, values.DedicatedServer, server, ServerModeSettings.ServerEnv,
+				on => Change(v => v.DedicatedServer = on));
+			AddServerToggle("SU_PauseWhileEmpty", SERVER_MODE_TITLES.PAUSE_WHILE_EMPTY, SERVER_MODE_TIPS.PAUSE_WHILE_EMPTY, values.PauseWhileEmpty, server, ServerModeSettings.ServerEnv,
+				on => Change(v => v.PauseWhileEmpty = on));
+			AddServerToggle("SU_ResumeWhenAllReady", SERVER_MODE_TITLES.RESUME_WHEN_ALL_READY, SERVER_MODE_TIPS.RESUME_WHEN_ALL_READY, values.ResumeWhenAllReady, server, ServerModeSettings.ServerEnv,
+				on => Change(v => v.ResumeWhenAllReady = on));
+			AddServerToggle("SU_PerWorldImmigration", SERVER_MODE_TITLES.PER_WORLD_IMMIGRATION, SERVER_MODE_TIPS.PER_WORLD_IMMIGRATION, values.PerWorldImmigration,
+				(overridden & ServerModeOverride.PerWorldImmigration) != 0, ServerModeSettings.PerWorldImmigrationEnv,
+				on => Change(v => v.PerWorldImmigration = on));
+			AddServerToggle("SU_CommandPipeline", SERVER_MODE_TITLES.COMMAND_PIPELINE, SERVER_MODE_TIPS.COMMAND_PIPELINE, values.CommandPipeline,
+				(overridden & ServerModeOverride.CommandPipeline) != 0, ServerModeSettings.CommandPipelineEnv,
+				on => Change(v => v.CommandPipeline = on));
+
+			var stories = new List<FCycle.Option>
+			{
+				new(StoryTraitSelection.NoneText, HostUniverseScreen.StoryLabel(StoryTraitSelection.NoneText), ""),
+				new(StoryTraitSelection.RandomText, HostUniverseScreen.StoryLabel(StoryTraitSelection.RandomText), ""),
+				new(StoryTraitSelection.AllText, HostUniverseScreen.StoryLabel(StoryTraitSelection.AllText), ""),
+			};
+			string current = values.StoryTraits;
+			if (HostUniverseOptions.StoryMode(current) == StoryTraitMode.List)
+				stories.Add(new(current, HostUniverseScreen.StoryLabel(current), ""));
+			bool storyLocked = (overridden & ServerModeOverride.StoryTraits) != 0;
+			var cycle = AddOrGetLobbySettingsEntry_Cycle("SU_StoryTraits", stories, option => Change(v => v.StoryTraits = option.id),
+				SERVER_MODE_TITLES.STORY_TRAITS, Tooltip(SERVER_MODE_TIPS.STORY_TRAITS, storyLocked, ServerModeSettings.StoryTraitsEnv));
+			cycle.Options = stories;
+			cycle.SetValueById(HostUniverseOptions.StoryMode(current) == StoryTraitMode.List ? current : HostUniverseOptions.StoryMode(current) switch
+			{
+				StoryTraitMode.Random => StoryTraitSelection.RandomText,
+				StoryTraitMode.All => StoryTraitSelection.AllText,
+				_ => StoryTraitSelection.NoneText,
+			});
+			cycle.SetInteractable(!storyLocked);
+		}
+
+		void AddServerToggle(string id, string label, string tooltip, bool value, bool locked, string env, System.Action<bool> onChange)
+		{
+			var toggle = AddOrGetLobbySettingsEntry_Toggle(id, onChange, label, Tooltip(tooltip, locked, env));
+			toggle.SetOnFromCode(value);
+			toggle.SetInteractable(!locked);
+		}
+
+		static string Tooltip(string tooltip, bool locked, string env)
+		{
+			return locked ? tooltip + "\n\n" + string.Format(HOST.ENV_NOTE, env) : tooltip;
+		}
+
+		/// <summary>Changes one saved value (the screen only offers values no variable overrides).</summary>
+		static void Change(System.Action<ServerModeValues> edit)
+		{
+			var values = SharedUniverseSettings.Saved();
+			edit(values);
+			SharedUniverseSettings.Store(values);
+			DebugConsole.Log($"[SharedUniverse] Server settings: {values}");
+		}
+	}
+}

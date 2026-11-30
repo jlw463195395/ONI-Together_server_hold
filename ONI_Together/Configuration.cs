@@ -70,6 +70,62 @@ namespace ONI_Together
             set => Host.Server.TickRate = value;
         }
 
+        // ---- server mode and shared universe (Host.Server; ONI_TOGETHER_SERVER / _STORY_TRAITS / _PER_WORLD_IMMIGRATION /
+        // _COMMAND_PIPELINE still override them for this process, see Shared.SharedUniverse.ServerModeSettings) ----
+
+        [Option("STRINGS.UI.CONFIGURATION.TITLES.SERVER_MODE.DEDICATED_SERVER", "STRINGS.UI.CONFIGURATION.TOOLTIPS.SERVER_MODE.DEDICATED_SERVER", "STRINGS.UI.CONFIGURATION.HEADERS.A_SERVER_MODE")]
+        [JsonIgnore]
+        public bool ServerDedicated
+        {
+            get => Host.Server.DedicatedServer;
+            set => Host.Server.DedicatedServer = value;
+        }
+
+        [Option("STRINGS.UI.CONFIGURATION.TITLES.SERVER_MODE.PAUSE_WHILE_EMPTY", "STRINGS.UI.CONFIGURATION.TOOLTIPS.SERVER_MODE.PAUSE_WHILE_EMPTY", "STRINGS.UI.CONFIGURATION.HEADERS.A_SERVER_MODE")]
+        [JsonIgnore]
+        public bool ServerPauseWhileEmpty
+        {
+            get => Host.Server.PauseWhileEmpty;
+            set => Host.Server.PauseWhileEmpty = value;
+        }
+
+        [Option("STRINGS.UI.CONFIGURATION.TITLES.SERVER_MODE.RESUME_WHEN_ALL_READY", "STRINGS.UI.CONFIGURATION.TOOLTIPS.SERVER_MODE.RESUME_WHEN_ALL_READY", "STRINGS.UI.CONFIGURATION.HEADERS.A_SERVER_MODE")]
+        [JsonIgnore]
+        public bool ServerResumeWhenAllReady
+        {
+            get => Host.Server.ResumeWhenAllReady;
+            set => Host.Server.ResumeWhenAllReady = value;
+        }
+
+        [Option("STRINGS.UI.CONFIGURATION.TITLES.SERVER_MODE.PER_WORLD_IMMIGRATION", "STRINGS.UI.CONFIGURATION.TOOLTIPS.SERVER_MODE.PER_WORLD_IMMIGRATION", "STRINGS.UI.CONFIGURATION.HEADERS.A_SERVER_MODE")]
+        [JsonIgnore]
+        public bool SharedUniversePerWorldImmigration
+        {
+            get => Host.Server.PerWorldImmigration;
+            set => Host.Server.PerWorldImmigration = value;
+        }
+
+        [Option("STRINGS.UI.CONFIGURATION.TITLES.SERVER_MODE.STORY_TRAITS", "STRINGS.UI.CONFIGURATION.TOOLTIPS.SERVER_MODE.STORY_TRAITS", "STRINGS.UI.CONFIGURATION.HEADERS.A_SERVER_MODE")]
+        [JsonIgnore]
+        public string SharedUniverseStoryTraits
+        {
+            get => Host.Server.SharedUniverseStoryTraits;
+            // A value the parser refuses would stop the next new universe at its first step; keep the old one instead.
+            set
+            {
+                if (Shared.SharedUniverse.StoryTraitSelection.TryParse(value, out var spec, out _))
+                    Host.Server.SharedUniverseStoryTraits = spec.ToString();
+            }
+        }
+
+        [Option("STRINGS.UI.CONFIGURATION.TITLES.SERVER_MODE.COMMAND_PIPELINE", "STRINGS.UI.CONFIGURATION.TOOLTIPS.SERVER_MODE.COMMAND_PIPELINE", "STRINGS.UI.CONFIGURATION.HEADERS.A_SERVER_MODE")]
+        [JsonIgnore]
+        public bool ServerCommandPipeline
+        {
+            get => Host.Server.CommandPipeline;
+            set => Host.Server.CommandPipeline = value;
+        }
+
         [Option("STRINGS.UI.CONFIGURATION.TITLES.CLIENT_SETTINGS.MAX_MESSAGES_PER_POLL", "STRINGS.UI.CONFIGURATION.TOOLTIPS.CLIENT_SETTINGS.MAX_MESSAGES_PER_POLL", "STRINGS.UI.CONFIGURATION.HEADERS.B_CLIENT_SETTINGS")]
         [JsonIgnore]
         public int ClientMaxMessagesPerPoll
@@ -322,6 +378,8 @@ namespace ONI_Together
         // acknowledges (accepted / partial / rejected, rejected cells are reverted). False: the legacy packets.
         // ONI_TOGETHER_COMMAND_PIPELINE=0/1 overrides it.
         [JsonProperty] public bool CommandPipeline { get; set; } = true;
+        // Homes of the next universe the "Host shared universe" dialog creates (2-6, a cluster variant); remembered only.
+        [JsonProperty] public int SharedUniverseHomes { get; set; } = 6;
 
         public int GetHardSyncCycleInterval()
         {

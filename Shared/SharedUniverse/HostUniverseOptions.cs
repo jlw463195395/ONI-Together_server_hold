@@ -87,7 +87,7 @@ namespace Shared.SharedUniverse
             return true;
         }
 
-        /// <summary>The request NewUniverseFlow runs: the chosen variant, the seed (or <paramref name="randomSeed"/> when blank), interactive.</summary>
+        /// <summary>The request NewUniverseFlow runs: the chosen variant, the seed (or <paramref name="randomSeed"/> when blank), interactive unless dedicated.</summary>
         public NewUniverseRequest ToRequest(int randomSeed, int lobbyMin, int lobbyMax)
         {
             if (!TryValidate(lobbyMin, lobbyMax, out _, out string detail))
@@ -98,7 +98,9 @@ namespace Shared.SharedUniverse
                 ClusterId = SharedUniverseLayout.ClusterIdFor(Homes),
                 ColonyName = IsBlank(ColonyName) ? null : ColonyName.Trim(),
                 Transport = Transport,
-                Interactive = true,
+                // A host who plays picks the crew and closes the welcome message; a dedicated server's first landing is
+                // the default crew (the first player to claim the start world takes it over), so that runs unattended.
+                Interactive = !Dedicated,
                 LobbySize = EffectiveLobbySize(lobbyMin, lobbyMax),
             };
             if (Transport == HostTransport.Lan)
@@ -302,6 +304,29 @@ namespace Shared.SharedUniverse
                 values.CommandPipeline = pipeline.Value;
                 overridden |= ServerModeOverride.CommandPipeline;
             }
+            return values;
+        }
+
+        /// <summary>
+        /// <paramref name="next"/> with every value a variable decides put back to <paramref name="saved"/>: a dialog opened in
+        /// a test or server launch shows the variable's value but must not write it into config.json for later sessions.
+        /// </summary>
+        public static ServerModeValues KeepOverridden(ServerModeValues next, ServerModeValues saved, ServerModeOverride overridden)
+        {
+            var values = (next ?? new ServerModeValues()).Clone();
+            saved ??= new ServerModeValues();
+            if ((overridden & ServerModeOverride.Server) != 0)
+            {
+                values.DedicatedServer = saved.DedicatedServer;
+                values.PauseWhileEmpty = saved.PauseWhileEmpty;
+                values.ResumeWhenAllReady = saved.ResumeWhenAllReady;
+            }
+            if ((overridden & ServerModeOverride.StoryTraits) != 0)
+                values.StoryTraits = saved.StoryTraits;
+            if ((overridden & ServerModeOverride.PerWorldImmigration) != 0)
+                values.PerWorldImmigration = saved.PerWorldImmigration;
+            if ((overridden & ServerModeOverride.CommandPipeline) != 0)
+                values.CommandPipeline = saved.CommandPipeline;
             return values;
         }
 

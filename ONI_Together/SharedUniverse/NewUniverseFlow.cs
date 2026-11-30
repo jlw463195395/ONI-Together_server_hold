@@ -34,9 +34,17 @@ namespace ONI_Together.SharedUniverse
 	/// fixed coordinate). A listen-server host then owns the start world.
 	/// Every step that is unavailable or times out reports "auto new FAILED at &lt;step&gt;" and stops; the instance stays up.
 	/// </summary>
+	/// <remarks>
+	/// M6: the host dialog (<see cref="HostUniverseScreen"/>) runs the same flow with <see cref="NewUniverseRequest.Interactive"/>
+	/// (the player picks the crew, embarks and closes the welcome message; a player who leaves for the main menu cancels it)
+	/// and may host on Steam (<see cref="NewUniverseRequest.Transport"/>). The TestHarness path is unchanged.
+	/// </remarks>
 	internal static class NewUniverseFlow
 	{
 		public static bool Running { get; private set; }
+
+		/// <summary>The last report line (TestHarness <c>hostui</c>, the host dialog).</summary>
+		public static string LastReport { get; private set; } = string.Empty;
 
 		private const float WorldGenTimeoutSeconds = 1800f;
 		private const float StepTimeoutSeconds = 180f;
@@ -56,8 +64,12 @@ namespace ONI_Together.SharedUniverse
 				return;
 			}
 			Running = true;
-			SharedUniverseRunner.Ensure().StartCoroutine(Run(request, report));
+			System.Action<string> tracked = line => { LastReport = line; report(line); };
+			SharedUniverseRunner.Ensure().StartCoroutine(Run(request, tracked));
 		}
+
+		/// <summary>The player went back to the main menu (an interactive flow waits for them, so it stops quietly).</summary>
+		private static bool LeftForMainMenu() => MainMenu.Instance != null && !Utils.IsInGame();
 
 		private static IEnumerator Run(NewUniverseRequest request, System.Action<string> report)
 		{
@@ -138,8 +150,24 @@ namespace ONI_Together.SharedUniverse
 			}
 			yield return new WaitForSecondsRealtime(2f); // as long as a player would look at the cards
 			string crew = null;
-			error = Guard(() => screen != null ? Embark(screen, request, out crew) : "the duplicant screen closed");
-			if (error != null) { Fail(report, step, error); yield break; }
+			if (request.Interactive)
+			{
+				// Host dialog: name the colony, then the player rolls the crew and presses Embark themselves.
+				error = Guard(() => screen != null ? NameColony(screen, request) : "the duplicant screen closed");
+				if (error != null) { Fail(report, step, error); yield break; }
+				report($"auto new: waiting for the player to choose the starting crew and embark (colony '{SaveGame.Instance?.BaseName}')");
+				while (Game.Instance == null || !Game.Instance.baseAlreadyCreated)
+				{
+					if (LeftForMainMenu()) { Cancel(report, "the player left the duplicant screen"); yield break; }
+					yield return new WaitForSecondsRealtime(0.5f);
+				}
+				crew = $"{(global::Components.LiveMinionIdentities.Count)} duplicants chosen by the player";
+			}
+			else
+			{
+				error = Guard(() => screen != null ? Embark(screen, request, out crew) : "the duplicant screen closed");
+				if (error != null) { Fail(report, step, error); yield break; }
+			}
 			report($"auto new: embarked with {crew}, colony '{SaveGame.Instance?.BaseName}', save {SaveLoader.GetActiveSaveFilePath()}");
 
 			step = "new base";
@@ -169,8 +197,22 @@ namespace ONI_Together.SharedUniverse
 				yield return new WaitForSecondsRealtime(0.5f);
 				savePath = SaveLoader.GetActiveSaveFilePath();
 			}
-			error = Guard(() => { if (wattson.IsActive()) wattson.Deactivate(); return null; });
-			if (error != null) { Fail(report, step, "dismissing the welcome message: " + error); yield break; }
+			if (request.Interactive)
+			{
+				// The player closes the welcome message (it pauses the game and resumes it on close; hosting before that
+				// would stack the mod's server-start pause under the message's own).
+				report($"auto new: initial save {savePath}; waiting for the player to close the welcome message");
+				while (wattson != null && wattson.IsActive())
+				{
+					if (LeftForMainMenu()) { Cancel(report, "the player left the game"); yield break; }
+					yield return new WaitForSecondsRealtime(0.5f);
+				}
+			}
+			else
+			{
+				error = Guard(() => { if (wattson.IsActive()) wattson.Deactivate(); return null; });
+				if (error != null) { Fail(report, step, "dismissing the welcome message: " + error); yield break; }
+			}
 			report($"auto new: initial save {savePath} ({new FileInfo(savePath).Length / 1024} KB)");
 
 			// The host's player key follows the transport (steam:<id> while Steam is the transport, guid:<...> on LAN,
@@ -178,7 +220,7 @@ namespace ONI_Together.SharedUniverse
 			// listen-mode run of the merge, the start world went to steam:<id> and the host then hosted as guid:<...>,
 			// homeless (its own "claim first" printed a second colony).
 			step = "transport";
-			error = Guard(() => UseLanTransport(request));
+			error = Guard(() => request.Transport == HostTransport.Steam ? UseSteamTransport(request) : UseLanTransport(request));
 			if (error != null) { Fail(report, step, error); yield break; }
 
 			step = "host home";
@@ -193,13 +235,56 @@ namespace ONI_Together.SharedUniverse
 			deadline = Time.realtimeSinceStartup + 60f;
 			while (!(MultiplayerSession.InActiveSession && MultiplayerSession.IsHost))
 			{
-				if (Time.realtimeSinceStartup > deadline) { Fail(report, step, $"the server did not start on {request.Ip}:{request.Port}"); yield break; }
+				if (Time.realtimeSinceStartup > deadline) { Fail(report, step, $"the server did not start on {Where(request)}"); yield break; }
 				yield return new WaitForSecondsRealtime(0.5f);
 			}
 
 			string summary = null;
 			Guard(() => { summary = Summary(); return null; });
-			report($"auto new: hosting {request.Ip}:{request.Port} after {Time.realtimeSinceStartup - started:F0} s; seedAttempts={attempt} save={savePath} {summary}");
+			report($"auto new: hosting {Where(request)} after {Time.realtimeSinceStartup - started:F0} s; seedAttempts={attempt} save={savePath} {summary}");
+			Running = false;
+		}
+
+		private static string Where(NewUniverseRequest request) => request.Transport == HostTransport.Steam ? "a Steam lobby" : $"{request.Ip}:{request.Port}";
+
+		/// <summary>
+		/// The vanilla new-game screens with a shared-universe cluster while the mod's Host button asked to host after loading
+		/// (<c>ShouldHostAfterLoad</c>): that path would open the server at <c>LoadFromWorldGen</c>, before the player chose a
+		/// crew and before the first save, so a joining player could load a universe without the first landing and the
+		/// listen host's start-world claim could print a second crew. Host the way <see cref="Run"/> does instead: after the
+		/// embark, the initial save and the welcome message, on the transport the Host screen already selected.
+		/// </summary>
+		public static void HostAfterVanillaEmbark()
+		{
+			if (Running)
+				return;
+			Running = true;
+			SharedUniverseRunner.Ensure().StartCoroutine(RunHostAfterEmbark(line => { LastReport = line; DebugConsole.Log("[SharedUniverse] " + line); }));
+		}
+
+		private static IEnumerator RunHostAfterEmbark(System.Action<string> report)
+		{
+			report("vanilla new game: shared universe; hosting after the embark, the initial save and the welcome message");
+			// Loading the generated worlds, then the player picks the crew: no time limit, but leaving the game cancels.
+			while (Game.Instance == null || !Game.Instance.baseAlreadyCreated)
+			{
+				if (LeftForMainMenu()) { Cancel(report, "the player left before embarking"); yield break; }
+				yield return new WaitForSecondsRealtime(0.5f);
+			}
+			WattsonMessage wattson = null;
+			while (wattson == null || !wattson.initialSaveStarted || string.IsNullOrEmpty(SaveLoader.GetActiveSaveFilePath()) || !File.Exists(SaveLoader.GetActiveSaveFilePath()) || wattson.IsActive())
+			{
+				if (LeftForMainMenu()) { Cancel(report, "the player left before the first save"); yield break; }
+				if (wattson == null)
+					wattson = UnityEngine.Object.FindFirstObjectByType<WattsonMessage>(FindObjectsInactive.Include);
+				yield return new WaitForSecondsRealtime(0.5f);
+			}
+			string home = null;
+			string error = Guard(() => { home = HomeClaimService.EnsureListenHostHome("vanilla new game"); return null; });
+			if (error != null) { Fail(report, "host home", error); yield break; }
+			error = Guard(() => { NetworkConfig.StartServer(); return null; });
+			if (error != null) { Fail(report, "host", error); yield break; }
+			report($"vanilla new game: hosting on {(NetworkConfig.IsSteamConfig() ? "Steam" : "LAN")}; host home {home ?? (SharedUniverseSettings.IsDedicatedServer ? "none (dedicated server)" : "unchanged")}; save {SaveLoader.GetActiveSaveFilePath()}");
 			Running = false;
 		}
 
@@ -320,15 +405,8 @@ namespace ONI_Together.SharedUniverse
 		private static string Embark(MinionSelectScreen screen, NewUniverseRequest request, out string crew)
 		{
 			crew = null;
-			// BaseNaming rolls a name on spawn but leaves the save path unset when that name's folder exists.
-			string colonyName = request.ColonyName;
-			if (string.IsNullOrEmpty(colonyName) && string.IsNullOrEmpty(SaveLoader.GetActiveSaveFilePath()))
-				colonyName = "Shared Universe " + request.Seed.ToString(System.Globalization.CultureInfo.InvariantCulture);
-			if (!string.IsNullOrEmpty(colonyName))
-			{
-				string error = ApplyColonyName(screen, colonyName);
-				if (error != null) return error;
-			}
+			string error = NameColony(screen, request);
+			if (error != null) return error;
 			var names = new List<string>();
 			foreach (var container in screen.containers)
 				if (container is CharacterContainer character && character.Stats != null)
@@ -336,6 +414,16 @@ namespace ONI_Together.SharedUniverse
 			crew = string.Join(", ", names);
 			screen.OnProceed(); // the Embark button
 			return null;
+		}
+
+		/// <summary>The requested colony name; without one ONI's rolled name, or "Shared Universe &lt;seed&gt;" when that folder exists.</summary>
+		private static string NameColony(MinionSelectScreen screen, NewUniverseRequest request)
+		{
+			// BaseNaming rolls a name on spawn but leaves the save path unset when that name's folder exists.
+			string colonyName = request.ColonyName;
+			if (string.IsNullOrEmpty(colonyName) && string.IsNullOrEmpty(SaveLoader.GetActiveSaveFilePath()))
+				colonyName = "Shared Universe " + request.Seed.ToString(System.Globalization.CultureInfo.InvariantCulture);
+			return string.IsNullOrEmpty(colonyName) ? null : ApplyColonyName(screen, colonyName);
 		}
 
 		/// <summary>BaseNaming.OnEndEdit sets the base name and the save path; a name whose folder exists is refused, so add a suffix.</summary>
@@ -360,8 +448,27 @@ namespace ONI_Together.SharedUniverse
 			Configuration.Instance.Host.LanSettings.Ip = request.Ip;
 			Configuration.Instance.Host.LanSettings.Port = request.Port;
 			Configuration.Instance.Host.LanSettings.Transport = LanTransportType.LiteNetLib;
+			ApplyLobbySize(request);
 			NetworkConfig.UpdateLanTransport();
 			return NetworkConfig.IsSteamConfig() ? "still on the Steam transport after selecting LiteNetLib" : null;
+		}
+
+		/// <summary>Host dialog on Steam: the lobby uses the saved lobby settings (friends only, password) like the Host screen.</summary>
+		private static string UseSteamTransport(NewUniverseRequest request)
+		{
+			if (!SteamManager.Initialized)
+				return "Steam is not running or not logged in (start the game from Steam, or host on LAN)";
+			ApplyLobbySize(request);
+			NetworkConfig.UpdateTransport(NetworkConfig.NetworkTransport.STEAMWORKS);
+			return NetworkConfig.IsSteamConfig() ? null : "the Steam transport could not be selected";
+		}
+
+		private static void ApplyLobbySize(NewUniverseRequest request)
+		{
+			if (request.LobbySize <= 0 || Configuration.Instance.Host.MaxLobbySize == request.LobbySize)
+				return;
+			Configuration.Instance.Host.MaxLobbySize = request.LobbySize;
+			Configuration.Instance.Save();
 		}
 
 		private static string Summary()
@@ -376,7 +483,7 @@ namespace ONI_Together.SharedUniverse
 			if (!SharedUniverseLayout.IsSharedUniverseCluster(clusterId))
 				yield return "its DLC";
 			else
-				foreach (string dlc in SharedUniverseLayout.RequiredDlcIds)
+				foreach (string dlc in SharedUniverseLayout.RequiredDlcIdsFor(SharedUniverseLayout.HomeCountOf(clusterId)))
 					yield return $"{dlc}={(DlcManager.IsContentSubscribed(dlc) ? "on" : "OFF")}";
 		}
 
@@ -384,6 +491,13 @@ namespace ONI_Together.SharedUniverse
 		{
 			Running = false;
 			report($"auto new FAILED at {step}: {error}");
+		}
+
+		/// <summary>Stopped by the player (interactive flows only); not an error.</summary>
+		private static void Cancel(System.Action<string> report, string why)
+		{
+			Running = false;
+			report($"auto new cancelled: {why}");
 		}
 
 		private static string Guard(System.Func<string> body)

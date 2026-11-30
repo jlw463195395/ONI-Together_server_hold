@@ -108,7 +108,7 @@ static class HostFlowTests
         Equal(HostTransport.Lan, r.Transport);
         Equal("192.168.0.9", r.Ip);
         Equal(8090, r.Port);
-        True(r.Interactive, "dialog requests are interactive");
+        True(r.Interactive, "a host who plays picks the crew");
         Equal(3, r.LobbySize);
 
         var random = new HostUniverseOptions { Transport = HostTransport.Steam, Dedicated = true };
@@ -117,6 +117,7 @@ static class HostFlowTests
         Equal(SharedUniverseLayout.ClusterId, rr.ClusterId);
         True(rr.ColonyName == null, "blank colony name keeps ONI's");
         Equal(HostTransport.Steam, rr.Transport);
+        False(rr.Interactive); // a dedicated server embarks with the default crew by itself
         Equal(7, rr.LobbySize);
         Equal(0, new HostUniverseOptions().ToRequest(-3, LobbyMin, LobbyMax).Seed);
         Throws(() => new HostUniverseOptions { SeedText = "x" }.ToRequest(1, LobbyMin, LobbyMax));
@@ -195,6 +196,17 @@ static class HostFlowTests
         Equal(true, ServerModeSettings.ParsePerWorld("per-world"));
         Equal(true, ServerModeSettings.ParseOnOff("ON"));
         Equal(false, ServerModeSettings.ParseOnOff("0"));
+        // A dialog opened under the variables writes the saved values back, not the variables'.
+        var dialog = new HostUniverseOptions { Dedicated = true, StoryTraits = "all", PerWorldImmigration = false, Homes = 3 }.ApplyTo(saved);
+        var stored = ServerModeSettings.KeepOverridden(dialog, saved, all);
+        False(stored.DedicatedServer);
+        False(stored.PauseWhileEmpty);
+        Equal("none", stored.StoryTraits);
+        True(stored.PerWorldImmigration, "per-world kept");
+        True(stored.CommandPipeline, "pipeline kept");
+        Equal(3, stored.Homes);
+        var free = ServerModeSettings.KeepOverridden(dialog, saved, ServerModeOverride.None);
+        True(free.DedicatedServer && free.PauseWhileEmpty, "no override: the dialog's values");
         True(ServerModeSettings.TestOnlyEnv.Contains("ONI_TOGETHER_AUTO"), "test-only list");
         False(ServerModeSettings.TestOnlyEnv.Contains(ServerModeSettings.ServerEnv));
     }

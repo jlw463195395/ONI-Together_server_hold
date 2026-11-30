@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using HarmonyLib;
 using Shared.SharedUniverse;
 
@@ -20,17 +21,52 @@ namespace ONI_Together.SharedUniverse
 			}
 		}
 
-		/// <summary>Names for the cluster file <c>worldgen/clusters/OniTogetherSharedUniverse.yaml</c> (shipped in ModAssets).</summary>
+		/// <summary>
+		/// Names for the cluster files <c>worldgen/clusters/OniTogetherSharedUniverse*.yaml</c> (shipped in ModAssets, one per
+		/// home count), in the game's language (the mod's strings are translated before Db.Initialize).
+		/// </summary>
 		[HarmonyPatch(typeof(Db), nameof(Db.Initialize))]
 		internal static class Db_Initialize_Patch
 		{
 			public static void Postfix()
 			{
-				Strings.Add(SharedUniverseLayout.NameStringKey, "ONI Together Shared Universe");
-				Strings.Add(SharedUniverseLayout.DescriptionStringKey,
-					"Multiplayer universe for ONI Together: " + SharedUniverseLayout.HomeWorlds.Count
-					+ " starting moonlets for players to claim (Terra, Forest, Swamp, Prehistoric, Aquatic, Ceres) and shared outer worlds. "
-					+ "Requires Spaced Out! and the Frosty, Prehistoric and Aquatic planet packs.");
+				var cluster = ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.NAME;
+				foreach (int homes in SharedUniverseLayout.SupportedHomeCounts)
+				{
+					string name = homes == SharedUniverseLayout.DefaultHomeCount
+						? (string)cluster
+						: string.Format(ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.NAME_HOMES, homes);
+					Strings.Add(SharedUniverseLayout.NameStringKeyFor(homes), name);
+					Strings.Add(SharedUniverseLayout.DescriptionStringKeyFor(homes), Description(homes));
+				}
+			}
+
+			internal static string Description(int homes)
+			{
+				var biomes = new List<string>();
+				foreach (string world in SharedUniverseLayout.HomeWorldsFor(homes))
+					biomes.Add(HomePickerText.Biome(SharedUniverseLayout.FindHomeProfile(world).Biome));
+				return string.Format(ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.DESCRIPTION, homes, string.Join(", ", biomes), DlcNames(SharedUniverseLayout.RequiredDlcIdsFor(homes)));
+			}
+
+			/// <summary>"Spaced Out! and the Frosty Planet Pack" style list of DLC names.</summary>
+			internal static string DlcNames(IEnumerable<string> dlcIds)
+			{
+				var names = new List<string>();
+				foreach (string dlc in dlcIds)
+				{
+					switch (dlc)
+					{
+						case "EXPANSION1_ID": names.Add(ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.DLC_EXPANSION1); break;
+						case "DLC2_ID": names.Add(ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.DLC_DLC2); break;
+						case "DLC4_ID": names.Add(ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.DLC_DLC4); break;
+						case "DLC5_ID": names.Add(ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.DLC_DLC5); break;
+						default: names.Add(dlc); break;
+					}
+				}
+				if (names.Count <= 1)
+					return string.Join(string.Empty, names);
+				return string.Join(", ", names.GetRange(0, names.Count - 1)) + ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.LIST_AND + names[names.Count - 1];
 			}
 		}
 	}
