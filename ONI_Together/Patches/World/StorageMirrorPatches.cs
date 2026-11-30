@@ -38,6 +38,22 @@ namespace ONI_Together.Patches.World
 			if (MultiplayerSession.IsHostInSession && __instance != null) EntityReconciler.MarkChanged(Grid.PosToCell(__instance));
 		}
 
+		/// <summary>
+		/// Client: a construction site the host finished (BuildCompletePacket) would drop the materials it holds here now that
+		/// clients keep them; the host consumed them (Constructable.OnCompleteWork). A cancelled site's drop is announced by
+		/// the host (SpawnPrefabPacket), which recreates or moves them.
+		/// </summary>
+		[HarmonyPatch(typeof(Storage), "OnQueueDestroyObject")]
+		[HarmonyPrefix]
+		private static void SiteMaterialsGo(Storage __instance)
+		{
+			if (!MultiplayerSession.IsClient || __instance == null || __instance.items.Count == 0 || __instance.GetComponent<Constructable>() == null) return;
+			var items = new List<GameObject>(__instance.items);
+			__instance.items.Clear();
+			foreach (var go in items)
+				if (go != null) Util.KDestroyGameObject(go);
+		}
+
 		/// <summary>The mirror stores the host's items as they are; merging them into a local stack would lose a NetId.</summary>
 		[HarmonyPatch(typeof(Pickupable), nameof(Pickupable.TryAbsorb))]
 		[HarmonyPrefix]

@@ -110,9 +110,8 @@ namespace ONI_Together.Networking.Synchronization
 			foreach (var storage in All)
 			{
 				if (storage == null) { Dead.Add(storage); continue; }
-				if (!Counts(storage, out int holder, out int index)) continue;
 				int chunk = EntityDigest.ChunkOf(Grid.PosToCell(storage), width);
-				if (!result.TryGetValue(chunk, out var d)) continue;
+				if (!result.TryGetValue(chunk, out var d) || !Counts(storage, out int holder, out int index)) continue;
 				foreach (var go in storage.items)
 				{
 					if (!CountsItem(go, out var identity, out var kpid, out var pe)) continue;
@@ -160,8 +159,8 @@ namespace ONI_Together.Networking.Synchronization
 			var state = new StorageChunkStatePacket { GridWidth = width, Chunk = chunk };
 			foreach (var storage in All)
 			{
+				if (storage == null || EntityDigest.ChunkOf(Grid.PosToCell(storage), width) != chunk) continue;
 				if (!Counts(storage, out int holder, out int index)) continue;
-				if (EntityDigest.ChunkOf(Grid.PosToCell(storage), width) != chunk) continue;
 				var entry = new StorageChunkStatePacket.StorageEntry { HolderNetId = holder, Index = (byte)index, Items = new List<StorageChunkStatePacket.ItemEntry>() };
 				foreach (var go in storage.items)
 				{
@@ -425,7 +424,7 @@ namespace ONI_Together.Networking.Synchronization
 			if (Time.unscaledTime - _lastDigestAt > DigestsAliveSeconds || !Utils.IsInGame()) return false;
 			var go = storage.gameObject;
 			if (go.GetComponent<BuildingComplete>() == null && !go.HasTag(GameTags.Plant)) return false;
-			if (!Counts(storage, out _, out _) || storage.FindPrimaryElement(element) != null) return false;
+			if (storage.FindPrimaryElement(element) != null || !Counts(storage, out _, out _)) return false;
 			LocalCreatesBlocked++;
 			return true;
 		}
