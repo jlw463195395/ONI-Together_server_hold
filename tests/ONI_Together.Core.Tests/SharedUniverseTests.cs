@@ -498,10 +498,21 @@ static class SharedUniverseTests
         Equal(6, SharedUniverseLayout.HomeWorlds.Count);
     }
 
+    /// <summary>Every shipped variant (2-6 homes; tools/worldgen/gen_shared_universe_layouts.py writes them).</summary>
     static void LayoutYamlConsistent()
     {
-        string path = FindRepoFile(Path.Combine("ONI_Together", "ModAssets", "worldgen", "clusters", SharedUniverseLayout.ClusterFileName + ".yaml"));
+        foreach (int homes in SharedUniverseLayout.SupportedHomeCounts)
+        {
+            try { CheckLayoutYaml(homes); }
+            catch (Exception ex) { throw new InvalidOperationException($"{SharedUniverseLayout.ClusterFileNameFor(homes)}.yaml: {ex.Message}", ex); }
+        }
+    }
+
+    static void CheckLayoutYaml(int homes)
+    {
+        string path = FindRepoFile(Path.Combine("ONI_Together", "ModAssets", "worldgen", "clusters", SharedUniverseLayout.ClusterFileNameFor(homes) + ".yaml"));
         string[] lines = File.ReadAllLines(path);
+        var expectedHomes = SharedUniverseLayout.HomeWorldsFor(homes);
 
         string Scalar(string key)
         {
@@ -513,11 +524,10 @@ static class SharedUniverseTests
             throw new InvalidOperationException($"missing top-level '{key}'");
         }
 
-        Equal(SharedUniverseLayout.NameStringKey, Scalar("name"));
-        Equal(SharedUniverseLayout.DescriptionStringKey, Scalar("description"));
+        Equal(SharedUniverseLayout.NameStringKeyFor(homes), Scalar("name"));
+        Equal(SharedUniverseLayout.DescriptionStringKeyFor(homes), Scalar("description"));
         string dlcs = Scalar("requiredDlcIds");
-        foreach (string dlc in SharedUniverseLayout.RequiredDlcIds)
-            True(dlcs.Contains(dlc), $"requiredDlcIds lacks {dlc}");
+        Equal("[" + string.Join(", ", SharedUniverseLayout.RequiredDlcIdsFor(homes)) + "]", dlcs);
         int startIndex = int.Parse(Scalar("startWorldIndex"));
         int numRings = int.Parse(Scalar("numRings"));
 
@@ -552,10 +562,24 @@ static class SharedUniverseTests
         }
         Flush();
 
-        Equal(SharedUniverseLayout.WorldPlacementCount, worlds.Count);
+        Equal(SharedUniverseLayout.WorldPlacementCountFor(homes), worlds.Count);
+        if (homes == SharedUniverseLayout.DefaultHomeCount)
+            Equal(SharedUniverseLayout.WorldPlacementCount, worlds.Count);
         Equal(worlds.Count, worlds.Select(p => p.World).Distinct().Count());
-        Sequence(SharedUniverseLayout.HomeWorlds.ToArray(), worlds.Where(p => SharedUniverseLayout.IsHomeWorld(p.World)).Select(p => p.World).ToList());
+        Sequence(expectedHomes.ToArray(), worlds.Where(p => SharedUniverseLayout.IsHomeWorld(p.World)).Select(p => p.World).ToList());
         Equal(SharedUniverseLayout.HomeWorlds[0], worlds[startIndex].World);
+        // Every world's DLC is required (homes only add their own pack; shared worlds are all Spaced Out).
+        foreach (var p in worlds)
+            True(dlcs.Contains(SharedUniverseLayout.DlcIdOfWorld(p.World)), $"{p.World} needs {SharedUniverseLayout.DlcIdOfWorld(p.World)}");
+        // DLC POIs (biome ore fields of the packs) only when that pack is required.
+        foreach (string raw in lines)
+        {
+            var poi = Regex.Match(raw, @"^\s+- (HarvestableSpacePOI_DLC(\d)\w+)");
+            if (poi.Success)
+                True(dlcs.Contains("DLC" + poi.Groups[2].Value + "_ID"), $"{poi.Groups[1].Value} without DLC{poi.Groups[2].Value}_ID");
+        }
+        Equal(homes, SharedUniverseLayout.HomeCountOf(SharedUniverseLayout.ClusterIdFor(homes)));
+        True(Scalar("coordinatePrefix").Length > 0, "coordinatePrefix");
         Equal(1, worlds.Count(p => p.Location == "StartWorld"));
         Equal("StartWorld", worlds[startIndex].Location);
         True(worlds[startIndex].Min == 0 && worlds[startIndex].Max == 0, "start world at ring 0");
