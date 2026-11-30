@@ -217,6 +217,8 @@ static class CellResyncTests
 
 static class CellResyncPlannerTests
 {
+    static readonly int[] NoRechecks = new int[0];
+
     static ChunkWorldMap Map()
     {
         // 64x32 cells: 4x2 chunks; world 0 owns chunks 0-5, world 1 chunks 6-7.
@@ -233,24 +235,24 @@ static class CellResyncPlannerTests
         p.NextBatch(0, 0, 0, 1, 0, new[] { 5, 6 }, 0, 4, 5, batch, out bool round);
         Check.Sequence(new[] { 5, 0, 1, 2 }, batch);     // recheck (6 is another world's), viewport, rotation
         Check.False(round);
-        p.NextBatch(0, 0, 0, 1, 0, null, 1, 4, 5, batch, out round);
+        p.NextBatch(0, 0, 0, 1, 0, NoRechecks, 1, 4, 5, batch, out round);
         Check.Sequence(new[] { 3, 4 }, batch);           // nothing else is due for 5 s
         Check.False(round);
-        p.NextBatch(0, 0, 0, 1, 0, null, 6, 4, 5, batch, out round);
+        p.NextBatch(0, 0, 0, 1, 0, NoRechecks, 6, 4, 5, batch, out round);
         Check.Sequence(new[] { 0, 1, 3, 4 }, batch);     // viewport due again first
-        p.NextBatch(0, 0, 0, 1, 0, null, 7, 4, 5, batch, out round);
+        p.NextBatch(0, 0, 0, 1, 0, NoRechecks, 7, 4, 5, batch, out round);
         Check.Sequence(new[] { 5, 2 }, batch);
         Check.True(round);
         Check.Equal(1, p.Rounds(0));
         Check.Equal(7.0, p.LastChecked(2));
-        p.NextBatch(0, 0, 0, 1, 0, null, 8, 4, 5, batch, out round);
+        p.NextBatch(0, 0, 0, 1, 0, NoRechecks, 8, 4, 5, batch, out round);
         Check.Equal(0, batch.Count);
         Check.False(round);                              // wrapped again, but a round lasts at least 5 s
 
         var q = new CellResyncPlanner(Map());            // a viewport of four due chunks leaves a quarter to the rotation
-        q.NextBatch(0, 0, 0, 3, 1, null, 0, 4, 5, batch, out _);
+        q.NextBatch(0, 0, 0, 3, 1, NoRechecks, 0, 4, 5, batch, out _);
         Check.Sequence(new[] { 0, 1, 2, 3 }, batch);
-        q.NextBatch(0, 0, 0, 3, 1, null, 0.1, 8, 0.05, batch, out _);
+        q.NextBatch(0, 0, 0, 3, 1, NoRechecks, 0.1, 8, 0.05, batch, out _);
         Check.Sequence(new[] { 4, 5, 0, 1, 2, 3 }, batch);   // never-checked chunks first
     }
 
@@ -259,9 +261,9 @@ static class CellResyncPlannerTests
         var map = Map();
         var p = new CellResyncPlanner(map);
         var batch = new List<int>();
-        Check.Equal(0, p.NextBatch(-1, 0, 0, 3, 1, null, 0, 4, 5, batch, out _));
-        Check.Equal(0, p.NextBatch(2, 0, 0, 3, 1, null, 0, 4, 5, batch, out _));
-        p.NextBatch(1, 0, 0, 3, 1, null, 0, 8, 5, batch, out _);
+        Check.Equal(0, p.NextBatch(-1, 0, 0, 3, 1, NoRechecks, 0, 4, 5, batch, out _));
+        Check.Equal(0, p.NextBatch(2, 0, 0, 3, 1, NoRechecks, 0, 4, 5, batch, out _));
+        p.NextBatch(1, 0, 0, 3, 1, NoRechecks, 0, 8, 5, batch, out _);
         Check.Sequence(new[] { 6, 7 }, batch);           // the viewport covers both worlds; only world 1's chunks
         Check.Sequence(new[] { 0, 1, 2, 3, 4, 5 }, p.WorldChunks(0).ToArray());
         map.Clear();
