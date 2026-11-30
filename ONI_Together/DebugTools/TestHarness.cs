@@ -198,7 +198,7 @@ namespace ONI_Together.DebugTools
 		///  entdiff HOST_JSON CLIENT_JSON NAME [DETAIL] (per-object diff of two entity dumps)
 		///  claims [NAME] | claim WORLD|first [random] [force] | save [PATH]  (shared-universe claim flow)
 		///  worlds [NAME] (every world: start, discovered, printing pods, duplicants)
-		///  picker [state NAME|open|menu|close|select W|crew|claim|later|reroll I|confirm|back|shot NAME]  (home picker UI)
+		///  picker [state NAME|open|menu|close|select W|crew|claim|later|reroll I|rename I NAME|confirm|back|esc|shot NAME]  (home picker UI)
 		/// </summary>
 		private static string PauseStatus()
 		{

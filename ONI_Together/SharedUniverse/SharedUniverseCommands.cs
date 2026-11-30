@@ -115,7 +115,7 @@ namespace ONI_Together.SharedUniverse
 		}
 
 		/// <summary>
-		/// picker [state NAME|open|menu|close|select W|crew|claim|later|reroll I|confirm|back|shot NAME]: drives the home picker
+		/// picker [state NAME|open|menu|close|select W|crew|claim|later|reroll I|rename I NAME|confirm|back|esc|shot NAME]: drives the home picker
 		/// through its real buttons (KButton.SignalClick, so disabled buttons stay disabled); without arguments one state line.
 		/// </summary>
 		public static string Picker(string[] a, System.Func<string, object, string> writeJson)

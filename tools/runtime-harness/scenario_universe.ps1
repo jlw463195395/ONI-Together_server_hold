@@ -1,13 +1,18 @@
 # Shared universe on 188, end to end. The host generates a new universe without clicks (ONI_TOGETHER_AUTO=new|...; a seed
 # whose worldgen fails is retried with the next one) and hosts it; `worlds` must show 16 worlds, one printing pod on each of
-# the six homes and the first crew only on the start world. The client joins and claims the first fresh home with a crew it
-# rolled itself (ONI_TOGETHER_AUTO_CLAIM=first); the host claims another home with a random crew. Both sides must show the
-# crews at their homes' pods (same NetIds), the homes discovered and the same claims, with a per-entity diff of 0.
-# Refusals: the client's local checks, the host's answers to forced client requests (`claim ... force`) and the host's own
-# claims of a taken world and of a second home. Then the host saves, both quit, the host reloads and the client rejoins:
-# claims, homes and crews persist and nobody is printed twice. Finally both run -RunMinutes at speed 3 with crews on three
-# worlds, then clocks, census, per-entity diff (all worlds) and pause/resume from both sides.
-# Ends by quitting both instances and restoring mods.json; harness folders and Player.logs go to D:\oni-test\runs\<time>.
+# the six homes and the first crew only on the start world.
+#  - listen server (default): the host owns the start world with its worldgen crew (claimed before hosting); the client
+#    joins and claims the first fresh home with a crew it rolled itself (ONI_TOGETHER_AUTO_CLAIM=first).
+#  - dedicated server (-Server, ONI_TOGETHER_SERVER=1): the start world stays free; the client (player A) takes it over with
+#    its worldgen crew (ONI_TOGETHER_AUTO_CLAIM=<start world>, nothing printed), then quits and joins again as player B
+#    (ONI_TOGETHER_PLAYER_KEY) and claims the first fresh home.
+# Each claim: both sides show the crew on its home (same NetIds), the home discovered and the same claims, and a per-entity
+# diff of 0. Refusals: the client's local checks, the host's answers to forced client requests (`claim ... force`) and the
+# host's own claim of a taken world (listen: and of a second home). Then the host saves, both quit, the host reloads and the
+# client (A) rejoins: claims, homes and crews persist, nobody is printed twice, per-entity diff 0. Finally both run
+# -RunMinutes at speed 3 with crews on two worlds, then clocks, census, per-entity diff (all worlds) and pause/resume from
+# both sides. Ends by quitting both instances and restoring mods.json; harness folders and Player.logs go to
+# D:\oni-test\runs\<time>-universe.
 param([int]$Seed = 424242, [string]$Colony = 'OTUniverseTest', [int]$WorldGenTimeoutSec = 1800, [int]$RunMinutes = 3,
     [switch]$Server, [switch]$SkipReload)
 $ErrorActionPreference = 'Continue'
@@ -165,7 +170,9 @@ try {
     if (-not (Wait-OniReady host 90)) { throw 'host harness not ready within 90 s (dev mod not loaded?)' }
     $t0 = Get-Date
     $hosting = Wait-OniResult host 'auto new: hosting|auto new FAILED' 0 $WorldGenTimeoutSec
-    Get-OniResultLines host | Where-Object { $_ -match 'auto new' } | ForEach-Object { "  $_" }
+    $autoLines = @(Get-OniResultLines host | Where-Object { $_ -match 'auto new' })
+    $autoLines | ForEach-Object { "  $_" }
+    $homeLine = @($autoLines | Where-Object { $_ -match 'auto new: host home' }) | Select-Object -Last 1
     if ($hosting -notmatch 'auto new: hosting') { throw "new universe failed after $([int]((Get-Date) - $t0).TotalSeconds) s: $hosting" }
     $savePath = if ($hosting -match 'save=(.+?\.sav)') { $Matches[1] } else { '' }
     "HOST HOSTING after {0:N0}s save=$savePath" -f ((Get-Date) - $t0).TotalSeconds
@@ -196,11 +203,19 @@ try {
     Check 'start world holds the first crew and is discovered' ($null -ne $start -and $start.dupes -ge 1 -and $start.discovered) (Show-Home $start)
     Check 'other homes start without duplicants' (@($homes | Where-Object { -not $_.start -and $_.dupes -gt 0 }).Count -eq 0) (($homes | ForEach-Object { Show-Home $_ }) -join '; ')
     "INFO homes discovered before any claim: " + ((@($homes | Where-Object { $_.discovered }) | ForEach-Object { "w$($_.world)" }) -join ',')
-    Check 'nothing claimed yet' ($h0.Json.claimed -eq 0) "claimed=$($h0.Json.claimed)"
+    if ($Server) {
+        Check 'dedicated host leaves the start world free' ($h0.Json.claimed -eq 0 -and $null -ne $start -and "$($start.owner)" -eq '') ("claimed={0} {1}" -f $h0.Json.claimed, (Show-Home $start))
+        Check 'flow reports no host home' ($homeLine -match 'host home none \(dedicated server\)') $homeLine
+    } else {
+        Check 'listen host owns the start world' ($h0.Json.claimed -eq 1 -and $null -ne $start -and $start.owner -eq $hostKey -and $start.dupes -ge 1) ("claimed={0} {1} hostKey={2}" -f $h0.Json.claimed, (Show-Home $start), $hostKey)
+        Check 'flow reports the host home' ($homeLine -match ("host home w{0} ClaimedExistingColony" -f $start.world)) $homeLine
+    }
     $startDupes = @(Get-WorldDupes (Get-Dupes host 'h0') $start.world)
 
-    # --- 2. client joins and claims the first fresh home with its own crew ---------------------------
-    Set-OniEnv client @{ ONI_TOGETHER_AUTO_CLAIM = 'first' }
+    # --- 2. client joins and claims: listen = the first fresh home with its own crew, dedicated = the start world -----
+    $autoClaim = if ($Server) { "$($start.world)" } else { 'first' }
+    $expectCrew = if ($Server) { $startDupes.Count } else { 3 }
+    Set-OniEnv client @{ ONI_TOGETHER_AUTO_CLAIM = $autoClaim }
     Start-OniInstance client
     if (-not (Wait-OniReady client 90)) { throw 'client harness not ready within 90 s (dev mod not loaded?)' }
     $c = Wait-Status client 'client=InGame' 600
@@ -211,14 +226,18 @@ try {
     $clientKey = $c1.Json.localKey
     $clientHome = [int]$c1.Json.home
     Check 'client claimed a home by itself' $c1.Ok ("phase={0} home={1} last={2} '{3}'" -f $c1.Json.phase, $clientHome, $c1.Json.last, $c1.Json.lastMessage)
-    Check 'client claimed a fresh non-start home' ($c1.Ok -and $null -ne $start -and $clientHome -ne $start.world) "home=$clientHome start=$($start.world)"
+    if ($Server) {
+        Check 'client took over the start world' ($c1.Ok -and $null -ne $start -and $clientHome -eq $start.world -and $c1.Json.last -eq 'ClaimedExistingColony') ("home={0} start={1} last={2}" -f $clientHome, $start.world, $c1.Json.last)
+    } else {
+        Check 'client claimed a fresh non-start home' ($c1.Ok -and $null -ne $start -and $clientHome -ne $start.world) "home=$clientHome start=$($start.world)"
+    }
     Show-LogLines host 'Sent universe info|Claim request|Holding claim|\] Claim ' 6
 
-    $h1 = Wait-Claims host 'h1' { param($j) (Get-Home $j $clientHome).dupes -ge 3 } 30
+    $h1 = Wait-Claims host 'h1' { param($j) (Get-Home $j $clientHome).owner -eq $clientKey -and (Get-Home $j $clientHome).dupes -ge $expectCrew } 30
     $hh = Get-Home $h1.Json $clientHome
     Check 'host records the client as owner' ($null -ne $hh -and $hh.owner -eq $clientKey) (Show-Home $hh)
     Check 'client home is discovered on the host' ($null -ne $hh -and $hh.discovered) (Show-Home $hh)
-    Check 'client crew is on its home (host)' ($null -ne $hh -and $hh.dupes -eq 3) (Show-Home $hh)
+    Check 'client crew is on its home (host)' ($null -ne $hh -and $hh.dupes -eq $expectCrew) ("{0} expected={1}" -f (Show-Home $hh), $expectCrew)
     $hd = Get-Dupes host 'h1'; $cd = Get-Dupes client 'c1'
     $wh1 = Get-Worlds host 'h1'; $wc1 = Get-Worlds client 'c1'
     "WORLDS host: " + $wh1.Line
@@ -226,10 +245,17 @@ try {
     $hw = Get-WorldDupes $hd $clientHome; $cw = Get-WorldDupes $cd $clientHome
     "DUPES host total={0} on w{1}: {2}" -f $hd.Count, $clientHome, (Show-Spots $hw (Get-World $wh1.List $clientHome) $wh1.Width)
     "DUPES client total={0} on w{1}: {2}" -f $cd.Count, $clientHome, (Show-Spots $cw (Get-World $wc1.List $clientHome) $wc1.Width)
-    Check 'host dump: three duplicants on the client home' ($hw.Count -eq 3) "count=$($hw.Count)"
-    Check 'client dump: the same duplicants on its home' ($cw.Count -eq 3 -and (Get-NetIds $hw) -eq (Get-NetIds $cw)) ("host={0} client={1}" -f (Get-NetIds $hw), (Get-NetIds $cw))
-    Check 'the crew arrived at the home pod (both sides)' ((Test-NearPod $hw (Get-World $wh1.List $clientHome) $wh1.Width) -and (Test-NearPod $cw (Get-World $wc1.List $clientHome) $wc1.Width)) 'within 8 cells across, 4 up or down'
-    Check 'total duplicants agree' ($hd.Count -eq $cd.Count -and $hd.Count -eq $startDupes.Count + 3) "host=$($hd.Count) client=$($cd.Count) start=$($startDupes.Count)"
+    Check 'host dump: the crew on the client home' ($hw.Count -eq $expectCrew) "count=$($hw.Count) expected=$expectCrew"
+    Check 'client dump: the same duplicants on its home' ($cw.Count -eq $expectCrew -and (Get-NetIds $hw) -eq (Get-NetIds $cw)) ("host={0} client={1}" -f (Get-NetIds $hw), (Get-NetIds $cw))
+    if ($Server) {
+        Check 'taking over printed nobody: the worldgen crew' ((Get-NetIds $hw) -eq (Get-NetIds $startDupes) -and $hd.Count -eq $startDupes.Count) ("now={0} worldgen={1} total={2}" -f (Get-NetIds $hw), (Get-NetIds $startDupes), $hd.Count)
+        $takeLines = @(Select-String -Path "$script:OniRoot\host\Player.log" -Pattern '\] Claim .*ClaimedExistingColony crew=0' -ErrorAction SilentlyContinue)
+        Check 'host answered ClaimedExistingColony with crew=0' ($takeLines.Count -ge 1) ("{0} line(s)" -f $takeLines.Count)
+    } else {
+        Check 'the crew arrived at the home pod (both sides)' ((Test-NearPod $hw (Get-World $wh1.List $clientHome) $wh1.Width) -and (Test-NearPod $cw (Get-World $wc1.List $clientHome) $wc1.Width)) 'within 8 cells across, 4 up or down'
+    }
+    $expectTotal = if ($Server) { $startDupes.Count } else { $startDupes.Count + 3 }
+    Check 'total duplicants agree' ($hd.Count -eq $cd.Count -and $hd.Count -eq $expectTotal) "host=$($hd.Count) client=$($cd.Count) expected=$expectTotal"
     Check 'client home is discovered on the client' ((Get-World $wc1.List $clientHome).discovered -eq $true) ("client discovered: " + (Get-Discovered $wc1.List))
     Check 'same discovered worlds on both sides' ((Get-Discovered $wh1.List) -eq (Get-Discovered $wc1.List)) ("host={0} client={1}" -f (Get-Discovered $wh1.List), (Get-Discovered $wc1.List))
     $cc1 = Wait-Claims client 'c1b' { param($j) $true } 5
@@ -244,34 +270,70 @@ try {
     Check 'per-entity diff 0 after the client claim' ($e.Divergent -eq 0) "divergent=$($e.Divergent)"
     $p = Test-Toggle host 'False'
     Check 'host resumes after the claim diff' $p.Ok $p.Detail
-    # --- 3. the listen-server host claims another home with a random crew; refusals ------------------------
-    $r = Invoke-Oni host 'claim first random' 30
-    "HOST CLAIM $r"
-    $hostHome = if ($r -match ' w(\d+) Claimed') { [int]$Matches[1] } else { -1 }
-    Check 'host claim with a random crew' ($r -match 'Claimed crew=3') $r
-    $h2 = Wait-Claims host 'h2' { param($j) $null -ne (Get-Home $j $hostHome) } 10
-    $hh2 = Get-Home $h2.Json $hostHome
-    Check 'host owns its home' ($null -ne $hh2 -and $hh2.owner -eq $hostKey -and $hh2.dupes -eq 3 -and $hh2.discovered) (Show-Home $hh2)
-    $c2 = Wait-Claims client 'c2' { param($j) (Get-Home $j $hostHome).owner -eq $hostKey } 30
-    Check 'client learns the host claim from the broadcast' $c2.Ok (Show-Home (Get-Home $c2.Json $hostHome))
-    $deadline = (Get-Date).AddSeconds(30)
-    do { Start-Sleep -Seconds 2; $cw2 = Get-WorldDupes (Get-Dupes client 'c2') $hostHome } while ($cw2.Count -lt 3 -and (Get-Date) -lt $deadline)
-    $hw2 = Get-WorldDupes (Get-Dupes host 'h2') $hostHome
-    $wh2 = Get-Worlds host 'h2'; $wc2 = Get-Worlds client 'c2'
-    "DUPES host on w{0}: {1}" -f $hostHome, (Show-Spots $hw2 (Get-World $wh2.List $hostHome) $wh2.Width)
-    "DUPES client on w{0}: {1}" -f $hostHome, (Show-Spots $cw2 (Get-World $wc2.List $hostHome) $wc2.Width)
-    Check 'client dump: the host crew arrived' ($cw2.Count -eq 3 -and (Get-NetIds $cw2) -eq (Get-NetIds $hw2)) ("host={0} client={1}" -f (Get-NetIds $hw2), (Get-NetIds $cw2))
-    Check 'host crew at its pod (both sides)' ((Test-NearPod $hw2 (Get-World $wh2.List $hostHome) $wh2.Width) -and (Test-NearPod $cw2 (Get-World $wc2.List $hostHome) $wc2.Width)) 'within 8 cells across, 4 up or down'
-    Check 'host home discovered on both sides' ((Get-World $wh2.List $hostHome).discovered -eq $true -and (Get-World $wc2.List $hostHome).discovered -eq $true) ("host={0} client={1}" -f (Get-Discovered $wh2.List), (Get-Discovered $wc2.List))
+    # --- 3. the second home (listen: the host's start world, claimed before hosting; dedicated: player B); refusals ---
+    $keyA = $clientKey; $homeA = $clientHome
+    if ($Server) {
+        # Player A quits; the same client instance joins again as player B (another key) and claims the first fresh home.
+        Invoke-Oni client 'quit' 15 | Out-Null
+        $deadline = (Get-Date).AddSeconds(60)
+        while ((Get-Date) -lt $deadline -and @(Get-Process OxygenNotIncluded -ErrorAction SilentlyContinue).Count -gt 1) { Start-Sleep -Seconds 2 }
+        Save-Phase 'p1a'
+        Clear-OniHarness client
+        $keyB = 'guid:' + [guid]::NewGuid().ToString('N')
+        Set-OniEnv client @{ ONI_TOGETHER_AUTO_CLAIM = 'first'; ONI_TOGETHER_PLAYER_KEY = $keyB }
+        Start-OniInstance client
+        if (-not (Wait-OniReady client 90)) { throw 'client harness not ready for player B' }
+        $cb = Wait-Status client 'client=InGame' 600
+        "PLAYER B READY after {0:N0}s: {1}" -f $cb.Seconds, $cb.Status
+        if (-not $cb.Ok) { throw 'player B did not get into the game' }
+        $b1 = Wait-Claims client 'b1' { param($j) $j.phase -eq 'HasHome' } 120
+        "PLAYER B CLAIMS " + $b1.Line
+        $homeB = [int]$b1.Json.home
+        Check 'player B joins with its own key' ($b1.Json.localKey -eq $keyB -and $keyB -ne $keyA) ("B={0} A={1}" -f $b1.Json.localKey, $keyA)
+        Check 'player B sees the start world as player A home' ((Get-Home $b1.Json $start.world).owner -eq $keyA) (Show-Home (Get-Home $b1.Json $start.world))
+        Check 'player B claimed a fresh home' ($b1.Ok -and $homeB -ge 0 -and $homeB -ne $start.world -and $b1.Json.last -eq 'Claimed') ("home={0} last={1} '{2}'" -f $homeB, $b1.Json.last, $b1.Json.lastMessage)
+        $hb = Wait-Claims host 'hb' { param($j) (Get-Home $j $homeB).owner -eq $keyB -and (Get-Home $j $homeB).dupes -ge 3 } 30
+        Check 'host records player B as owner' $hb.Ok (Show-Home (Get-Home $hb.Json $homeB))
+        $hdB = Get-Dupes host 'hB'; $cdB = Get-Dupes client 'cB'
+        $whB = Get-Worlds host 'hB'; $wcB = Get-Worlds client 'cB'
+        $hwB = Get-WorldDupes $hdB $homeB; $cwB = Get-WorldDupes $cdB $homeB
+        "DUPES host total={0} on w{1}: {2}" -f $hdB.Count, $homeB, (Show-Spots $hwB (Get-World $whB.List $homeB) $whB.Width)
+        "DUPES client total={0} on w{1}: {2}" -f $cdB.Count, $homeB, (Show-Spots $cwB (Get-World $wcB.List $homeB) $wcB.Width)
+        Check 'player B crew printed on its home (same NetIds)' ($hwB.Count -eq 3 -and (Get-NetIds $hwB) -eq (Get-NetIds $cwB)) ("host={0} client={1}" -f (Get-NetIds $hwB), (Get-NetIds $cwB))
+        Check 'player B crew at the home pod (both sides)' ((Test-NearPod $hwB (Get-World $whB.List $homeB) $whB.Width) -and (Test-NearPod $cwB (Get-World $wcB.List $homeB) $wcB.Width)) 'within 8 cells across, 4 up or down'
+        Check 'player A crew unchanged' ((Get-NetIds (Get-WorldDupes $hdB $homeA)) -eq (Get-NetIds $startDupes)) ("w{0}: {1}" -f $homeA, (Get-NetIds (Get-WorldDupes $hdB $homeA)))
+        Check 'total duplicants agree (start crew + 3)' ($hdB.Count -eq $cdB.Count -and $hdB.Count -eq $startDupes.Count + 3) "host=$($hdB.Count) client=$($cdB.Count)"
+        Check 'same discovered worlds on both sides (player B)' ((Get-Discovered $whB.List) -eq (Get-Discovered $wcB.List)) ("host={0} client={1}" -f (Get-Discovered $whB.List), (Get-Discovered $wcB.List))
+        $diffs = @(Compare-Claims $hb.Json (Wait-Claims client 'b1b' { param($j) $true } 5).Json)
+        Check 'claims match on host and client (player B)' ($diffs.Count -eq 0) ($(if ($diffs.Count -eq 0) { "claimed=$($hb.Json.claimed)" } else { $diffs -join '; ' }))
+        $p = Test-Toggle host 'True'
+        Check 'host pauses for the second claim diff' $p.Ok $p.Detail
+        Start-Sleep -Seconds 8
+        $e = Invoke-EntDiff 'claim2'
+        $e.Lines
+        Check 'per-entity diff 0 after the second claim' ($e.Divergent -eq 0) "divergent=$($e.Divergent)"
+        $p = Test-Toggle host 'False'
+        Check 'host resumes after the second claim diff' $p.Ok $p.Detail
+        $clientHome = $homeB; $clientKey = $keyB # the player connected for the refusals below
+        $otherHome = $homeA
+    } else {
+        $keyB = $hostKey; $homeB = $start.world
+        $otherHome = $start.world
+        $r = Invoke-Oni host 'claim first random' 30
+        "HOST CLAIM $r"
+        Check 'listen host already has its home (the start world)' ($r -match 'AlreadyHasHome') $r
+        $cs2 = Wait-Claims client 'c2' { param($j) (Get-Home $j $start.world).owner -eq $hostKey } 10
+        Check 'client sees the start world as the host home' $cs2.Ok (Show-Home (Get-Home $cs2.Json $start.world))
+    }
 
     # Refused before sending (client-side checks).
-    $deny = Invoke-Oni client "claim $hostHome" 20
-    Check 'client cannot claim the host home (local check)' ($deny -match 'not sent: ') $deny
+    $deny = Invoke-Oni client "claim $otherHome" 20
+    Check 'client cannot claim the other player home (local check)' ($deny -match 'not sent: ') $deny
     $deny2 = Invoke-Oni client 'claim first' 20
     Check 'client cannot claim a second home (local check)' ($deny2 -match 'not sent: (already own|no fresh home)') $deny2
     # Refused by the host: forced client requests and the host's own claims.
     $refusedBefore = Count-Log host 'Claim refused'
-    $f1 = Invoke-Oni client "claim $hostHome force" 20
+    $f1 = Invoke-Oni client "claim $otherHome force" 20
     $cf1 = Wait-Claims client 'cf1' { param($j) $j.last -eq 'TakenByOther' } 30
     Check 'host refuses the client a taken world' ($f1 -match 'sent request' -and $cf1.Ok -and $cf1.Json.phase -eq 'HasHome' -and [int]$cf1.Json.home -eq $clientHome) ("{0} -> phase={1} home={2} last={3} '{4}'" -f ($f1 -replace '^.*=> ', ''), $cf1.Json.phase, $cf1.Json.home, $cf1.Json.last, $cf1.Json.lastMessage)
     $f2 = Invoke-Oni client 'claim first force' 20
@@ -279,12 +341,14 @@ try {
     Check 'host refuses the client a second home' ($f2 -match 'sent request' -and $cf2.Ok -and $cf2.Json.phase -eq 'HasHome' -and [int]$cf2.Json.home -eq $clientHome) ("{0} -> phase={1} home={2} last={3} '{4}'" -f ($f2 -replace '^.*=> ', ''), $cf2.Json.phase, $cf2.Json.home, $cf2.Json.last, $cf2.Json.lastMessage)
     $hr1 = Invoke-Oni host "claim $clientHome" 30
     Check 'host cannot claim the client home' ($hr1 -match 'TakenByOther') ($hr1 -replace '^.*=> ', '')
-    $hr2 = Invoke-Oni host 'claim first' 30
-    Check 'host cannot claim a second home' ($hr2 -match 'AlreadyHasHome') ($hr2 -replace '^.*=> ', '')
+    if (-not $Server) {
+        $hr2 = Invoke-Oni host 'claim first' 30
+        Check 'host cannot claim a second home' ($hr2 -match 'AlreadyHasHome') ($hr2 -replace '^.*=> ', '')
+    }
     Start-Sleep -Seconds 2
     "INFO host 'Claim refused' lines: {0} -> {1}" -f $refusedBefore, (Count-Log host 'Claim refused')
     $hd2 = Get-Dupes host 'h2r'; $cd2 = Get-Dupes client 'c2r'
-    Check 'refusals printed nobody' ($hd2.Count -eq $startDupes.Count + 6 -and $cd2.Count -eq $hd2.Count) "host=$($hd2.Count) client=$($cd2.Count)"
+    Check 'refusals printed nobody' ($hd2.Count -eq $startDupes.Count + 3 -and $cd2.Count -eq $hd2.Count) "host=$($hd2.Count) client=$($cd2.Count)"
     $hc2 = Wait-Claims host 'h2b' { param($j) $true } 5
     $cc2 = Wait-Claims client 'c2b' { param($j) $true } 5
     $diffs = @(Compare-Claims $hc2.Json $cc2.Json)
@@ -315,16 +379,19 @@ try {
         "UNIVERSE " + (Invoke-Oni host 'universe' 20)
         Show-LogLines host 'Loaded .* known players|\[SharedUniverse\] Save data' 4
         $h3 = Wait-Claims host 'h3' { param($j) $j.shared } 30
-        $a = Get-Home $h3.Json $clientHome; $b = Get-Home $h3.Json $hostHome
-        Check 'client claim persisted' ($null -ne $a -and $a.owner -eq $clientKey -and $a.discovered -and $a.dupes -eq 3 -and $a.founded) (Show-Home $a)
-        Check 'host claim persisted' ($null -ne $b -and $b.owner -eq $hostKey -and $b.discovered -and $b.dupes -eq 3 -and $b.founded) (Show-Home $b)
+        $a = Get-Home $h3.Json $homeA; $b = Get-Home $h3.Json $homeB
+        $crewA = if ($homeA -eq $start.world) { $startDupes.Count } else { 3 }
+        $crewB = if ($homeB -eq $start.world) { $startDupes.Count } else { 3 }
+        # "founded" marks a home whose crew was printed; the start world's crew came with worldgen.
+        Check 'first claim persisted' ($null -ne $a -and $a.owner -eq $keyA -and $a.discovered -and $a.dupes -eq $crewA -and ($homeA -eq $start.world -or $a.founded)) (Show-Home $a)
+        Check 'second claim persisted' ($null -ne $b -and $b.owner -eq $keyB -and $b.discovered -and $b.dupes -eq $crewB -and ($homeB -eq $start.world -or $b.founded)) (Show-Home $b)
         $hd3 = Get-Dupes host 'h3'
         $wh3 = Get-Worlds host 'h3'
         "WORLDS host after reload: " + $wh3.Line
-        Check 'reloaded dump: crews on their homes, nobody twice' ((Get-WorldDupes $hd3 $clientHome).Count -eq 3 -and (Get-WorldDupes $hd3 $hostHome).Count -eq 3 -and (Get-NetIds $hd3) -eq $allIds) ("w{0}={1} w{2}={3} total={4} ids same={5}" -f $clientHome, (Get-WorldDupes $hd3 $clientHome).Count, $hostHome, (Get-WorldDupes $hd3 $hostHome).Count, $hd3.Count, ((Get-NetIds $hd3) -eq $allIds))
-        Check 'reloaded worlds: three homes discovered' ((Get-World $wh3.List $clientHome).discovered -eq $true -and (Get-World $wh3.List $hostHome).discovered -eq $true -and (Get-World $wh3.List $start.world).discovered -eq $true) ("discovered=" + (Get-Discovered $wh3.List))
+        Check 'reloaded dump: crews on their homes, nobody twice' ((Get-WorldDupes $hd3 $homeA).Count -eq $crewA -and (Get-WorldDupes $hd3 $homeB).Count -eq $crewB -and (Get-NetIds $hd3) -eq $allIds) ("w{0}={1} w{2}={3} total={4} ids same={5}" -f $homeA, (Get-WorldDupes $hd3 $homeA).Count, $homeB, (Get-WorldDupes $hd3 $homeB).Count, $hd3.Count, ((Get-NetIds $hd3) -eq $allIds))
+        Check 'reloaded worlds: both homes discovered' ((Get-World $wh3.List $homeA).discovered -eq $true -and (Get-World $wh3.List $homeB).discovered -eq $true -and (Get-World $wh3.List $start.world).discovered -eq $true) ("discovered=" + (Get-Discovered $wh3.List))
 
-        # Auto claim stays on for the rejoin: a client that already has a home must not claim again.
+        # Player A rejoins with the auto claim still on: a client that already has a home must not claim again.
         Set-OniEnv client @{ ONI_TOGETHER_AUTO_CLAIM = 'first' }
         Start-OniInstance client
         if (-not (Wait-OniReady client 90)) { throw 'client harness not ready for the rejoin' }
@@ -332,7 +399,7 @@ try {
         "CLIENT REJOINED after {0:N0}s: {1}" -f $c3s.Seconds, $c3s.Status
         if (-not $c3s.Ok) { throw 'client did not rejoin' }
         $c3 = Wait-Claims client 'c3' { param($j) $j.phase -eq 'HasHome' } 60
-        Check 'rejoined client still owns its home' ($c3.Ok -and [int]$c3.Json.home -eq $clientHome -and $c3.Json.localKey -eq $clientKey) ("phase={0} home={1} auto attempts: {2}" -f $c3.Json.phase, $c3.Json.home, ($c3.Line -replace '^.*auto=', ''))
+        Check 'rejoined client still owns its home' ($c3.Ok -and [int]$c3.Json.home -eq $homeA -and $c3.Json.localKey -eq $keyA) ("phase={0} home={1} auto attempts: {2}" -f $c3.Json.phase, $c3.Json.home, ($c3.Line -replace '^.*auto=', ''))
         Start-Sleep -Seconds 3
         $hd4 = Get-Dupes host 'h4'; $cd4 = Get-Dupes client 'c4'
         Check 'rejoin: same duplicants on both sides, nobody printed twice' ((Get-NetIds $hd4) -eq $allIds -and (Get-NetIds $cd4) -eq $allIds) ("host={0} client={1} expected={2}" -f $hd4.Count, $cd4.Count, @($allIds -split ',').Count)
@@ -341,14 +408,20 @@ try {
         Check 'rejoin: same discovered worlds on both sides' ((Get-Discovered $wh3.List) -eq (Get-Discovered $wc4.List)) ("host={0} client={1}" -f (Get-Discovered $wh3.List), (Get-Discovered $wc4.List))
         $diffs = @(Compare-Claims (Wait-Claims host 'h4' { param($j) $true } 5).Json $c3.Json)
         Check 'rejoin: claims match on host and client' ($diffs.Count -eq 0) ($diffs -join '; ')
+        $s4 = Invoke-Oni host 'status' 20
+        if ((Get-Field $s4 'paused') -ne 'True') { $p = Test-Toggle host 'True'; Check 'host pauses for the rejoin diff' $p.Ok $p.Detail }
+        Start-Sleep -Seconds 8
+        $e = Invoke-EntDiff 'rejoin'
+        $e.Lines
+        Check 'per-entity diff 0 after reload and rejoin' ($e.Divergent -eq 0) "divergent=$($e.Divergent)"
 
-        # --- 5. both run at speed 3 with crews on three worlds, then compare -----------------------------
+        # --- 5. both run at speed 3 with crews on two worlds, then compare ---------------------------------
         $s5 = Invoke-Oni host 'status' 20
         if ((Get-Field $s5 'paused') -eq 'True') { $p = Test-Toggle host 'False'; "RESUME before the run: " + $p.Detail }
         Invoke-Oni host 'speed 2' 20 | Out-Null
         $s5 = Invoke-Oni host 'status' 20
         $runStart = Get-Date; $time0 = [double](Get-Field $s5 'time')
-        "RUN {0} min at speed 3 from game time {1} (paused={2})" -f $RunMinutes, $time0, (Get-Field $s5 'paused')
+        "RUN {0} min at speed 3 from game time {1} (paused={2}), crews on w{3} and w{4}" -f $RunMinutes, $time0, (Get-Field $s5 'paused'), $homeA, $homeB
         $runEnd = $runStart.AddMinutes($RunMinutes); $nextReport = $runStart.AddSeconds(60)
         while ((Get-Date) -lt $runEnd) {
             Start-Sleep -Seconds 5
@@ -376,7 +449,7 @@ try {
         $e.Lines
         Check 'per-entity diff 0 after the run (all worlds)' ($e.Divergent -eq 0) "divergent=$($e.Divergent)"
         $hd5 = Get-Dupes host 'h5'; $cd5 = Get-Dupes client 'c5'
-        $perWorld = foreach ($wid in @($start.world, $clientHome, $hostHome)) { "w{0}: host={1} client={2} same={3}" -f $wid, (Get-WorldDupes $hd5 $wid).Count, (Get-WorldDupes $cd5 $wid).Count, ((Get-NetIds (Get-WorldDupes $hd5 $wid)) -eq (Get-NetIds (Get-WorldDupes $cd5 $wid))) }
+        $perWorld = foreach ($wid in (@($start.world, $homeA, $homeB) | Sort-Object -Unique)) { "w{0}: host={1} client={2} same={3}" -f $wid, (Get-WorldDupes $hd5 $wid).Count, (Get-WorldDupes $cd5 $wid).Count, ((Get-NetIds (Get-WorldDupes $hd5 $wid)) -eq (Get-NetIds (Get-WorldDupes $cd5 $wid))) }
         Check 'after the run: same crews on the same worlds' ((Get-NetIds $hd5) -eq $allIds -and (Get-NetIds $cd5) -eq $allIds -and @($perWorld | Where-Object { $_ -match 'same=False' }).Count -eq 0) ($perWorld -join '; ')
         foreach ($step in @(@('host', 'False'), @('client', 'True'), @('client', 'False'), @('host', 'True'))) {
             $p = Test-Toggle $step[0] $step[1]

@@ -272,6 +272,43 @@ namespace ONI_Together.SharedUniverse
 			return $"card {index}: {before} -> {cards[index].Stats?.Name ?? "-"}";
 		}
 
+		/// <summary>
+		/// Renames card <paramref name="index"/> the way a player does: the card's pencil button (EditableTitleBar opens
+		/// its input field at the end of the frame), then the name typed and Enter (the field's onEndEdit, which goes to
+		/// CharacterContainer.OnNameChanged). Done over a few frames; "picker state" shows the new name.
+		/// </summary>
+		public string Rename(int index, string name)
+		{
+			var cards = Cards;
+			if (index < 0 || index >= cards.Count)
+				return $"no card {index} (cards={cards.Count})";
+			var title = cards[index].characterNameTitle;
+			if (title == null || title.inputField == null || title.editNameButton == null)
+				return $"card {index}: no editable name";
+			if (string.IsNullOrWhiteSpace(name))
+				return "usage: picker rename INDEX NAME";
+			StartCoroutine(RenameRoutine(cards[index], title, name.Trim()));
+			return $"card {index}: renaming {cards[index].Stats?.Name ?? "-"} to {name.Trim()}";
+		}
+
+		private IEnumerator RenameRoutine(CharacterContainer card, EditableTitleBar title, string name)
+		{
+			if (!title.inputField.gameObject.activeInHierarchy)
+			{
+				title.editNameButton.SignalClick(KKeyCode.Mouse0);
+				for (int frame = 0; frame < 30 && !title.inputField.gameObject.activeInHierarchy; frame++)
+					yield return null;
+			}
+			if (!title.inputField.gameObject.activeInHierarchy)
+			{
+				DebugConsole.LogWarning($"[SharedUniverse] Crew card rename: the name field of {card.Stats?.Name} did not open.");
+				yield break;
+			}
+			title.inputField.text = name;
+			title.inputField.onEndEdit.Invoke(name);
+			DebugConsole.Log($"[SharedUniverse] Crew card renamed to {card.Stats?.Name}.");
+		}
+
 		public override void OnProceed()
 		{
 			if (_finished)

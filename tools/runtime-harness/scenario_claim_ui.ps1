@@ -1,13 +1,17 @@
-# Home picker on 188 (sibling of scenario_universe.ps1, which stays as it is). The host generates a new universe without
-# clicks; a listen-server host (default) must own the start world, a dedicated host (-Server) must leave it free. The client
-# joins WITHOUT ONI_TOGETHER_AUTO_CLAIM: the picker has to open by itself, list six homes, and is then driven through its
-# real buttons with the TestHarness "picker" command (KButton.SignalClick, so disabled buttons stay disabled):
+# Home picker on 188 (sibling of scenario_universe.ps1, the end-to-end claim scenario). The host generates a new universe
+# without clicks; a listen-server host (default) must own the start world, a dedicated host (-Server) must leave it free.
+# The client joins WITHOUT ONI_TOGETHER_AUTO_CLAIM: the picker has to open by itself, list six homes that match the client's
+# claims, and is then driven through its real buttons with the TestHarness "picker" command (KButton.SignalClick, so
+# disabled buttons stay disabled; "picker esc" is the Escape key through KScreenManager):
 #  - listen:  the host's start world cannot be selected; the first fresh home is claimed with ONI's own starting-duplicant
-#             cards (-Crew cards: open, reroll, back, open again, confirm) or with a crew the host rolls (-Crew random);
-#             the printed duplicants must carry the card names.
+#             cards (-Crew cards: open, reroll, Back, open, Escape, open, rename a card, confirm) or with a crew the host
+#             rolls (-Crew random); the printed duplicants must carry the card names, the renamed one included.
 #  - -Server: the start world is offered with its worldgen crew and is taken over: no duplicant is printed.
-# Both: the picker closes, the camera moves to the home, a second claim is impossible, the pause menu offers "Home World".
-# Screenshots of the picker land in D:\oni-test\client\harness\shot_*.png. Ends by quitting both and restoring mods.json.
+# Both: Later and Escape close the list (Escape opens no pause menu), the pause menu's "Home World" reopens it; after the
+# claim the picker closes, the camera moves to the home, a second claim is impossible; the client quits and joins again:
+# the picker stays closed for a player with a home, and the menu shows that home.
+# Screenshots of the picker land in D:\oni-test\client\harness\shot_*.png (copied to D:\oni-test\runs\<time>\ with both
+# harness folders and Player.logs). Ends by quitting both and restoring mods.json.
 param([int]$Seed = 424242, [string]$Colony = 'OTClaimUiTest', [int]$WorldGenTimeoutSec = 1800, [switch]$Server,
       [ValidateSet('cards', 'random')][string]$Crew = 'cards', [string]$StoryTraits = '')
 $ErrorActionPreference = 'Continue'
@@ -59,6 +63,22 @@ function Show-Home($Entry) { if ($null -eq $Entry) { return 'missing' }; "w{0} {
 function Show-Row($Row) { if ($null -eq $Row) { return 'missing' }; "w{0} {1} {2}/{3} state={4} arrival={5} owner='{6}' dupes={7} enabled={8}" -f $Row.world, $Row.name, $Row.biome, $Row.difficulty, $Row.state, $Row.arrival, $Row.owner, $Row.dupes, $Row.button.enabled }
 function Get-CardNames($Json) { if ($null -eq $Json -or $null -eq $Json.crew -or $null -eq $Json.crew.cards) { return @() }; return @($Json.crew.cards | ForEach-Object { $_.name }) }
 function Join-Sorted($Items) { return ((@($Items) | Where-Object { $_ } | Sort-Object) -join ',') }
+# Picker rows against the client's claims (the host's last snapshot): one row per home, same duplicants, and the state the
+# owner implies (Yours / Taken / NoPod / Free).
+function Compare-RowsWithClaims($Picker, $Claims) {
+    $diffs = @()
+    $rows = @($Picker.rows); $homes = @($Claims.homes)
+    if ($rows.Count -ne $homes.Count) { $diffs += "rows=$($rows.Count) homes=$($homes.Count)" }
+    foreach ($h in $homes) {
+        $row = Get-Row $Picker ([int]$h.world)
+        if ($null -eq $row) { $diffs += "w$($h.world) has no row"; continue }
+        $expect = if ("$($h.owner)" -ne '') { if ($h.owner -eq $Claims.localKey) { 'Yours' } else { 'Taken' } } elseif (-not $h.pod) { 'NoPod' } else { 'Free' }
+        if ($row.state -ne $expect) { $diffs += "w$($h.world) state=$($row.state) expected=$expect" }
+        if ([int]$row.dupes -ne [int]$h.dupes) { $diffs += "w$($h.world) dupes row=$($row.dupes) claims=$($h.dupes)" }
+        if ([bool]$row.start -ne [bool]$h.start) { $diffs += "w$($h.world) start row=$($row.start) claims=$($h.start)" }
+    }
+    return $diffs
+}
 
 "MODE seed=$Seed colony=$Colony server=$Server crew=$Crew stories='$StoryTraits'"
 $aborted = $false
@@ -111,6 +131,9 @@ try {
     Invoke-Oni client 'picker shot homes' 20 | Out-Null
     $rows = @($p0.Json.rows)
     $rows | ForEach-Object { "  ROW " + (Show-Row $_) }
+    $c0 = Wait-Claims client 'c0' { param($j) $j.phase -eq 'Choosing' } 10
+    $rowDiffs = @(Compare-RowsWithClaims $p0.Json $c0.Json)
+    Check 'picker rows match the claims' ($c0.Ok -and $rowDiffs.Count -eq 0) ($(if ($rowDiffs.Count -eq 0) { "homes=$(@($c0.Json.homes).Count) claimed=$($c0.Json.claimed)" } else { $rowDiffs -join '; ' }))
     Check 'picker lists six homes with biome and difficulty' ($rows.Count -eq 6 -and @($rows | Where-Object { $_.biome -eq 'Unknown' -or $_.difficulty -eq 'Unknown' }).Count -eq 0) ("rows={0}" -f $rows.Count)
     $startRow = @($rows | Where-Object { $_.start }) | Select-Object -First 1
     Check 'pause menu offers Home World' ($p0.Json.menu -eq $true) "menu=$($p0.Json.menu)"
@@ -127,6 +150,10 @@ try {
     Check 'Later closes the picker' ($r -match 'later: pressed' -and $r -match 'open=False') $r
     $r = Invoke-Oni client 'picker menu' 20
     Check 'pause menu entry opens the picker' ($r -match "pressed 'Home World'" -and $r -match 'open=True') $r
+    $r = Invoke-Oni client 'picker esc' 20
+    Check 'Escape closes the list and opens no pause menu' ($r -match 'consumed=True' -and $r -match 'pauseMenu=False' -and $r -match 'open=False') $r
+    $r = Invoke-Oni client 'picker menu' 20
+    Check 'pause menu entry opens it again' ($r -match "pressed 'Home World'" -and $r -match 'open=True') $r
 
     $hostDupesBefore = (Get-Dupes host 'h1pre').Count
     if ($Server) {
@@ -155,8 +182,17 @@ try {
             $r = Invoke-Oni client 'picker back' 20
             Check 'Back returns to the home list' ($r -match 'back: pressed' -and $r -match 'step=homes') $r
             $r = Invoke-Oni client 'picker crew' 20
+            $kE = Wait-Picker client 'kE' { param($j) $j.step -eq 'crew' -and (Get-CardNames $j | Where-Object { $_ }).Count -eq 3 } 20
+            $r = Invoke-Oni client 'picker esc' 20
+            Check 'Escape on the cards returns to the home list' ($kE.Ok -and $r -match 'consumed=True' -and $r -match 'step=homes' -and $r -match 'open=True' -and $r -match 'pauseMenu=False') $r
+            $r = Invoke-Oni client 'picker crew' 20
             $k1 = Wait-Picker client 'k1' { param($j) $j.step -eq 'crew' -and (Get-CardNames $j | Where-Object { $_ }).Count -eq 3 } 20
-            $cardNames = @(Get-CardNames $k1.Json)
+            $newName = 'OT Renamed'
+            $r = Invoke-Oni client "picker rename 1 $newName" 20
+            "RENAME $r"
+            $k2 = Wait-Picker client 'k2' { param($j) @(Get-CardNames $j)[1] -eq $newName } 10
+            Check 'rename through the card name field' $k2.Ok ("cards={0}" -f ((Get-CardNames $k2.Json) -join ', '))
+            $cardNames = @(Get-CardNames $k2.Json)
             "CARDS AGAIN " + ($cardNames -join ', ')
             $r = Invoke-Oni client 'picker confirm' 20
             "CONFIRM $r"
@@ -205,7 +241,29 @@ try {
     Check 'picker shows the home and allows no second claim' ($p3.Json.block -eq 'HasHome' -and [int]$p3.Json.home -eq $target -and ($null -eq $claimButton -or -not $claimButton.enabled)) ("block={0} home={1} status='{2}'" -f $p3.Json.block, $p3.Json.home, $p3.Json.status)
     $r = Invoke-Oni client 'picker claim' 20
     Check 'claim button stays disabled' ($r -match 'disabled|no such button') $r
+    Invoke-Oni client 'picker shot hashome' 20 | Out-Null
+    Start-Sleep -Seconds 1
     Invoke-Oni client 'picker close' 20 | Out-Null
+
+    # --- 6. the client joins again: a player with a home gets no picker -------------------------------------
+    Invoke-Oni client 'quit' 15 | Out-Null
+    $deadline = (Get-Date).AddSeconds(60)
+    while ((Get-Date) -lt $deadline -and @(Get-Process OxygenNotIncluded -ErrorAction SilentlyContinue).Count -gt 1) { Start-Sleep -Seconds 2 }
+    Copy-Item "$script:OniRoot\client\harness" "$script:OniRoot\client\harness-session1" -Recurse -Force -ErrorAction SilentlyContinue
+    Clear-OniHarness client
+    Start-OniInstance client
+    if (-not (Wait-OniReady client 90)) { throw 'client harness not ready for the rejoin' }
+    $c2s = Wait-Status client 'client=InGame' 600
+    "CLIENT REJOINED after {0:N0}s: {1}" -f $c2s.Seconds, $c2s.Status
+    if (-not $c2s.Ok) { throw 'client did not rejoin' }
+    $c2 = Wait-Claims client 'c2' { param($j) $j.phase -eq 'HasHome' } 60
+    Start-Sleep -Seconds 8 # longer than the picker's automatic-opening delay
+    $p4 = Wait-Picker client 'p4' { param($j) $true } 5
+    Check 'rejoined player with a home gets no picker' ($c2.Ok -and [int]$c2.Json.home -eq $target -and -not $p4.Json.open -and -not $p4.Json.autoOpened) ("phase={0} home={1} open={2} autoOpened={3}" -f $c2.Json.phase, $c2.Json.home, $p4.Json.open, $p4.Json.autoOpened)
+    $r = Invoke-Oni client 'picker menu' 20
+    Check 'the menu still opens it, showing the home' ($r -match 'open=True' -and $r -match 'block=HasHome' -and $r -match "home=$target") $r
+    $r = Invoke-Oni client 'picker esc' 20
+    Check 'Escape closes it again' ($r -match 'consumed=True' -and $r -match 'open=False' -and $r -match 'pauseMenu=False') $r
 }
 catch {
     $aborted = $true
@@ -223,6 +281,10 @@ finally {
         $script:Failures++
     }
     Remove-Item "$script:OniRoot\host\env.txt", "$script:OniRoot\client\env.txt" -Force -ErrorAction SilentlyContinue
+    if (Test-Path "$script:OniRoot\client\harness-session1") {
+        Get-ChildItem "$script:OniRoot\client\harness-session1" -Filter 'shot_*.png' -ErrorAction SilentlyContinue | Copy-Item -Destination "$script:OniRoot\client\harness\" -ErrorAction SilentlyContinue
+        Remove-Item "$script:OniRoot\client\harness-session1" -Recurse -Force -ErrorAction SilentlyContinue
+    }
     if (Get-Command Save-OniArtifacts -ErrorAction SilentlyContinue) { Save-OniArtifacts }
     "RESULT failures=$script:Failures aborted=$aborted"
 }

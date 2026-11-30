@@ -538,17 +538,27 @@ namespace ONI_Together.SharedUniverse
 					result = HomeCrewScreen.Instance.Reroll(index);
 					break;
 				}
+				case "rename":
+				{
+					if (HomeCrewScreen.Instance == null) return "rename: the crew cards are not open";
+					if (a.Length < 4 || !int.TryParse(a[2], NumberStyles.None, CultureInfo.InvariantCulture, out int index))
+						return "usage: picker rename INDEX NAME";
+					return HomeCrewScreen.Instance.Rename(index, string.Join(" ", a, 3, a.Length - 3));
+				}
 				case "confirm":
 					result = Press(HomeCrewScreen.Instance != null ? HomeCrewScreen.Instance.ConfirmButtonObject : null, "confirm");
 					break;
 				case "back":
 					result = Press(HomeCrewScreen.Instance != null ? HomeCrewScreen.Instance.BackButtonObject : null, "back");
 					break;
+				case "esc":
+					result = PressEscape();
+					break;
 				case "shot":
 					if (a.Length < 3) return "usage: picker shot NAME";
 					return Screenshot(a[2]);
 				default:
-					return "usage: picker [state NAME|open|menu|close|select W|crew|claim|later|reroll I|confirm|back|shot NAME]";
+					return "usage: picker [state NAME|open|menu|close|select W|crew|claim|later|reroll I|rename I NAME|confirm|back|esc|shot NAME]";
 			}
 			return result + " -> " + Describe();
 		}
@@ -569,6 +579,24 @@ namespace ONI_Together.SharedUniverse
 						return "menu: pressed '" + label + "' -> " + Describe();
 					}
 			return $"menu: no '{label}' entry (available={MenuAvailable})";
+		}
+
+		/// <summary>
+		/// The Escape key the way the game delivers it: KScreenManager offers KeyDown, then KeyUp, to the active screens from
+		/// the top of the stack until one consumes it (the picker's PDialog, or the crew cards' KModalScreen).
+		/// </summary>
+		private static string PressEscape()
+		{
+			var manager = KScreenManager.Instance;
+			if (manager == null)
+				return "esc: no KScreenManager";
+			var down = new KButtonEvent(null, InputEventType.KeyDown, global::Action.Escape);
+			manager.OnKeyDown(down);
+			string by = down.Consumed && manager.lastConsumedEventScreen != null ? manager.lastConsumedEventScreen.GetType().Name : "-";
+			var up = new KButtonEvent(null, InputEventType.KeyUp, global::Action.Escape);
+			manager.OnKeyUp(up);
+			bool pauseMenu = PauseScreen.Instance != null && PauseScreen.Instance.gameObject.activeInHierarchy;
+			return $"esc: consumed={down.Consumed} by={by} pauseMenu={pauseMenu}";
 		}
 
 		/// <summary>UnityEngine.ScreenCapture through reflection: the mod does not reference the ScreenCaptureModule assembly.</summary>
