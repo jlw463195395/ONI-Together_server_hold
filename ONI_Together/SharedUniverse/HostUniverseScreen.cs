@@ -617,10 +617,17 @@ namespace ONI_Together.SharedUniverse
 				case "shot":
 				{
 					string shotName = a.Length > 2 ? a[2] : "hostui";
-					string dir = System.Environment.GetEnvironmentVariable("ONI_TOGETHER_TEST_DIR");
-					if (string.IsNullOrEmpty(dir)) return "shot: ONI_TOGETHER_TEST_DIR not set";
+					string dir = TestHarness.Dir;
+					if (string.IsNullOrEmpty(dir)) return "shot: no test dir";
 					string file = System.IO.Path.Combine(dir, "shot_" + shotName + ".png");
-					ScreenCapture.CaptureScreenshot(file);
+					var scType = System.Type.GetType("UnityEngine.ScreenCapture, UnityEngine.ScreenCaptureModule");
+					if (scType == null)
+						foreach (var asm in System.AppDomain.CurrentDomain.GetAssemblies())
+							if ((scType = asm.GetType("UnityEngine.ScreenCapture")) != null)
+								break;
+					var capMethod = scType?.GetMethod("CaptureScreenshot", new[] { typeof(string) });
+					if (capMethod == null) return "shot: UnityEngine.ScreenCapture not available";
+					capMethod.Invoke(null, new object[] { file });
 					result = $"shot: {file} ({Screen.width}x{Screen.height})";
 					break;
 				}

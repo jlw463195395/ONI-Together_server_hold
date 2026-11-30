@@ -1,5 +1,6 @@
 ﻿using HarmonyLib;
 using JetBrains.Annotations;
+using ONI_Together.DebugTools;
 using ONI_Together.Networking;
 using ONI_Together.Networking.Transport.Steamworks;
 using ONI_Together.UI;
@@ -100,7 +101,7 @@ namespace ONI_Together.Patches
 					{
 						var lan = Configuration.Instance?.Host?.LanSettings;
 						int port = lan != null && lan.Port > 0 ? lan.Port : 8090;
-						string endpoint = HostAddressHelper.ShareableEndpoint(lan?.Ip, port, out _);
+						string endpoint = HostAddressHelper.ShareableEndpoint(lan?.Ip, port, out var _detected);
 						string label = string.Format(STRINGS.UI.SHARED_UNIVERSE.HOST.COPY_ADDRESS_BUTTON, endpoint);
 						AddButton(__instance, label, () =>
 						{
