@@ -1,0 +1,441 @@
+using System.Collections.Generic;
+using System.Text;
+using ONI_Together.DebugTools;
+using ONI_Together.Networking;
+using Shared.Commands;
+using UnityEngine;
+
+namespace ONI_Together.Commands
+{
+	/// <summary>
+	/// Client side of the command pipeline. The tool patches still let the vanilla tool act locally (the player sees the
+	/// result at once) and hand the cell, the client's resulting state and the data the host needs to
+	/// <see cref="Capture"/>. Entries of one kind and header are batched for 100 ms and sent as one command with the next
+	/// sequence number; the pending table keeps it until the host's result arrives. Rejected and diverged cells are
+	/// brought to the host's state, unless a newer command of this client still waits for the same cell.
+	/// </summary>
+	internal static class CommandClient
+	{
+		private sealed class Sent
+		{
+			public CommandEnvelope Envelope;
+			public CellCommandPayload Payload;
+		}
+
+		private sealed class Link
+		{
+			public CellCommandHandler Handler;
+			public int Cell;
+			public byte[] Header;
+			public byte[] Data;
+			public int NetId;
+			public int Frame;
+			public int Tries;
+		}
+
+		public const double BatchSeconds = 0.1;
+		public const int MaxBatchEntries = 256;
+		public const double ResendSeconds = 3.0;
+		public const int MaxSends = 3;
+		public const double TimeoutSeconds = 15.0;
+
+		private static readonly PendingCommandTable _table = new PendingCommandTable(maxPending: 4096, keepRejections: 16);
+		private static readonly List<Link> _links = new List<Link>();
+		private static readonly System.Random _random = new System.Random();
+		private static CommandBatch _batch;
+		private static bool _wasClient;
+
+		public static long Converged, ConvergeSkipped, ConvergeFailed, Replicated, ReplicaSkipped, Linked, Relinked, LinkMisses, TimedOutCommands;
+
+		/// <summary>Set by the host (<see cref="PlayerCommandModePacket"/>); until then the legacy packets are used.</summary>
+		public static bool Enabled { get; private set; }
+
+		/// <summary>True when a tool patch should hand its action to the pipeline instead of sending a legacy packet.</summary>
+		public static bool Routes => Enabled && MultiplayerSession.IsClient && !CommandGuards.Applying;
+
+		public static PendingCommandTable Table => _table;
+
+		/// <summary>
+		/// The host's choice. <paramref name="newSession"/>: the client just (re)entered the game (join, reconnect after a
+		/// reload), so sequences restart and what was still pending belongs to the old world. A live switch keeps the
+		/// session: commands in flight are still answered.
+		/// </summary>
+		public static void OnMode(bool enabled, bool newSession)
+		{
+			CommandRunner.Ensure();
+			Flush();
+			Enabled = enabled;
+			if (newSession || _table.Session == 0)
+			{
+				uint session = (uint)_random.Next(1, int.MaxValue) ^ ((uint)_random.Next() << 1);
+				if (session == 0)
+					session = 1;
+				_table.Reset(session);
+				_links.Clear();
+			}
+			DebugConsole.Log($"[Commands] Host says: command pipeline {(enabled ? "on" : "off")}; session {_table.Session:x8}");
+		}
+
+		/// <summary>Adds one cell to the open batch (a new batch when the kind or header differs).</summary>
+		public static void Capture(PlayerCommandKind kind, byte[] header, int cell, byte[] predicted, byte[] data)
+		{
+			CommandRunner.Ensure();
+			if (_batch != null && !_batch.Accepts(kind, header))
+				Flush();
+			if (_batch == null)
+				_batch = new CommandBatch(kind, header, Time.unscaledTime);
+			_batch.Add(cell, predicted, data);
+			if (_batch.Count >= MaxBatchEntries)
+				Flush();
+		}
+
+		/// <summary>A command of its own, sent at once (after the open batch, to keep the player's order).</summary>
+		public static void SendNow(PlayerCommandKind kind, byte[] header, int cell, byte[] predicted, byte[] data)
+		{
+			Flush();
+			Capture(kind, header, cell, predicted, data);
+			Flush();
+		}
+
+		public static void Flush()
+		{
+			var batch = _batch;
+			_batch = null;
+			if (batch == null || batch.Count == 0 || !MultiplayerSession.IsClient)
+				return;
+			uint sequence = _table.Allocate();
+			var envelope = new CommandEnvelope
+			{
+				PlayerId = MultiplayerSession.LocalUserID,
+				Session = _table.Session,
+				Sequence = sequence,
+				Kind = batch.Kind,
+				Payload = batch.Payload.ToBytes(),
+			};
+			_table.Add(sequence, batch.Kind, batch.Payload.DistinctCells(), Time.unscaledTime, new Sent { Envelope = envelope, Payload = batch.Payload });
+			PacketSender.SendToHost(new PlayerCommandPacket { Envelope = envelope });
+		}
+
+		public static void Tick()
+		{
+			if (!MultiplayerSession.IsClient)
+			{
+				if (_wasClient)
+				{
+					_batch = null;
+					_links.Clear();
+					Enabled = false;
+					_wasClient = false;
+				}
+				return;
+			}
+			_wasClient = true;
+			double now = Time.unscaledTime;
+			if (_batch != null && _batch.IsDue(now, BatchSeconds, MaxBatchEntries))
+				Flush();
+
+			foreach (var entry in _table.DueForResend(now, ResendSeconds, MaxSends))
+			{
+				if (entry.Tag is Sent sent)
+				{
+					DebugConsole.LogWarning($"[Commands] No answer to {sent.Envelope} after {now - entry.SentAt:F1}s; sending it again (attempt {entry.Attempts})");
+					PacketSender.SendToHost(new PlayerCommandPacket { Envelope = sent.Envelope });
+				}
+			}
+			foreach (var entry in _table.Expire(now, TimeoutSeconds))
+			{
+				TimedOutCommands++;
+				var sent = entry.Tag as Sent;
+				DebugConsole.LogWarning($"[Commands] Gave up on {sent?.Envelope?.ToString() ?? entry.Sequence.ToString()} ({entry.Cells.Length} cells): no answer in {TimeoutSeconds:F0}s");
+				if (entry.Cells.Length > 0)
+					CommandFeedback.Show(entry.Cells[0], "No answer from the host");
+			}
+			ProcessLinks();
+		}
+
+		public static void OnResult(CommandResult result)
+		{
+			if (!_table.TryComplete(result, Time.unscaledTime, out var entry))
+			{
+				DebugConsole.Log($"[Commands] Result for {result.Kind}#{result.Sequence} ignored (not pending in session {_table.Session:x8})");
+				return;
+			}
+			var sent = entry.Tag as Sent;
+			if (result.Status != CommandStatus.Accepted || result.DivergedCount > 0)
+				DebugConsole.Log($"[Commands] {sent?.Envelope?.ToString() ?? result.Sequence.ToString()} {result.Describe()} tick={result.ServerTick}");
+			if (sent == null || !CommandHandlers.TryGet(result.Kind, out var handler))
+				return;
+
+			var cellHandler = handler as CellCommandHandler;
+			var batchHandler = handler as IBatchConverge;
+			var batch = batchHandler != null ? new List<ConvergeItem>() : null;
+			var entries = sent.Payload.Entries;
+			int shownCell = -1;
+			using (CommandGuards.Apply())
+			{
+				foreach (var outcome in result.Cells)
+				{
+					if (outcome.Index < 0 || outcome.Index >= entries.Count)
+						continue;
+					var own = entries[outcome.Index];
+					if (outcome.Result == CellResult.Rejected && shownCell < 0)
+						shownCell = outcome.Cell;
+					if (outcome.Result == CellResult.Matched)
+					{
+						if (outcome.NetId != 0 && cellHandler != null)
+							QueueLink(cellHandler, outcome.Cell, sent.Payload.Header, own.Data, outcome.NetId);
+						continue;
+					}
+					if (_table.HasNewerTouching(outcome.Cell, result.Sequence))
+					{
+						ConvergeSkipped++;
+						continue;
+					}
+					if (batch != null)
+					{
+						batch.Add(new ConvergeItem { Cell = outcome.Cell, Data = own.Data, State = outcome.State, Extra = outcome.Extra, NetId = outcome.NetId });
+						if (outcome.NetId != 0 && cellHandler != null)
+							QueueLink(cellHandler, outcome.Cell, sent.Payload.Header, own.Data, outcome.NetId);
+						continue;
+					}
+					try
+					{
+						handler.Converge(outcome.Cell, sent.Payload.Header, own.Data, outcome.State, outcome.Extra, outcome.NetId);
+						Converged++;
+						if (outcome.NetId != 0 && cellHandler != null)
+							QueueLink(cellHandler, outcome.Cell, sent.Payload.Header, own.Data, outcome.NetId);
+					}
+					catch (System.Exception ex)
+					{
+						ConvergeFailed++;
+						DebugConsole.LogWarning($"[Commands] Correcting cell {outcome.Cell} after {result.Kind}#{result.Sequence} failed: {ex}");
+					}
+				}
+				if (batch != null && batch.Count > 0)
+					RunBatch(batchHandler, sent.Payload.Header, batch, $"{result.Kind}#{result.Sequence}");
+			}
+			if (result.Status != CommandStatus.Accepted)
+			{
+				if (shownCell < 0 && entries.Count > 0)
+					shownCell = entries[0].Cell;
+				string why = CommandText.Describe(result.Reason);
+				if (!string.IsNullOrEmpty(result.ReasonText))
+					why = result.ReasonText;
+				string prefix = result.Status == CommandStatus.Partial ? $"{result.RejectedCount}/{result.EntryCount} refused: " : "Refused: ";
+				CommandFeedback.Show(shownCell, prefix + why);
+			}
+		}
+
+		/// <summary>Another player's command as the host applied it: bring those cells to the host's state.</summary>
+		public static void OnApplied(PlayerCommandAppliedPacket packet)
+		{
+			if (!CommandHandlers.TryGet(packet.Kind, out var handler))
+				return;
+			var cellHandler = handler as CellCommandHandler;
+			var batchHandler = handler as IBatchConverge;
+			var batch = batchHandler != null ? new List<ConvergeItem>() : null;
+			using (CommandGuards.Apply())
+			{
+				foreach (var entry in packet.Entries)
+				{
+					if (!Grid.IsValidCell(entry.Cell))
+						continue;
+					// One of this client's own commands for the cell is still in flight; its result settles the cell.
+					if (_table.HasNewerTouching(entry.Cell, 0))
+					{
+						ReplicaSkipped++;
+						continue;
+					}
+					if (batch != null)
+					{
+						batch.Add(new ConvergeItem { Cell = entry.Cell, Data = entry.Data, State = entry.State, Extra = entry.Extra, NetId = entry.NetId });
+						if (entry.NetId != 0 && cellHandler != null)
+							QueueLink(cellHandler, entry.Cell, packet.Header, entry.Data, entry.NetId);
+						continue;
+					}
+					try
+					{
+						handler.Converge(entry.Cell, packet.Header, entry.Data, entry.State, entry.Extra, entry.NetId);
+						Replicated++;
+						if (entry.NetId != 0 && cellHandler != null)
+							QueueLink(cellHandler, entry.Cell, packet.Header, entry.Data, entry.NetId);
+					}
+					catch (System.Exception ex)
+					{
+						ConvergeFailed++;
+						DebugConsole.LogWarning($"[Commands] Replicating {packet.Kind} of {packet.OriginId} at {entry.Cell} failed: {ex}");
+					}
+				}
+				if (batch != null && batch.Count > 0)
+				{
+					RunBatch(batchHandler, packet.Header, batch, $"{packet.Kind} of {packet.OriginId}");
+					Replicated += batch.Count;
+				}
+			}
+		}
+
+		private static void RunBatch(IBatchConverge handler, byte[] header, List<ConvergeItem> items, string what)
+		{
+			try
+			{
+				handler.ConvergeBatch(header, items);
+				Converged += items.Count;
+			}
+			catch (System.Exception ex)
+			{
+				ConvergeFailed += items.Count;
+				DebugConsole.LogWarning($"[Commands] Correcting {items.Count} cells of {what} failed: {ex}");
+			}
+		}
+
+		private static void QueueLink(CellCommandHandler handler, int cell, byte[] header, byte[] data, int netId)
+		{
+			_links.Add(new Link { Handler = handler, Cell = cell, Header = header, Data = data, NetId = netId, Frame = Time.frameCount });
+		}
+
+		/// <summary>
+		/// Gives each local object of an applied entry the host object's NetId. Objects created this frame register
+		/// their own (deterministic) NetId when they spawn, so this waits a frame and retries a few times.
+		/// </summary>
+		private static void ProcessLinks()
+		{
+			for (int i = 0; i < _links.Count; i++)
+			{
+				var link = _links[i];
+				if (link.Frame >= Time.frameCount)
+					continue;
+				var go = link.Handler.FindLocal(link.Cell, link.Header, link.Data);
+				var identity = go != null ? go.GetExistingNetIdentity() : null;
+				bool spawned = identity != null && identity.isSpawned && identity.NetId != 0;
+				if (!spawned)
+				{
+					if (++link.Tries < 10)
+						continue;
+					LinkMisses++;
+					_links.RemoveAt(i--);
+					continue;
+				}
+				if (identity.NetId != link.NetId)
+				{
+					DebugConsole.Log($"[Commands] Linking {go.name} at {link.Cell}: NetId {identity.NetId} -> host {link.NetId}");
+					identity.OverrideNetId(link.NetId);
+					Relinked++;
+				}
+				Linked++;
+				_links.RemoveAt(i--);
+			}
+		}
+
+		public static string Describe()
+		{
+			var sb = new StringBuilder();
+			sb.Append($"client enabled={Enabled} ").Append(_table.Describe(Time.unscaledTime));
+			sb.Append($" batch={(_batch != null ? _batch.Count : 0)} converged={Converged} convergeSkipped={ConvergeSkipped} convergeFailed={ConvergeFailed}");
+			sb.Append($" replicated={Replicated} replicaSkipped={ReplicaSkipped} linked={Linked} relinked={Relinked} linkMisses={LinkMisses} pendingLinks={_links.Count}");
+			if (_table.Rejections.Count > 0)
+			{
+				sb.Append(" | last rejections:");
+				foreach (var r in _table.Rejections)
+					sb.Append($" {CommandText.Describe(r.Kind)}#{r.Sequence} {r.Status} {r.RejectedCells}/{r.Entries} {CommandText.Describe(r.Reason)}{(r.Text.Length > 0 ? " (" + r.Text + ")" : string.Empty)} cell={r.FirstCell};");
+			}
+			return sb.ToString();
+		}
+
+		public static Dictionary<string, object> Snapshot()
+		{
+			double now = Time.unscaledTime;
+			var rejections = new List<object>();
+			foreach (var r in _table.Rejections)
+			{
+				rejections.Add(new Dictionary<string, object>
+				{
+					["seq"] = r.Sequence,
+					["kind"] = CommandText.Describe(r.Kind),
+					["status"] = r.Status.ToString(),
+					["reason"] = r.Reason.ToString(),
+					["text"] = r.Text,
+					["rejectedCells"] = r.RejectedCells,
+					["entries"] = r.Entries,
+					["cell"] = r.FirstCell,
+					["ageSeconds"] = System.Math.Round(r.Age, 3),
+				});
+			}
+			return new Dictionary<string, object>
+			{
+				["enabled"] = Enabled,
+				["session"] = _table.Session.ToString("x8"),
+				["sent"] = _table.Sent,
+				["pending"] = _table.Count,
+				["accepted"] = _table.Accepted,
+				["partial"] = _table.Partial,
+				["rejected"] = _table.Rejected,
+				["timedOut"] = _table.TimedOut,
+				["resent"] = _table.Resent,
+				["abandoned"] = _table.Abandoned,
+				["dropped"] = _table.Dropped,
+				["unknownResults"] = _table.UnknownResults,
+				["rejectedCells"] = _table.RejectedCells,
+				["correctedCells"] = _table.CorrectedCells,
+				["lost"] = _table.Sent - _table.Accounted,
+				["oldestPendingSeconds"] = System.Math.Round(_table.OldestAge(now), 3),
+				["lastRttMs"] = System.Math.Round(_table.LastRoundTrip * 1000, 1),
+				["maxRttMs"] = System.Math.Round(_table.MaxRoundTrip * 1000, 1),
+				["converged"] = Converged,
+				["convergeSkipped"] = ConvergeSkipped,
+				["convergeFailed"] = ConvergeFailed,
+				["replicated"] = Replicated,
+				["replicaSkipped"] = ReplicaSkipped,
+				["linked"] = Linked,
+				["relinked"] = Relinked,
+				["linkMisses"] = LinkMisses,
+				["lastRejections"] = rejections,
+			};
+		}
+	}
+
+	/// <summary>The short pop-up over a cell the host refused.</summary>
+	internal static class CommandFeedback
+	{
+		private static float _lastShown = -10f;
+
+		public static void Show(int cell, string text)
+		{
+			DebugConsole.Log($"[Commands] {text} (cell {cell})");
+			if (PopFXManager.Instance == null || !Grid.IsValidCell(cell))
+				return;
+			if (Time.unscaledTime - _lastShown < 0.25f)
+				return;
+			_lastShown = Time.unscaledTime;
+			PopFXManager.Instance.SpawnFX(PopFXManager.Instance.sprite_Negative, text, null, Grid.CellToPosCBC(cell, Grid.SceneLayer.Front));
+		}
+	}
+
+	/// <summary>Per-frame driver of the pipeline (created on first use, survives scene changes).</summary>
+	internal sealed class CommandRunner : MonoBehaviour
+	{
+		private static CommandRunner _instance;
+
+		public static void Ensure()
+		{
+			if (_instance != null)
+				return;
+			var go = new GameObject("OniTogether_Commands");
+			DontDestroyOnLoad(go);
+			_instance = go.AddComponent<CommandRunner>();
+		}
+
+		private void Update()
+		{
+			try
+			{
+				CommandGuards.Recover();
+				CommandHost.Tick();
+				CommandClient.Tick();
+			}
+			catch (System.Exception ex)
+			{
+				DebugConsole.LogError($"[Commands] Tick failed: {ex}");
+			}
+		}
+	}
+}

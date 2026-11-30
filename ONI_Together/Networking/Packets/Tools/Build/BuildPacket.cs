@@ -121,7 +121,11 @@ namespace ONI_Together.Networking.Packets.Tools.Build
         private GameObject QueueBuild(BuildingDef def, List<Tag> selected_elements, Vector3 pos)
         {
             GameObject visualizer = Util.KInstantiate(def.BuildingPreview, pos);
-            return def.TryPlace(visualizer, pos, Orientation, selected_elements, "DEFAULT_FACADE");
+            // restrictToActiveWorld: false - the 5-argument overload refused every cell outside the world this
+            // instance looks at, so a build on another asteroid was lost on the host (and on clients) without a trace.
+            var placed = def.TryPlace(visualizer, pos, Orientation, selected_elements, "DEFAULT_FACADE", false);
+            UnityEngine.Object.Destroy(visualizer);
+            return placed;
         }
 
         private GameObject HandleReplacementQueued(BuildingDef def, Vector3 pos, List<Tag> selected_elements)

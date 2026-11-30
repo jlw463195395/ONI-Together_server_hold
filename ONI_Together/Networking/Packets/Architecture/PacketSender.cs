@@ -272,6 +272,9 @@ namespace ONI_Together.Networking
 				DebugConsole.LogWarning($"[PacketSender] Failed to send to host. Host is invalid.");
 				return;
 			}
+			// M3 command pipeline: a side-screen change goes out as an acknowledged Setting command.
+			if (packet is ONI_Together.Networking.Packets.World.BuildingConfigPacket config && ONI_Together.Commands.SettingCommandHandler.TryRoute(config))
+				return;
 			SendToPlayer(MultiplayerSession.HostUserID, packet, sendType);
 		}
 

@@ -1,0 +1,300 @@
+using System.Collections.Generic;
+using System.IO;
+using HarmonyLib;
+using ONI_Together.DebugTools;
+using ONI_Together.Networking;
+using ONI_Together.Networking.Packets.World;
+using ONI_Together.Networking.Packets.World.Handlers;
+using Shared.Commands;
+using UnityEngine;
+
+namespace ONI_Together.Commands
+{
+	/// <summary>
+	/// Side-screen settings. Every BuildingConfigPacket a client sends to the host becomes a Setting command (one entry:
+	/// cell = the building's cell, data = the packet), applied on the host by the same handler registry as before and
+	/// relayed to the other clients as the legacy packet. The result carries the host's value of the setting after the
+	/// change for the common settings (<see cref="ReadBack"/>: thresholds and their direction, sliders, capacities, door
+	/// state, storage filters and sweep-only, element filters, checkboxes, fabricator queues, queued enable/disable),
+	/// and the client takes it over. Others are acknowledged (accepted / refused with a reason) without a value.
+	/// </summary>
+	internal sealed class SettingCommandHandler : CellCommandHandler
+	{
+		private static readonly int Threshold = "Threshold".GetHashCode();
+		private static readonly int ThresholdDir = "ThresholdDir".GetHashCode();
+		private static readonly int ThresholdDirection = "ThresholdDirection".GetHashCode();
+		private static readonly int Slider = "Slider".GetHashCode();
+		private static readonly int Capacity = "Capacity".GetHashCode();
+		private static readonly int DoorState = "DoorState".GetHashCode();
+		private static readonly int StorageFilterAdd = "StorageFilterAdd".GetHashCode();
+		private static readonly int StorageFilterRemove = "StorageFilterRemove".GetHashCode();
+		private static readonly int StorageSweepOnly = "StorageSweepOnly".GetHashCode();
+		private static readonly int FilterTagString = "FilterTagString".GetHashCode();
+		private static readonly int FilterTag = "FilterTag".GetHashCode();
+		private static readonly int FilterElement = "FilterElement".GetHashCode();
+		private static readonly int Checkbox = "Checkbox".GetHashCode();
+		private static readonly int QueueToggleable = "QueueToggleable".GetHashCode();
+
+		private static readonly AccessTools.FieldRef<Toggleable, List<KeyValuePair<IToggleHandler, Chore>>> ToggleTargets =
+			AccessTools.FieldRefAccess<Toggleable, List<KeyValuePair<IToggleHandler, Chore>>>("targets");
+
+		public static long Routed;
+
+		public override PlayerCommandKind Kind => PlayerCommandKind.Setting;
+
+		/// <summary>Client: called by PacketSender.SendToHost for every BuildingConfigPacket. True when it went out as a command.</summary>
+		public static bool TryRoute(BuildingConfigPacket packet)
+		{
+			if (packet == null || !CommandClient.Routes)
+				return false;
+			var go = Resolve(packet);
+			int cell = Grid.IsValidCell(packet.Cell) ? packet.Cell : (go != null ? Grid.PosToCell(go) : 0);
+			byte[] predicted = go != null ? ReadBack(go, packet) : System.Array.Empty<byte>();
+			CommandClient.SendNow(PlayerCommandKind.Setting, System.Array.Empty<byte>(), cell, predicted, Blob.Of(packet.Serialize));
+			Routed++;
+			return true;
+		}
+
+		private static BuildingConfigPacket Read(byte[] data)
+		{
+			var packet = new BuildingConfigPacket();
+			using var reader = new BinaryReader(new MemoryStream(data ?? System.Array.Empty<byte>()));
+			packet.Deserialize(reader);
+			return packet;
+		}
+
+		/// <summary>The building a config packet is about: by NetId, else the building (or plant) at its cell.</summary>
+		private static GameObject Resolve(BuildingConfigPacket packet, int hostNetId = 0)
+		{
+			if (hostNetId != 0 && NetworkIdentityRegistry.TryGetGameObject(hostNetId, out var linked) && linked != null)
+				return linked;
+			if (packet.NetId != 0 && NetworkIdentityRegistry.TryGetGameObject(packet.NetId, out var go) && go != null)
+				return go;
+			if (!Grid.IsValidCell(packet.Cell))
+				return null;
+			return Grid.Objects[packet.Cell, (int)ObjectLayer.Building] ?? Grid.Objects[packet.Cell, (int)ObjectLayer.Plants];
+		}
+
+		private static bool ApplyConfig(GameObject go, BuildingConfigPacket packet)
+		{
+			bool was = BuildingConfigPacket.IsApplyingPacket;
+			BuildingConfigPacket.IsApplyingPacket = true;
+			try
+			{
+				bool handled = BuildingConfigHandlerRegistry.TryHandle(go, packet);
+				RefreshSideScreen(go);
+				return handled;
+			}
+			finally
+			{
+				BuildingConfigPacket.IsApplyingPacket = was;
+			}
+		}
+
+		private static void RefreshSideScreen(GameObject go)
+		{
+			try
+			{
+				if (go.TryGetComponent<KSelectable>(out var selectable) && SelectTool.Instance != null && SelectTool.Instance.selected == selectable)
+				{
+					SelectTool.Instance.Select(null, true);
+					SelectTool.Instance.Select(selectable, true);
+				}
+			}
+			catch (System.Exception ex)
+			{
+				DebugConsole.Log($"[Commands] Side screen refresh failed: {ex.Message}");
+			}
+		}
+
+		private static byte[] Value(int hash, BuildingConfigType type, float value, int sliderIndex = 0, string text = "")
+		{
+			return Blob.Of(w =>
+			{
+				w.Write(hash);
+				w.Write((byte)type);
+				w.Write(value);
+				w.Write(sliderIndex);
+				w.Write(text ?? string.Empty);
+			});
+		}
+
+		/// <summary>The packet that sets <paramref name="state"/> on the request's building.</summary>
+		private static BuildingConfigPacket Corrective(BuildingConfigPacket request, byte[] state)
+		{
+			using var reader = new BinaryReader(new MemoryStream(state));
+			return new BuildingConfigPacket
+			{
+				NetId = request.NetId,
+				Cell = request.Cell,
+				ConfigHash = reader.ReadInt32(),
+				ConfigType = (BuildingConfigType)reader.ReadByte(),
+				Value = reader.ReadSingle(),
+				SliderIndex = reader.ReadInt32(),
+				StringValue = reader.ReadString(),
+			};
+		}
+
+		/// <summary>The building's current value of the setting a request changes, in the form of the request; empty when not read back.</summary>
+		internal static byte[] ReadBack(GameObject go, BuildingConfigPacket packet)
+		{
+			int hash = packet.ConfigHash;
+			try
+			{
+				if (packet.ConfigType == BuildingConfigType.RecipeQueue)
+				{
+					var fabricator = go.GetComponent<ComplexFabricator>();
+					if (fabricator == null)
+						return System.Array.Empty<byte>();
+					foreach (var recipe in fabricator.GetRecipes())
+					{
+						if (recipe.id.GetHashCode() == hash)
+							return Value(hash, BuildingConfigType.RecipeQueue, fabricator.GetRecipeQueueCount(recipe));
+					}
+					return System.Array.Empty<byte>();
+				}
+				if (hash == Threshold)
+				{
+					var threshold = go.GetComponent<IThresholdSwitch>();
+					return threshold != null ? Value(hash, BuildingConfigType.Float, threshold.Threshold) : System.Array.Empty<byte>();
+				}
+				if (hash == ThresholdDir || hash == ThresholdDirection)
+				{
+					var threshold = go.GetComponent<IThresholdSwitch>();
+					return threshold != null ? Value(hash, BuildingConfigType.Boolean, threshold.ActivateAboveThreshold ? 1f : 0f) : System.Array.Empty<byte>();
+				}
+				if (hash == Slider)
+				{
+					var slider = go.GetComponent<ISliderControl>();
+					return slider != null ? Value(hash, packet.ConfigType, slider.GetSliderValue(packet.SliderIndex), packet.SliderIndex) : System.Array.Empty<byte>();
+				}
+				if (hash == Capacity)
+				{
+					var capacity = go.GetComponent<IUserControlledCapacity>();
+					return capacity != null ? Value(hash, BuildingConfigType.Float, capacity.UserMaxCapacity) : System.Array.Empty<byte>();
+				}
+				if (hash == DoorState)
+				{
+					var door = go.GetComponent<Door>();
+					return door != null ? Value(hash, BuildingConfigType.Float, (int)door.RequestedState) : System.Array.Empty<byte>();
+				}
+				if ((hash == StorageFilterAdd || hash == StorageFilterRemove) && !string.IsNullOrEmpty(packet.StringValue))
+				{
+					var filterable = go.GetComponent<TreeFilterable>();
+					if (filterable == null)
+						return System.Array.Empty<byte>();
+					bool accepted = filterable.ContainsTag(new Tag(packet.StringValue));
+					return Value(accepted ? StorageFilterAdd : StorageFilterRemove, BuildingConfigType.String, 0f, 0, packet.StringValue);
+				}
+				if (hash == StorageSweepOnly)
+				{
+					var storage = go.GetComponent<Storage>();
+					return storage != null ? Value(hash, BuildingConfigType.Boolean, storage.GetOnlyFetchMarkedItems() ? 1f : 0f) : System.Array.Empty<byte>();
+				}
+				if (hash == FilterTagString || hash == FilterTag || hash == FilterElement)
+				{
+					var filterable = go.GetComponent<Filterable>();
+					return filterable != null ? Value(FilterTagString, BuildingConfigType.String, 0f, 0, filterable.SelectedTag.Name ?? string.Empty) : System.Array.Empty<byte>();
+				}
+				if (hash == Checkbox)
+				{
+					var checkbox = go.GetComponent<ICheckboxControl>();
+					return checkbox != null ? Value(hash, BuildingConfigType.Boolean, checkbox.GetCheckboxValue() ? 1f : 0f) : System.Array.Empty<byte>();
+				}
+				if (hash == QueueToggleable)
+				{
+					var toggleable = go.GetComponent<Toggleable>();
+					var targets = toggleable != null ? ToggleTargets(toggleable) : null;
+					int index = targets != null ? targets.FindIndex(pair => pair.Key is Component c && c.gameObject == go) : -1;
+					return index >= 0 ? Value(hash, BuildingConfigType.Boolean, toggleable.IsToggleQueued(index) ? 1f : 0f) : System.Array.Empty<byte>();
+				}
+			}
+			catch (System.Exception ex)
+			{
+				DebugConsole.LogWarning($"[Commands] Reading back setting {hash} of {go.name} failed: {ex.Message}");
+			}
+			return System.Array.Empty<byte>();
+		}
+
+		public override void ApplyOnHost(HostApplyContext context)
+		{
+			var payload = context.Payload;
+			for (int i = 0; i < payload.Entries.Count; i++)
+			{
+				var entry = payload.Entries[i];
+				BuildingConfigPacket packet;
+				try
+				{
+					packet = Read(entry.Data);
+				}
+				catch (System.Exception ex)
+				{
+					context.Builder.Rejected(i, entry.Cell, CommandReason.Malformed, ex.Message, null);
+					continue;
+				}
+				var go = Resolve(packet);
+				if (go == null)
+				{
+					context.Builder.Rejected(i, entry.Cell, CommandReason.TargetMissing, null, null);
+					continue;
+				}
+				int netId = CommandHost.NetIdOf(go);
+				if (context.IsObstacle(entry.Cell))
+				{
+					context.Builder.Rejected(i, entry.Cell, CommandReason.Obstacle, null, ReadBack(go, packet), null, netId);
+					continue;
+				}
+				bool handled;
+				try
+				{
+					handled = ApplyConfig(go, packet);
+				}
+				catch (System.Exception ex)
+				{
+					DebugConsole.LogWarning($"[Commands] Setting {packet.ConfigHash} on {go.name} threw on the host: {ex}");
+					context.Builder.Rejected(i, entry.Cell, CommandReason.Failed, ex.GetType().Name, ReadBack(go, packet), null, netId);
+					continue;
+				}
+				byte[] state = ReadBack(go, packet);
+				if (!handled)
+				{
+					context.Builder.Rejected(i, entry.Cell, CommandReason.Unsupported, $"{go.GetProperName()} ignores setting {packet.ConfigHash}", state, null, netId);
+					continue;
+				}
+				if (state.Length > 0 && !Blob.Equal(state, entry.Predicted))
+					context.Builder.Diverged(i, entry.Cell, state, null, netId);
+				else
+					context.Builder.Matched(i, entry.Cell, netId, list: true);
+
+				// The other clients take the change the way they always did.
+				PacketSender.SendToAllExcluding(packet, new HashSet<ulong> { MultiplayerSession.HostUserID, context.Envelope.PlayerId });
+			}
+		}
+
+		protected override EntryApply Apply(int cell, byte[] header, byte[] data) => EntryApply.Refused(CommandReason.Unsupported);
+
+		public override byte[] ReadCore(int cell, byte[] header, byte[] data)
+		{
+			var packet = Read(data);
+			var go = Resolve(packet);
+			return go != null ? ReadBack(go, packet) : System.Array.Empty<byte>();
+		}
+
+		protected override CellResult Classify(byte[] predicted, byte[] host) => CellResult.Diverged;
+
+		public override GameObject FindLocal(int cell, byte[] header, byte[] data) => Resolve(Read(data));
+
+		public override void Converge(int cell, byte[] header, byte[] data, byte[] state, byte[] extra, int netId)
+		{
+			if (state == null || state.Length == 0)
+				return;
+			var request = Read(data);
+			var go = Resolve(request, netId);
+			if (go == null)
+				return;
+			if (Blob.Equal(ReadBack(go, request), state))
+				return;
+			ApplyConfig(go, Corrective(request, state));
+		}
+	}
+}

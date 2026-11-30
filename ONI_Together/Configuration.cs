@@ -308,6 +308,9 @@ namespace ONI_Together
         [JsonProperty] public bool ResumeWhenAllReady { get; set; } = true;
         // Server use: keep the game paused while no player is connected. ONI_TOGETHER_SERVER=1 forces both on.
         [JsonProperty] public bool PauseWhileEmpty { get; set; } = false;
+        // M3 command pipeline: clients send their tool actions and side-screen changes as sequenced commands the host
+        // acknowledges (accepted / partial / rejected, rejected cells are reverted). False: the legacy packets.
+        [JsonProperty] public bool CommandPipeline { get; set; } = true;
 
         public int GetHardSyncCycleInterval()
         {

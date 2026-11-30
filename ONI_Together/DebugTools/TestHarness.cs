@@ -198,6 +198,8 @@ namespace ONI_Together.DebugTools
 		///  entdiff HOST_JSON CLIENT_JSON NAME [DETAIL] (per-object diff of two entity dumps)
 		///  claims [NAME] | claim WORLD|first [random] [force] | save [PATH]  (shared-universe claim flow)
 		///  worlds [NAME] (every world: start, discovered, printing pods, duplicants)
+		///  commands [NAME] | commands mode on|off|config | commands obstacle add CELL.. | clear | list
+		///  commands obstacle build PREFAB CELL ELEMENT | commands setting CELL HASHNAME VALUE [NETID]  (command pipeline, see CommandHarness)
 		/// </summary>
 		private static string PauseStatus()
 		{
@@ -224,6 +226,8 @@ namespace ONI_Together.DebugTools
 					return ONI_Together.SharedUniverse.SharedUniverseCommands.Worlds(a, WriteJson);
 				case "save":
 					return ONI_Together.SharedUniverse.SharedUniverseCommands.Save(a);
+				case "commands":
+					return ONI_Together.Commands.CommandHarness.Execute(a, WriteJson);
 				case "xy":
 				{
 					int cell = ParseCell(a[1]);

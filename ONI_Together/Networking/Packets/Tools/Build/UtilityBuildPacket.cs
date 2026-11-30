@@ -176,7 +176,9 @@ namespace ONI_Together.Networking.Packets.Tools.Build
 			DebugHandler.InstantBuildMode = InstantBuild;
 			try
 			{
-				tool.BuildPath();
+				// BuildPath refuses cells outside the active world (see BuildPacket.QueueBuild).
+				using (ONI_Together.Commands.ToolScopes.ActiveWorldOf(path[0].cell))
+					tool.BuildPath();
 
 				foreach (BaseUtilityBuildTool.PathNode node in path)
 				{

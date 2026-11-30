@@ -161,10 +161,14 @@ static class CommandTests
         Equal(CellResult.Matched, builder.Compare(1, 11, new byte[] { 1 }, new byte[] { 1 }, CellResult.Rejected, CommandReason.InvalidLocation, null, null, 555));
         Equal(CellResult.Rejected, builder.Compare(2, 12, new byte[] { 1 }, new byte[] { 0 }, CellResult.Rejected, CommandReason.InvalidLocation, "Obstructed"));
         Equal(CellResult.Diverged, builder.Compare(3, 13, new byte[] { 0 }, new byte[] { 1 }, CellResult.Diverged, CommandReason.None, null, new byte[] { 3 }, 556));
+        var listed = builder.Matched(4, 14, 0, list: true); // an object that spawns later: its NetId is filled in before sending
+        True(listed != null, "listed on request");
+        listed!.NetId = 999;
         var result = builder.Build(1);
-        Equal(4, result.EntryCount);
-        Equal(2, result.MatchedCount);
-        Equal(3, result.Cells.Count); // the matched cell without a NetId is not listed
+        Equal(5, result.EntryCount);
+        Equal(3, result.MatchedCount);
+        Equal(4, result.Cells.Count); // the matched cell without a NetId is not listed
+        Equal(999, result.Cells[3].NetId);
         Equal(11, result.Cells[0].Cell);
         Equal(CellResult.Matched, result.Cells[0].Result);
         Equal(555, result.Cells[0].NetId);

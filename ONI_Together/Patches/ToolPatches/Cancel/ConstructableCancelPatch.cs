@@ -1,4 +1,5 @@
 ﻿using HarmonyLib;
+using ONI_Together.Commands;
 using ONI_Together.DebugTools;
 using ONI_Together.Networking;
 using ONI_Together.Networking.Components;
@@ -28,6 +29,12 @@ namespace ONI_Together.Patches.ToolPatches.Cancel
 
 				var identity = __instance.GetComponent<NetworkIdentity>();
 				if (identity == null || identity.NetId == 0) return;
+				if (CommandGuards.Applying) return;
+				if (CommandClient.Routes)
+				{
+					BuildingActionCommandHandler.Send(__instance.gameObject, identity.NetId, BuildingActionKind.CancelConstruct);
+					return;
+				}
 
 				PacketSender.SendToAllOtherPeers(new BuildingActionPacket
 				{

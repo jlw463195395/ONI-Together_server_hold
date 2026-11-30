@@ -175,16 +175,18 @@ namespace Shared.Commands
 
         public int Entries => _result.EntryCount;
 
-        /// <summary>The host state equals the prediction. A non-zero NetId is listed so the client links to it.</summary>
-        public void Matched(int index, int cell, int netId = 0)
+        /// <summary>
+        /// The host state equals the prediction. Listed (and returned, so the host can fill in the NetId of an object
+        /// that spawns later) when it carries a NetId or <paramref name="list"/> is set; otherwise only counted.
+        /// </summary>
+        public CellOutcome? Matched(int index, int cell, int netId = 0, bool list = false)
         {
             _result.EntryCount++;
             _result.MatchedCount++;
-            if (netId != 0)
-                Add(index, cell, CellResult.Matched, CommandReason.None, netId, null, null);
+            return netId != 0 || list ? Add(index, cell, CellResult.Matched, CommandReason.None, netId, null, null) : null;
         }
 
-        public void Rejected(int index, int cell, CommandReason reason, string? text, byte[]? state, byte[]? extra = null, int netId = 0)
+        public CellOutcome? Rejected(int index, int cell, CommandReason reason, string? text, byte[]? state, byte[]? extra = null, int netId = 0)
         {
             _result.EntryCount++;
             _result.RejectedCount++;
@@ -193,14 +195,14 @@ namespace Shared.Commands
                 _result.Reason = reason == CommandReason.None ? CommandReason.Failed : reason;
                 _result.ReasonText = CommandResult.Clip(text);
             }
-            Add(index, cell, CellResult.Rejected, reason, netId, state, extra);
+            return Add(index, cell, CellResult.Rejected, reason == CommandReason.None ? CommandReason.Failed : reason, netId, state, extra);
         }
 
-        public void Diverged(int index, int cell, byte[]? state, byte[]? extra = null, int netId = 0)
+        public CellOutcome? Diverged(int index, int cell, byte[]? state, byte[]? extra = null, int netId = 0)
         {
             _result.EntryCount++;
             _result.DivergedCount++;
-            Add(index, cell, CellResult.Diverged, CommandReason.None, netId, state, extra);
+            return Add(index, cell, CellResult.Diverged, CommandReason.None, netId, state, extra);
         }
 
         /// <summary>The whole command was refused before any entry could be judged.</summary>
@@ -235,11 +237,11 @@ namespace Shared.Commands
             return _result;
         }
 
-        private void Add(int index, int cell, CellResult kind, CommandReason reason, int netId, byte[]? state, byte[]? extra)
+        private CellOutcome? Add(int index, int cell, CellResult kind, CommandReason reason, int netId, byte[]? state, byte[]? extra)
         {
             if (_result.Cells.Count >= CommandResult.MaxCells)
-                return;
-            _result.Cells.Add(new CellOutcome
+                return null;
+            var outcome = new CellOutcome
             {
                 Index = index,
                 Cell = cell,
@@ -248,7 +250,9 @@ namespace Shared.Commands
                 NetId = netId,
                 State = state ?? Array.Empty<byte>(),
                 Extra = extra ?? Array.Empty<byte>(),
-            });
+            };
+            _result.Cells.Add(outcome);
+            return outcome;
         }
     }
 
