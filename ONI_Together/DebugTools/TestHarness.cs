@@ -369,7 +369,7 @@ namespace ONI_Together.DebugTools
 						Application.targetFrameRate = int.Parse(a[1]);
 					if (a.Length > 2)
 						QualitySettings.vSyncCount = int.Parse(a[2]);
-					return $"targetFrameRate={Application.targetFrameRate} vSyncCount={QualitySettings.vSyncCount} runInBackground={Application.runInBackground} focused={Application.isFocused} refreshRate={Screen.currentResolution.refreshRateRatio.value:F1} fullScreen={Screen.fullScreen} size={Screen.width}x{Screen.height} frameMs={Time.unscaledDeltaTime * 1000f:F1} smoothFps={1f / Mathf.Max(0.0001f, Time.smoothDeltaTime):F1}";
+					return $"targetFrameRate={Application.targetFrameRate} vSyncCount={QualitySettings.vSyncCount} runInBackground={Application.runInBackground} focused={Application.isFocused} refreshRate={Screen.currentResolution.refreshRateRatio.value:F1} fullScreen={Screen.fullScreen} size={Screen.width}x{Screen.height} frameMs={Time.unscaledDeltaTime * 1000f:F1}";
 				case "hud":
 					// hud [on|off|toggle]: the Sync HUD (Shift+F3); without an argument its visibility and current text
 					return a.Length > 1 ? SyncHud.SetVisible(a[1]) : SyncHud.Describe();

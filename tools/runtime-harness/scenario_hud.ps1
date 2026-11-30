@@ -89,12 +89,12 @@ try {
     "FPS client: " + (Invoke-Oni client 'fps' 20)
     foreach ($instance in 'host', 'client') { Invoke-Oni $instance 'netstats reset' 20 | Out-Null }
     Start-Sleep -Seconds $ProbeSeconds
-    Show-Probe 'caps1' | Out-Null
+    Show-Probe 'caps1'
     if (-not $NoVsyncProbe) {
         "FPS host vsync off: " + (Invoke-Oni host "fps $TargetFps 0" 20)
         foreach ($instance in 'host', 'client') { Invoke-Oni $instance 'netstats reset' 20 | Out-Null }
         Start-Sleep -Seconds $ProbeSeconds
-        Show-Probe 'caps2' | Out-Null
+        Show-Probe 'caps2'
         "FPS host after: " + (Invoke-Oni host 'fps' 20)
     }
 }
