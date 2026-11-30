@@ -76,7 +76,7 @@ Do not automatically merge upstream directly into a release used by players. Pay
 - Main entry point: `ONI_Together/MultiplayerMod.cs` (`MultiplayerMod : UserMod2`).
 - OxySync hub: `ONI_Together/Networking/OxySync/Components/OxySyncManager.cs` and `Shared/OxySync/`.
 - Packet registration: `ONI_Together/Networking/Packets/Architecture/PacketRegistry.cs`.
-- Protocol guard: `ONI_Together/Networking/ProtocolCompatibility.cs` (`CurrentProtocolVersion = 8` on `liweijin` since the M3 command-pipeline merge; 7 was the immigration merge, 6 the claim-UI merge, 5 the claim-flow merge, 4 the foundations merge; upstream `v0.8.1` is 2; `m5/high-tick` takes 9, `m4/rockets` 10, `m3/storage` 11 when they merge).
+- Protocol guard: `ONI_Together/Networking/ProtocolCompatibility.cs` (`CurrentProtocolVersion = 8` on `liweijin` since the M3 command-pipeline merge; 7 was the immigration merge, 6 the claim-UI merge, 5 the claim-flow merge, 4 the foundations merge; upstream `v0.8.1` is 2; `m5/high-tick` took 9; `fix/playtest-1` takes 10 (per-world `DiagnosticPacket`, see `docs/progress/2026-11-30-playtest-1.md`), so `m4/rockets` and `m3/storage` take 11 and 12 when they merge).
 - Session state: `ONI_Together/Networking/MultiplayerSession.cs`.
 - Main mod build depends on the licensed ONI installation's `OxygenNotIncluded_Data/Managed` DLLs and publicizes `Assembly-CSharp.dll` plus `Assembly-CSharp-firstpass.dll` during the remote build.
 - 8ka owns full ONI assembly builds and dual-instance runtime verification; ephemeral Colab CPU sessions may run pure-managed tests (`tests/ONI_Together.Core.Tests`) and must be stopped immediately after verification.
