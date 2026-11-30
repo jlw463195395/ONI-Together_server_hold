@@ -12,7 +12,7 @@
 # the listen host keeps running between the quit and the rejoin, so the save is put back at the end.
 param([string[]]$AllowErrorPattern = @())
 $ErrorActionPreference = 'Continue'
-. D:\oni-test\scripts\oni_ctl.ps1
+. "$PSScriptRoot\oni_ctl.ps1"
 function Get-Field([string]$Line, [string]$Name) { if ($Line -match "$Name=(\S+)") { return $Matches[1] }; return '' }
 $script:Failures = 0
 function Check([string]$Name, [bool]$Ok, [string]$Detail) {
@@ -49,7 +49,7 @@ function Wait-Universe([string]$Instance, [string]$Pattern, [int]$TimeoutSec) {
     return @{ Line = $u; Seconds = ((Get-Date) - $t0).TotalSeconds; Ok = ($u -match $Pattern) }
 }
 function Start-Phase([string]$Instance) {
-    Remove-Item "D:\oni-test\$Instance\harness\*" -Force -ErrorAction SilentlyContinue
+    Remove-Item "$script:OniRoot\$Instance\harness\*" -Force -ErrorAction SilentlyContinue
     Start-OniInstance $Instance
     if (-not (Wait-OniReady $Instance 90)) { throw "$Instance harness not ready within 90 s (dev mod not loaded?)" }
     $pattern = if ($Instance -eq 'host') { 'inSession=True.*inGame=True' } else { 'client=InGame' }
@@ -59,29 +59,29 @@ function Start-Phase([string]$Instance) {
 }
 function Stop-Instance([string]$Instance) {
     Invoke-Oni $Instance 'quit' 15 | Out-Null
-    $exe = "D:\oni-test\$Instance\OxygenNotIncluded.exe"
+    $exe = "$script:OniRoot\$Instance\OxygenNotIncluded.exe"
     $deadline = (Get-Date).AddSeconds(60)
     while ((Get-Date) -lt $deadline -and @(Get-Process OxygenNotIncluded -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe }).Count -gt 0) { Start-Sleep -Seconds 1 }
     Get-Process OxygenNotIncluded -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe } | ForEach-Object { "force stopping $Instance pid=$($_.Id)"; Stop-Process -Id $_.Id -Force }
 }
 function Save-Phase([string]$Instance, [string]$Phase) {
-    Copy-Item "D:\oni-test\$Instance\harness" "$run\$Phase-$Instance-harness" -Recurse -ErrorAction SilentlyContinue
-    Copy-Item "D:\oni-test\$Instance\Player.log" "$run\$Phase-$Instance-Player.log" -ErrorAction SilentlyContinue
-    Select-String -Path "D:\oni-test\$Instance\Player.log" -Pattern '\[SharedUniverse\]' -ErrorAction SilentlyContinue |
+    Copy-Item "$script:OniRoot\$Instance\harness" "$run\$Phase-$Instance-harness" -Recurse -ErrorAction SilentlyContinue
+    Copy-Item "$script:OniRoot\$Instance\Player.log" "$run\$Phase-$Instance-Player.log" -ErrorAction SilentlyContinue
+    Select-String -Path "$script:OniRoot\$Instance\Player.log" -Pattern '\[SharedUniverse\]' -ErrorAction SilentlyContinue |
         ForEach-Object { $t = $_.Line.Trim(); "  LOG {0} {1} :: {2}" -f $Phase, $Instance, $t.Substring(0, [Math]::Min(220, $t.Length)) }
 }
 function Count-Log([string]$Instance, [string]$Text) {
-    return @(Select-String -Path "D:\oni-test\$Instance\Player.log" -SimpleMatch -Pattern $Text -ErrorAction SilentlyContinue).Count
+    return @(Select-String -Path "$script:OniRoot\$Instance\Player.log" -SimpleMatch -Pattern $Text -ErrorAction SilentlyContinue).Count
 }
 
-$run = 'D:\oni-test\runs\' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-identity'
+$run = "$script:OniRoot\runs\" + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-identity'
 New-Item -ItemType Directory -Force $run | Out-Null
 $aborted = $false
 Clear-OniTest
 Start-OniLogWatch $AllowErrorPattern
-$save = 'D:\oni-test\host\klei\OxygenNotIncluded\save_files\warehouse\warehouse.sav'
+$save = "$script:OniRoot\host\klei\OxygenNotIncluded\save_files\warehouse\warehouse.sav"
 Copy-Item $save "$run\warehouse.sav.before"
-Remove-Item D:\oni-test\host\harness\*, D:\oni-test\client\harness\* -Force -ErrorAction SilentlyContinue
+Remove-Item "$script:OniRoot\host\harness\*", "$script:OniRoot\client\harness\*" -Force -ErrorAction SilentlyContinue
 try {
     # --- 1. host loads, client joins ---
     Start-Phase host
@@ -147,7 +147,7 @@ finally {
         Stop-Instance client
         Stop-Instance host
         Stop-OniProcesses
-        & D:\oni-test\scripts\oni_mods.ps1 -Mode restore
+        & "$script:OniRoot\scripts\oni_mods.ps1" -Mode restore
     }
     Save-Phase host 'p3'; Save-Phase client 'p3'
     if (-not (Get-Process OxygenNotIncluded -ErrorAction SilentlyContinue)) {
@@ -156,7 +156,7 @@ finally {
         "save restored identical=" + ((Get-FileHash $save).Hash -eq (Get-FileHash "$run\warehouse.sav.before").Hash)
     } else { 'save NOT restored: ONI still running' }
     $documents = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Klei'
-    foreach ($root in 'D:\oni-test\host\klei', 'D:\oni-test\client\klei', $documents) {
+    foreach ($root in "$script:OniRoot\host\klei", "$script:OniRoot\client\klei", $documents) {
         Get-ChildItem $root -Recurse -Filter 'player_key.txt' -ErrorAction SilentlyContinue | ForEach-Object { "KEYFILE {0} = {1}" -f $_.FullName, (Get-Content $_.FullName -Raw).Trim() }
     }
     "ARTIFACTS $run"

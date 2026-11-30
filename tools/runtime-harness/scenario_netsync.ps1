@@ -26,7 +26,7 @@ param([int]$RunMinutes = 5, [int]$SampleSeconds = 60, [int]$Speed = 2, [int]$Top
     [switch]$Universe, [int]$Seed = 424242, [string]$Colony = 'OTNetSync', [int]$WorldGenTimeoutSec = 1800, [switch]$Server,
     [string[]]$AllowErrorPattern = @())
 $ErrorActionPreference = 'Continue'
-. D:\oni-test\scripts\oni_ctl.ps1
+. "$PSScriptRoot\oni_ctl.ps1"
 $inv = [Globalization.CultureInfo]::InvariantCulture
 $script:Failures = 0
 function Check([string]$Name, [bool]$Ok, [string]$Detail) {
@@ -142,7 +142,7 @@ function Invoke-CellDiff([string]$Tag) {
     $hd = Wait-OniResult host "cells h$Tag (done|FAILED)" $hb 120
     $cd = Wait-OniResult client "cells c$Tag (done|FAILED)" $cb 120
     "    $hd"; "    $cd"
-    $diff = Invoke-Oni client "celldiff D:\oni-test\host\harness\cells_h$Tag.json D:\oni-test\client\harness\cells_c$Tag.json d$Tag 10" 120
+    $diff = Invoke-Oni client "celldiff $script:OniRoot\host\harness\cells_h$Tag.json $script:OniRoot\client\harness\cells_c$Tag.json d$Tag 10" 120
     "  DRIFT $Tag " + ($diff -replace '^.*=> ', '')
     $j = Get-OniJson client "celldiff_d$Tag"
     if ($null -ne $j) {
@@ -336,7 +336,7 @@ finally {
         $deadline = (Get-Date).AddSeconds(60)
         while ((Get-Date) -lt $deadline -and (Get-Process OxygenNotIncluded -ErrorAction SilentlyContinue)) { Start-Sleep -Seconds 2 }
         Stop-OniProcesses
-        & D:\oni-test\scripts\oni_mods.ps1 -Mode restore
+        & "$script:OniRoot\scripts\oni_mods.ps1" -Mode restore
     }
     $deadline = (Get-Date).AddSeconds(30)
     while ((Get-Date) -lt $deadline -and (Get-Process OxygenNotIncluded -ErrorAction SilentlyContinue)) { Start-Sleep -Seconds 1 }

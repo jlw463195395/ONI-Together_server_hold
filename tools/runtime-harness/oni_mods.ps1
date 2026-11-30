@@ -2,7 +2,8 @@ param([ValidateSet('enable', 'restore', 'show')][string]$Mode)
 # enable: turn on the dev build only for the test; restore: put the owner's mods.json back byte for byte.
 $klei = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Klei\OxygenNotIncluded'
 $path = "$klei\mods\mods.json"
-$backup = 'D:\oni-test\mods.json.original'
+$root = if ($env:ONI_TEST_ROOT) { $env:ONI_TEST_ROOT.TrimEnd('\') } elseif ((Split-Path $PSScriptRoot -Leaf) -eq 'scripts') { Split-Path $PSScriptRoot -Parent } else { 'D:\oni-test' }
+$backup = "$root\mods.json.original"
 if ($Mode -eq 'restore') {
     Copy-Item $backup $path -Force
     "restored identical=" + ((Get-FileHash $path).Hash -eq (Get-FileHash $backup).Hash)

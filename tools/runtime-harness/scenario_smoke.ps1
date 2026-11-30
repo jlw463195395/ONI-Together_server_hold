@@ -1,7 +1,7 @@
 # Host + client smoke on 188: join, run 45 s at 3x, pause, settle, compare clocks and entity census, quit, restore mods.json.
 param([int]$RunSeconds = 45, [switch]$NoReconcile, [string[]]$AllowErrorPattern = @())
 $ErrorActionPreference = 'Continue'
-. D:\oni-test\scripts\oni_ctl.ps1
+. "$PSScriptRoot\oni_ctl.ps1"
 function Get-Field([string]$Line, [string]$Name) { if ($Line -match "$Name=(\S+)") { return $Matches[1] }; return '' }
 $script:Failures = 0
 function Check([string]$Name, [bool]$Ok, [string]$Detail) {
@@ -11,7 +11,7 @@ function Check([string]$Name, [bool]$Ok, [string]$Detail) {
 $aborted = $false
 Clear-OniTest
 Start-OniLogWatch $AllowErrorPattern
-Remove-Item D:\oni-test\host\harness\*, D:\oni-test\client\harness\* -Force -ErrorAction SilentlyContinue
+Remove-Item "$script:OniRoot\host\harness\*", "$script:OniRoot\client\harness\*" -Force -ErrorAction SilentlyContinue
 try {
     Start-OniInstance host
     if (-not (Wait-OniReady host 90)) { throw 'host harness not ready within 90 s (dev mod not loaded?)' }
@@ -70,8 +70,8 @@ try {
     $ce = Invoke-Oni client 'entities c' 120
     "ENTITIES host: " + ($he -replace '^.*=> ', '')
     "ENTITIES client: " + ($ce -replace '^.*=> ', '')
-    $d = Invoke-Oni client 'entdiff D:\oni-test\host\harness\entities_h.json D:\oni-test\client\harness\entities_c.json hc 150' 180
-    $report = 'D:\oni-test\client\harness\entdiff_hc.txt'
+    $d = Invoke-Oni client "entdiff $script:OniRoot\host\harness\entities_h.json $script:OniRoot\client\harness\entities_c.json hc 150" 180
+    $report = "$script:OniRoot\client\harness\entdiff_hc.txt"
     if (Test-Path $report) { Get-Content $report } else { "ENTDIFF missing: $d" }
 }
 catch {
@@ -85,7 +85,7 @@ finally {
         $deadline = (Get-Date).AddSeconds(60)
         while ((Get-Date) -lt $deadline -and (Get-Process OxygenNotIncluded -ErrorAction SilentlyContinue)) { Start-Sleep -Seconds 2 }
         Stop-OniProcesses
-        & D:\oni-test\scripts\oni_mods.ps1 -Mode restore
+        & "$script:OniRoot\scripts\oni_mods.ps1" -Mode restore
     }
     Save-OniArtifacts
     Assert-OniLogClean

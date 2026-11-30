@@ -16,7 +16,7 @@
 param([int]$Seed = 424242, [string]$Colony = 'OTUniverseTest', [int]$WorldGenTimeoutSec = 1800, [int]$RunMinutes = 3,
     [switch]$Server, [switch]$SkipReload, [string[]]$AllowErrorPattern = @())
 $ErrorActionPreference = 'Continue'
-. D:\oni-test\scripts\oni_ctl.ps1
+. "$PSScriptRoot\oni_ctl.ps1"
 function Get-Field([string]$Line, [string]$Name) { if ($Line -match "$Name=(\S+)") { return $Matches[1] }; return '' }
 $script:Failures = 0
 function Check([string]$Name, [bool]$Ok, [string]$Detail) {
@@ -103,8 +103,8 @@ function Show-Spots($Dupes, $WorldEntry, [int]$Width) {
 function Invoke-EntDiff([string]$Tag) {
     $he = Invoke-Oni host "entities h$Tag" 120
     $ce = Invoke-Oni client "entities c$Tag" 120
-    Invoke-Oni client "entdiff D:\oni-test\host\harness\entities_h$Tag.json D:\oni-test\client\harness\entities_c$Tag.json hc$Tag 150" 180 | Out-Null
-    $report = "D:\oni-test\client\harness\entdiff_hc$Tag.txt"
+    Invoke-Oni client "entdiff $script:OniRoot\host\harness\entities_h$Tag.json $script:OniRoot\client\harness\entities_c$Tag.json hc$Tag 150" 180 | Out-Null
+    $report = "$script:OniRoot\client\harness\entdiff_hc$Tag.txt"
     $out = @("ENTITIES host: " + ($he -replace '^.*=> ', ''), "ENTITIES client: " + ($ce -replace '^.*=> ', ''))
     if (-not (Test-Path $report)) { return @{ Divergent = -1; Lines = $out + "ENTDIFF $Tag missing" } }
     $lines = @(Get-Content $report)
@@ -489,9 +489,9 @@ finally {
         $deadline = (Get-Date).AddSeconds(60)
         while ((Get-Date) -lt $deadline -and (Get-Process OxygenNotIncluded -ErrorAction SilentlyContinue)) { Start-Sleep -Seconds 2 }
         Stop-OniProcesses
-        & D:\oni-test\scripts\oni_mods.ps1 -Mode restore
+        & "$script:OniRoot\scripts\oni_mods.ps1" -Mode restore
     } else {
-        & D:\oni-test\scripts\oni_mods.ps1 -Mode restore
+        & "$script:OniRoot\scripts\oni_mods.ps1" -Mode restore
     }
     Remove-Item "$script:OniRoot\host\env.txt", "$script:OniRoot\client\env.txt" -Force -ErrorAction SilentlyContinue
     Save-Phase 'final'

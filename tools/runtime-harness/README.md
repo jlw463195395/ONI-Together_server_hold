@@ -1,4 +1,4 @@
-# 双实例运行时测试（Windows）
+# 多实例运行时测试（Windows）
 
 在一台装有 ONI 的 Windows 机器上，让两个游戏进程（主机 + 客户端，LiteNetLib 连 `127.0.0.1:8090`）无人值守地联机测试。由 `ONI_Together/DebugTools/TestHarness.cs` 的环境变量和文件命令驱动，不需要截图或识图。
 
@@ -9,12 +9,16 @@
 
 | 脚本 | 作用 |
 | :--- | :--- |
-| `setup_188.ps1` | 建测试副本、两个实例目录和存档目录，备份 `mods.json` |
+| `setup_188.ps1` | 建测试副本、两个实例目录和存档目录，备份 `mods.json`（第一次运行时的原样，之后不再覆盖）；`-GameDir <游戏目录>`（默认 188 的 `D:\steam\...`）；`-Instance client2,client3` 只给已有测试床加实例目录（自己的 exe 副本、到 `shared` 的 junction、`harness\`、`klei\`；玩家键在第一次启动时生成），并打印内存 |
+| `oni_multi.ps1` | 多客户端场景的公共函数（在 `oni_ctl.ps1` 之后点源）：认领 / 复制人 / 星球比较、`Start-OniClient`、`Stop-OniInstance`（单个实例 `quit` 或强杀）、`Assert-OniMemory`（提交余量不足就中止）、`Get-OniProcStats`、`Test-ToggleAll`、`Invoke-EntDiffAll`（主机对每个客户端；`-ClientPairs` 客户端之间只作参考）、`Invoke-CellDiffAll`、CSV |
+| `quick_regression.ps1` | 快速回归（`[-Bed A\|B\|all] [-Level quick\|full] [-Only id,..] [-Skip id,..] [-StopOnFail] [-List]`）：按表依次运行场景（短参数），每个场景的完整输出在 `<根>\runs\quick-<时间>-<床>-<级别>\<id>.log`，控制台只显示 FAIL / ABORT / LOGERROR / RESULT 和每个场景的分钟数，结束时 `oni_mods restore`；A = 仓库存档组、B = 共享宇宙组，两台测试床各跑一半（见 `docs/progress/2026-11-30-harness-multi-soak.md`） |
+| `scenario_three_players.ps1` | M4 退出条件（`[-Clients client,client2,client3] [-Seed] [-Homes 4..6] [-RunMinutes 3] [-SkipRun] [-SkipRocket] [-SkipReload] [-ClientPairs] [-Template auto\|none\|<存档>] [-Window 1024x576] [-MinCommitGB 7]`，**只做过语法检查**）：专用服务器新建宇宙（`-Template auto` 第一次把刚生成的存档存到 `<根>\templates\three-<DLL 哈希>-s<种子>-h<母星数>.sav`，同一构建再跑时直接读它，省掉世界生成）→ 三个客户端依次加入、各认领一颗新母星：第一个走选母星界面（自动打开、选星、认领按钮），第二个 `ONI_TOGETHER_AUTO_CLAIM=<星>`（界面不打开），第三个在界面打开时 `claim <星> force`（主机应答后界面关闭）→ 每次认领后四方的 `claims` 一致、新乘员在打印舱旁（每一方）、每组乘员各处 NetId 相同、已发现星球一致、暂停后主机对每个客户端逐对象 diff 0 → 3 倍速 `-RunMinutes` → 火箭：主机在 A（第一个客户端）和 B（第二个客户端；只有一个客户端时是起始世界）建发射台，在 A 建火箭、加燃料、装货、召集乘员，A 的主人请求目的地 B、B 的台和发射，主机快进，三个客户端都看到降落在 B、乘员走上 B、飞行 / 迷雾 / POI / 货物一致、逐对象 diff 0 → 存档、全部退出、主机读档、三人不带自动认领重进：母星、键、乘员不变、不弹界面、不再处理认领、火箭还在 B；产物在 `<根>\runs\<时间>-three\` |
+| `scenario_soak.ps1` | M2 退出条件（`[-Hours 2] [-Clients client,client2] [-Universe [-Seed] [-Homes]] [-Save <存档>] [-OnlineMinutes 25] [-OfflineMinutes 5] [-HardLeaveEvery 0] [-SampleMinutes 10] [-DiffMinutes 30] [-AutosaveMinutes 30] [-ActivityMinutes 5] [-KeepDumps] [-SkipFinalReload]`，**只做过语法检查**）：专用服务器读仓库存档的副本（或 `-Save`；`-Universe` 新宇宙，客户端第一次加入时认领）以 3 倍速跑 `-Hours` 小时；客户端按时间表轮流在线 / 离线（错开，`-HardLeaveEvery N` 每第 N 次离开改为强杀），在线时每几分钟发一组挖掘 + 取消；定时采样（`netstats` 流量 / RTT / 丢包 / 帧时间、命令计数、进程内存 / 句柄 / 线程 / CPU、主机玩家名单和打印舱）、定时暂停比对（时钟、`cells` / `celldiff` 漂移、`census`、逐对象 diff、打印舱）、定时 `save`；写 `samples.csv`、`diffs.csv`、`events.csv`、`summary.txt`（内存 / 句柄每小时斜率、帧时间、漂移、丢失的物品和命令、加入耗时、`[ERROR]`）和 `console.log`；崩溃、`[ERROR]`、主机无响应、磁盘或提交余量不足时提前停止并保留全部产物；正常结束时存档、主机重新读档、一个客户端重进比对；最后恢复 `mods.json`、屏幕设置和 `warehouse.sav`；产物在 `<根>\runs\<时间>-soak\` |
 | `discover_188.ps1` | 首次启动一次（不带测试工具），让 KMod 登记 `mods\Dev\ONI_Together_dev` |
 | `oni_mods.ps1` | `enable` / `restore` / `show` `mods.json`（`enable` 只开开发版、关掉其他所有 Mod（Mod Updater 会在开机时更新创意工坊 Mod 并重启游戏），备份里没有开发版条目时补回，清零 `crash_count` 和 `mod_load_in_progress`） |
 | `deploy_mod.ps1` | 用暂存在测试机上的构建替换 `mods\Dev\ONI_Together_dev`，核对 DLL 的 SHA-256 |
 | `oni_task.ps1` / `launch_instance.ps1` | 在桌面会话里启动 `host` 或 `client` 实例；`-Server` 给主机设 `ONI_TOGETHER_SERVER=1` |
-| `oni_ctl.ps1` | `Invoke-Oni`（写 `commands.txt`、等 `results.txt`）、`Get-OniJson`；场景护栏：`Clear-OniTest`（开始前清掉残留实例、`Restarter.exe` 和别的场景脚本）、`Start-OniInstance`（每次启动前重新 `enable`，只启动一个实例）、`Assert-OniSingle`（同一路径出现第二个进程就中止）、`Wait-OniReady` / `Stop-OniTest`（启动失败时打印 `Player.log` 末尾、结束实例、恢复 `mods.json`）；`Player.log` 错误检查 `Start-OniLogWatch` / `Assert-OniLogClean`（见表后） |
+| `oni_ctl.ps1` | `Invoke-Oni`（写 `commands.txt`、等 `results.txt`）、`Get-OniJson`、`Set-OniInstances`（场景用到的实例，默认 `host,client`）；场景护栏：`Clear-OniTest`（开始前清掉残留实例、`Restarter.exe` 和别的场景脚本）、`Start-OniInstance`（每次启动前重新 `enable`，只启动一个实例）、`Assert-OniSingle`（同一路径出现第二个进程就中止）、`Wait-OniReady` / `Stop-OniTest`（启动失败时打印 `Player.log` 末尾、结束实例、恢复 `mods.json`）；`Player.log` 错误检查 `Start-OniLogWatch` / `Assert-OniLogClean`（见表后） |
 | `screen_prefs.ps1` | `-Mode show\|save\|restore\|set`：游戏在 Unity prefs（`HKCU\Software\Klei\Oxygen Not Included`，两个测试实例和正常游戏共用）里的分辨率与全屏模式；`scenario_claim_ui.ps1` 开头保存、结束恢复，因为改过窗口大小的实例退出时会把它写回 |
 | `scenario_smoke.ps1` | 加入 → 3 倍速运行 → 暂停稳定 → 对比时钟、实体清单和逐对象 diff（`entities` / `entdiff`）→ 退出 → 恢复 `mods.json` → 两边的 `harness\` 和 `Player.log` 存到 `D:\oni-test\runs\<时间>\`；`-NoReconcile` 关掉主机的实体对账，测只靠事件的分叉 |
 | `scenario_storage.ps1` | 仓储内容（`[-RunSeconds 120] [-ReconcileSeconds 90] [-Spawns 6] [-NoStorageReconcile]`）：仓库存档，加入后在主机上用 `store` 直接往几个仓储里放东西（储物箱、口粮箱、冰箱、制造机、建筑缓冲优先；在仓储里诞生、没有包通告）→ 3 倍速跑 `-RunSeconds` 秒让复制人送货 → 暂停，等对账窗口（暂停时摘要照发）→ 两边 `recon` 计数、逐对象 diff：要求 `divergent=0` 且 `internal=0`，放过东西的每个仓储两边 `storages` 的物品（预制体#NetId）一致；`-NoStorageReconcile` 两边 `recon storage off`，测只靠事件的差异 |
@@ -31,7 +35,9 @@
 
 **日志错误检查（所有场景）**：ONI 把任何记进日志的错误都显示成崩溃画面，以前没有场景看日志，客户端 `KComponentManager.CleanUp` 的 `[ERROR]` 因此漏过。现在每个场景在 `Clear-OniTest` 之后调用 `Start-OniLogWatch`（记下两个实例 `Player.log` 当前的字节偏移，之前运行留下的内容不算）；`Start-OniInstance` 每次启动前先读完这个实例上一次会话的日志（新进程会重写 `Player.log`；若 Unity 把它轮换成 `Player-prev.log`，就从原偏移读完那个文件）；`finally` 里两个实例都退出后，`Assert-OniLogClean` 读完剩下的部分。只要有一行含区分大小写的字面量 `[ERROR]`，就打印每个实例最多前 10 行（`LOGERROR <实例> launch N: …`），并经场景自己的 `Check` 记一条 `FAIL no [ERROR] in the <实例> Player.log`，计入 `RESULT failures=`。有失败或中止时，场景的退出码为 1（`scenario_smoke.ps1` 和 `scenario_netsync.ps1` 的 `RESULT` 行因此也加了 `failures=`）。已知无害的行用 `-AllowErrorPattern '<正则>'` 放行：按 PowerShell `-match` 匹配，放行的行计为 `allowed=N`；`-File` 传不了数组，多个模式请用 `|` 合成一个正则。默认不放行任何行。
 
-路径按测试机 188 写死（游戏在 `D:\steam\steamapps\common\OxygenNotIncluded`，测试副本在 `D:\oni-test`），换机器时修改脚本顶部的变量。
+测试根目录：环境变量 `ONI_TEST_ROOT`；没有时取脚本所在 `scripts` 文件夹的上一级（脚本放在 `<根>\scripts\`）；都不是时 `D:\oni-test`（188）。所以把脚本复制到另一台机器的 `<根>\scripts\` 就能用，`launch_instance.ps1` 由 `oni_task.ps1` 传入同一个根。游戏目录只有 `setup_188.ps1` 用（`-GameDir`）。房主电脑的测试床：根 `E:\oni-test`、游戏 `F:\steam\steamapps\common\OxygenNotIncluded`、真实 `mods.json` 在 `F:\Documents\Klei\OxygenNotIncluded\mods\`（备份 `E:\oni-test\mods.json.original`）；在本机桌面会话里直接运行（不经 SSH），启动同样经 `/IT` 计划任务。**两台机器共用一个 Steam 账号**：一台在玩 ONI 时另一台再启动会互相冲突，两台并行时其中一台的 Steam 必须是离线模式（188 上有 `steam_offline.ps1 offline|online`）。
+
+多客户端：`setup_188.ps1 -Instance client2,client3` 建目录，场景里 `Set-OniInstances host,client,client2,...`（`Start-OniLogWatch` 之前），`Stop-OniTest`、`Save-OniArtifacts`、`[ERROR]` 检查都按这个列表；默认仍是 `host,client`，原有场景的行为和输出不变。每个实例有自己的 `harness\`、Klei 根和玩家键；客户端都连 `127.0.0.1:8090`。内存见 `docs/progress/2026-11-30-harness-multi-soak.md`（188：四个 16 星宇宙实例约 22 GB 提交，刚好放得下）。
 
 ```bash
 H=Administrator@<test-host>
@@ -52,6 +58,19 @@ ssh $H 'powershell -NoProfile -ExecutionPolicy Bypass -File D:\oni-test\scripts\
 ssh $H 'powershell -NoProfile -ExecutionPolicy Bypass -File D:\oni-test\scripts\scenario_netsync.ps1 -Resync on -Inject'       # 区块重同步开
 ssh $H 'powershell -NoProfile -ExecutionPolicy Bypass -File D:\oni-test\scripts\scenario_host_flow.ps1 -Homes 3'   # 主持共享宇宙对话框；-Server、-Homes 6、-StoryTraits random、-SharedImmigration
 ssh $H 'powershell -NoProfile -ExecutionPolicy Bypass -File D:\oni-test\scripts\scenario_hud.ps1 -Server'          # 同步面板 + 帧率上限（之后 restore_save_m4.ps1 恢复仓库存档）
+ssh $H 'powershell -NoProfile -ExecutionPolicy Bypass -File D:\oni-test\scripts\setup_188.ps1 -Instance client2,client3'   # 多客户端：只建实例目录
+ssh $H 'powershell -NoProfile -ExecutionPolicy Bypass -File D:\oni-test\scripts\quick_regression.ps1 -Bed A'   # 快速回归的一半（-List 只看计划）
+ssh $H 'powershell -NoProfile -ExecutionPolicy Bypass -File D:\oni-test\scripts\scenario_three_players.ps1'   # M4：三人三母星 + 火箭；-SkipRocket、-Clients client
+ssh $H 'powershell -NoProfile -ExecutionPolicy Bypass -File D:\oni-test\scripts\scenario_soak.ps1 -Hours 2'   # M2 长跑；-Hours 24、-Universe、-HardLeaveEvery 3
+```
+
+房主电脑（本机桌面会话，PowerShell）：
+
+```powershell
+Copy-Item <仓库>\tools\runtime-harness\*.ps1 E:\oni-test\scripts\ -Force
+powershell -NoProfile -ExecutionPolicy Bypass -File E:\oni-test\scripts\setup_188.ps1 -GameDir F:\steam\steamapps\common\OxygenNotIncluded
+powershell -NoProfile -ExecutionPolicy Bypass -File E:\oni-test\scripts\deploy_mod.ps1 -Source E:\oni-test\deploy\<commit>\ONI_Together_dev -Expected <sha256>
+powershell -NoProfile -ExecutionPolicy Bypass -File E:\oni-test\scripts\quick_regression.ps1 -Bed B
 ```
 
 更新构建：8ka 的 `mod-output/ONI_Together_dev` 经控制机中转，`scp -r` 到测试机的 `D:/oni-test/deploy/<commit>/`，再运行 `deploy_mod.ps1 -Source D:\oni-test\deploy\<commit>\ONI_Together_dev -Expected <sha256>`。

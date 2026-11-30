@@ -6,7 +6,8 @@
 param([string]$Mode = 'show', [int]$Width = 0, [int]$Height = 0, [int]$FullScreen = -1)
 $reg = 'HKCU:\Software\Klei\Oxygen Not Included'
 $yaml = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Klei\OxygenNotIncluded\kplayerprefs.yaml'
-$store = 'D:\oni-test\screen-prefs.json'
+$root = if ($env:ONI_TEST_ROOT) { $env:ONI_TEST_ROOT.TrimEnd('\') } elseif ((Split-Path $PSScriptRoot -Leaf) -eq 'scripts') { Split-Path $PSScriptRoot -Parent } else { 'D:\oni-test' }
+$store = "$root\screen-prefs.json"
 $keys = 'ResolutionWidth', 'ResolutionHeight', 'FullScreen', 'RefreshRateNumerator', 'RefreshRateDenominator'
 function Get-Reg { @((Get-ItemProperty $reg -ErrorAction SilentlyContinue).PSObject.Properties | Where-Object { $_.Name -like 'Screenmanager*' }) }
 function Get-Yaml {

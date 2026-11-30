@@ -22,7 +22,7 @@
 param([int]$Radius = 12, [int]$Burst = 6, [switch]$Universe, [int]$Seed = 424244, [string]$Colony = 'OTCommandsTest',
       [int]$WorldGenTimeoutSec = 1800, [string[]]$AllowErrorPattern = @())
 $ErrorActionPreference = 'Continue'
-. D:\oni-test\scripts\oni_ctl.ps1
+. "$PSScriptRoot\oni_ctl.ps1"
 $script:Failures = 0
 function Check([string]$Name, [bool]$Ok, [string]$Detail) {
     if ($Ok) { "PASS $Name :: $Detail" } else { $script:Failures++; "FAIL $Name :: $Detail" }
@@ -114,8 +114,8 @@ function Select-Cells([int[]]$From, [int]$Count, [hashtable]$Used) {
 function Invoke-EntDiff([string]$Tag) {
     $he = Invoke-Oni host "entities h$Tag" 120
     $ce = Invoke-Oni client "entities c$Tag" 120
-    Invoke-Oni client "entdiff D:\oni-test\host\harness\entities_h$Tag.json D:\oni-test\client\harness\entities_c$Tag.json hc$Tag 150" 180 | Out-Null
-    $report = "D:\oni-test\client\harness\entdiff_hc$Tag.txt"
+    Invoke-Oni client "entdiff $script:OniRoot\host\harness\entities_h$Tag.json $script:OniRoot\client\harness\entities_c$Tag.json hc$Tag 150" 180 | Out-Null
+    $report = "$script:OniRoot\client\harness\entdiff_hc$Tag.txt"
     $out = @("ENTITIES host: " + (Short $he 160), "ENTITIES client: " + (Short $ce 160))
     if (-not (Test-Path $report)) { return @{ Divergent = -1; Lines = $out + "ENTDIFF $Tag missing" } }
     $lines = @(Get-Content $report)
