@@ -69,6 +69,27 @@ namespace ONI_Together.Patches.Navigation
 		}
 	}
 
+	/// <summary>
+	/// The Add patch above keeps clients from registering gravity for host-synced entities, but the game still
+	/// calls Remove when such an entity lands, is printed or despawns. Removing a component that was never
+	/// registered queues a cleanup with an invalid handle; KComponentManager.CleanUp then logs an error, and ONI
+	/// shows every logged error as a crash screen (play test 2026-11-30: freshly printed duplicants on a client
+	/// at 2x speed). Skipping a removal that has nothing to remove changes nothing else.
+	/// </summary>
+	[HarmonyPatch]
+	public static class GravityComponents_Remove_Patch
+	{
+		static System.Reflection.MethodBase TargetMethod() =>
+			AccessTools.Method(typeof(KGameObjectComponentManager<GravityComponent>), nameof(KGameObjectComponentManager<GravityComponent>.Remove), new[] { typeof(UnityEngine.GameObject) });
+
+		static bool Prefix(KGameObjectComponentManager<GravityComponent> __instance, UnityEngine.GameObject go)
+		{
+			if (go == null)
+				return true;
+			return __instance.GetHandle(go).IsValid();
+		}
+	}
+
 	/*
 
 	[HarmonyPatch(typeof(Navigator), nameof(Navigator.BeginTransition))]
