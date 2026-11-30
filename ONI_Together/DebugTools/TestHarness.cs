@@ -612,7 +612,7 @@ namespace ONI_Together.DebugTools
 		{
 			ObjectLayer.Building, ObjectLayer.FoundationTile, ObjectLayer.ReplacementTile, ObjectLayer.DigPlacer,
 			ObjectLayer.Wire, ObjectLayer.LiquidConduit, ObjectLayer.GasConduit, ObjectLayer.LogicWire,
-			ObjectLayer.Backwall, ObjectLayer.Plants,
+			ObjectLayer.Backwall, ObjectLayer.Plants, ObjectLayer.MopPlacer,
 		};
 
 		/// <summary>Per cell: element, mass, the object on each structural layer, the items lying there.</summary>

@@ -39,6 +39,9 @@ namespace ONI_Together.Commands
 		private static readonly Dictionary<PlayerCommandKind, long> _byKind = new Dictionary<PlayerCommandKind, long>();
 		private static bool? _enabledOverride;
 		private static bool _wasHost;
+		private static float _nextGapCheck;
+		private static readonly List<CommandEnvelope> _released = new List<CommandEnvelope>();
+		private static readonly List<(ulong Player, uint First, uint Last)> _lost = new List<(ulong Player, uint First, uint Last)>();
 
 		public static long Received, Results, Accepted, Partial, Rejected, Duplicates, Reanswered, Stale, Overflows, LostAnswered, Malformed, ForwardedCells, RefusedCells;
 
@@ -129,14 +132,18 @@ namespace ONI_Together.Commands
 			}
 			_wasHost = true;
 
-			var ready = new List<CommandEnvelope>();
-			var lost = new List<(ulong Player, uint First, uint Last)>();
-			if (_sequencer.ExpireGaps(Time.unscaledTime, ready, lost) > 0 || lost.Count > 0)
+			if (Time.unscaledTime >= _nextGapCheck)
 			{
-				foreach (var gap in lost)
-					DebugConsole.LogWarning($"[Commands] Player {gap.Player}: commands #{gap.First}..#{gap.Last} never arrived; moving on");
-				foreach (var command in ready)
-					Enqueue(command);
+				_nextGapCheck = Time.unscaledTime + 0.25f;
+				_released.Clear();
+				_lost.Clear();
+				if (_sequencer.ExpireGaps(Time.unscaledTime, _released, _lost) > 0 || _lost.Count > 0)
+				{
+					foreach (var gap in _lost)
+						DebugConsole.LogWarning($"[Commands] Player {gap.Player}: commands #{gap.First}..#{gap.Last} never arrived; moving on");
+					foreach (var command in _released)
+						Enqueue(command);
+				}
 			}
 
 			foreach (var queue in _queues.Values)

@@ -53,6 +53,7 @@ namespace ONI_Together.Commands
 		private static Outbox _open;
 		private static readonly Queue<Outbox> _closed = new Queue<Outbox>();
 		private static bool _wasClient;
+		private static float _nextCheck;
 
 		public static long Converged, ConvergeSkipped, ConvergeFailed, Replicated, ReplicaSkipped, Linked, Relinked, LinkMisses, TimedOutCommands;
 
@@ -164,6 +165,11 @@ namespace ONI_Together.Commands
 				Flush();
 			while (_closed.Count > 0 && _closed.Peek().LastCaptureFrame < Time.frameCount)
 				Send(_closed.Dequeue().Batch);
+			if (_links.Count > 0)
+				ProcessLinks();
+			if (Time.unscaledTime < _nextCheck || _table.Count == 0)
+				return;
+			_nextCheck = Time.unscaledTime + 0.25f;
 
 			foreach (var entry in _table.DueForResend(now, ResendSeconds, MaxSends))
 			{
@@ -181,7 +187,6 @@ namespace ONI_Together.Commands
 				if (entry.Cells.Length > 0)
 					CommandFeedback.Show(entry.Cells[0], "No answer from the host");
 			}
-			ProcessLinks();
 		}
 
 		public static void OnResult(CommandResult result)
