@@ -258,7 +258,20 @@ namespace ONI_Together.Networking.Synchronization
 				}
 				long key = StorageKey(pending.Entry.HolderNetId, pending.Entry.Index);
 				var claimed = pending.Claimed;
-				if (!Apply(storage, pending.Entry.Items, id => claimed.TryGetValue(id, out long where) && where != key, budgeted: true))
+				bool done;
+				try
+				{
+					done = Apply(storage, pending.Entry.Items, id => claimed.TryGetValue(id, out long where) && where != key, budgeted: true);
+				}
+				catch (System.Exception ex)
+				{
+					// A state that throws must not stay at the head of the queue and block every later one (integration audit).
+					Queue.Dequeue();
+					Skipped++;
+					DebugConsole.LogWarning($"[StorageReconciler] state {pending.Entry.HolderNetId}:{pending.Entry.Index} failed, skipped: {ex.Message}");
+					continue;
+				}
+				if (!done)
 					break;
 				Queue.Dequeue();
 			}

@@ -247,11 +247,23 @@ namespace Shared.OxySync
         {
             if (NetId == 0 || !inSession) return;
 
-            if (isServer)
-                ServerUpdate();
-            else
-                ClientUpdate();
+            // Every synced entity, every frame: an exception here would reach the game's log handler as an error
+            // (crash screen). Integration audit: log a warning instead, rate-limited.
+            try
+            {
+                if (isServer)
+                    ServerUpdate();
+                else
+                    ClientUpdate();
+            }
+            catch (Exception ex)
+            {
+                if (++_pollErrors <= 5 || _pollErrors % 1000 == 0)
+                    UnityEngine.Debug.LogWarning($"[NetworkTransform] {name} update failed (#{_pollErrors}): {ex}");
+            }
         }
+
+        private static long _pollErrors;
 
         [Server]
         protected virtual void ServerUpdate()

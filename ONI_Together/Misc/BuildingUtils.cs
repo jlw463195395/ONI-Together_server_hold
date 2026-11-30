@@ -103,30 +103,42 @@ namespace ONI_Together.Misc
             if (blob == null || blob.Length < BLOB_HEADER_SIZE)
                 return;
 
-            using var ms = new MemoryStream(blob);
-            using var reader = new BinaryReader(ms);
-
-            reader.ReadSingle(); // capacityKg
-            int count = reader.ReadInt32();
-            if (count < 0 || count > 4096) return;
-            var items = new List<Networking.Packets.World.StorageChunkStatePacket.ItemEntry>(count);
-            for (int i = 0; i < count; i++)
+            // The state-machine syncers apply blobs from their Update (StateMachineSyncer.OnClientApplyExtra), where an
+            // exception would show ONI's crash screen (the nuclear reactor's every frame): log a warning instead.
+            try
             {
-                int netId = reader.ReadInt32();
-                int hash = reader.ReadInt32();
-                float mass = reader.ReadSingle();
-                float temperature = reader.ReadSingle();
-                byte diseaseIdx = reader.ReadByte();
-                int diseaseCount = reader.ReadInt32();
-                if (mass <= 0f) continue;
-                items.Add(new Networking.Packets.World.StorageChunkStatePacket.ItemEntry
+                using var ms = new MemoryStream(blob);
+                using var reader = new BinaryReader(ms);
+
+                reader.ReadSingle(); // capacityKg
+                int count = reader.ReadInt32();
+                if (count < 0 || count > 4096) return;
+                var items = new List<Networking.Packets.World.StorageChunkStatePacket.ItemEntry>(count);
+                for (int i = 0; i < count; i++)
                 {
-                    NetId = netId, PrefabHash = hash, IsElement = ElementLoader.GetElement(new Tag(hash)) != null,
-                    Mass = mass, Temperature = temperature, DiseaseIdx = diseaseIdx, DiseaseCount = diseaseCount,
-                });
+                    int netId = reader.ReadInt32();
+                    int hash = reader.ReadInt32();
+                    float mass = reader.ReadSingle();
+                    float temperature = reader.ReadSingle();
+                    byte diseaseIdx = reader.ReadByte();
+                    int diseaseCount = reader.ReadInt32();
+                    if (mass <= 0f) continue;
+                    items.Add(new Networking.Packets.World.StorageChunkStatePacket.ItemEntry
+                    {
+                        NetId = netId, PrefabHash = hash, IsElement = ElementLoader.GetElement(new Tag(hash)) != null,
+                        Mass = mass, Temperature = temperature, DiseaseIdx = diseaseIdx, DiseaseCount = diseaseCount,
+                    });
+                }
+                Networking.Synchronization.StorageReconciler.ApplyNow(storage, items);
             }
-            Networking.Synchronization.StorageReconciler.ApplyNow(storage, items);
+            catch (System.Exception ex)
+            {
+                if (++_blobErrors <= 5 || _blobErrors % 200 == 0)
+                    DebugConsole.LogWarning($"[Storage/RebuildFromBlob] applying a storage blob failed (#{_blobErrors}): {ex}");
+            }
         }
+
+        private static long _blobErrors;
 
         // UP = Utility Path
         private const int UP_FIRST_CELL_BITS = 22;

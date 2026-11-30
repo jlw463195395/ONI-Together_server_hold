@@ -66,7 +66,7 @@ namespace ONI_Together.Networking.Packets.Core
 			if (MultiplayerSession.IsHost)
 				return;
 
-			if (!NetworkIdentityRegistry.TryGet(EntityNetId, out var networkEntity))
+			if (!NetworkIdentityRegistry.TryGet(EntityNetId, out var networkEntity) || networkEntity == null)
 			{
 				DebugConsole.LogWarning("Could not find entity with net id " + EntityNetId + " to toggle AnimationOverride " + Kanim + " to " + (AddingOverride ? "on" : "off"));
 				return; // used to fall through into a NullReferenceException

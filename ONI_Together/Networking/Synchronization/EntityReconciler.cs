@@ -170,10 +170,22 @@ namespace ONI_Together.Networking.Synchronization
 
 		private sealed class Runner : MonoBehaviour
 		{
+			private static long _tickErrors;
+
+			// An exception escaping Update shows ONI's crash screen, and a storage state that keeps failing at the head of
+			// StorageReconciler's queue would throw every frame: log it as a warning (rate-limited) instead.
 			private void Update()
 			{
-				HostTick();
-				StorageReconciler.ClientTick();
+				try { HostTick(); }
+				catch (System.Exception ex) { TickFailed("host digest", ex); }
+				try { StorageReconciler.ClientTick(); }
+				catch (System.Exception ex) { TickFailed("storage apply", ex); }
+			}
+
+			private static void TickFailed(string what, System.Exception ex)
+			{
+				if (++_tickErrors <= 5 || _tickErrors % 600 == 0)
+					DebugConsole.LogWarning($"[EntityReconciler] {what} failed (#{_tickErrors}): {ex}");
 			}
 		}
 	}

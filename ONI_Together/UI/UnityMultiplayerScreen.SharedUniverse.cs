@@ -84,6 +84,19 @@ namespace ONI_Together.UI
 
 		void ShowSharedUniverseSettings()
 		{
+			// Runs inside the button that opens the additional host settings: a throw would be a crash screen.
+			try
+			{
+				ShowSharedUniverseSettingsRows();
+			}
+			catch (Exception ex)
+			{
+				DebugConsole.LogWarning($"[SharedUniverse] Adding the server settings rows failed: {ex}");
+			}
+		}
+
+		void ShowSharedUniverseSettingsRows()
+		{
 			var values = SharedUniverseSettings.Effective(out var overridden);
 			bool server = (overridden & ServerModeOverride.Server) != 0;
 

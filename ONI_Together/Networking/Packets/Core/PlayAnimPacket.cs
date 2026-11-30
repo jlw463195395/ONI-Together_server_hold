@@ -103,8 +103,8 @@ public class PlayAnimPacket : IPacket
 		if (MultiplayerSession.IsHost)
 			return;
 
-		if (!NetworkIdentityRegistry.TryGet(NetId, out var go))
-			return;
+		if (!NetworkIdentityRegistry.TryGet(NetId, out var go) || go == null)
+			return; // also a destroyed identity the registry still lists
 
 		// Keep the last event time per entity so older anim packets cannot rewind newer state.
 		if (LastIdUpdates.TryGetValue(NetId, out var lastTimeStamp) && lastTimeStamp > TimeStamp)

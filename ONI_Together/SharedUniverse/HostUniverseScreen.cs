@@ -44,16 +44,26 @@ namespace ONI_Together.SharedUniverse
 				ShowMessage(HOST.NOT_ON_MAIN_MENU);
 				return "not on the main menu";
 			}
-			_onCancel = onCancel;
-			var saved = SharedUniverseSettings.Saved();
-			var lan = Configuration.Instance.Host.LanSettings;
-			_options = HostUniverseOptions.From(saved, lan.Ip, lan.Port, SteamManager.Initialized);
-			ApplyOverrides();
-			_friendsOnly = Configuration.Instance.Host.Lobby.IsPrivate;
-			_note = NewUniverseFlow.Running ? (string)HOST.BUSY : null;
-			Build();
-			DebugConsole.Log($"[SharedUniverse] Host dialog opened ({why}): {_options.Describe()}");
-			return "opened";
+			// Runs from the Multiplayer screen's button: an exception here would show ONI's crash screen.
+			try
+			{
+				_onCancel = onCancel;
+				var saved = SharedUniverseSettings.Saved();
+				var lan = Configuration.Instance.Host.LanSettings;
+				_options = HostUniverseOptions.From(saved, lan.Ip, lan.Port, SteamManager.Initialized);
+				ApplyOverrides();
+				_friendsOnly = Configuration.Instance.Host.Lobby.IsPrivate;
+				_note = NewUniverseFlow.Running ? (string)HOST.BUSY : null;
+				Build();
+				DebugConsole.Log($"[SharedUniverse] Host dialog opened ({why}): {_options.Describe()}");
+				return "opened";
+			}
+			catch (System.Exception ex)
+			{
+				DebugConsole.LogWarning($"[SharedUniverse] Host dialog could not open ({why}): {ex}");
+				ShowMessage(ex.Message);
+				return "failed: " + ex.Message;
+			}
 		}
 
 		public static string Close(string why)
@@ -199,7 +209,12 @@ namespace ONI_Together.SharedUniverse
 				ToolTip = tooltip ?? string.Empty,
 				Margin = new RectOffset(12, 12, 5, 5),
 				TextAlignment = flexible ? TextAnchor.MiddleLeft : TextAnchor.MiddleCenter,
-				OnClick = _ => onClick(),
+				// A button handler that throws (rebuild, settings write, flow start) would show ONI's crash screen.
+				OnClick = _ =>
+				{
+					try { onClick(); }
+					catch (System.Exception ex) { DebugConsole.LogWarning($"[SharedUniverse] Host dialog button '{key}' failed: {ex}"); }
+				},
 			};
 			if (flexible) button.FlexSize = new Vector2(1f, 0f);
 			if (pink) button.SetKleiPinkStyle(); else button.SetKleiBlueStyle();
@@ -363,7 +378,8 @@ namespace ONI_Together.SharedUniverse
 			DebugConsole.Log($"[SharedUniverse] Host dialog dismissed ({option}).");
 			var back = _onCancel;
 			_onCancel = null;
-			back?.Invoke();
+			try { back?.Invoke(); } // PLib's close callback (Escape / title bar)
+			catch (System.Exception ex) { DebugConsole.LogWarning($"[SharedUniverse] Reopening the previous screen failed: {ex}"); }
 		}
 
 		private static void DestroyDialog()
