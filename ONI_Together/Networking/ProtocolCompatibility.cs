@@ -45,7 +45,11 @@ namespace ONI_Together.Networking
 		// ScheduleOwnershipPacket; payloads in Shared/SharedUniverse/PlayerResearch.cs and PlayerSchedules.cs) change the
 		// packet registry, and ScheduleAddPacket appends the new schedule's owner key. The integration branch
 		// (integration/20261130b) is on 11; when m6 merges there the result keeps 12, and m3/storage (planned 12) moves on.
-		public const int CurrentProtocolVersion = 12;
+		// Version 13 is m6/pod-mail (printing-pod mail between claimed homes, on m6/per-player): two new packets
+		// (PodMailStatePacket with Shared/SharedUniverse/PodMailSnapshot.cs, PodMailArrivalPacket) change the packet registry,
+		// and every printing pod now carries an outbox and a transit storage whose contents only those packets mirror (a
+		// version-12 peer would keep the pod's items of the old prefab layout and never see a shipment arrive).
+		public const int CurrentProtocolVersion = 13;
 
 		private static int? _packetFingerprint;
 		private static string _modVersion;

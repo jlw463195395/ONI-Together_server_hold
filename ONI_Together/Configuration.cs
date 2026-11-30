@@ -326,6 +326,11 @@ namespace ONI_Together
         // switches players) and a new home gets its own schedule. False: everybody sees every schedule.
         // ONI_TOGETHER_PER_PLAYER_SCHEDULES=0/1 overrides it.
         [JsonProperty] public bool PerPlayerSchedules { get; set; } = true;
+        // Shared universe (M6): printing-pod mail between claimed homes (outbox on every home pod, destination, auto-send /
+        // send now). False turns it off completely. Read when a save loads. ONI_TOGETHER_POD_MAIL=0/1 overrides it.
+        [JsonProperty] public bool PodMail { get; set; } = true;
+        // How long a pod-mail shipment travels, in cycles (0 = instant, at most 10). ONI_TOGETHER_POD_MAIL_TRANSIT overrides it.
+        [JsonProperty] public float PodMailTransitCycles { get; set; } = 0.5f;
         // M3 command pipeline: clients send their tool actions and side-screen changes as sequenced commands the host
         // acknowledges (accepted / partial / rejected, rejected cells are reverted). False: the legacy packets.
         // ONI_TOGETHER_COMMAND_PIPELINE=0/1 overrides it.

@@ -506,3 +506,108 @@ msgstr "{0}的作息表"
 msgctxt "ONI_Together.STRINGS.UI.PER_PLAYER.SCHEDULE_COPY_FORMAT"
 msgid "{1} ({0})"
 msgstr "{1}（{0}）"
+
+#. ONI_Together.STRINGS.UI.POD_MAIL.TITLE
+msgctxt "ONI_Together.STRINGS.UI.POD_MAIL.TITLE"
+msgid "Printing Pod Mail"
+msgstr "打印舱邮件"
+
+#. ONI_Together.STRINGS.UI.POD_MAIL.STATUS
+msgctxt "ONI_Together.STRINGS.UI.POD_MAIL.STATUS"
+msgid "Outbox: {0} of {1}"
+msgstr "发件箱：{0} / {1}"
+
+#. ONI_Together.STRINGS.UI.POD_MAIL.READY
+msgctxt "ONI_Together.STRINGS.UI.POD_MAIL.READY"
+msgid "Ready to send."
+msgstr "可以发送。"
+
+#. ONI_Together.STRINGS.UI.POD_MAIL.HOME_FORMAT
+msgctxt "ONI_Together.STRINGS.UI.POD_MAIL.HOME_FORMAT"
+msgid "{0} ({1})"
+msgstr "{0}（{1}）"
+
+#. ONI_Together.STRINGS.UI.POD_MAIL.DESTINATION
+msgctxt "ONI_Together.STRINGS.UI.POD_MAIL.DESTINATION"
+msgid "Send to: {0}"
+msgstr "寄往：{0}"
+
+#. ONI_Together.STRINGS.UI.POD_MAIL.DESTINATION_NONE
+msgctxt "ONI_Together.STRINGS.UI.POD_MAIL.DESTINATION_NONE"
+msgid "Send to: choose a home"
+msgstr "寄往：请选择一颗母星"
+
+#. ONI_Together.STRINGS.UI.POD_MAIL.DESTINATION_TOOLTIP
+msgctxt "ONI_Together.STRINGS.UI.POD_MAIL.DESTINATION_TOOLTIP"
+msgid "Click to pick the next home. Only other players' claimed homes can receive mail."
+msgstr "点击切换到下一颗母星。只有其他玩家已认领的母星能收件。"
+
+#. ONI_Together.STRINGS.UI.POD_MAIL.AUTO_ON
+msgctxt "ONI_Together.STRINGS.UI.POD_MAIL.AUTO_ON"
+msgid "Auto-send when full: on"
+msgstr "装满自动发送：开"
+
+#. ONI_Together.STRINGS.UI.POD_MAIL.AUTO_OFF
+msgctxt "ONI_Together.STRINGS.UI.POD_MAIL.AUTO_OFF"
+msgid "Auto-send when full: off"
+msgstr "装满自动发送：关"
+
+#. ONI_Together.STRINGS.UI.POD_MAIL.AUTO_TOOLTIP
+msgctxt "ONI_Together.STRINGS.UI.POD_MAIL.AUTO_TOOLTIP"
+msgid "When on, the outbox leaves by itself as soon as it reaches its capacity."
+msgstr "打开后，发件箱一装满就自动寄出。"
+
+#. ONI_Together.STRINGS.UI.POD_MAIL.SEND_NOW
+msgctxt "ONI_Together.STRINGS.UI.POD_MAIL.SEND_NOW"
+msgid "Send now"
+msgstr "立即发送"
+
+#. ONI_Together.STRINGS.UI.POD_MAIL.SEND_NOW_TOOLTIP
+msgctxt "ONI_Together.STRINGS.UI.POD_MAIL.SEND_NOW_TOOLTIP"
+msgid "Send everything in the outbox now. Items keep their mass, temperature, germs and freshness."
+msgstr "立即寄出发件箱里的全部物品。物品的质量、温度、病菌和新鲜度保持不变。"
+
+#. ONI_Together.STRINGS.UI.POD_MAIL.SHIPMENT_TO
+msgctxt "ONI_Together.STRINGS.UI.POD_MAIL.SHIPMENT_TO"
+msgid "To {0}: {1}, arrives in {2}"
+msgstr "寄往 {0}：{1}，{2}后到达"
+
+#. ONI_Together.STRINGS.UI.POD_MAIL.SHIPMENT_FROM
+msgctxt "ONI_Together.STRINGS.UI.POD_MAIL.SHIPMENT_FROM"
+msgid "From {0}: {1}, arrives in {2}"
+msgstr "来自 {0}：{1}，{2}后到达"
+
+#. ONI_Together.STRINGS.UI.POD_MAIL.NO_SHIPMENTS
+msgctxt "ONI_Together.STRINGS.UI.POD_MAIL.NO_SHIPMENTS"
+msgid "No mail in transit."
+msgstr "没有在途邮件。"
+
+#. ONI_Together.STRINGS.UI.POD_MAIL.REFUSED_DISABLED
+msgctxt "ONI_Together.STRINGS.UI.POD_MAIL.REFUSED_DISABLED"
+msgid "Pod mail is off on this server."
+msgstr "本服务器关闭了打印舱邮件。"
+
+#. ONI_Together.STRINGS.UI.POD_MAIL.REFUSED_NOT_CLAIMED
+msgctxt "ONI_Together.STRINGS.UI.POD_MAIL.REFUSED_NOT_CLAIMED"
+msgid "Only a claimed home's pod can send mail."
+msgstr "只有已认领母星的打印舱能寄件。"
+
+#. ONI_Together.STRINGS.UI.POD_MAIL.REFUSED_NO_DESTINATION
+msgctxt "ONI_Together.STRINGS.UI.POD_MAIL.REFUSED_NO_DESTINATION"
+msgid "Choose a destination first."
+msgstr "请先选择目的地。"
+
+#. ONI_Together.STRINGS.UI.POD_MAIL.REFUSED_BAD_DESTINATION
+msgctxt "ONI_Together.STRINGS.UI.POD_MAIL.REFUSED_BAD_DESTINATION"
+msgid "The destination is no longer another player's home."
+msgstr "目的地已不再是其他玩家的母星。"
+
+#. ONI_Together.STRINGS.UI.POD_MAIL.REFUSED_EMPTY
+msgctxt "ONI_Together.STRINGS.UI.POD_MAIL.REFUSED_EMPTY"
+msgid "The outbox is empty."
+msgstr "发件箱是空的。"
+
+#. ONI_Together.STRINGS.UI.POD_MAIL.ARRIVED_POPUP
+msgctxt "ONI_Together.STRINGS.UI.POD_MAIL.ARRIVED_POPUP"
+msgid "Mail from {0}: {1}"
+msgstr "来自 {0} 的邮件：{1}"

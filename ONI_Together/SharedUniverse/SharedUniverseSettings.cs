@@ -63,6 +63,32 @@ namespace ONI_Together.SharedUniverse
 		/// </summary>
 		public static bool PerPlayerSchedules => ReadSwitch(PerPlayerSchedulesEnv, "per-player", "shared", Configuration.Instance?.Host?.Server?.PerPlayerSchedules ?? true);
 
+		public const string PodMailEnv = "ONI_TOGETHER_POD_MAIL";
+
+		/// <summary>
+		/// Printing-pod mail between claimed homes in a shared universe (default on); off removes it completely (no outbox,
+		/// no screens; a save loaded with it off delivers what was in transit and empties the outboxes next to their pods).
+		/// Read when a save loads on the host. <c>Host.Server.PodMail</c>, or <c>ONI_TOGETHER_POD_MAIL</c> = 1/true/on or 0/false/off.
+		/// </summary>
+		public static bool PodMail => ReadSwitch(PodMailEnv, "on", "off", Configuration.Instance?.Host?.Server?.PodMail ?? true);
+
+		public const string PodMailTransitEnv = "ONI_TOGETHER_POD_MAIL_TRANSIT";
+
+		/// <summary>
+		/// How long a shipment travels, in cycles (default half a cycle, 0 = instant, at most 10). Fixed per shipment when it
+		/// leaves. <c>Host.Server.PodMailTransitCycles</c>, or <c>ONI_TOGETHER_POD_MAIL_TRANSIT</c> (cycles, invariant number).
+		/// </summary>
+		public static float PodMailTransitCycles
+		{
+			get
+			{
+				string env = System.Environment.GetEnvironmentVariable(PodMailTransitEnv)?.Trim();
+				if (!string.IsNullOrEmpty(env) && float.TryParse(env, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float cycles))
+					return PodMailRules.ClampTransitCycles(cycles);
+				return PodMailRules.ClampTransitCycles(Configuration.Instance?.Host?.Server?.PodMailTransitCycles ?? PodMailRules.DefaultTransitCycles);
+			}
+		}
+
 		private static bool ReadSwitch(string variable, string onWord, string offWord, bool fallback)
 		{
 			string env = System.Environment.GetEnvironmentVariable(variable)?.Trim().ToLowerInvariant();
@@ -73,6 +99,6 @@ namespace ONI_Together.SharedUniverse
 			return fallback;
 		}
 
-		public static string Describe() => $"dedicated={IsDedicatedServer} stories={StoryTraits} immigration={(PerWorldImmigration ? "per-world" : "shared")} research={(PerPlayerResearch ? "per-player" : "global")} schedules={(PerPlayerSchedules ? "per-player" : "shared")}";
+		public static string Describe() => $"dedicated={IsDedicatedServer} stories={StoryTraits} immigration={(PerWorldImmigration ? "per-world" : "shared")} research={(PerPlayerResearch ? "per-player" : "global")} schedules={(PerPlayerSchedules ? "per-player" : "shared")} mail={(PodMail ? "on" : "off")} mailTransit={PodMailTransitCycles.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)}";
 	}
 }

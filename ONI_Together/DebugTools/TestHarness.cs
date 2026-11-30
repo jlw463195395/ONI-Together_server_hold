@@ -226,6 +226,7 @@ namespace ONI_Together.DebugTools
 		///  immigration [NAME|time WORLD SECS|open WORLD|cards|pick I|reject|close]  (per-world printing pods)
 		///  research [NAME|set WHO TECH|clear WHO|points WHO TYPE N|route WORLD|avail [N]]  (M6 per-player research, see PerPlayerCommands)
 		///  schedules [NAME|view me|all|next|WHO|own INDEX WHO|none|migrate|screen]  (M6 per-player schedules)
+		///  mail [NAME|fill W TAG N|dest W D|none|next|auto W on|off|send W|ff [ID|all] [S]|list|census NAME TAGS|screen W]  (pod mail, see PodMailCommands)
 		///  commands [NAME] | commands mode on|off|config | commands obstacle add CELL.. | clear | list
 		///  commands obstacle build PREFAB CELL ELEMENT | commands setting CELL HASHNAME VALUE [NETID]  (command pipeline, see CommandHarness)
 		///  netstats [NAME [reset]] | netstats reset (traffic per packet type, channel and peer; RTT; position age; M5 state)
@@ -273,6 +274,8 @@ namespace ONI_Together.DebugTools
 					return ONI_Together.SharedUniverse.PerPlayerCommands.Research(a, WriteJson);
 				case "schedules":
 					return ONI_Together.SharedUniverse.PerPlayerCommands.Schedules(a, WriteJson);
+				case "mail":
+					return ONI_Together.SharedUniverse.PodMailCommands.Run(a, WriteJson);
 				case "xy":
 				{
 					int cell = ParseCell(a[1]);
