@@ -1,4 +1,4 @@
-# "Host shared universe" dialog on 188 (M6 Stage D). Unlike scenario_universe.ps1 the host starts WITHOUT ONI_TOGETHER_AUTO
+﻿# "Host shared universe" dialog on 188 (M6 Stage D). Unlike scenario_universe.ps1 the host starts WITHOUT ONI_TOGETHER_AUTO
 # and without ONI_TOGETHER_SERVER / _STORY_TRAITS / _PER_WORLD_IMMIGRATION: everything is chosen in the simplified Chinese
 # dialog, driven by the TestHarness "hostui" command through the real controls (Multiplayer screen button, typed fields,
 # value buttons, KButton.SignalClick on Create):
@@ -139,7 +139,7 @@ try {
         "LAYOUT_MENU_HI " + (Invoke-Oni host 'hostui layout menu_hi' 20)
         $lmHi = Get-OniJson host 'hostui_layout_menu_hi'
         $menuJoined = (@($lmHi.multiplayer.texts) -join ' | ')
-        Check 'multiplayer menu translated to Chinese without English Host/Join leftovers' ($menuJoined -match '新建共享宇宙' -and $menuJoined -notmatch '\b(Host Game|Join Game|Host shared universe|Play via Steam)\b') $menuJoined.Substring(0, [Math]::Min(180, $menuJoined.Length))
+        Check 'multiplayer menu translated to Chinese without English Host/Join leftovers' ($menuJoined -match '\u65b0\u5efa\u5171\u4eab\u5b87\u5b99' -and $menuJoined -notmatch '\b(Host Game|Join Game|Host shared universe|Play via Steam)\b') $menuJoined.Substring(0, [Math]::Min(180, $menuJoined.Length))
         "SHOT_MENU_HI " + (Invoke-Oni host 'hostui shot menu_hi' 20)
         Start-Sleep -Seconds 2
     }
@@ -154,7 +154,7 @@ try {
         "LAYOUT_HOST_HI " + (Invoke-Oni host 'hostui layout host_hi' 20)
         $lhHi = Get-OniJson host 'hostui_layout_host_hi'
         $hostJoined = (@($lhHi.dialogTexts) -join ' | ')
-        Check 'host dialog fits inside hi-res screen without scroll and with Chinese labels' ($null -ne $lhHi -and $lhHi.dialogOpen -and (-not $lhHi.scrollActive) -and $lhHi.dialogRect.inScreen -and $lhHi.createRect.inScreen -and $lhHi.cancelRect.inScreen -and ($hostJoined -match '创建并开服') -and ($hostJoined -notmatch '\b(Host shared universe|Story traits|Printing pods)\b')) ("screen=$($lhHi.screenW)x$($lhHi.screenH) scroll=$($lhHi.scrollActive) dialog=$($lhHi.dialogRect.width)x$($lhHi.dialogRect.height) inScreen=$($lhHi.dialogRect.inScreen) createIn=$($lhHi.createRect.inScreen)")
+        Check 'host dialog fits inside hi-res screen without scroll and with Chinese labels' ($null -ne $lhHi -and $lhHi.dialogOpen -and (-not $lhHi.scrollActive) -and $lhHi.dialogRect.inScreen -and $lhHi.createRect.inScreen -and $lhHi.cancelRect.inScreen -and ($hostJoined -match '\u521b\u5efa\u5e76\u5f00\u670d') -and ($hostJoined -notmatch '\b(Host shared universe|Story traits|Printing pods)\b')) ("screen=$($lhHi.screenW)x$($lhHi.screenH) scroll=$($lhHi.scrollActive) dialog=$($lhHi.dialogRect.width)x$($lhHi.dialogRect.height) inScreen=$($lhHi.dialogRect.inScreen) createIn=$($lhHi.createRect.inScreen)")
         "SHOT_HOST_HI " + (Invoke-Oni host 'hostui shot host_hi' 20)
         Start-Sleep -Seconds 2
     }
