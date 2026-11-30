@@ -322,6 +322,7 @@ namespace ONI_Together.UI
 			SetJoinVia(JoinMode.Steam);
 			SetHostVia(HostMode.Steam);
 			NetworkConfig.UpdateTransport(NetworkConfig.NetworkTransport.STEAMWORKS); // default to steam
+			InitSharedUniverse(); // M6: "Host shared universe" button (UnityMultiplayerScreen.SharedUniverse.cs)
 
 			init = true;
 		}
@@ -1004,6 +1005,7 @@ namespace ONI_Together.UI
 				placeholder: "Player <id>",
 				value: Configuration.Instance.Host.LanSettings.DisplayName,
 				characterLimit: Utils.MaxLocalPlayerNameLength);
+			ShowSharedUniverseSettings(); // M6: server mode / shared universe (UnityMultiplayerScreen.SharedUniverse.cs)
 		}
 
 		void OnHardSyncIntervalChanged(int value)

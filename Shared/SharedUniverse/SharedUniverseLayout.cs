@@ -37,6 +37,89 @@ namespace Shared.SharedUniverse
         /// <summary>Six homes plus ten shared worlds.</summary>
         public const int WorldPlacementCount = 16;
 
+        /// <summary>Shared (unclaimable) worlds of every variant.</summary>
+        public const int SharedWorldCount = 10;
+
+        /// <summary>Homes of the default layout (<see cref="ClusterId"/>, the one every save before the variants used).</summary>
+        public const int DefaultHomeCount = 6;
+
+        /// <summary>
+        /// Home counts with a shipped cluster file (<c>tools/worldgen/gen_shared_universe_layouts.py</c> writes them all):
+        /// the first N of <see cref="HomeWorlds"/>. The plan allows up to 8; 7 and 8 need two more starting moonlets whose
+        /// world files have not been checked on a machine with the game's worldgen files yet.
+        /// </summary>
+        public static readonly IReadOnlyList<int> SupportedHomeCounts = new[] { 2, 3, 4, 5, 6 };
+
+        public const int MinHomeCount = 2;
+        public const int MaxHomeCount = 6;
+
+        public static bool IsSupportedHomeCount(int homes) => homes >= MinHomeCount && homes <= MaxHomeCount;
+
+        /// <summary>Cluster file name of a variant: the default for six homes, <c>OniTogetherSharedUniverseH{N}</c> otherwise.</summary>
+        public static string ClusterFileNameFor(int homes)
+        {
+            if (!IsSupportedHomeCount(homes))
+                throw new ArgumentOutOfRangeException(nameof(homes), homes, $"supported: {MinHomeCount}-{MaxHomeCount}");
+            return homes == DefaultHomeCount ? ClusterFileName : ClusterFileName + "H" + homes.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        public static string ClusterIdFor(int homes) => "clusters/" + ClusterFileNameFor(homes);
+
+        /// <summary>Home count of a shared-universe cluster id (any variant), or 0 for other clusters.</summary>
+        public static int HomeCountOf(string? clusterId)
+        {
+            if (clusterId == null)
+                return 0;
+            string id = Normalize(clusterId);
+            foreach (int homes in SupportedHomeCounts)
+                if (string.Equals(id, ClusterIdFor(homes), StringComparison.OrdinalIgnoreCase))
+                    return homes;
+            return 0;
+        }
+
+        /// <summary>The homes of a variant, in placement order (the first is the start world).</summary>
+        public static IReadOnlyList<string> HomeWorldsFor(int homes)
+        {
+            ClusterFileNameFor(homes); // range check
+            var list = new List<string>(homes);
+            for (int i = 0; i < homes; i++)
+                list.Add(HomeWorlds[i]);
+            return list;
+        }
+
+        public static int WorldPlacementCountFor(int homes) => HomeWorldsFor(homes).Count + SharedWorldCount;
+
+        /// <summary>DLC a home world comes from, by its worldgen prefix.</summary>
+        public static string DlcIdOfWorld(string worldName)
+        {
+            string name = Normalize(worldName ?? string.Empty);
+            if (name.StartsWith("dlc2::", StringComparison.OrdinalIgnoreCase)) return "DLC2_ID";
+            if (name.StartsWith("dlc4::", StringComparison.OrdinalIgnoreCase)) return "DLC4_ID";
+            if (name.StartsWith("dlc5::", StringComparison.OrdinalIgnoreCase)) return "DLC5_ID";
+            return "EXPANSION1_ID";
+        }
+
+        /// <summary>
+        /// DLC a variant needs: Spaced Out for the moonlets and every shared world, plus the pack of each home it includes
+        /// (two or three homes run with Spaced Out alone). Same order as <see cref="RequiredDlcIds"/>.
+        /// </summary>
+        public static IReadOnlyList<string> RequiredDlcIdsFor(int homes)
+        {
+            var needed = new HashSet<string>(StringComparer.Ordinal) { "EXPANSION1_ID" };
+            foreach (string home in HomeWorldsFor(homes))
+                needed.Add(DlcIdOfWorld(home));
+            var ordered = new List<string>();
+            foreach (string dlc in RequiredDlcIds)
+                if (needed.Contains(dlc))
+                    ordered.Add(dlc);
+            return ordered;
+        }
+
+        /// <summary>Name / description keys of a variant (the default keeps its original keys).</summary>
+        public static string NameStringKeyFor(int homes) => homes == DefaultHomeCount ? NameStringKey : $"STRINGS.CLUSTER_NAMES.ONITOGETHER_SHAREDUNIVERSE_H{homes}.NAME";
+
+        public static string DescriptionStringKeyFor(int homes) => homes == DefaultHomeCount ? DescriptionStringKey : $"STRINGS.CLUSTER_NAMES.ONITOGETHER_SHAREDUNIVERSE_H{homes}.DESCRIPTION";
+
         /// <summary>The six claimable homes, in placement order; the first is the cluster's start world.</summary>
         public static readonly IReadOnlyList<string> HomeWorlds = new[]
         {
@@ -75,10 +158,8 @@ namespace Shared.SharedUniverse
             return new HomeWorldProfile(worldName ?? string.Empty, HomeBiome.Unknown, HomeDifficulty.Unknown);
         }
 
-        public static bool IsSharedUniverseCluster(string? clusterId)
-        {
-            return clusterId != null && string.Equals(Normalize(clusterId), ClusterId, StringComparison.OrdinalIgnoreCase);
-        }
+        /// <summary>Any variant (<see cref="SupportedHomeCounts"/>) of the shared-universe cluster.</summary>
+        public static bool IsSharedUniverseCluster(string? clusterId) => HomeCountOf(clusterId) > 0;
 
         /// <summary>Matches a <c>WorldContainer.worldName</c> (the worldgen file path, e.g. "expansion1::worlds/TerraMoonlet").</summary>
         public static bool IsHomeWorld(string? worldName)

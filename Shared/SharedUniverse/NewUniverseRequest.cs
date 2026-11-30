@@ -19,6 +19,15 @@ namespace Shared.SharedUniverse
         /// <summary>Colony (and save folder) name; null keeps the name ONI rolls.</summary>
         public string? ColonyName;
         public string ClusterId = SharedUniverseLayout.ClusterId;
+        /// <summary>LAN (LiteNetLib on <see cref="Port"/>; the TestHarness path) or a Steam lobby (host dialog only).</summary>
+        public HostTransport Transport = HostTransport.Lan;
+        /// <summary>
+        /// Host dialog: the player picks the starting crew, embarks and closes the welcome message; the TestHarness path
+        /// (false) embarks with the default crew and dismisses the message itself.
+        /// </summary>
+        public bool Interactive;
+        /// <summary>Maximum players of the lobby (host included); 0 keeps the configured size.</summary>
+        public int LobbySize;
 
         public static bool TryParse(string? auto, out NewUniverseRequest request, out string error)
         {
@@ -96,7 +105,16 @@ namespace Shared.SharedUniverse
 
         public override string ToString()
         {
-            return $"seed={Seed} cluster={ClusterId} listen={Ip}:{Port} colony={ColonyName ?? "(random)"}";
+            string where = Transport == HostTransport.Steam ? "steam" : $"{Ip}:{Port}";
+            string extra = (Interactive ? " interactive" : string.Empty) + (LobbySize > 0 ? $" lobby={LobbySize}" : string.Empty);
+            return $"seed={Seed} cluster={ClusterId} listen={where} colony={ColonyName ?? "(random)"}{extra}";
         }
+    }
+
+    /// <summary>How a new universe is hosted.</summary>
+    public enum HostTransport : byte
+    {
+        Lan = 0,
+        Steam = 1,
     }
 }

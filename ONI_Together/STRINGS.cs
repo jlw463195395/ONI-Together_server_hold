@@ -19,6 +19,7 @@ namespace ONI_Together
 
 					// Additional lobby options header
                     public static LocString SERVER_SETTINGS = "Server Settings";
+					public static LocString A_SERVER_MODE = "Server Mode & Shared Universe";
                 }
 
                 public class TITLES
@@ -69,6 +70,16 @@ namespace ONI_Together
                         public static LocString LAN_TRANSPORT = "Lan Transport";
                         public static LocString LAN_DISPLAY_NAME = "Display Name";
                     }
+
+					public class SERVER_MODE
+					{
+						public static LocString DEDICATED_SERVER = "Dedicated Server (Host Does Not Play)";
+						public static LocString PAUSE_WHILE_EMPTY = "Pause While Nobody Is Connected";
+						public static LocString RESUME_WHEN_ALL_READY = "Resume When Every Player Is Ready";
+						public static LocString PER_WORLD_IMMIGRATION = "One Printing Pod Timer Per Home";
+						public static LocString STORY_TRAITS = "Story Traits Of New Universes";
+						public static LocString COMMAND_PIPELINE = "Confirmed Player Actions (Command Pipeline)";
+					}
                 }
 
                 public class TOOLTIPS
@@ -120,6 +131,16 @@ namespace ONI_Together
                         public static LocString LAN_TRANSPORT = "Which network library is used for LAN games.\n\nLiteNetLib is the modern default transport. Other transports can be installed as separate custom transport mods.";
                         public static LocString LAN_DISPLAY_NAME = "The name shown to other players in chat, on your cursor, and in lobby listings.\nUsed by every transport. Leave empty to default to 'Player <id>'.";
                     }
+
+					public class SERVER_MODE
+					{
+						public static LocString DEDICATED_SERVER = "Shared universe: this game only hosts. It claims no home, and the start world with its first duplicants goes to the first player who claims it.\nTurn it off to play on the host yourself (the host then owns the start world).\n\nThe environment variable ONI_TOGETHER_SERVER=1 forces it on.";
+						public static LocString PAUSE_WHILE_EMPTY = "Keep the game paused while no player is connected. Meant for a dedicated server; a host who plays should leave it off.\n\nONI_TOGETHER_SERVER=1 forces it on.";
+						public static LocString RESUME_WHEN_ALL_READY = "Give back the mod's own pause (server start, a player joining, a hard sync) once every player is ready.\nOff: the game stays paused and one unpause resumes it. A player's own pause always stays.";
+						public static LocString PER_WORLD_IMMIGRATION = "Shared universe: every claimed home's Printing Pod has its own timer and its own printables.\nOff: the game's single timer for every pod. Read when a save loads.\n\nONI_TOGETHER_PER_WORLD_IMMIGRATION=0/1 overrides it.";
+						public static LocString STORY_TRAITS = "Story traits of a new shared universe: none (the same seed always gives the same universe), random (five, as a new game picks them), all, or story ids separated by commas.\n\nONI_TOGETHER_STORY_TRAITS overrides it.";
+						public static LocString COMMAND_PIPELINE = "Clients send their tool actions and building settings as numbered commands that the host confirms; refused cells are put back and the player gets a message.\nOff: the older unconfirmed packets.\n\nONI_TOGETHER_COMMAND_PIPELINE=0/1 overrides it.";
+					}
                 }
             }
 			
@@ -993,6 +1014,80 @@ namespace ONI_Together
 					public static LocString CLAIMED = "{0} claimed {1} as their home ({2} duplicants printed).";
 					public static LocString MOVED_IN = "{0} made {1} their home.";
 					public static LocString REFUSED = "Claim refused: {0}";
+				}
+
+				// "Host shared universe" dialog (ONI_Together/SharedUniverse/HostUniverseScreen.cs), opened from the Multiplayer menu.
+				public class HOST
+				{
+					public static LocString MENU_BUTTON = "Host shared universe";
+					public static LocString TITLE = "Host a shared universe";
+					public static LocString INTRO = "Creates a new universe in which every player claims a home asteroid.\nEveryone can still visit and work on every asteroid.";
+					public static LocString COLONY = "Colony name";
+					public static LocString COLONY_HINT = "random";
+					public static LocString SEED = "Seed";
+					public static LocString SEED_HINT = "random";
+					public static LocString HOMES = "Home asteroids";
+					public static LocString HOMES_VALUE = "{0} homes: {1}";
+					public static LocString HOMES_UNAVAILABLE = "{0} homes need DLC that is not active: {1}";
+					public static LocString STORIES = "Story traits";
+					public static LocString STORIES_NONE = "None (a seed always gives the same universe)";
+					public static LocString STORIES_RANDOM = "Five at random, like a new game";
+					public static LocString STORIES_ALL = "All";
+					public static LocString STORIES_LIST = "Custom: {0}";
+					public static LocString PRINTING = "Printing Pods";
+					public static LocString PRINTING_PER_WORLD = "Each home prints on its own timer";
+					public static LocString PRINTING_SHARED = "One timer for every pod (vanilla)";
+					public static LocString ROLE = "This computer";
+					public static LocString ROLE_PLAY = "I play too (I get the start world)";
+					public static LocString ROLE_DEDICATED = "Dedicated server (I only host)";
+					public static LocString TRANSPORT = "Connection";
+					public static LocString TRANSPORT_STEAM = "Steam (friends join through Steam)";
+					public static LocString TRANSPORT_LAN = "LAN / IP address";
+					public static LocString STEAM_UNAVAILABLE = "Steam is not running, so only LAN hosting is possible.";
+					public static LocString FRIENDS_ONLY = "Steam friends only";
+					public static LocString IP = "Address players connect to";
+					public static LocString PORT = "Port";
+					public static LocString LOBBY = "Max players";
+					public static LocString LOBBY_HINT = "{0}";
+					public static LocString CHANGE = "Change";
+					public static LocString ON = "On";
+					public static LocString OFF = "Off";
+					public static LocString ENV_NOTE = "Set for this session by {0}.";
+					public static LocString NEXT_STEPS_PLAY = "After the worlds are generated, pick your starting crew and press Embark. Hosting starts after the first save.";
+					public static LocString NEXT_STEPS_DEDICATED = "The first landing's crew is picked automatically; hosting starts after the first save. The first player to claim the start world takes over that crew.";
+					public static LocString BUTTON_CREATE = "Create and host";
+					public static LocString BUTTON_CANCEL = "Cancel";
+					public static LocString BUSY = "A new universe is already being created.";
+					public static LocString NOT_ON_MAIN_MENU = "Start a shared universe from the main menu.";
+					public static LocString FAILED_TITLE = "Shared universe";
+					public static LocString FAILED = "Creating the shared universe stopped: {0}\n\nThe game log has the details (search for \"auto new\").";
+					public static LocString HOSTING_CHAT = "The shared universe is hosted ({0}). Players join through the Multiplayer menu and claim a home in the pause menu (Home World).";
+					public static LocString HOSTING_STEAM = "Steam lobby";
+
+					// One per Shared.SharedUniverse.HostProblem.
+					public class PROBLEMS
+					{
+						public static LocString COLONYNAME = "The colony name may use up to 40 letters, digits, spaces, '-' and '_'.";
+						public static LocString SEED = "The seed must be a whole number from 0 to 2147483647, or blank for a random one.";
+						public static LocString HOMES = "That number of homes is not available.";
+						public static LocString STORYTRAITS = "The story traits must be none, random, all or story ids separated by commas.";
+						public static LocString IP = "Enter the address players connect to.";
+						public static LocString PORT = "The port must be between 1 and 65535.";
+						public static LocString LOBBYSIZE = "Max players must be between {0} and {1}, or blank.";
+					}
+				}
+
+				// Names of the cluster variants in the game's own new-game screens (registered at Db.Initialize).
+				public class CLUSTER
+				{
+					public static LocString NAME = "ONI Together Shared Universe";
+					public static LocString NAME_HOMES = "ONI Together Shared Universe ({0} homes)";
+					public static LocString DESCRIPTION = "Multiplayer universe for ONI Together: {0} starting moonlets for players to claim ({1}) and shared outer worlds. Requires {2}.\nBest started from the Multiplayer menu (Host shared universe).";
+					public static LocString DLC_EXPANSION1 = "Spaced Out!";
+					public static LocString DLC_DLC2 = "the Frosty Planet Pack";
+					public static LocString DLC_DLC4 = "the Prehistoric Planet Pack";
+					public static LocString DLC_DLC5 = "the Aquatic Planet Pack";
+					public static LocString LIST_AND = " and ";
 				}
 			}
 		}

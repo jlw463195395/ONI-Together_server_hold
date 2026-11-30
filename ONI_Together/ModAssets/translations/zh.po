@@ -446,3 +446,363 @@ msgstr "主机时钟：比本机 {0:+0;-0} 毫秒"
 msgctxt "ONI_Together.STRINGS.UI.SYNC_HUD.CLOCK_UNKNOWN"
 msgid "Host clock: no position sample yet"
 msgstr "主机时钟：尚无位置样本"
+#. ONI_Together.STRINGS.UI.CONFIGURATION.HEADERS.A_SERVER_MODE
+msgctxt "ONI_Together.STRINGS.UI.CONFIGURATION.HEADERS.A_SERVER_MODE"
+msgid "Server Mode & Shared Universe"
+msgstr "服务器模式与共享宇宙"
+
+#. ONI_Together.STRINGS.UI.CONFIGURATION.TITLES.SERVER_MODE.DEDICATED_SERVER
+msgctxt "ONI_Together.STRINGS.UI.CONFIGURATION.TITLES.SERVER_MODE.DEDICATED_SERVER"
+msgid "Dedicated Server (Host Does Not Play)"
+msgstr "专用服务器（主机不参与游戏）"
+
+#. ONI_Together.STRINGS.UI.CONFIGURATION.TITLES.SERVER_MODE.PAUSE_WHILE_EMPTY
+msgctxt "ONI_Together.STRINGS.UI.CONFIGURATION.TITLES.SERVER_MODE.PAUSE_WHILE_EMPTY"
+msgid "Pause While Nobody Is Connected"
+msgstr "无人连接时暂停"
+
+#. ONI_Together.STRINGS.UI.CONFIGURATION.TITLES.SERVER_MODE.RESUME_WHEN_ALL_READY
+msgctxt "ONI_Together.STRINGS.UI.CONFIGURATION.TITLES.SERVER_MODE.RESUME_WHEN_ALL_READY"
+msgid "Resume When Every Player Is Ready"
+msgstr "所有玩家就绪后恢复运行"
+
+#. ONI_Together.STRINGS.UI.CONFIGURATION.TITLES.SERVER_MODE.PER_WORLD_IMMIGRATION
+msgctxt "ONI_Together.STRINGS.UI.CONFIGURATION.TITLES.SERVER_MODE.PER_WORLD_IMMIGRATION"
+msgid "One Printing Pod Timer Per Home"
+msgstr "每颗母星独立的打印舱计时"
+
+#. ONI_Together.STRINGS.UI.CONFIGURATION.TITLES.SERVER_MODE.STORY_TRAITS
+msgctxt "ONI_Together.STRINGS.UI.CONFIGURATION.TITLES.SERVER_MODE.STORY_TRAITS"
+msgid "Story Traits Of New Universes"
+msgstr "新宇宙的故事特质"
+
+#. ONI_Together.STRINGS.UI.CONFIGURATION.TITLES.SERVER_MODE.COMMAND_PIPELINE
+msgctxt "ONI_Together.STRINGS.UI.CONFIGURATION.TITLES.SERVER_MODE.COMMAND_PIPELINE"
+msgid "Confirmed Player Actions (Command Pipeline)"
+msgstr "主机确认的玩家操作（命令管线）"
+
+#. ONI_Together.STRINGS.UI.CONFIGURATION.TOOLTIPS.SERVER_MODE.DEDICATED_SERVER
+msgctxt "ONI_Together.STRINGS.UI.CONFIGURATION.TOOLTIPS.SERVER_MODE.DEDICATED_SERVER"
+msgid "Shared universe: this game only hosts. It claims no home, and the start world with its first duplicants goes to the first player who claims it.\nTurn it off to play on the host yourself (the host then owns the start world).\n\nThe environment variable ONI_TOGETHER_SERVER=1 forces it on."
+msgstr "共享宇宙：这台游戏只负责开服，不认领母星；起始世界和它的第一批复制人归第一个认领它的玩家。\n关掉它则主机自己也玩（主机拥有起始世界）。\n\n环境变量 ONI_TOGETHER_SERVER=1 会强制打开。"
+
+#. ONI_Together.STRINGS.UI.CONFIGURATION.TOOLTIPS.SERVER_MODE.PAUSE_WHILE_EMPTY
+msgctxt "ONI_Together.STRINGS.UI.CONFIGURATION.TOOLTIPS.SERVER_MODE.PAUSE_WHILE_EMPTY"
+msgid "Keep the game paused while no player is connected. Meant for a dedicated server; a host who plays should leave it off.\n\nONI_TOGETHER_SERVER=1 forces it on."
+msgstr "没有玩家连接时保持暂停。用于专用服务器；自己也玩的主机应保持关闭。\n\nONI_TOGETHER_SERVER=1 会强制打开。"
+
+#. ONI_Together.STRINGS.UI.CONFIGURATION.TOOLTIPS.SERVER_MODE.RESUME_WHEN_ALL_READY
+msgctxt "ONI_Together.STRINGS.UI.CONFIGURATION.TOOLTIPS.SERVER_MODE.RESUME_WHEN_ALL_READY"
+msgid "Give back the mod's own pause (server start, a player joining, a hard sync) once every player is ready.\nOff: the game stays paused and one unpause resumes it. A player's own pause always stays."
+msgstr "所有玩家就绪后，撤销模组自己加的暂停（开服、有人加入、硬同步）。\n关闭：游戏保持暂停，取消暂停一次即可恢复。玩家自己按的暂停始终保留。"
+
+#. ONI_Together.STRINGS.UI.CONFIGURATION.TOOLTIPS.SERVER_MODE.PER_WORLD_IMMIGRATION
+msgctxt "ONI_Together.STRINGS.UI.CONFIGURATION.TOOLTIPS.SERVER_MODE.PER_WORLD_IMMIGRATION"
+msgid "Shared universe: every claimed home's Printing Pod has its own timer and its own printables.\nOff: the game's single timer for every pod. Read when a save loads.\n\nONI_TOGETHER_PER_WORLD_IMMIGRATION=0/1 overrides it."
+msgstr "共享宇宙：每颗已认领母星的打印舱有自己的计时和自己的可打印选项。\n关闭：所有打印舱共用游戏原本的一个计时。读档时生效。\n\nONI_TOGETHER_PER_WORLD_IMMIGRATION=0/1 会覆盖它。"
+
+#. ONI_Together.STRINGS.UI.CONFIGURATION.TOOLTIPS.SERVER_MODE.STORY_TRAITS
+msgctxt "ONI_Together.STRINGS.UI.CONFIGURATION.TOOLTIPS.SERVER_MODE.STORY_TRAITS"
+msgid "Story traits of a new shared universe: none (the same seed always gives the same universe), random (five, as a new game picks them), all, or story ids separated by commas.\n\nONI_TOGETHER_STORY_TRAITS overrides it."
+msgstr "新共享宇宙的故事特质：none（同一种子总是同一个宇宙）、random（像新游戏一样随机 5 个）、all（全部），或用逗号分隔的故事 ID。\n\nONI_TOGETHER_STORY_TRAITS 会覆盖它。"
+
+#. ONI_Together.STRINGS.UI.CONFIGURATION.TOOLTIPS.SERVER_MODE.COMMAND_PIPELINE
+msgctxt "ONI_Together.STRINGS.UI.CONFIGURATION.TOOLTIPS.SERVER_MODE.COMMAND_PIPELINE"
+msgid "Clients send their tool actions and building settings as numbered commands that the host confirms; refused cells are put back and the player gets a message.\nOff: the older unconfirmed packets.\n\nONI_TOGETHER_COMMAND_PIPELINE=0/1 overrides it."
+msgstr "客户端把工具操作和建筑设置作为带编号的命令发给主机确认；被拒绝的格子会还原，玩家会收到提示。\n关闭：使用旧的、不确认的数据包。\n\nONI_TOGETHER_COMMAND_PIPELINE=0/1 会覆盖它。"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.MENU_BUTTON
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.MENU_BUTTON"
+msgid "Host shared universe"
+msgstr "主持共享宇宙"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.TITLE
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.TITLE"
+msgid "Host a shared universe"
+msgstr "主持共享宇宙"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.INTRO
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.INTRO"
+msgid "Creates a new universe in which every player claims a home asteroid.\nEveryone can still visit and work on every asteroid."
+msgstr "新建一个宇宙，每位玩家认领一颗母星。\n所有人仍然可以访问和操作每一颗星球。"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.COLONY
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.COLONY"
+msgid "Colony name"
+msgstr "殖民地名称"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.COLONY_HINT
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.COLONY_HINT"
+msgid "random"
+msgstr "随机"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.SEED
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.SEED"
+msgid "Seed"
+msgstr "种子"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.SEED_HINT
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.SEED_HINT"
+msgid "random"
+msgstr "随机"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.HOMES
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.HOMES"
+msgid "Home asteroids"
+msgstr "母星数量"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.HOMES_VALUE
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.HOMES_VALUE"
+msgid "{0} homes: {1}"
+msgstr "{0} 颗母星：{1}"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.HOMES_UNAVAILABLE
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.HOMES_UNAVAILABLE"
+msgid "{0} homes need DLC that is not active: {1}"
+msgstr "{0} 颗母星需要未启用的 DLC：{1}"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.STORIES
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.STORIES"
+msgid "Story traits"
+msgstr "故事特质"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.STORIES_NONE
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.STORIES_NONE"
+msgid "None (a seed always gives the same universe)"
+msgstr "无（同一种子总是同一个宇宙）"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.STORIES_RANDOM
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.STORIES_RANDOM"
+msgid "Five at random, like a new game"
+msgstr "像新游戏一样随机 5 个"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.STORIES_ALL
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.STORIES_ALL"
+msgid "All"
+msgstr "全部"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.STORIES_LIST
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.STORIES_LIST"
+msgid "Custom: {0}"
+msgstr "自定义：{0}"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.PRINTING
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.PRINTING"
+msgid "Printing Pods"
+msgstr "打印舱"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.PRINTING_PER_WORLD
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.PRINTING_PER_WORLD"
+msgid "Each home prints on its own timer"
+msgstr "每颗母星独立计时打印"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.PRINTING_SHARED
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.PRINTING_SHARED"
+msgid "One timer for every pod (vanilla)"
+msgstr "所有打印舱共用一个计时（原版）"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.ROLE
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.ROLE"
+msgid "This computer"
+msgstr "这台电脑"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.ROLE_PLAY
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.ROLE_PLAY"
+msgid "I play too (I get the start world)"
+msgstr "我也玩（我拥有起始世界）"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.ROLE_DEDICATED
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.ROLE_DEDICATED"
+msgid "Dedicated server (I only host)"
+msgstr "专用服务器（只开服）"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.TRANSPORT
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.TRANSPORT"
+msgid "Connection"
+msgstr "连接方式"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.TRANSPORT_STEAM
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.TRANSPORT_STEAM"
+msgid "Steam (friends join through Steam)"
+msgstr "Steam（好友通过 Steam 加入）"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.TRANSPORT_LAN
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.TRANSPORT_LAN"
+msgid "LAN / IP address"
+msgstr "局域网 / IP 地址"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.STEAM_UNAVAILABLE
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.STEAM_UNAVAILABLE"
+msgid "Steam is not running, so only LAN hosting is possible."
+msgstr "Steam 没有运行，只能用局域网开服。"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.FRIENDS_ONLY
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.FRIENDS_ONLY"
+msgid "Steam friends only"
+msgstr "仅限 Steam 好友"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.IP
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.IP"
+msgid "Address players connect to"
+msgstr "玩家连接的地址"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.PORT
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.PORT"
+msgid "Port"
+msgstr "端口"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.LOBBY
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.LOBBY"
+msgid "Max players"
+msgstr "最多玩家数"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.LOBBY_HINT
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.LOBBY_HINT"
+msgid "{0}"
+msgstr "{0}"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.CHANGE
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.CHANGE"
+msgid "Change"
+msgstr "更改"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.ON
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.ON"
+msgid "On"
+msgstr "开"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.OFF
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.OFF"
+msgid "Off"
+msgstr "关"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.ENV_NOTE
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.ENV_NOTE"
+msgid "Set for this session by {0}."
+msgstr "本次运行由 {0} 决定。"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.NEXT_STEPS_PLAY
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.NEXT_STEPS_PLAY"
+msgid "After the worlds are generated, pick your starting crew and press Embark. Hosting starts after the first save."
+msgstr "世界生成后，挑选你的初始复制人并点击“出发”。首次存档后开始开服。"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.NEXT_STEPS_DEDICATED
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.NEXT_STEPS_DEDICATED"
+msgid "The first landing's crew is picked automatically; hosting starts after the first save. The first player to claim the start world takes over that crew."
+msgstr "第一批复制人自动选定，首次存档后开始开服。第一个认领起始世界的玩家接手这批复制人。"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.BUTTON_CREATE
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.BUTTON_CREATE"
+msgid "Create and host"
+msgstr "创建并开服"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.BUTTON_CANCEL
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.BUTTON_CANCEL"
+msgid "Cancel"
+msgstr "取消"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.BUSY
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.BUSY"
+msgid "A new universe is already being created."
+msgstr "已经在创建一个新宇宙了。"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.NOT_ON_MAIN_MENU
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.NOT_ON_MAIN_MENU"
+msgid "Start a shared universe from the main menu."
+msgstr "请从主菜单开始共享宇宙。"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.FAILED_TITLE
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.FAILED_TITLE"
+msgid "Shared universe"
+msgstr "共享宇宙"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.FAILED
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.FAILED"
+msgid "Creating the shared universe stopped: {0}\n\nThe game log has the details (search for \"auto new\")."
+msgstr "创建共享宇宙中止：{0}\n\n详情见游戏日志（搜索 \"auto new\"）。"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.HOSTING_CHAT
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.HOSTING_CHAT"
+msgid "The shared universe is hosted ({0}). Players join through the Multiplayer menu and claim a home in the pause menu (Home World)."
+msgstr "共享宇宙已开服（{0}）。玩家通过“多人游戏”菜单加入，并在暂停菜单（母星）里认领母星。"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.HOSTING_STEAM
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.HOSTING_STEAM"
+msgid "Steam lobby"
+msgstr "Steam 大厅"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.PROBLEMS.COLONYNAME
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.PROBLEMS.COLONYNAME"
+msgid "The colony name may use up to 40 letters, digits, spaces, '-' and '_'."
+msgstr "殖民地名称最多 40 个字符，只能用文字、数字、空格、'-' 和 '_'。"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.PROBLEMS.SEED
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.PROBLEMS.SEED"
+msgid "The seed must be a whole number from 0 to 2147483647, or blank for a random one."
+msgstr "种子必须是 0 到 2147483647 之间的整数，留空则随机。"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.PROBLEMS.HOMES
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.PROBLEMS.HOMES"
+msgid "That number of homes is not available."
+msgstr "没有这个数量的母星布局。"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.PROBLEMS.STORYTRAITS
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.PROBLEMS.STORYTRAITS"
+msgid "The story traits must be none, random, all or story ids separated by commas."
+msgstr "故事特质必须是 none、random、all，或用逗号分隔的故事 ID。"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.PROBLEMS.IP
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.PROBLEMS.IP"
+msgid "Enter the address players connect to."
+msgstr "请输入玩家连接的地址。"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.PROBLEMS.PORT
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.PROBLEMS.PORT"
+msgid "The port must be between 1 and 65535."
+msgstr "端口必须在 1 到 65535 之间。"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.PROBLEMS.LOBBYSIZE
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.PROBLEMS.LOBBYSIZE"
+msgid "Max players must be between {0} and {1}, or blank."
+msgstr "最多玩家数必须在 {0} 到 {1} 之间，或留空。"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.NAME
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.NAME"
+msgid "ONI Together Shared Universe"
+msgstr "ONI Together 共享宇宙"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.NAME_HOMES
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.NAME_HOMES"
+msgid "ONI Together Shared Universe ({0} homes)"
+msgstr "ONI Together 共享宇宙（{0} 颗母星）"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.DESCRIPTION
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.DESCRIPTION"
+msgid "Multiplayer universe for ONI Together: {0} starting moonlets for players to claim ({1}) and shared outer worlds. Requires {2}.\nBest started from the Multiplayer menu (Host shared universe)."
+msgstr "ONI Together 的多人宇宙：{0} 颗供玩家认领的起始小卫星（{1}），外加共享的外围星球。需要 {2}。\n建议从“多人游戏”菜单（主持共享宇宙）开始。"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.DLC_EXPANSION1
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.DLC_EXPANSION1"
+msgid "Spaced Out!"
+msgstr "眼冒金星！"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.DLC_DLC2
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.DLC_DLC2"
+msgid "the Frosty Planet Pack"
+msgstr "冰霜星球包"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.DLC_DLC4
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.DLC_DLC4"
+msgid "the Prehistoric Planet Pack"
+msgstr "史前星球包"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.DLC_DLC5
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.DLC_DLC5"
+msgid "the Aquatic Planet Pack"
+msgstr "水生星球包"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.LIST_AND
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.LIST_AND"
+msgid " and "
+msgstr "和"
+
