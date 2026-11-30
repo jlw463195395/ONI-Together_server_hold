@@ -109,6 +109,20 @@ namespace Shared.OxySync
                     into.Add(ChunkTag | (worldId << WorldShift) | (cy << YShift) | cx);
         }
 
+        /// <summary>
+        /// True when cell (x, y) lies in one of the chunks <see cref="CollectRect"/> returns for the same rectangle, i.e. in a
+        /// chunk group a player whose view is that rectangle is subscribed to (same world assumed).
+        /// </summary>
+        public static bool ChunkOverlapsRect(int x, int y, int xMin, int yMin, int xMaxExclusive, int yMaxExclusive, int chunkSize)
+        {
+            if (xMaxExclusive <= xMin || yMaxExclusive <= yMin)
+                return false;
+            int cx = Clamp(ChunkOf(x, chunkSize), MaxChunkIndex);
+            int cy = Clamp(ChunkOf(y, chunkSize), MaxChunkIndex);
+            return cx >= Clamp(ChunkOf(xMin, chunkSize), MaxChunkIndex) && cx <= Clamp(ChunkOf(xMaxExclusive - 1, chunkSize), MaxChunkIndex)
+                && cy >= Clamp(ChunkOf(yMin, chunkSize), MaxChunkIndex) && cy <= Clamp(ChunkOf(yMaxExclusive - 1, chunkSize), MaxChunkIndex);
+        }
+
         /// <summary>Human-readable form for logs, the dev tools and the network overlay.</summary>
         public static string Describe(int groupId)
         {

@@ -210,13 +210,20 @@ namespace ONI_Together.Networking.OxySync.Components
 
         protected override bool ShouldRequestPosition()
         {
-            if (!WorldStateSyncer.TryGetLocalViewport(out var viewport))
+            if (Time.unscaledTime - _lastSyncReceivedTime <= STALE_THRESHOLD)
+                return false;
+            if (!WorldStateSyncer.TryGetLocalViewport(out var viewport, 0))
                 return false;
 
+            // Only where the host streams to us: it subscribes this client to the chunks its camera rect overlaps, on the
+            // world it looks at (PlayerCursorPacket.UpdateChunkSubscriptions; broadcast duplicants also by viewed world,
+            // DupeWorldInterest). The old rule asked up to two chunks beyond the view, where no update ever arrives, so
+            // every critter there was re-requested every 2 s (play test 1: ~7 requests/s up, ~8 replies/s down).
             int cell = Grid.PosToCell(transform.position);
-            int margin = WorldChunkHelper.ChunkSize * 2;
-            if (!WorldStateSyncer.IsCellInRect(cell, viewport, margin)) return false;
-            return Time.unscaledTime - _lastSyncReceivedTime > STALE_THRESHOLD;
+            if (!Grid.IsValidCell(cell) || ClusterManager.Instance == null || Grid.WorldIdx[cell] != ClusterManager.Instance.activeWorldId)
+                return false;
+            Grid.CellToXY(cell, out int x, out int y);
+            return Shared.OxySync.InterestGroupIds.ChunkOverlapsRect(x, y, viewport.xMin, viewport.yMin, viewport.xMax + 1, viewport.yMax + 1, WorldChunkHelper.ChunkSize);
         }
 
         protected override void OnServerPositionRequest(ulong requesterId)
