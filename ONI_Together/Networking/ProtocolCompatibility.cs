@@ -27,7 +27,13 @@ namespace ONI_Together.Networking
 		// timer. PrintingPodSyncer gains two reliable SyncVars (_printablesAvailable, _printIndex) and
 		// _timeBeforeSpawn now carries the pod's own world; a version-6 peer would tick the global
 		// timer itself and overwrite it with every pod's time, so it must not join.
-		public const int CurrentProtocolVersion = 7;
+		// Version 8 is liweijin with m3/commands merged in: clients send their tool actions and side-screen
+		// changes as sequenced commands the host acknowledges. Four new packets (PlayerCommandPacket,
+		// PlayerCommandResultPacket, PlayerCommandAppliedPacket, PlayerCommandModePacket; payloads in
+		// Shared/Commands/) change the packet registry, and BuildPacket / UtilityBuildPacket now place on
+		// any world, not only the host's active one. m5/high-tick had planned 8 and takes 9 when it merges,
+		// m4/rockets 10, m3/storage 11.
+		public const int CurrentProtocolVersion = 8;
 
 		private static int? _packetFingerprint;
 		private static string _modVersion;

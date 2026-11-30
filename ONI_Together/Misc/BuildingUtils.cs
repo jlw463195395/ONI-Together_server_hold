@@ -266,7 +266,9 @@ namespace ONI_Together.Misc
         /// </summary>
         public static ulong[] EncodeUtilityPathWithValidity(List<BaseUtilityBuildTool.PathNode> path)
         {
-            if (path == null || path.Count <= 1)
+            // A single cell is a chunk without segments (DecodeUtilityPathChunk reads it back); "<= 1" dropped every
+            // one-cell wire or pipe a player placed with a click, on every other machine.
+            if (path == null || path.Count == 0)
                 return null;
 
             List<ulong> chunks = new List<ulong>();

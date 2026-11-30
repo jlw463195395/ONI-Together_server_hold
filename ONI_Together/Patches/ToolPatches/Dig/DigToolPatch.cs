@@ -1,4 +1,5 @@
 ﻿using HarmonyLib;
+using ONI_Together.Commands;
 using ONI_Together.DebugTools;
 using ONI_Together.Networking;
 using ONI_Together.Networking.Components;
@@ -24,8 +25,15 @@ namespace ONI_Together.Patches.ToolPatches.Dig
             if (MultiplayerSession.IsClient)
                 WorldStateSyncer.RecentLocalDigs.Mark(cell, Time.unscaledTime);
 
-            if (DiggablePacket.ProcessingIncoming)
+            if (DiggablePacket.ProcessingIncoming || CommandGuards.Applying)
                 return;
+
+            if (CommandClient.Routes)
+            {
+                CommandClient.Capture(Shared.Commands.PlayerCommandKind.Dig, DigCommandHandler.Header(), cell,
+                    DigCommandHandler.Data(animationDelay, ToolScopes.CurrentToolPriority()));
+                return;
+            }
 
             PacketSender.SendToAllOtherPeers(new DiggablePacket(cell, animationDelay));
         }

@@ -224,6 +224,8 @@ namespace ONI_Together.DebugTools
 		///  dialogs [close] (the game's confirm dialogs; close presses their OK) | resolution [W H] (windowed size)
 		///  picker [state NAME|open|menu|close|select W|crew|claim|later|reroll I|rename I NAME|confirm|back|esc|shot NAME]  (home picker UI)
 		///  immigration [NAME|time WORLD SECS|open WORLD|cards|pick I|reject|close]  (per-world printing pods)
+		///  commands [NAME] | commands mode on|off|config | commands obstacle add CELL.. | clear | list
+		///  commands obstacle build PREFAB CELL ELEMENT | commands setting CELL HASHNAME VALUE [NETID]  (command pipeline, see CommandHarness)
 		/// </summary>
 		private static string PauseStatus()
 		{
@@ -260,6 +262,8 @@ namespace ONI_Together.DebugTools
 					return ONI_Together.SharedUniverse.SharedUniverseCommands.Picker(a, WriteJson);
 				case "immigration":
 					return ONI_Together.SharedUniverse.WorldImmigrationCommands.Run(a, WriteJson);
+				case "commands":
+					return ONI_Together.Commands.CommandHarness.Execute(a, WriteJson);
 				case "xy":
 				{
 					int cell = ParseCell(a[1]);
@@ -644,7 +648,7 @@ namespace ONI_Together.DebugTools
 		{
 			ObjectLayer.Building, ObjectLayer.FoundationTile, ObjectLayer.ReplacementTile, ObjectLayer.DigPlacer,
 			ObjectLayer.Wire, ObjectLayer.LiquidConduit, ObjectLayer.GasConduit, ObjectLayer.LogicWire,
-			ObjectLayer.Backwall, ObjectLayer.Plants,
+			ObjectLayer.Backwall, ObjectLayer.Plants, ObjectLayer.MopPlacer,
 		};
 
 		/// <summary>Per cell: element, mass, the object on each structural layer, the items lying there.</summary>

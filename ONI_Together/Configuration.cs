@@ -318,6 +318,9 @@ namespace ONI_Together
         // Shared universe: every claimed home's printing pod has its own timer and printables (false: vanilla's one timer
         // for every pod). Read when a save loads. ONI_TOGETHER_PER_WORLD_IMMIGRATION=0/1 overrides it.
         [JsonProperty] public bool PerWorldImmigration { get; set; } = true;
+        // M3 command pipeline: clients send their tool actions and side-screen changes as sequenced commands the host
+        // acknowledges (accepted / partial / rejected, rejected cells are reverted). False: the legacy packets.
+        [JsonProperty] public bool CommandPipeline { get; set; } = true;
 
         public int GetHardSyncCycleInterval()
         {

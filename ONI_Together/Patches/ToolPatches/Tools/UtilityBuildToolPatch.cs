@@ -1,4 +1,5 @@
 using HarmonyLib;
+using ONI_Together.Commands;
 using ONI_Together.DebugTools;
 using ONI_Together.Networking;
 using ONI_Together.Networking.Packets.Architecture;
@@ -31,6 +32,8 @@ namespace ONI_Together.Patches.ToolPatches.Build
 				DebugConsole.Log("UtilityBuildPacket currently processing");
 				return;
 			}
+			if (CommandGuards.Applying || CommandClient.Routes)
+				return; // the postfix sends the command
 
 			if (__instance.path == null || __instance.def == null || __instance.path.Count == 0)
 			{
@@ -41,6 +44,19 @@ namespace ONI_Together.Patches.ToolPatches.Build
 			bool instantBuild = DebugHandler.InstantBuildMode || (Game.Instance.SandboxModeActive && SandboxToolParameterMenu.instance.settings.InstantBuild);
 			PacketSender.SendToAllOtherPeers(new UtilityBuildPacket(__instance.def.PrefabID, __instance.path, [.. __instance.selectedElements.Select(t => t.ToString())], __instance.facadeID, instantBuild));
 			DebugConsole.Log($"[UtilityBuild] Sent packet for {__instance.def.PrefabID} with {__instance.path.Count} nodes.");
+		}
+
+		public static void Postfix(BaseUtilityBuildTool __instance)
+		{
+			if (!MultiplayerSession.InActiveSession || UtilityBuildPacket.ProcessingIncoming || !CommandClient.Routes)
+				return;
+			if (__instance.path == null || __instance.def == null || __instance.path.Count == 0)
+				return;
+			var def = __instance.def;
+			bool instantBuild = DebugHandler.InstantBuildMode || (Game.Instance.SandboxModeActive && SandboxToolParameterMenu.instance.settings.InstantBuild);
+			var packet = new UtilityBuildPacket(def.PrefabID, __instance.path, [.. __instance.selectedElements.Select(t => t.ToString())], __instance.facadeID, instantBuild);
+			byte[] header = UtilityBuildCommandHandler.Header(packet);
+			CommandClient.CaptureAll(Shared.Commands.PlayerCommandKind.UtilityBuild, header, __instance.path.Select(node => node.cell).ToList());
 		}
 	}
 }
