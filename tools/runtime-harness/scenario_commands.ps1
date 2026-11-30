@@ -2,7 +2,8 @@
 # duplicant changes the cells while they are compared:
 #  1. both sides report the pipeline on (the host sent PlayerCommandModePacket when the client was Ready);
 #  2. host-only obstacles: a virtual one ("commands obstacle add") on one dig cell and one build cell, and a real one
-#     ("commands obstacle build": a finished ladder only the host has) on another build cell;
+#     ("commands obstacle build": a finished tile only the host has) on another build cell, so the game's own placement
+#     rules refuse the client's ladder there;
 #  3. the client issues bursts of every tool near the start world's printing pod: dig, build (ladders), a wire path,
 #     mop, prioritize, deconstruct + cancel, menu deconstruct + menu cancel, cancel of its own digs, harvest off/on, and
 #     side-screen settings (a storage filter it did not change locally, a setting on an empty cell, an unknown setting),
@@ -128,7 +129,7 @@ try {
 
     # --- 2. host-only obstacles ---
     Send host "commands obstacle add $digObstacle $buildObstacle"
-    Send host "commands obstacle build Ladder $realObstacle SandStone"
+    Send host "commands obstacle build Tile $realObstacle SandStone"
 
     # --- 3. bursts from the client ---
     foreach ($cell in $digCells) { Send client "dig $cell" }
@@ -136,7 +137,7 @@ try {
     Send client "dig $($open[$open.Count - 1])"                      # invalid: nothing solid (no-op, accepted)
     foreach ($cell in $buildCells) { Send client "build Ladder $cell SandStone" }
     Send client "build Ladder $buildObstacle SandStone"              # refused by the virtual obstacle
-    Send client "build Ladder $realObstacle SandStone"               # refused by the host's own ladder
+    Send client "build Ladder $realObstacle SandStone"               # refused by the host's own tile
     Send client "build Ladder $($solid[$solid.Count - 1]) SandStone" # invalid: inside rock (no-op)
     Send client ("ubuild Wire Copper " + ($wireCells -join ' '))
     foreach ($cell in $digCells[0..1]) { Send client "commands tool prioritize $cell 9" }
@@ -179,7 +180,7 @@ try {
 
     # --- 5. cell by cell, then per entity ---
     Invoke-Oni host 'commands obstacle clear' 20 | Out-Null
-    Start-Sleep -Seconds 6   # entity reconciliation brings the host-only ladder to the client
+    Start-Sleep -Seconds 6   # entity reconciliation brings the host-only tile to the client
     Invoke-Oni host "dumpc after $pod $Radius" 60 | Out-Null
     Invoke-Oni client "dumpc after $pod $Radius" 60 | Out-Null
     $hd = Get-OniJson host 'dump_after'; $cd = Get-OniJson client 'dump_after'
@@ -198,8 +199,8 @@ try {
     $afterBuild = @($cd.cells | Where-Object { [int]$_.cell -eq $buildObstacle }) | Select-Object -First 1
     Check 'refused site removed on the client' (-not (Get-Layer $afterBuild 'Building')) "cell $buildObstacle"
     $afterReal = @($cd.cells | Where-Object { [int]$_.cell -eq $realObstacle }) | Select-Object -First 1
-    $realOnClient = Get-Layer $afterReal 'Building'
-    Check 'host-only ladder replaced the refused site' ($realOnClient -and $realOnClient.state -eq 'complete') ("cell {0}: {1}" -f $realObstacle, ($realOnClient | ConvertTo-Json -Compress))
+    $tileOnClient = Get-Layer $afterReal 'FoundationTile'
+    Check 'refused ladder gone, host-only tile on the client' (-not (Get-Layer $afterReal 'Building') -and $tileOnClient -and $tileOnClient.state -eq 'complete') ("cell {0}: {1}" -f $realObstacle, (Get-CellKey $afterReal))
     $okBuilt = @($buildCells | Where-Object { $o = Get-Layer $hostCells[$_] 'Building'; $o -and $o.prefab -match 'Ladder' }).Count
     Check 'accepted sites exist on the host' ($okBuilt -eq $buildCells.Count) "$okBuilt of $($buildCells.Count)"
 

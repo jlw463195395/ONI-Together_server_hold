@@ -35,8 +35,26 @@ namespace ONI_Together.Commands
 		private static readonly int Checkbox = "Checkbox".GetHashCode();
 		private static readonly int QueueToggleable = "QueueToggleable".GetHashCode();
 
-		private static readonly AccessTools.FieldRef<Toggleable, List<KeyValuePair<IToggleHandler, Chore>>> ToggleTargets =
-			AccessTools.FieldRefAccess<Toggleable, List<KeyValuePair<IToggleHandler, Chore>>>("targets");
+		private static AccessTools.FieldRef<Toggleable, List<KeyValuePair<IToggleHandler, Chore>>> _toggleTargets;
+		private static bool _toggleTargetsTried;
+
+		/// <summary>Toggleable's private target list (as ToggleableHandler reads it); null when the field is not there.</summary>
+		private static List<KeyValuePair<IToggleHandler, Chore>> ToggleTargets(Toggleable toggleable)
+		{
+			if (!_toggleTargetsTried)
+			{
+				_toggleTargetsTried = true;
+				try
+				{
+					_toggleTargets = AccessTools.FieldRefAccess<Toggleable, List<KeyValuePair<IToggleHandler, Chore>>>("targets");
+				}
+				catch (System.Exception ex)
+				{
+					DebugConsole.LogWarning($"[Commands] Toggleable.targets not readable: {ex.Message}");
+				}
+			}
+			return _toggleTargets != null ? _toggleTargets(toggleable) : null;
+		}
 
 		public static long Routed;
 
