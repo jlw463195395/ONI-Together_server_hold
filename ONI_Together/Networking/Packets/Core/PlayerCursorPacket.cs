@@ -8,6 +8,7 @@ using System.Collections.Generic;
 using System.IO;
 using ONI_Together.Networking.OxySync;
 using ONI_Together.Networking.OxySync.Components;
+using ONI_Together.Networking.Synchronization;
 using Shared.Profiling;
 using UnityEngine;
 using YamlDotNet.Core;
@@ -187,9 +188,12 @@ namespace ONI_Together.Networking.Packets.Core
 					chunkCursor.ViewMaxX = ViewMaxX;
 					chunkCursor.ViewMaxY = ViewMaxY;
 
-					int worldId = chunkCursor.GetMyWorldId();
+					int worldId = ResolveViewportWorldId(PlayerID, chunkCursor);
 					if (worldId >= 0)
+					{
+						chunkCursor.InterestGroup = worldId;
 						UpdateChunkSubscriptions(PlayerID, chunkCursor, worldId);
+					}
 				}
 
 				// Forward cursor updates unreliably only to OTHER clients (never echo back to sender or send Reliable)
@@ -228,16 +232,44 @@ namespace ONI_Together.Networking.Packets.Core
 			cursor.areaVisualizer.UpdateArea(Color, AreaDownPos, position, Dragging, DragMode, LengthLimit, HasBrushPreview, BrushRadius);
 			cursor.utilityVisualizer.UpdatePath(BuildingPrefabId, UtilityPathData, Color);
 
-			// Dynamically adjust the player's chunk subscriptions based off their cursor position
+			// Dynamically adjust the player's chunk subscriptions based off their active viewport world
 			if (MultiplayerSession.IsHost)
 			{
-				int currentWorld = cursor.GetMyWorldId();
+				int currentWorld = ResolveViewportWorldId(PlayerID, cursor);
 				if (currentWorld >= 0 && currentWorld != cursor.InterestGroup)
 				{
 					cursor.InterestGroup = currentWorld;
 					UpdateChunkSubscriptions(PlayerID, cursor, currentWorld);
 				}
 			}
+		}
+
+		private static int ResolveViewportWorldId(ulong playerId, PlayerCursor cursor)
+		{
+			// Derive the world from the viewport center (or reported active world) rather than the mouse cursor
+			// position: when zoomed out near an asteroid edge (e.g. a launch pad a few cells from the border),
+			// the mouse cursor can sit over the inter-world gap or an adjacent asteroid in the global grid.
+			if (Grid.WorldIdx != null && cursor.ViewMaxX > cursor.ViewMinX && cursor.ViewMaxY > cursor.ViewMinY)
+			{
+				int cx = (cursor.ViewMinX + cursor.ViewMaxX) / 2;
+				int cy = (cursor.ViewMinY + cursor.ViewMaxY) / 2;
+				if (cx >= 0 && cx < Grid.WidthInCells && cy >= 0 && cy < Grid.HeightInCells)
+				{
+					int centerCell = Grid.XYToCell(cx, cy);
+					if (Grid.IsValidCell(centerCell))
+					{
+						byte worldIdx = Grid.WorldIdx[centerCell];
+						if (worldIdx != byte.MaxValue)
+							return worldIdx;
+					}
+				}
+			}
+
+			int activeWorld = WorldViewRegistry.GetActiveWorld(playerId);
+			if (activeWorld >= 0)
+				return activeWorld;
+
+			return cursor.GetMyWorldId();
 		}
 
 		private void UpdateChunkSubscriptions(ulong playerId, PlayerCursor cursor, int worldId)
