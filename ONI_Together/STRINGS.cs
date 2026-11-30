@@ -615,6 +615,7 @@ namespace ONI_Together
 						public class DISPLAYNAME
 						{
 							public static LocString TEXT = "Display Name";
+							public static LocString PLACEHOLDER = "Player";
 						}
 						public class INPUTS
 						{

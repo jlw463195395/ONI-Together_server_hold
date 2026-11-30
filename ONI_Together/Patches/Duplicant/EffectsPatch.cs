@@ -48,28 +48,34 @@ namespace ONI_Together.Patches.Duplicant
 		[HarmonyPatch(typeof(Effects), nameof(Effects.Add), [typeof(Effect), typeof(bool), typeof(Func<string, object, string>)])]
 		public class TargetType_TargetMethod_Patch
 		{
-			public static bool Prefix(Effects __instance, Effect newEffect, bool should_save)
+			private const float RefreshBroadcastMinDeltaSec = 2.0f;
+
+			public static bool Prefix(Effects __instance, Effect newEffect, out bool __state)
 			{
 				using var _ = Profiler.Scope();
+				__state = false;
 
-				if (!MultiplayerSession.InActiveSession) return true;
-
-				if (!__instance.HasTag(GameTags.BaseMinion))
+				if (!MultiplayerSession.InActiveSession || !MultiplayerSession.IsHost)
 					return true;
-
-				//if (MultiplayerSession.IsClient && !TogglingEffectFromPacket)
-				//	return false;
+				if (newEffect == null || !__instance.HasTag(GameTags.BaseMinion))
+					return true;
 
 				// Clients also run Effects.Add locally: several game state machines
 				// use the returned EffectInstance directly (e.g. BionicOilMonitor.noOil,
-				// RoomType.TriggerRoomEffects, Clinic), so returning null here crashes them.
-				// The host still broadcasts its own Add calls; Effects.Add de-duplicates
-				// by effect instance.
-				
-				if (MultiplayerSession.IsHost)
-					PacketSender.SendToAllClients(new ToggleEffectPacket(__instance, newEffect, should_save));
-
+				// RoomType.TriggerRoomEffects, Clinic), so returning null crashes them.
+				// On the host, avoid broadcasting no-op refreshes of already-active untimed
+				// effects and sub-2s timer resets on continuous timed effects.
+				EffectInstance existing = __instance.Get(newEffect);
+				__state = existing == null || (newEffect.duration > 0f && (newEffect.duration - existing.timeRemaining) >= RefreshBroadcastMinDeltaSec);
 				return true;
+			}
+
+			public static void Postfix(Effects __instance, Effect newEffect, bool should_save, EffectInstance __result, bool __state)
+			{
+				using var _ = Profiler.Scope();
+
+				if (__state && __result != null && MultiplayerSession.InActiveSession && MultiplayerSession.IsHost)
+					PacketSender.SendToAllClients(new ToggleEffectPacket(__instance, newEffect, should_save));
 			}
 		}
 
@@ -87,7 +93,9 @@ namespace ONI_Together.Patches.Duplicant
 				if (!__instance.HasTag(GameTags.BaseMinion))
 					return true;
 
-				if (MultiplayerSession.IsHost)
+				// Klei calls Effects.Remove even when the minion does not have the effect;
+				// skip broadcasting no-op removals to save bandwidth.
+				if (MultiplayerSession.IsHost && __instance.HasEffect(effect_id))
 					PacketSender.SendToAllClients(new ToggleEffectPacket(__instance, effect_id));
 
 				return true;

@@ -153,7 +153,7 @@ namespace ONI_Together.UI
             input.Text = Configuration.Instance.Host.LanSettings.DisplayName ?? string.Empty;
 
             var placeholder = input.transform.Find("TextArea/Placeholder")?.gameObject.GetComponent<LocText>();
-            placeholder?.SetText("Player");
+            placeholder?.SetText(STRINGS.UI.MP_SCREEN.MAINMENU.LANJOIN.DISPLAYNAME.PLACEHOLDER);
 
             input.AddListener(text => SetPlayerDisplayName(text, input));
 
