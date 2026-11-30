@@ -77,6 +77,9 @@ function Add-Sample([int]$N, $H, $C) {
         if ($null -ne $j.frameMs -and $j.frameMs.count -gt 0) { $rec["${who}Fps"] = [Math]::Round($j.frameMs.count / [Math]::Max(1.0, [double]$j.elapsed), 1); $rec["${who}FrameP50"] = $j.frameMs.p50; $rec["${who}FrameP95"] = $j.frameMs.p95; $rec["${who}FrameP99"] = $j.frameMs.p99 }
         if ($null -ne $j.syncCost) { foreach ($p in $j.syncCost.PSObject.Properties) { $rec["${who}Cost:" + $p.Name] = $p.Value.msPerSec } }
         if ($null -ne $j.positionAgeMs -and $j.positionAgeMs.count -gt 0) { $rec["${who}AgeN"] = $j.positionAgeMs.count; $rec["${who}AgeP50"] = $j.positionAgeMs.p50; $rec["${who}AgeP95"] = $j.positionAgeMs.p95; $rec["${who}AgeP99"] = $j.positionAgeMs.p99; $rec["${who}AgeMax"] = $j.positionAgeMs.max }
+        $e = $j.entitySync
+        if ($null -ne $e) { $rec["${who}SamplesPerSec"] = $e.samplesPerSec; $rec["${who}Snaps"] = $e.snaps; $rec["${who}Teleports"] = $e.teleports; $rec["${who}ResyncReq"] = $e.resyncRequests; $rec["${who}ResyncApplied"] = $e.resyncApplied; $rec["${who}ResyncServed"] = $e.resyncServed; $rec["${who}Holds"] = $e.holds }
+        if ($null -ne $j.serverTicksPerSec) { $rec["${who}Ticks"] = $j.serverTicksPerSec }
     }
     $script:SampleRows += [pscustomobject]$rec
 }
@@ -107,6 +110,12 @@ function Show-NetStats([string]$Who, $J) {
     foreach ($l in @($J.links)) { "    link {0} rtt={1} ms loss={2}% world={3} reported={4}" -f $l.peer, $l.rttMs, $l.lossPct, $l.activeWorld, $l.worldReported }
     $a = $J.positionAgeMs
     if ($null -ne $a -and $a.count -gt 0) { "    position age: n={0} mean={1} p50={2} p95={3} p99={4} max={5} ms (negative={6})" -f $a.count, $a.mean, $a.p50, $a.p95, $a.p99, $a.max, $a.negative }
+    $e = $J.entitySync
+    if ($null -ne $e) {
+        "    entitySync: samples/s={0} buffer={1} ms snaps={2} teleports={3} resyncRequests={4} applied={5} served={6} unresolved={7} holds={8} extrapolations={9} outOfOrder={10} clockResets={11} ticks/s={12}" -f $e.samplesPerSec, $e.meanBufferMs, $e.snaps, $e.teleports, $e.resyncRequests, $e.resyncApplied, $e.resyncServed, $e.commandsUnresolved, $e.holds, $e.extrapolations, $e.outOfOrderDrops, $e.clockResets, $J.serverTicksPerSec
+        if (@($e.resyncTargets).Count -gt 0) { "    resyncTargets: " + (@($e.resyncTargets) -join '; ') }
+        if (@($e.commandTargets).Count -gt 0) { "    commandTargets: " + (@($e.commandTargets) -join '; ') }
+    }
     $f = $J.frameMs
     if ($null -ne $f -and $f.count -gt 0) { "    frame: n={0} fps={1:N1} mean={2} p50={3} p95={4} p99={5} max={6} ms" -f $f.count, ($f.count / [Math]::Max(1.0, [double]$J.elapsed)), $f.mean, $f.p50, $f.p95, $f.p99, $f.max }
     if ($null -ne $J.syncCost) { "    sync cost (ms/s, runs, max ms): " + (($J.syncCost.PSObject.Properties | ForEach-Object { "{0}={1}/{2}/{3}" -f $_.Name, $_.Value.msPerSec, $_.Value.runs, $_.Value.maxMs }) -join ' ') }
@@ -262,6 +271,7 @@ try {
         $cj = Get-OniJson client "netstats_c$tag"
         Add-Window 'host' $hj
         Add-Window 'client' $cj
+        Add-Sample $n $hj $cj
         Show-NetStats 'host' $hj
         Show-NetStats 'client' $cj
         $before = $script:Drift.Count

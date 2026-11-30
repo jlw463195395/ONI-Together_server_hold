@@ -324,11 +324,13 @@ namespace ONI_Together.Rockets
 		[HarmonyPatch(typeof(PassengerRocketModule), nameof(PassengerRocketModule.GetCrewBoardedFraction))]
 		internal static class PassengerRocketModule_GetCrewBoardedFraction_Patch
 		{
-			public static bool Prefix(PassengerRocketModule __instance, ref System.Tuple<int, int> __result)
+			// The game's own global Tuple<T, U> (Assembly-CSharp-firstpass), not System.Tuple: with System.Tuple Harmony
+			// refuses the prefix ("Cannot assign method return type") and PatchAll aborts the whole mod load.
+			public static bool Prefix(PassengerRocketModule __instance, ref global::Tuple<int, int> __result)
 			{
 				if (!InteriorMissingOnClient(__instance))
 					return true;
-				__result = new System.Tuple<int, int>(0, 0);
+				__result = new global::Tuple<int, int>(0, 0);
 				return false;
 			}
 		}
