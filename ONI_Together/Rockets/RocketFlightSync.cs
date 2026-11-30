@@ -264,7 +264,10 @@ namespace ONI_Together.Rockets
 				{
 					craft.Location = location; // ClusterLocationChanged: the cluster grid and the map follow
 					if (traveler != null)
+					{
 						traveler.m_cachedPath = null; // the path is the client's own, from the new hex (display only)
+						traveler.UpdateAnimationTags(); // the starmap icon's launching / moving / landing animation
+					}
 					LocationMoves++;
 				}
 				if (selector != null)

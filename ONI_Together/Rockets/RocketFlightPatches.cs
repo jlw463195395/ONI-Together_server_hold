@@ -16,6 +16,15 @@ namespace ONI_Together.Rockets
 		/// <summary>Client: inside LaunchPad.Sim1000ms (the pad's logic port launches and cancels; the host's own pad does that).</summary>
 		internal static int LogicScope;
 
+		/// <summary>Host-only, whatever the client is doing (its launch request field comes from the host's state).</summary>
+		private static bool SkipOnClient()
+		{
+			if (!MultiplayerSession.IsClient)
+				return true;
+			RocketFlightSync.Blocked++;
+			return false;
+		}
+
 		private static bool Skip()
 		{
 			if (!RocketFlightSync.ClientMustNotRun)
@@ -109,14 +118,15 @@ namespace ONI_Together.Rockets
 					RocketFlightOps.Request(FlightOpKind.Launch, __instance);
 					return false;
 				}
-				return Skip();
+				return SkipOnClient();
 			}
 		}
 
+		/// <summary>Never on a client, not even while it applies the host's state (handlers of the events it raises could call it).</summary>
 		[HarmonyPatch(typeof(Clustercraft), nameof(Clustercraft.Launch))]
 		internal static class Clustercraft_Launch_Patch
 		{
-			public static bool Prefix() => Skip();
+			public static bool Prefix() => SkipOnClient();
 		}
 
 		[HarmonyPatch(typeof(Clustercraft), nameof(Clustercraft.CancelLaunch))]
@@ -129,7 +139,7 @@ namespace ONI_Together.Rockets
 					RocketFlightOps.Request(FlightOpKind.CancelLaunch, __instance);
 					return false;
 				}
-				return Skip();
+				return SkipOnClient();
 			}
 		}
 
