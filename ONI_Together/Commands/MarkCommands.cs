@@ -361,17 +361,22 @@ namespace ONI_Together.Commands
 
 		protected override int ReadNetId(int cell, byte[] header, byte[] data) => CommandHost.NetIdOf(Find(cell, data));
 
-		protected override CellResult Classify(byte[] predicted, byte[] host)
+		protected override CellResult Classify(byte[] predicted, byte[] host) => Classify(predicted, host, null);
+
+		/// <summary>
+		/// By the action's intent (<see cref="CellStates.ClassifyObjectAction"/>): a menu deconstruct the host carried out
+		/// is no refusal when a cancel of the same frame already shows in the prediction (188, first commands run).
+		/// </summary>
+		protected override CellResult Classify(byte[] predicted, byte[] host, byte[] data)
 		{
 			bool pExists = predicted != null && predicted.Length > 1 && predicted[0] != 0;
 			bool pMarked = predicted != null && predicted.Length > 1 && predicted[1] != 0;
 			bool hExists = host != null && host.Length > 1 && host[0] != 0;
 			bool hMarked = host != null && host.Length > 1 && host[1] != 0;
-			if (pExists && !hExists)
-				return CellResult.Diverged; // gone on the host (finished or removed): nothing to revert
-			if (!pExists && hExists)
-				return CellResult.Rejected; // the host kept what the client cancelled
-			return pMarked != hMarked ? CellResult.Rejected : CellResult.Diverged;
+			var action = BuildingActionKind.QueueDeconstruct;
+			if (data != null && data.Length > 4)
+				ReadData(data, out _, out action, out _);
+			return CellStates.ClassifyObjectAction(pExists, pMarked, hExists, hMarked, intentMarks: action == BuildingActionKind.QueueDeconstruct);
 		}
 
 		public override GameObject FindLocal(int cell, byte[] header, byte[] data) => Find(cell, data);

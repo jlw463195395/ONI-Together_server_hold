@@ -150,37 +150,44 @@ function Get-Distance([int]$A, [int]$B) { $w = $script:Width; return [Math]::Abs
 function Invoke-Battery([int]$Pod, [string]$Tag, [switch]$HostWire) {
     Send host "camera $Pod"
     Send client "camera $Pod"
-    $hb = Get-Dump host "b$Tag" $Pod $Radius
-    $cb = Get-Dump client "b$Tag" $Pod $Radius
-    if ($null -eq $hb -or $null -eq $cb) { throw "region dumps missing ($Tag)" }
-    $pre = Compare-Dumps $hb $cb $null
-    "BEFORE ${Tag}: $($pre.Count) of $($pre.Total) cells already differ"
-    $pre.Lines | Select-Object -First 6
-    $skip = @{}; foreach ($x in $pre.Cells) { $skip[[int]$x] = $true }
-    $byCell = @{}; foreach ($c in @($cb.cells)) { $byCell[[int]$c.cell] = $c }
-    $cells = @($cb.cells | Where-Object { -not $skip.ContainsKey([int]$_.cell) } | Sort-Object { Get-Distance ([int]$_.cell) $Pod })
-    $solid = @($cells | Where-Object { $_.solid -and (Test-Empty $_) -and $_.el -notmatch 'Unobtanium|Neutronium' } | ForEach-Object { [int]$_.cell })
-    $open = @($cells | Where-Object { -not $_.solid -and (Test-Empty $_) -and $_.el -match '^(Oxygen|CarbonDioxide|Hydrogen|ContaminatedOxygen|Vacuum|ChlorineGas|Methane)$' } | ForEach-Object { [int]$_.cell })
-    $liquid = @($cells | Where-Object { -not $_.solid -and (Test-Empty $_) -and $_.el -match 'Water|Brine|Oil|Ethanol|Petroleum' -and [double]$_.mass -lt 150 } |
-        Where-Object { $below = $byCell[[int]$_.cell - $script:Width]; $below -and $below.solid } | ForEach-Object { [int]$_.cell })
-    $seen = @{}; $buildings = @(); $storage = @(); $plants = @(); $harvestable = @()
-    foreach ($c in $cells) {
-        $o = Get-Layer $c 'Building'
-        if ($o -and $o.state -eq 'complete' -and $o.netId -and $o.prefab -notmatch 'Headquarters|Telepad|Gravitas|Geyser|POI' -and -not $seen.ContainsKey("b$($o.netId)")) {
-            $seen["b$($o.netId)"] = $true
-            if ($o.prefab -match 'StorageLocker') { $storage += [int]$c.cell } else { $buildings += [int]$c.cell }
+    # A built-up base may have no natural rock near the pod: the region grows (twice its radius, up to 40) until there is.
+    $R = $Radius
+    while ($true) {
+        $hb = Get-Dump host "b$Tag" $Pod $R
+        $cb = Get-Dump client "b$Tag" $Pod $R
+        if ($null -eq $hb -or $null -eq $cb) { throw "region dumps missing ($Tag)" }
+        $pre = Compare-Dumps $hb $cb $null
+        "BEFORE ${Tag}: $($pre.Count) of $($pre.Total) cells already differ"
+        $pre.Lines | Select-Object -First 6
+        $skip = @{}; foreach ($x in $pre.Cells) { $skip[[int]$x] = $true }
+        $byCell = @{}; foreach ($c in @($cb.cells)) { $byCell[[int]$c.cell] = $c }
+        $cells = @($cb.cells | Where-Object { -not $skip.ContainsKey([int]$_.cell) } | Sort-Object { Get-Distance ([int]$_.cell) $Pod })
+        $solid = @($cells | Where-Object { $_.solid -and (Test-Empty $_) -and $_.el -notmatch 'Unobtanium|Neutronium' } | ForEach-Object { [int]$_.cell })
+        $open = @($cells | Where-Object { -not $_.solid -and (Test-Empty $_) -and $_.el -match '^(Oxygen|CarbonDioxide|Hydrogen|ContaminatedOxygen|Vacuum|ChlorineGas|Methane)$' } | ForEach-Object { [int]$_.cell })
+        $liquid = @($cells | Where-Object { -not $_.solid -and (Test-Empty $_) -and $_.el -match 'Water|Brine|Oil|Ethanol|Petroleum' -and [double]$_.mass -lt 150 } |
+            Where-Object { $below = $byCell[[int]$_.cell - $script:Width]; $below -and $below.solid } | ForEach-Object { [int]$_.cell })
+        $seen = @{}; $buildings = @(); $storage = @(); $plants = @(); $harvestable = @()
+        foreach ($c in $cells) {
+            $o = Get-Layer $c 'Building'
+            if ($o -and $o.state -eq 'complete' -and $o.netId -and $o.prefab -notmatch 'Headquarters|Telepad|Gravitas|Geyser|POI' -and -not $seen.ContainsKey("b$($o.netId)")) {
+                $seen["b$($o.netId)"] = $true
+                if ($o.prefab -match 'StorageLocker') { $storage += [int]$c.cell } else { $buildings += [int]$c.cell }
+            }
+            $p = Get-Layer $c 'Plants'
+            if ($p -and -not $seen.ContainsKey("p$($p.netId)$(if (-not $p.netId) { $c.cell })")) {
+                $seen["p$($p.netId)$(if (-not $p.netId) { $c.cell })"] = $true
+                $ground = $byCell[[int]$c.cell - $script:Width]
+                if ($null -ne $p.harvest) { $harvestable += [int]$c.cell } elseif ($ground -and $ground.solid -and (Test-Empty $ground)) { $plants += [int]$c.cell }
+            }
         }
-        $p = Get-Layer $c 'Plants'
-        if ($p -and -not $seen.ContainsKey("p$($p.netId)$(if (-not $p.netId) { $c.cell })")) {
-            $seen["p$($p.netId)$(if (-not $p.netId) { $c.cell })"] = $true
-            $ground = $byCell[[int]$c.cell - $script:Width]
-            if ($null -ne $p.harvest) { $harvestable += [int]$c.cell } elseif ($ground -and $ground.solid -and (Test-Empty $ground)) { $plants += [int]$c.cell }
-        }
+        # an uproot drag needs a plant on free ground; a harvestable one does too if no other plant is around
+        if ($plants.Count -eq 0 -and $harvestable.Count -gt 2) { $plants = @($harvestable[$harvestable.Count - 1]); $harvestable = @($harvestable[0..($harvestable.Count - 2)]) }
+        "CELLS ${Tag}: solid=$($solid.Count) open=$($open.Count) liquid=$($liquid.Count) buildings=$($buildings.Count) storage=$($storage.Count) plants=$($plants.Count) harvestable=$($harvestable.Count)"
+        if (($solid.Count -ge $Burst + 5 -and $open.Count -ge $Burst + 14) -or $R -ge 40) { break }
+        $R = [Math]::Min(40, $R * 2)
+        "GROW ${Tag}: radius $R"
     }
-    # an uproot drag needs a plant on free ground; a harvestable one does too if no other plant is around
-    if ($plants.Count -eq 0 -and $harvestable.Count -gt 2) { $plants = @($harvestable[$harvestable.Count - 1]); $harvestable = @($harvestable[0..($harvestable.Count - 2)]) }
-    "CELLS ${Tag}: solid=$($solid.Count) open=$($open.Count) liquid=$($liquid.Count) buildings=$($buildings.Count) storage=$($storage.Count) plants=$($plants.Count) harvestable=$($harvestable.Count)"
-    if ($solid.Count -lt $Burst + 5 -or $open.Count -lt $Burst + 14) { throw "not enough free cells around the pod $Pod (radius $Radius)" }
+    if ($solid.Count -lt $Burst + 5 -or $open.Count -lt $Burst + 14) { throw "not enough free cells around the pod $Pod (radius $R)" }
     $openSet = @{}; foreach ($x in $open) { $openSet[$x] = $true }
     $used = @{}
     $uproot = if ($plants.Count -gt 0) { $plants[0] } else { -1 }
@@ -259,8 +266,8 @@ function Invoke-Battery([int]$Pod, [string]$Tag, [switch]$HostWire) {
         Start-Sleep -Seconds 2
     } while (((Get-Date) - $t0).TotalSeconds -lt 60)
     Check "$Tag host-only tile reached the client" ($null -ne $tile -and $tile.state -eq 'complete') ("after {0:N0}s" -f ((Get-Date) - $t0).TotalSeconds)
-    $ha = Get-Dump host "a$Tag" $Pod $Radius
-    $ca = Get-Dump client "a$Tag" $Pod $Radius
+    $ha = Get-Dump host "a$Tag" $Pod $R
+    $ca = Get-Dump client "a$Tag" $Pod $R
     $post = Compare-Dumps $ha $ca $skip
     $post.Lines
     Check "$Tag cells match host and client" ($post.Count -eq 0) "mismatched=$($post.Count) of $($post.Total) (left out: $($pre.Count) that differed before)"
@@ -272,7 +279,7 @@ function Invoke-Battery([int]$Pod, [string]$Tag, [switch]$HostWire) {
     $okBuilt = @($buildCells | Where-Object { $o = Get-Layer $hc[$_] 'Building'; $o -and $o.prefab -match 'Ladder' }).Count
     Check "$Tag accepted sites exist on the host" ($okBuilt -eq $buildCells.Count) "$okBuilt of $($buildCells.Count)"
     Check "$Tag refused site removed on the client" (-not (Get-Layer $cc[$buildObstacle] 'Building')) "cell $buildObstacle :: $(Get-CellKey $cc[$buildObstacle])"
-    Check "$Tag refused ladder gone, the host tile in its place" (-not (Get-Layer $cc[$realObstacle] 'Building') -and (Get-Layer $cc[$realObstacle] 'FoundationTile')) ("cell {0}: {1}" -f $realObstacle, (Get-CellKey $cc[$realObstacle]))
+    Check "$Tag refused ladder gone, the host tile in its place (a tile sits on the Building layer too)" ((Get-CellKey $cc[$realObstacle]) -notmatch 'Ladder' -and (Get-Layer $cc[$realObstacle] 'FoundationTile')) ("cell {0}: {1}" -f $realObstacle, (Get-CellKey $cc[$realObstacle]))
     foreach ($u in @(@($single[0], 'Wire'), @($single[1], 'LiquidConduit'), @($single[2], 'GasConduit'))) {
         $hk = Get-CellKey $hc[[int]$u[0]]; $ck = Get-CellKey $cc[[int]$u[0]]
         Check "$Tag single-cell $($u[1]) on both sides" ($hk -match $u[1] -and $hk -eq $ck) "cell $($u[0]): host [$hk] client [$ck]"
@@ -299,8 +306,8 @@ function Invoke-Battery([int]$Pod, [string]$Tag, [switch]$HostWire) {
     Send-Burst client @("dig $legacyDig", "build Ladder $legacyBuild SandStone", "ubuild Wire Copper $legacyWire") 'legacy'
     if ($HostWire) { Send-Burst host @("ubuild Wire Copper $hostCell") 'host single wire' }
     Start-Sleep -Seconds 4
-    $hl = Get-Dump host "l$Tag" $Pod $Radius
-    $cl = Get-Dump client "l$Tag" $Pod $Radius
+    $hl = Get-Dump host "l$Tag" $Pod $R
+    $cl = Get-Dump client "l$Tag" $Pod $R
     $hc = @{}; foreach ($c in @($hl.cells)) { $hc[[int]$c.cell] = $c }
     $cc = @{}; foreach ($c in @($cl.cells)) { $cc[[int]$c.cell] = $c }
     $legacy = @(@($legacyDig, 'DigPlacer'), @($legacyBuild, 'Ladder'), @($legacyWire, 'Wire'))
@@ -410,6 +417,9 @@ finally {
         Stop-OniProcesses
         & "$script:OniRoot\scripts\oni_mods.ps1" -Mode restore
     }
+    # Stop-OniTest (abort) kills the instances; wait until they are gone before the save and the screen settings come back.
+    $deadline = (Get-Date).AddSeconds(30)
+    while ((Get-Date) -lt $deadline -and (Get-Process OxygenNotIncluded -ErrorAction SilentlyContinue)) { Start-Sleep -Seconds 1 }
     Save-Phase 'end'
     foreach ($instance in 'host', 'client') {
         $log = "$script:OniRoot\$instance\Player.log"

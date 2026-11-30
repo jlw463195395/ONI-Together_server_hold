@@ -277,6 +277,24 @@ namespace Shared.Commands
             return refused != 0 ? CellResult.Rejected : CellResult.Diverged;
         }
 
+        /// <summary>
+        /// A menu / single-click action on one object (state: exists, marked for deconstruction). Gone on the host is
+        /// diverged (finished or removed, nothing to revert); the host keeping an object the client removed is rejected; a
+        /// differing mark is judged like a mask bit by the action's intent (<paramref name="intentMarks"/>: deconstruct
+        /// sets it, cancel clears it). The prediction is read a frame after the action, so a later action of the same
+        /// frame (deconstruct, then cancel) shows in it: the host doing what the earlier one asked is no refusal.
+        /// </summary>
+        public static CellResult ClassifyObjectAction(bool predictedExists, bool predictedMarked, bool hostExists, bool hostMarked, bool intentMarks)
+        {
+            if (predictedExists == hostExists && predictedMarked == hostMarked)
+                return CellResult.Matched;
+            if (predictedExists && !hostExists)
+                return CellResult.Diverged;
+            if (!predictedExists && hostExists)
+                return CellResult.Rejected;
+            return ClassifyMask(predictedMarked ? 1UL : 0UL, hostMarked ? 1UL : 0UL, intentMarks);
+        }
+
         public static byte[] Mask(ulong mask)
         {
             return BitConverter.GetBytes(mask);

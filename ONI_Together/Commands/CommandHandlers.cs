@@ -102,6 +102,9 @@ namespace ONI_Together.Commands
 		/// <summary>Classifies a mismatch (never called with equal states).</summary>
 		protected abstract CellResult Classify(byte[] predicted, byte[] host);
 
+		/// <summary>The same with the entry's data, for kinds whose intent is in the entry (building actions).</summary>
+		protected virtual CellResult Classify(byte[] predicted, byte[] host, byte[] data) => Classify(predicted, host);
+
 		public abstract void Converge(int cell, byte[] header, byte[] data, byte[] state, byte[] extra, int netId);
 
 		public byte[] ReadExtraOf(int cell, byte[] header, byte[] data, byte[] core) => ReadExtra(cell, header, data, core);
@@ -161,7 +164,7 @@ namespace ONI_Together.Commands
 
 				byte[] core = ReadCore(cell, payload.Header, entry.Data);
 				int netId = applied.Created != null ? CommandHost.NetIdOf(applied.Created) : ReadNetId(cell, payload.Header, entry.Data);
-				CellResult kind = Blob.Equal(entry.Predicted, core) ? CellResult.Matched : Classify(entry.Predicted, core);
+				CellResult kind = Blob.Equal(entry.Predicted, core) ? CellResult.Matched : Classify(entry.Predicted, core, entry.Data);
 				if (applied.Reason == CommandReason.Obstacle)
 					kind = CellResult.Rejected; // an obstacle refuses the entry even when the cell already looked right
 				byte[] extra = kind == CellResult.Matched ? null : ReadExtra(cell, payload.Header, entry.Data, core);

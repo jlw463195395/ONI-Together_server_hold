@@ -228,7 +228,9 @@ namespace ONI_Together.Networking.Components
         {
             if (go.IsNullOrDestroyed()) return;
 
-            var identity = go.GetNetIdentity();
+            // Building.OnCleanUp: GetNetIdentity would add a component to an object being destroyed (Unity refuses,
+            // NullReferenceException for every destroyed building without one); such a building was never tracked.
+            var identity = go.GetExistingNetIdentity();
             if (identity == null) return;
 
             _tracked.Remove(identity.NetId);

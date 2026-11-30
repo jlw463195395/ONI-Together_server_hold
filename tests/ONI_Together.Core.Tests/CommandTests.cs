@@ -11,6 +11,7 @@ static class CommandTests
         ("result builder summarizes accepted, partial, rejected and failed", BuilderStatuses),
         ("result builder lists only cells the client must act on", BuilderListsActionableCells),
         ("mask states classify refusals by the tool's intent", MaskClassification),
+        ("object actions classify by intent, not by a later action of the same frame", ObjectActionClassification),
         ("keyed state is canonical and classifies value changes", KeyedStateRules),
         ("sequencer applies in order once and answers duplicates", SequencerInOrder),
         ("sequencer buffers ahead of a gap and drains when it fills", SequencerBuffersGap),
@@ -192,6 +193,22 @@ static class CommandTests
         Equal(1UL << 44, CellStates.Mask(CellStates.Mask(1UL << 44)));
         Equal(0UL, CellStates.Mask(new byte[3]));
         Equal(0UL, CellStates.Mask(null));
+    }
+
+    static void ObjectActionClassification()
+    {
+        // 188: menu deconstruct and menu cancel in one frame; the deconstruct's prediction already shows the cancel
+        Equal(CellResult.Diverged, CellStates.ClassifyObjectAction(true, false, true, true, intentMarks: true));
+        Equal(CellResult.Matched, CellStates.ClassifyObjectAction(true, false, true, false, intentMarks: false));
+        // real refusals: deconstruct not marked on the host, cancel still marked on the host
+        Equal(CellResult.Rejected, CellStates.ClassifyObjectAction(true, true, true, false, intentMarks: true));
+        Equal(CellResult.Rejected, CellStates.ClassifyObjectAction(true, false, true, true, intentMarks: false));
+        // cancel, then deconstruct again in one frame: the host's cancel is no refusal
+        Equal(CellResult.Diverged, CellStates.ClassifyObjectAction(true, true, true, false, intentMarks: false));
+        // existence: gone on the host is diverged, kept on the host after a client cancel is rejected
+        Equal(CellResult.Diverged, CellStates.ClassifyObjectAction(true, false, false, false, intentMarks: true));
+        Equal(CellResult.Rejected, CellStates.ClassifyObjectAction(false, false, true, false, intentMarks: false));
+        Equal(CellResult.Matched, CellStates.ClassifyObjectAction(false, false, false, false, intentMarks: false));
     }
 
     static void KeyedStateRules()

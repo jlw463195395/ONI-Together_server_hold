@@ -426,11 +426,12 @@ namespace ONI_Together.DebugTools
 					BaseUtilityBuildTool tool = def.BuildingComplete.GetComponent<Wire>() != null ? (BaseUtilityBuildTool)WireBuildTool.Instance : UtilityBuildTool.Instance;
 					if (tool == null) return "no utility build tool";
 					tool.Activate(def, elements);
+					var pathCells = path.Select(n => n.cell).ToList(); // BuildPath clears the list it is given
 					tool.path = path;
 					tool.BuildPath();
 					PlayerController.Instance.ActivateTool(SelectTool.Instance);
-					var placed = path.Select(n => Grid.Objects[n.cell, (int)def.TileLayer]).Where(g => g != null).ToList();
-					return $"path {path.Count} cells -> {placed.Count} objects: {string.Join(", ", placed.Select(Describe))}";
+					var placed = pathCells.Select(c => Grid.Objects[c, (int)def.TileLayer]).Where(g => g != null).ToList();
+					return $"path {pathCells.Count} cells -> {placed.Count} objects: {string.Join(", ", placed.Select(Describe))}";
 				}
 				case "attack":
 				case "capture":
