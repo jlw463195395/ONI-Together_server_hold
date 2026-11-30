@@ -62,6 +62,9 @@ namespace ONI_Together.Rockets
 			PacketSender.SendToPlayer(connectionId, new RocketCraftStatePacket { Roster = true, Crafts = crafts });
 			RostersSent++;
 			DebugConsole.Log($"[Rockets] Sent {crafts.Count} crafts to {connectionId}");
+			// Slice 2, after the roster (it lines the NetIds up): flights, fog of war, space POIs.
+			RocketFlightSync.OnClientReady(connectionId);
+			SpaceStateSync.OnClientReady(connectionId);
 		}
 
 		internal static void HostTick()
@@ -295,11 +298,14 @@ namespace ONI_Together.Rockets
 				{
 					RocketCraftStateSync.HostTick();
 					RocketAssemblySync.PruneOwnedDestroys();
+					RocketFlightSync.HostTick();
+					SpaceStateSync.HostTick();
 				}
 				else
 				{
 					RocketInteriorSync.Tick();
 					RocketCraftStateSync.ClientTick();
+					RocketFlightSync.ClientTick();
 				}
 			}
 			catch (System.Exception ex)

@@ -34,7 +34,7 @@ namespace ONI_Together.Rockets
 			foreach (var craft in crafts)
 			{
 				line.Append(' ').Append(craft.Describe(StatusName(craft.Status)));
-				craftList.Add(new Dictionary<string, object>
+				var entry = new Dictionary<string, object>
 				{
 					["netId"] = craft.NetId,
 					["name"] = craft.Name,
@@ -53,7 +53,11 @@ namespace ONI_Together.Rockets
 					["interiorSize"] = craft.HasInterior ? $"{craft.Interior.Width}x{craft.Interior.Height}" : string.Empty,
 					["interiorTemplate"] = craft.HasInterior ? craft.Interior.Template : string.Empty,
 					["describe"] = craft.Describe(StatusName(craft.Status)),
-				});
+				};
+				var craftObject = RocketFlightOps.FindCraft(craft.NetId);
+				if (craftObject != null)
+					RocketFlightCommands.AddCraftFields(entry, craftObject);
+				craftList.Add(entry);
 			}
 			var worlds = new List<object>();
 			int interiors = 0;
@@ -73,10 +77,11 @@ namespace ONI_Together.Rockets
 					["size"] = $"{world.WorldSize.x}x{world.WorldSize.y}",
 				});
 			}
-			string counters = $"{RocketAssemblySync.Describe()} | {RocketInteriorSync.Describe()} | {RocketCraftStateSync.Describe()}";
+			string counters = $"{RocketAssemblySync.Describe()} | {RocketInteriorSync.Describe()} | {RocketCraftStateSync.Describe()} | {RocketFlightSync.Describe()} | {RocketFlightOps.Describe()} | {SpaceStateSync.Describe()} | {SpaceStateSync.FogSummary(out _, out _)}";
 			string summary = $"crafts={crafts.Count} worlds={worlds.Count} interiors={interiors} grid={Grid.WidthInCells}x{Grid.HeightInCells} pending={RocketInteriorSync.PendingCount}/{RocketInteriorSync.DeferredCount}{line} | {counters}";
 			if (a.Length > 1)
-				summary = writeJson("rockets_" + a[1], new Dictionary<string, object>
+			{
+				var top = new Dictionary<string, object>
 				{
 					["host"] = MultiplayerSession.IsHost,
 					["grid"] = $"{Grid.WidthInCells}x{Grid.HeightInCells}",
@@ -84,7 +89,10 @@ namespace ONI_Together.Rockets
 					["worlds"] = worlds,
 					["check"] = check,
 					["counters"] = counters,
-				}) + " " + summary;
+				};
+				RocketFlightCommands.AddTopFields(top);
+				summary = writeJson("rockets_" + a[1], top) + " " + summary;
+			}
 			return summary;
 		}
 
