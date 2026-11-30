@@ -26,10 +26,15 @@ namespace ONI_Together.SharedUniverse
 		private System.Action _onBack;
 		/// <summary>Only used when the copied layout leaves a card without a size (roughly the printing pod's card).</summary>
 		private static readonly Vector2 FallbackCardSize = new Vector2(320f, 620f);
+		/// <summary>Room left for the HUD bars at the top and bottom of the screen, and at the sides (canvas units).</summary>
+		private const float TopMargin = 64f, BottomMargin = 72f, SideMargin = 16f;
+		/// <summary>The cards are not shrunk below half size, whatever the screen.</summary>
+		private const float MinScale = 0.5f;
 
 		private bool _finished;
 		private bool _cleaningUp;
 		private string _layoutNote = "?";
+		private string _fitNote = "?";
 		private List<string> _worldTags;
 		private int _worldId = -1;
 
@@ -193,7 +198,35 @@ namespace ONI_Together.SharedUniverse
 				card.DisableSelectButton();
 				card.OnReshuffled += EnsureSwimming;
 			}
+			if (ScreenResize.Instance != null)
+				ScreenResize.Instance.OnResize += OnScreenResized;
 			StartCoroutine(AfterFirstRoll());
+		}
+
+		private void OnScreenResized()
+		{
+			DebugConsole.Log($"[SharedUniverse] Crew cards after a resize: {FitToScreen()}.");
+		}
+
+		/// <summary>
+		/// 188 at 1024x576: three 300x600 cards with title and buttons are taller than the screen (ONI's UI keeps its pixel
+		/// scale on a small screen), so Back and Confirm were off screen and the top HUD bar covered the cards. The panel is
+		/// scaled down to fit between the HUD bars (never below <see cref="MinScale"/>); on 1080p and larger it stays at 1.
+		/// </summary>
+		private string FitToScreen()
+		{
+			var panel = transform.Find("Panel") as RectTransform;
+			var root = transform as RectTransform;
+			if (panel == null || root == null)
+				return "no panel";
+			panel.localScale = Vector3.one;
+			LayoutRebuilder.ForceRebuildLayoutImmediate(panel);
+			float height = root.rect.height - TopMargin - BottomMargin;
+			float width = root.rect.width - 2f * SideMargin;
+			float scale = Mathf.Min(1f, height / Mathf.Max(1f, panel.rect.height), width / Mathf.Max(1f, panel.rect.width));
+			scale = Mathf.Max(MinScale, scale);
+			panel.localScale = new Vector3(scale, scale, 1f);
+			return $"scale {scale:F2} for {panel.rect.width:F0}x{panel.rect.height:F0} in {root.rect.width:F0}x{root.rect.height:F0}";
 		}
 
 		/// <summary>CharacterContainer rolls at the end of its first frame; then aquatic homes get the swimming trait, as MinionSelectScreen does for an aquatic start.</summary>
@@ -247,7 +280,9 @@ namespace ONI_Together.SharedUniverse
 				LayoutRebuilder.ForceRebuildLayoutImmediate(panel);
 			}
 			string room = MakeRoomForCardControls(panel);
-			DebugConsole.Log($"[SharedUniverse] Crew cards {string.Join(",", sizes)}{(collapsed ? " (collapsed, now " + FallbackCardSize + ")" : string.Empty)}; panel {panel.rect.width:F0}x{panel.rect.height:F0}; screen {Screen.width}x{Screen.height}; layout {_layoutNote}; {room}.");
+			string fit = FitToScreen();
+			_fitNote = fit;
+			DebugConsole.Log($"[SharedUniverse] Crew cards {string.Join(",", sizes)}{(collapsed ? " (collapsed, now " + FallbackCardSize + ")" : string.Empty)}; panel {panel.rect.width:F0}x{panel.rect.height:F0}; screen {Screen.width}x{Screen.height}; layout {_layoutNote}; {room}; {fit}.");
 		}
 
 		/// <summary>
@@ -391,6 +426,8 @@ namespace ONI_Together.SharedUniverse
 
 		public override void OnCleanUp()
 		{
+			if (ScreenResize.Instance != null)
+				ScreenResize.Instance.OnResize -= OnScreenResized;
 			_cleaningUp = true;
 			if (Instance == this)
 				Instance = null;
@@ -426,6 +463,7 @@ namespace ONI_Together.SharedUniverse
 			data["panel"] = panel != null ? $"{panel.rect.width:F0}x{panel.rect.height:F0}" : "?";
 			data["screen"] = $"{Screen.width}x{Screen.height}";
 			data["layout"] = screen._layoutNote;
+			data["fit"] = screen._fitNote;
 			data["confirm"] = HomePickerScreen.ButtonState(screen.ConfirmButtonObject);
 			data["back"] = HomePickerScreen.ButtonState(screen.BackButtonObject);
 			return data;

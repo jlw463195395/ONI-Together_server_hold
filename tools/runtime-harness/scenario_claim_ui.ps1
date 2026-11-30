@@ -189,7 +189,7 @@ try {
         if ($Crew -eq 'cards') {
             $r = Invoke-Oni client 'picker crew' 20
             $k0 = Wait-Picker client 'k0' { param($j) $j.step -eq 'crew' -and (Get-CardNames $j | Where-Object { $_ }).Count -eq 3 } 20
-            "CARDS " + ((Get-CardNames $k0.Json) -join ', ') + " panel=$($k0.Json.crew.panel) sizes=" + ((@($k0.Json.crew.cards) | ForEach-Object { $_.size }) -join ',') + " screen=$($k0.Json.crew.screen)"
+            "CARDS " + ((Get-CardNames $k0.Json) -join ', ') + " panel=$($k0.Json.crew.panel) sizes=" + ((@($k0.Json.crew.cards) | ForEach-Object { $_.size }) -join ',') + " screen=$($k0.Json.crew.screen) fit=$($k0.Json.crew.fit)"
             Check 'crew cards open with three rolled duplicants' $k0.Ok ("step={0} cards={1} error='{2}'" -f $k0.Json.step, ((Get-CardNames $k0.Json) -join ','), $k0.Json.crew.error)
             if (-not $k0.Ok) { throw 'the crew cards did not open' }
             Invoke-Oni client 'picker shot crew' 20 | Out-Null
