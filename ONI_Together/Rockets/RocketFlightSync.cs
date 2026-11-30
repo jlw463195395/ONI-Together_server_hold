@@ -112,9 +112,13 @@ namespace ONI_Together.Rockets
 					continue;
 				alive.Add(netId);
 				var state = StateOf(craft);
-				if (state.Status == CraftStatusCode.InFlight && Stalled(netId, state, now))
-					state.Speed = 0f; // out of fuel, a refused hex or paused: clients stop interpolating
 				LastSent.TryGetValue(netId, out var last);
+				if (state.Status == CraftStatusCode.InFlight && Stalled(netId, state, now))
+				{
+					if (last == null || last.Speed > 0f)
+						Stalls++;
+					state.Speed = 0f; // out of fuel, a refused hex or paused: clients stop interpolating
+				}
 				SentAt.TryGetValue(netId, out float at);
 				bool urgent = Urgent.Contains(netId);
 				// Paused or parked: nothing moves, nothing to resend.
