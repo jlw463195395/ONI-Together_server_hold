@@ -58,7 +58,10 @@ namespace ONI_Together.Networking.Synchronization
         private static readonly Dictionary<ulong, Client> Clients = new Dictionary<ulong, Client>();
         private static readonly List<ulong> Gone = new List<ulong>();
         private static readonly double[] Intervals = new double[3];
+        private const float MapRefreshSeconds = 30f;
         private static ChunkWorldMap _map;
+        private static int _mapWorlds = -1;
+        private static float _mapFilledAt;
         private static float _nextTick;
         private static ushort[] _baseElement;
         private static float[] _baseMass;
@@ -132,10 +135,19 @@ namespace ONI_Together.Networking.Synchronization
         {
             int width = Grid.WidthInCells, height = Grid.HeightInCells;
             if (width <= 0 || height <= 0 || Grid.CellCount != width * height) return;
+            int worlds = ClusterManager.Instance?.WorldContainers?.Count ?? 0;
             if (_map == null || _map.GridWidth != width || _map.GridHeight != height)
             {
-                BuildMap(width, height);
+                _map = new ChunkWorldMap(width, height);
+                FillMap(worlds, now);
                 Clients.Clear();
+            }
+            else if (worlds != _mapWorlds || now - _mapFilledAt > MapRefreshSeconds)
+            {
+                // Rocket interiors are created and removed inside the same grid: re-read which world owns each cell.
+                _map.Clear();
+                FillMap(worlds, now);
+                foreach (var client in Clients.Values) client.Scheduler.InvalidateView();
             }
 
             Gone.Clear();
@@ -178,16 +190,16 @@ namespace ONI_Together.Networking.Synchronization
                 SyncStats.RecordSync(SyncStats.Gas, tickChunks * EntityDigest.ChunkSize * EntityDigest.ChunkSize, tickBytes, (float)watch.Elapsed.TotalMilliseconds);
         }
 
-        private static void BuildMap(int width, int height)
+        private static void FillMap(int worlds, float now)
         {
-            var map = new ChunkWorldMap(width, height);
-            int count = width * height;
+            int count = _map.GridWidth * _map.GridHeight;
             for (int cell = 0; cell < count; cell++)
             {
                 int world = Grid.WorldIdx[cell];
-                if (world != byte.MaxValue) map.AddCell(cell, world);
+                if (world != byte.MaxValue) _map.AddCell(cell, world);
             }
-            _map = map;
+            _mapWorlds = worlds;
+            _mapFilledAt = now;
         }
 
         private static Client CreateClient(MultiplayerPlayer player, float now)

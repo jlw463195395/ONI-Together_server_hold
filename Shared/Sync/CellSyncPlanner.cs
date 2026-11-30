@@ -68,6 +68,12 @@ namespace Shared.Sync
 
         public int ChunkOfCell(int cell) => EntityDigest.ChunkOf(cell, GridWidth);
 
+        /// <summary>Forgets every world (before a refill: rocket interiors come and go inside the same grid).</summary>
+        public void Clear()
+        {
+            for (int i = 0; i < Count; i++) { _worldA[i] = NoWorld; _worldB[i] = NoWorld; }
+        }
+
         /// <summary>Records that <paramref name="world"/> (0..254; others are "no world") has a cell in that cell's chunk.</summary>
         public void AddCell(int cell, int world)
         {
@@ -190,6 +196,9 @@ namespace Shared.Sync
         public CellTier TierOf(int chunk) => _tier[chunk];
 
         public double NextDue(int chunk) => _nextDue[chunk];
+
+        /// <summary>The chunk map changed: the next <see cref="SetView"/> rebuilds the tiers even for the same view.</summary>
+        public void InvalidateView() => _vWorld = int.MinValue + 1;
 
         /// <summary>
         /// Sets the client's interest: the inclusive chunk rectangle of its viewport (x1 &lt; x0 for none) and its

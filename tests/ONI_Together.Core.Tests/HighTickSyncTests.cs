@@ -19,6 +19,7 @@ static class HighTickSyncTests
         ("scheduler: intervals, promotion and cursor resume", SchedulerIntervals),
         ("scheduler: lower tiers back off when starved and recover", SchedulerBackoff),
         ("scheduler: lower tiers overdraw at most one chunk a second each", SchedulerBoundedOverdraft),
+        ("scheduler: a refilled chunk map rebuilds the tiers of the same view", SchedulerMapRefill),
         ("byte budget refills to capacity and carries debt", BudgetRefill),
         ("off-world schedule: phase, slots, skipped slots", OffWorldSlots),
         ("viewer tier: full rate on the same or an unknown world", ViewerTierRule),
@@ -324,6 +325,23 @@ static class HighTickSyncTests
         walk.SetView(0, 0, -1, -1, 6, 1);
         walk.Run(2, Intervals, empty, 64, c => { seen.Add(c); return 0; });
         Equal("0,1,2", string.Join(",", seen));
+    }
+
+    static void SchedulerMapRefill()
+    {
+        var map = TwoWorlds();
+        var s = new CellChunkScheduler(map, 0);
+        s.SetView(0, 0, -1, -1, 2, 0); // a rocket interior (world 2) that has no cells yet
+        Equal(0, s.CountInTier(CellTier.ViewedWorld));
+        False(s.SetView(0, 0, -1, -1, 2, 0));
+        map.Clear();
+        for (int cell = 0; cell < 64 * 32; cell++) map.AddCell(cell, cell % 64 < 16 ? 2 : 0); // world 2 takes chunk column 0
+        False(s.SetView(0, 0, -1, -1, 2, 1)); // same view: nothing rebuilt until invalidated
+        s.InvalidateView();
+        True(s.SetView(0, 0, -1, -1, 2, 1));
+        Equal(2, s.CountInTier(CellTier.ViewedWorld));
+        Equal(CellTier.ViewedWorld, s.TierOf(4));
+        Equal(CellTier.OtherWorld, s.TierOf(1));
     }
 
     static void SchedulerBoundedOverdraft()
