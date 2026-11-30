@@ -114,7 +114,7 @@ namespace ONI_Together.Networking.Components
 				&& !App.IsExiting
 				&& !Game.IsQuitting()
 				&& !GameServerHardSync.IsHardSyncInProgress
-				&& (TryGetComponent<CreatureBrain>(out _) || (TryGetComponent<KPrefabID>(out var kpid) && kpid.HasTag(GameTags.Creature))))
+				&& (GetComponent<CreatureBrain>() != null || (TryGetComponent<KPrefabID>(out var kpid) && kpid.HasTag(GameTags.Creature))))
 			{
 				ONI_Together.Networking.Synchronization.CritterRemovalSync.QueueHostRemoval(NetId);
 			}
