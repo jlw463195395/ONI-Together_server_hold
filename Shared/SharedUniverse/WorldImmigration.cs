@@ -421,5 +421,15 @@ namespace Shared.SharedUniverse
 
         /// <summary>A claim that printed a new starting crew restarts that home's timer at vanilla's first interval.</summary>
         public static bool RestartsOnClaim(ClaimOutcome outcome, int crewSpawned) => outcome == ClaimOutcome.Claimed && crewSpawned > 0;
+
+        /// <summary>
+        /// Owner decision (2026-11-30): the "printables available" notification of a home's pod shows for the home's owner and
+        /// for whoever is looking at that world. Outside a multiplayer session (one player) every pod notifies, as in vanilla.
+        /// The pod's own status item and its screens stay usable for everyone (co-op players may operate any planet).
+        /// </summary>
+        public static bool NotifiesLocalPlayer(int podWorld, int localHome, int activeWorld, bool inSession)
+        {
+            return !inSession || podWorld < 0 || podWorld == localHome || podWorld == activeWorld;
+        }
     }
 }

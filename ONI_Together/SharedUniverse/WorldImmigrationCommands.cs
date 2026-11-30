@@ -17,6 +17,9 @@ namespace ONI_Together.SharedUniverse
 	///  immigration pick I            selects card I and presses the screen's proceed button
 	///  immigration reject            Reject All (the host also confirms the dialog)
 	///  immigration close             the screen's close button
+	///  immigration view WORLD        makes WORLD the active (viewed) world
+	/// The JSON lists per world the pod's main status item ("NewDuplicantsAvailable", ":quiet" for the copy without the
+	/// notification), its "printables available" notifications and whether the pod notifies this player.
 	/// </summary>
 	internal static class WorldImmigrationCommands
 	{
@@ -31,6 +34,7 @@ namespace ONI_Together.SharedUniverse
 				case "pick": return Pick(a);
 				case "reject": return Reject();
 				case "close": return Close();
+				case "view": return View(a);
 			}
 			string line = Describe();
 			if (a.Length > 1)
@@ -52,7 +56,8 @@ namespace ONI_Together.SharedUniverse
 				foreach (var world in state.Model.Worlds)
 				{
 					string run = !state.IsAuthority ? string.Empty : (state.IsRunning(world.WorldId) ? " run" : (state.Participates(world.WorldId) ? " stopped" : " halted"));
-					parts.Add($"{world}{run} locked={ImmigrantScreenPatch.GetOptions(world.WorldId)?.Count ?? 0}");
+					var pod = GameUtil.GetTelepad(world.WorldId);
+					parts.Add($"{world}{run} locked={ImmigrantScreenPatch.GetOptions(world.WorldId)?.Count ?? 0} status={PodStatus(pod)} notes={PrintablesNotifications(pod)}");
 				}
 			}
 			var global = Immigration.Instance;
@@ -79,6 +84,23 @@ namespace ONI_Together.SharedUniverse
 			data["authority"] = state.IsAuthority;
 			data["start"] = state.StartWorldId;
 			data["migrated"] = state.MigratedStartWorld;
+			data["localHome"] = WorldImmigration.LocalHomeWorld();
+			data["loadedGlobal"] = new Dictionary<string, object>
+			{
+				["time"] = state.LoadedGlobalTime,
+				["available"] = state.LoadedGlobalAvailable,
+				["spawnIdx"] = state.LoadedGlobalSpawnIdx,
+			};
+			var saved = state.SavedData;
+			data["saved"] = saved == null ? null : new Dictionary<string, object>
+			{
+				["version"] = saved.Version,
+				["mode"] = saved.Mode,
+				["worldIds"] = saved.WorldIds,
+				["timeRemaining"] = saved.TimeRemaining,
+				["spawnIdx"] = saved.SpawnIdx,
+				["availableWorldIds"] = saved.AvailableWorldIds,
+			};
 			data["initial"] = state.Schedule.InitialInterval;
 			var schedule = new List<float>();
 			for (int i = 0; i < state.Schedule.Count; i++)
@@ -115,6 +137,9 @@ namespace ONI_Together.SharedUniverse
 					["owner"] = owner,
 					["locked"] = locked?.Count ?? 0,
 					["lockedIds"] = locked != null ? locked.Select(Label).ToList() : new List<string>(),
+					["status"] = PodStatus(pad),
+					["notified"] = PrintablesNotifications(pad),
+					["notifies"] = WorldImmigration.NotifiesLocalPlayer(id),
 				});
 			}
 			data["worlds"] = worlds;
@@ -213,6 +238,50 @@ namespace ONI_Together.SharedUniverse
 				return "screen closed";
 			screen.closeButton.SignalClick(KKeyCode.Mouse0);
 			return $"closed screen={DescribeScreen()}";
+		}
+
+		private static string View(string[] a)
+		{
+			if (a.Length < 3 || !int.TryParse(a[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out int world))
+				return "usage: immigration view <worldId>";
+			var cluster = ClusterManager.Instance;
+			if (cluster == null)
+				return "no game";
+			if (cluster.GetWorld(world) == null)
+				return $"no world {world}";
+			cluster.SetActiveWorld(world);
+			return $"viewing w{cluster.activeWorldId}";
+		}
+
+		/// <summary>The pod's main status item id; ":quiet" marks the printables item's copy without the notification.</summary>
+		private static string PodStatus(UnityEngine.GameObject pod)
+		{
+			var selectable = pod != null ? pod.GetComponent<KSelectable>() : null;
+			if (selectable == null || selectable.GetStatusItemGroup() == null)
+				return "none";
+			var item = selectable.GetStatusItem(Db.Get().StatusItemCategories.Main).item;
+			if (item == null)
+				return "none";
+			return WorldImmigration.IsQuiet(item) ? item.Id + ":quiet" : item.Id;
+		}
+
+		/// <summary>"Printables available" notifications raised by this pod (shown or still pending).</summary>
+		private static int PrintablesNotifications(UnityEngine.GameObject pod)
+		{
+			var manager = NotificationManager.Instance;
+			if (pod == null || manager == null)
+				return 0;
+			string id = Db.Get().BuildingStatusItems.NewDuplicantsAvailable.Id;
+			int count = 0;
+			foreach (var list in new[] { manager.notifications, manager.pendingNotifications })
+			{
+				foreach (var n in list)
+				{
+					if (n != null && n.Notifier != null && n.Notifier.gameObject == pod && n.tooltipData is StatusItem item && item.Id == id)
+						count++;
+				}
+			}
+			return count;
 		}
 
 		private static string DescribeScreen()

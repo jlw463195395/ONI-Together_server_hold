@@ -53,6 +53,12 @@ namespace ONI_Together.SharedUniverse
 		public int StartWorldId { get; private set; } = -1;
 		/// <summary>The start world inherited vanilla's global timer when this save was resolved.</summary>
 		public bool MigratedStartWorld { get; private set; }
+		/// <summary>Vanilla's global timer as the save loaded it, before any migration or mirror (harness, logs).</summary>
+		public float LoadedGlobalTime { get; private set; }
+		public bool LoadedGlobalAvailable { get; private set; }
+		public int LoadedGlobalSpawnIdx { get; private set; }
+		/// <summary>This component's data as the save loaded it (null: new game, or a save written before per-world pods).</summary>
+		public ImmigrationSaveData SavedData => _saved;
 
 		/// <summary>True once resolved in per-world mode (resolves on first use; false while the game is not ready yet).</summary>
 		public bool IsPerWorld => (_resolved || TryResolve()) && Model.Mode == ImmigrationMode.PerWorld;
@@ -139,6 +145,9 @@ namespace ONI_Together.SharedUniverse
 
 			Schedule = new ImmigrationSchedule(immigration.spawnInterval, immigration.spawnTable);
 			StartWorldId = start.id;
+			LoadedGlobalTime = immigration.timeBeforeSpawn;
+			LoadedGlobalAvailable = immigration.bImmigrantAvailable;
+			LoadedGlobalSpawnIdx = immigration.spawnIdx;
 			IsAuthority = !IsClientRoleNow();
 			var universe = SharedUniverseState.Instance;
 			bool shared = universe != null && universe.IsSharedUniverse;
@@ -160,7 +169,7 @@ namespace ONI_Together.SharedUniverse
 				TrackHomes(resolveHomes: false);
 				Mirror();
 			}
-			DebugConsole.Log($"[SharedUniverse] Printing pods: {plan.Mode} ({(IsAuthority ? "host" : "client")}{(MigratedStartWorld ? ", start world took the global timer" : string.Empty)}) start=w{StartWorldId} schedule=[{Schedule.Describe()}] {DescribeWorlds()}");
+			DebugConsole.Log($"[SharedUniverse] Printing pods: {plan.Mode} ({(IsAuthority ? "host" : "client")}{(MigratedStartWorld ? ", start world took the global timer" : string.Empty)}) start=w{StartWorldId} schedule=[{Schedule.Describe()}] loadedGlobal=t{LoadedGlobalTime.ToString("0.#", CultureInfo.InvariantCulture)}/avail={LoadedGlobalAvailable}/idx={LoadedGlobalSpawnIdx} {DescribeWorlds()}");
 			return true;
 		}
 

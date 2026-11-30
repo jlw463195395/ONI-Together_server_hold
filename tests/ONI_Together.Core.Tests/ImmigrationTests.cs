@@ -29,6 +29,7 @@ static class ImmigrationTests
         ("per-world mode needs a shared universe and the setting", ConfiguredMode),
         ("reads use the scoped pod, else the active tracked world, else the start world", ResolveWorld),
         ("only a claim that printed a crew restarts the timer", RestartsOnClaim),
+        ("printables notification: owner and viewers only, everyone offline", NotificationRule),
         ("listen server end to end: two homes print independently and survive a save", ListenEndToEnd),
         ("dedicated server: the start world halts until someone claims it", DedicatedStartWorld),
     };
@@ -366,6 +367,19 @@ static class ImmigrationTests
         False(ImmigrationRules.RestartsOnClaim(ClaimOutcome.Claimed, 0));
         False(ImmigrationRules.RestartsOnClaim(ClaimOutcome.ClaimedExistingColony, 0));
         False(ImmigrationRules.RestartsOnClaim(ClaimOutcome.AlreadyYours, 0));
+    }
+
+    static void NotificationRule()
+    {
+        // Owner decision: in a session only the home's owner and players viewing that world get the notification.
+        True(ImmigrationRules.NotifiesLocalPlayer(podWorld: 1, localHome: 1, activeWorld: 0, inSession: true), "owner elsewhere");
+        True(ImmigrationRules.NotifiesLocalPlayer(podWorld: 1, localHome: 0, activeWorld: 1, inSession: true), "viewer");
+        True(ImmigrationRules.NotifiesLocalPlayer(podWorld: 1, localHome: -1, activeWorld: 1, inSession: true), "homeless viewer");
+        False(ImmigrationRules.NotifiesLocalPlayer(podWorld: 1, localHome: 0, activeWorld: 0, inSession: true));
+        False(ImmigrationRules.NotifiesLocalPlayer(podWorld: 2, localHome: -1, activeWorld: 0, inSession: true));
+        // One player (offline) operates every pod; an unknown pod world falls back to vanilla.
+        True(ImmigrationRules.NotifiesLocalPlayer(podWorld: 1, localHome: 0, activeWorld: 0, inSession: false), "offline");
+        True(ImmigrationRules.NotifiesLocalPlayer(podWorld: -1, localHome: 0, activeWorld: 0, inSession: true), "unknown world");
     }
 
     // ---- end to end ---------------------------------------------------------------------------

@@ -1,4 +1,9 @@
+using System.Collections.Generic;
+using System.Reflection;
+using System.Reflection.Emit;
 using HarmonyLib;
+using ONI_Together.DebugTools;
+using ONI_Together.Networking;
 using Shared.SharedUniverse;
 
 namespace ONI_Together.SharedUniverse
@@ -91,6 +96,54 @@ namespace ONI_Together.SharedUniverse
 			state.ApplyHost(worldId, time, available, printIndex);
 			return true;
 		}
+
+		/// <summary>The local player's home: the claim client's on a client, the local key's claim on a host (-1: none).</summary>
+		public static int LocalHomeWorld()
+		{
+			if (MultiplayerSession.IsClient)
+				return HomeClaimClient.State.HomeWorldId;
+			var universe = SharedUniverseState.Instance;
+			return universe != null && universe.Model.Claims.TryGetHome(LocalPlayerKey.Get(), out int home) ? home : -1;
+		}
+
+		/// <summary>Whether the pod of <paramref name="worldId"/> notifies this player (<see cref="ImmigrationRules.NotifiesLocalPlayer"/>).</summary>
+		public static bool NotifiesLocalPlayer(int worldId)
+		{
+			var cluster = ClusterManager.Instance;
+			return ImmigrationRules.NotifiesLocalPlayer(worldId, LocalHomeWorld(), cluster != null ? cluster.activeWorldId : -1, MultiplayerSession.InActiveSession);
+		}
+
+		private static readonly MethodInfo MemberwiseCloneMethod = typeof(object).GetMethod("MemberwiseClone", BindingFlags.Instance | BindingFlags.NonPublic);
+		private static StatusItem _quietSource;
+		private static StatusItem _quiet;
+
+		/// <summary>
+		/// Telepad.Update's "printables available" status item (transpiled in for <c>BuildingStatusItems.NewDuplicantsAvailable</c>):
+		/// vanilla's for a pod that notifies this player, else a copy with the same id, text, icon and tooltip but without the
+		/// notification. Telepad.Update sets it every frame, so the notification follows claims and the viewed world.
+		/// </summary>
+		public static StatusItem PrintablesStatusItem(Database.BuildingStatusItems items)
+		{
+			var item = items.NewDuplicantsAvailable;
+			if (_scopeWorld < 0 || NotifiesLocalPlayer(_scopeWorld))
+				return item;
+			return QuietCopy(item);
+		}
+
+		/// <summary>The status item is the notification-less copy of <c>NewDuplicantsAvailable</c>.</summary>
+		public static bool IsQuiet(StatusItem item) => item != null && ReferenceEquals(item, _quiet);
+
+		private static StatusItem QuietCopy(StatusItem item)
+		{
+			if (!ReferenceEquals(item, _quietSource))
+			{
+				var copy = (StatusItem)MemberwiseCloneMethod.Invoke(item, null);
+				copy.shouldNotify = false;
+				_quiet = copy;
+				_quietSource = item;
+			}
+			return _quiet;
+		}
 	}
 
 	internal static class WorldImmigrationPatches
@@ -169,12 +222,35 @@ namespace ONI_Together.SharedUniverse
 
 		// ---- scopes: vanilla code that reads Immigration for one pod ----------------------------------------
 
-		/// <summary>Portal open/close, "printables available" notification (status item), "next print" status item.</summary>
+		/// <summary>
+		/// Portal open/close, "printables available" status item, "next print" status item. The printables status item
+		/// carries the notification; it notifies only the home's owner and players viewing that world
+		/// (<see cref="WorldImmigration.PrintablesStatusItem"/>).
+		/// </summary>
 		[HarmonyPatch(typeof(Telepad), nameof(Telepad.Update))]
 		internal static class Telepad_Update_Scope
 		{
 			public static void Prefix(Telepad __instance, out int __state) => __state = WorldImmigration.EnterIfPerWorld(__instance.GetMyWorldId());
 			public static void Finalizer(int __state) => WorldImmigration.ExitScope(__state);
+
+			public static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
+			{
+				var field = AccessTools.Field(typeof(Database.BuildingStatusItems), nameof(Database.BuildingStatusItems.NewDuplicantsAvailable));
+				var choose = AccessTools.Method(typeof(WorldImmigration), nameof(WorldImmigration.PrintablesStatusItem));
+				int replaced = 0;
+				foreach (var instruction in instructions)
+				{
+					if (instruction.LoadsField(field))
+					{
+						replaced++;
+						yield return new CodeInstruction(OpCodes.Call, choose).MoveLabelsFrom(instruction).MoveBlocksFrom(instruction);
+						continue;
+					}
+					yield return instruction;
+				}
+				if (replaced != 1)
+					DebugConsole.LogWarning($"[SharedUniverse] Telepad.Update reads NewDuplicantsAvailable {replaced} times (expected 1); printables notifications are not filtered per player.");
+			}
 		}
 
 		/// <summary>Also behind the "next print" status item and the pod side screen's time label.</summary>
