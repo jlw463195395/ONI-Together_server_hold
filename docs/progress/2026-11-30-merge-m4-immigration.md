@@ -53,7 +53,7 @@
 | `4478da98` 通知规则 | 0 错误 | 530（265） | **168/168** | `a9f2348b…a4b02` | §3.2–§3.5 |
 | `257b7910`（最终代码） | 0 错误 | 530（265） | **168/168** | `d8369f05445be84f6e40812b0a01e3859975ddfeb07455e3dd8740de589ff5b1` | §3.6 |
 
-改动文件里只有 `PrintingPodSyncer.cs` 原有的两条 CS8632（基线就有）；Mod 输出 `minimumSupportedBuild: 764025`、`version: 0.8.1-alpha`、`APIVersion: 2`、`worldgen/clusters/OniTogetherSharedUniverse.yaml`。
+`257b7910` 之后只改了文档和 README（`git diff --stat 257b7910..2bbf75f5`：`AGENTS.md`、计划、本文档、`tools/runtime-harness/README.md`），推送前对分支头 `2bbf75f5` 又构建一次：0 错误、警告 530（265）、核心测试 168/168，DLL `ad92658255b850dece7e053896680603cadd411caa267cd83fc61f96062d53e3`（每次构建的程序集不逐字节相同，源码与 188 上验证的 `257b7910` 一致）。改动文件里只有 `PrintingPodSyncer.cs` 原有的两条 CS8632（基线就有）；Mod 输出 `minimumSupportedBuild: 764025`、`version: 0.8.1-alpha`、`APIVersion: 2`、`worldgen/clusters/OniTogetherSharedUniverse.yaml`。
 
 ### 3.2 `scenario_immigration.ps1`，监听服务器（`4478da98`，**68/68**，`runs\20261130-113100-immigration`）
 
