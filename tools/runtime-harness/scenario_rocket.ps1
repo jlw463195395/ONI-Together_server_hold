@@ -106,7 +106,9 @@ try {
     $clientCraft = Find-Craft $r.Client $craft
     Check 'craft has an interior on the host' ($null -ne $hostCraft -and $hostCraft.interior -ge 0) (Format-Craft $hostCraft)
     Check 'client has the craft under the host NetId' ($null -ne $clientCraft) "craft=$craft"
-    Check 'client created the host interior (not its own)' ((Get-Field $r.ClientLine 'created') -match '^[1-9]') ('created=' + (Get-Field $r.ClientLine 'created') + ' deferred=' + (Get-Field $r.ClientLine 'deferred'))
+    # created=A+B: A after a wait for the announcement, B inside the door's own spawn (announcement first)
+    $created = (Get-Field $r.ClientLine 'created') -split '\+' | Where-Object { $_ -match '^\d+$' } | ForEach-Object { [int]$_ } | Measure-Object -Sum
+    Check 'client created the host interior (not its own)' ($created.Sum -ge 1) ('created=' + (Get-Field $r.ClientLine 'created') + ' deferred=' + (Get-Field $r.ClientLine 'deferred'))
 
     # 3. client request: a cargo bay above the engine (a site), then remove it again
     $add = Invoke-Oni client "rocketop add craft:${craft}:bottom $Cargo" 30
