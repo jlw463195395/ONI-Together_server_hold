@@ -78,6 +78,15 @@ namespace Shared.Sync
         /// </summary>
         public static bool Counts(float mass) => mass > 0f && !float.IsNaN(mass) && !float.IsInfinity(mass);
 
+        /// <summary>
+        /// Client, applying a host state: a local item the digest leaves out (no mass: local flow such as a conduit
+        /// dispenser drained it) that still carries a NetId the host lists in this storage takes the host's values back.
+        /// Left out of the plan, the host item counted as missing and its creation was refused (the NetId exists), so the
+        /// storage stayed empty on the client and the state was skipped every round.
+        /// </summary>
+        public static bool RefillsDrained(float localMass, int netId, ICollection<int> hostNetIds) =>
+            !Counts(localMass) && netId != 0 && hostNetIds != null && hostNetIds.Contains(netId);
+
         /// <summary>Same coarse mass step: the reconciliation does not chase differences inside one step.</summary>
         public static bool SameStep(float a, float b) => EntityDigest.MassStep(a) == EntityDigest.MassStep(b);
 

@@ -20,6 +20,7 @@ static class StorageReconcileTests
         ("storage plan: an item the host lists in another storage stays for that storage", PlanLeavesClaimedItems),
         ("storage plan: two host stacks of one prefab keep the local one and add one", PlanTwoStacks),
         ("storage plan: host items without a NetId adopt or spawn", PlanUnidentifiedHostItems),
+        ("storage plan: a local item drained to zero mass under a host NetId is refilled, not respawned", PlanRefillsDrained),
         ("correction budget: a frame always takes its first storage, then stays within budget", BudgetPerFrame),
         ("entity diff: stored differences are listed per storage", DiffGroupsByStorage),
         ("entity diff: stored mass counts only beyond the mass step", DiffStoredMassBeyondStep),
@@ -130,6 +131,21 @@ static class StorageReconcileTests
         var steps = Plan(new[] { F(1, 11, 16f), F(2, 11, 2.7f) }, new[] { F(1, 11, 18.7f) });
         Equal("Update,Spawn", Kinds(steps));
         Equal(1, steps[1].Host);
+    }
+
+    private static void PlanRefillsDrained()
+    {
+        // 188 (scenario_storage): Desalinator Water 4.65 kg on the host, the client's chunk drained to 0 kg by its own
+        // conduit dispenser. The digest leaves it out; the state must refill it, not try a second object under its NetId.
+        var hostIds = new HashSet<int> { 1, 2 };
+        True(StorageDigest.RefillsDrained(0f, 1, hostIds));
+        True(!StorageDigest.RefillsDrained(0f, 3, hostIds));
+        True(!StorageDigest.RefillsDrained(0.5f, 1, hostIds));
+        True(!StorageDigest.RefillsDrained(0f, 0, new HashSet<int> { 0 }));
+        True(!StorageDigest.RefillsDrained(0f, 1, null!));
+        var steps = Plan(new[] { F(1, 11, 4.65f), F(2, 12) }, new[] { F(1, 11, 0f), F(2, 12) });
+        Equal("Update,Update", Kinds(steps));
+        Equal(0, StorageDigest.HeavySteps(steps));
     }
 
     private static void PlanUnidentifiedHostItems()

@@ -122,6 +122,19 @@ namespace ONI_Together.Networking.Synchronization
 			return identity != null && identity.NetId != 0;
 		}
 
+		/// <summary>Client: a stored item without mass (left out of the digest) whose NetId the host lists in this storage.</summary>
+		private static bool DrainedHostItem(GameObject go, HashSet<int> hostIds, out NetworkIdentity identity, out KPrefabID kpid, out PrimaryElement pe)
+		{
+			identity = null;
+			kpid = null;
+			pe = null;
+			if (go == null || go.IsNullOrDestroyed()) return false;
+			if (!go.TryGetComponent(out kpid) || !go.TryGetComponent(out pe)) return false;
+			if (go.GetComponent<CreatureBrain>() != null || go.GetComponent<MinionIdentity>() != null || go.GetComponent<Health>() != null) return false;
+			identity = go.GetExistingNetIdentity();
+			return identity != null && StorageDigest.RefillsDrained(pe.Mass, identity.NetId, hostIds);
+		}
+
 		private static Dictionary<int, ChunkDigest> Compute(List<int> chunks, int width)
 		{
 			var result = new Dictionary<int, ChunkDigest>(chunks.Count);
@@ -299,9 +312,15 @@ namespace ONI_Together.Networking.Synchronization
 		{
 			var localItems = new List<GameObject>();
 			var localFacts = new List<StoredItemFacts>();
+			HashSet<int> hostIds = null;
 			foreach (var go in storage.items)
 			{
-				if (!CountsItem(go, out var identity, out var kpid, out var pe)) continue;
+				if (!CountsItem(go, out var identity, out var kpid, out var pe))
+				{
+					// Drained to zero mass by local flow but still under the host's NetId: refill it (StorageDigest.RefillsDrained).
+					if (hostIds == null) hostIds = new HashSet<int>(host.Select(i => i.NetId));
+					if (!DrainedHostItem(go, hostIds, out identity, out kpid, out pe)) continue;
+				}
 				localItems.Add(go);
 				localFacts.Add(new StoredItemFacts(identity.NetId, kpid.PrefabTag.GetHashCode(), pe.Mass));
 			}
