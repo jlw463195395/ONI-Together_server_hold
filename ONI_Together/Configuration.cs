@@ -320,6 +320,7 @@ namespace ONI_Together
         [JsonProperty] public bool PerWorldImmigration { get; set; } = true;
         // M3 command pipeline: clients send their tool actions and side-screen changes as sequenced commands the host
         // acknowledges (accepted / partial / rejected, rejected cells are reverted). False: the legacy packets.
+        // ONI_TOGETHER_COMMAND_PIPELINE=0/1 overrides it.
         [JsonProperty] public bool CommandPipeline { get; set; } = true;
 
         public int GetHardSyncCycleInterval()

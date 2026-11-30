@@ -644,12 +644,14 @@ namespace ONI_Together.DebugTools
 			return path;
 		}
 
-		private static readonly ObjectLayer[] DumpLayers =
+		private static readonly ObjectLayer[] DumpLayers = new[]
 		{
 			ObjectLayer.Building, ObjectLayer.FoundationTile, ObjectLayer.ReplacementTile, ObjectLayer.DigPlacer,
 			ObjectLayer.Wire, ObjectLayer.LiquidConduit, ObjectLayer.GasConduit, ObjectLayer.LogicWire,
 			ObjectLayer.Backwall, ObjectLayer.Plants, ObjectLayer.MopPlacer,
-		};
+		}.Concat(new[] { "WireTile", "LiquidConduitTile", "GasConduitTile", "LogicWireTile" }
+			.Select(name => Enum.TryParse(name, out ObjectLayer layer) ? layer : ObjectLayer.NumLayers)
+			.Where(layer => layer != ObjectLayer.NumLayers)).ToArray(); // utility sites sit on the tile layers
 
 		/// <summary>Per cell: element, mass, the object on each structural layer, the items lying there.</summary>
 		private static object DumpRegion(int x0, int y0, int x1, int y1)
@@ -680,6 +682,10 @@ namespace ONI_Together.DebugTools
 					if (prioritizable != null) obj["prio"] = prioritizable.GetMasterPriority().priority_value;
 					var deconstructable = go.GetComponent<Deconstructable>();
 					if (deconstructable != null && deconstructable.IsMarkedForDeconstruction()) obj["deconstruct"] = true;
+					var uprootable = go.GetComponent<Uprootable>();
+					if (uprootable != null && uprootable.IsMarkedForUproot) obj["uproot"] = true;
+					var harvest = go.GetComponent<HarvestDesignatable>();
+					if (harvest != null) obj["harvest"] = harvest.HarvestWhenReady;
 					var primary = go.GetComponent<PrimaryElement>();
 					if (primary != null) { obj["pel"] = primary.ElementID.ToString(); obj["pmass"] = Math.Round(primary.Mass, 1); }
 					entry[layer.ToString()] = obj;

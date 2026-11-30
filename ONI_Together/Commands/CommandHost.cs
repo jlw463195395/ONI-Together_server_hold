@@ -50,8 +50,23 @@ namespace ONI_Together.Commands
 
 		public static long Received, Results, Accepted, Partial, Rejected, Duplicates, Reanswered, Stale, Overflows, LostAnswered, Malformed, ForwardedCells, RefusedCells;
 
-		/// <summary>The host setting (Configuration Host.Server.CommandPipeline), or the TestHarness override.</summary>
-		public static bool Enabled => _enabledOverride ?? (Configuration.Instance?.Host?.Server?.CommandPipeline ?? true);
+		public const string PipelineEnv = "ONI_TOGETHER_COMMAND_PIPELINE";
+
+		/// <summary>
+		/// The TestHarness override, else ONI_TOGETHER_COMMAND_PIPELINE = 1/true/on or 0/false/off, else the host setting
+		/// (Configuration Host.Server.CommandPipeline).
+		/// </summary>
+		public static bool Enabled => _enabledOverride ?? FromEnvironment() ?? (Configuration.Instance?.Host?.Server?.CommandPipeline ?? true);
+
+		private static bool? FromEnvironment()
+		{
+			string env = System.Environment.GetEnvironmentVariable(PipelineEnv)?.Trim().ToLowerInvariant();
+			if (env == "1" || env == "true" || env == "on")
+				return true;
+			if (env == "0" || env == "false" || env == "off")
+				return false;
+			return null;
+		}
 
 		/// <summary>Simulation tick: 200 ms steps of game time since the colony began (GameClock), the same on every machine.</summary>
 		public static long ServerTick => GameClock.Instance != null ? (long)(GameClock.Instance.GetTime() * 5f) : 0;

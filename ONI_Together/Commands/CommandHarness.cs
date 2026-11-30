@@ -22,9 +22,10 @@ namespace ONI_Together.Commands
 	///                                          client: a raw side-screen change through the pipeline (VALUE: a number, or
 	///                                          a tag name for string settings); a bogus NETID / empty cell forces a refusal
 	///  commands flush                          client: send the open batch now
-	///  commands tool mop|prioritize|harvest|menudecon|menucancel CELL [ARG]
-	///                                          drives a vanilla tool / menu action the way a player does (prioritize ARG =
-	///                                          priority 1-9, harvest ARG = on|off; menucancel cancels a site or a
+	///  commands tool mop|dig|prioritize|harvest|menudecon|menucancel CELL [ARG]
+	///                                          drives a vanilla tool / menu action the way a player does (dig = the dig
+	///                                          tool's drag with its uproot layer, ARG nouproot turns that off; prioritize
+	///                                          ARG = priority 1-9, harvest ARG = on|off; menucancel cancels a site or a
 	///                                          deconstruct order), so the tool patches route it
 	/// Cells are Grid cell indices or "x,y".
 	/// </summary>
@@ -164,7 +165,7 @@ namespace ONI_Together.Commands
 		private static string Tool(string[] a)
 		{
 			if (a.Length < 4)
-				return "usage: commands tool mop|prioritize|harvest|menudecon|menucancel CELL [ARG]";
+				return "usage: commands tool mop|dig|prioritize|harvest|menudecon|menucancel CELL [ARG]";
 			int cell = ParseCell(a[3]);
 			if (!Grid.IsValidCell(cell))
 				return $"invalid cell {a[3]}";
@@ -175,6 +176,22 @@ namespace ONI_Together.Commands
 				case "mop":
 					MopTool.Instance.OnDragTool(cell, 0);
 					return $"mop {cell}: marker={(Grid.Objects[cell, (int)ObjectLayer.MopPlacer] != null)}";
+				case "dig":
+				{
+					// The dig tool's own drag (uproot the cell's plants when that layer is on, then dig), unlike the
+					// TestHarness "dig" (DigTool.PlaceDig only). ARG "nouproot" turns the uproot layer off for the call.
+					var tool = DigTool.Instance;
+					if (tool == null)
+						return "no dig tool";
+					var layers = ToolScopes.ActiveFilters(tool);
+					if (arg == "nouproot")
+						layers.Remove(ToolParameterMenu.FILTERLAYERS.UPROOTPLANTS);
+					using (arg == "nouproot" ? ToolScopes.Filters(tool, layers) : ToolScopes.None)
+						tool.OnDragTool(cell, 0);
+					var plant = Grid.Objects[cell, (int)ObjectLayer.Plants];
+					var uprootable = plant != null ? plant.GetComponent<Uprootable>() : null;
+					return $"dig drag {cell}: layers={string.Join("+", layers)} marker={(Grid.Objects[cell, (int)ObjectLayer.DigPlacer] != null)} plant={(plant != null ? plant.PrefabID().ToString() : "none")} uproot={(uprootable != null && uprootable.IsMarkedForUproot)}";
+				}
 				case "prioritize":
 				{
 					int value = arg.Length > 0 ? int.Parse(arg, CultureInfo.InvariantCulture) : 9;
