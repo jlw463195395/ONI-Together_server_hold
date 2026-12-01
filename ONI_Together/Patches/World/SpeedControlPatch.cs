@@ -30,6 +30,10 @@ namespace ONI_Together.Patches
 			{
 				if (IsSyncing) return;
 				if (!MultiplayerSession.InActiveSession) return;
+				if (MultiplayerSession.IsClient && GameClient.State != Networking.States.ClientState.InGame) return;
+				// ONI calls SetSpeed during save load (and players can pick a speed while paused):
+				// never let a SetSpeed call while paused unpause the server.
+				if (SpeedControlScreen.Instance != null && SpeedControlScreen.Instance.IsPaused) return;
 
 				GameSpeedSyncer.Instance?.RequestSetSpeed(Speed);
 			}
@@ -49,6 +53,7 @@ namespace ONI_Together.Patches
 			{
 				if (IsSyncing) return;
 				if (!MultiplayerSession.InActiveSession) return;
+				if (MultiplayerSession.IsClient && GameClient.State != Networking.States.ClientState.InGame) return;
 
 				// Original TogglePause has already run. Determine the resulting state.
 				var newState = SpeedControlScreen.Instance.IsPaused

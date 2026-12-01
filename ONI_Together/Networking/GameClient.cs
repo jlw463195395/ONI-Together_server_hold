@@ -455,6 +455,8 @@ namespace ONI_Together.Networking
 
 			try { Disconnect(); }
 			catch (Exception ex) { DebugConsole.LogWarning($"[GameClient] Disconnect during host reload wait failed: {ex.Message}"); }
+			// LiteNetLibClient.Disconnect does not fire OnClientDisconnected; mark Disconnected so the retry loop connects.
+			SetState(ClientState.Disconnected);
 
 			CoroutineRunner.RunOne(WaitAndReconnectAfterHostReloadCoroutine(token));
 		}
