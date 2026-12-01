@@ -142,7 +142,7 @@ static class HostFlowTests
         var server = new HostUniverseOptions { Dedicated = true, StoryTraits = "RANDOM" }.ApplyTo(saved);
         True(server.DedicatedServer, "dedicated");
         True(server.PauseWhileEmpty, "dedicated pauses while empty");
-        False(server.ResumeWhenAllReady, "all modes stay paused until manual play");
+        False(server.ResumeWhenAllReady);
         Equal("random", server.StoryTraits);
         Equal(6, server.Homes);
     }

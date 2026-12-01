@@ -28,7 +28,7 @@ namespace Shared.ServerMode
         public string FileName { get; set; } = string.Empty;
         public string FullPath { get; set; } = string.Empty;
         public QuickCheckpointKind Kind { get; set; }
-        public DateTime TimestampLocal { get; set; }
+        public System.DateTime TimestampLocal { get; set; }
         public int Cycle { get; set; }
         public int CyclePercent { get; set; }
         public long FileSizeBytes { get; set; }
@@ -53,7 +53,7 @@ namespace Shared.ServerMode
             _ => "auto",
         };
 
-        public static string FormatFileName(QuickCheckpointKind kind, DateTime timestampLocal, int cycle, int cyclePercent)
+        public static string FormatFileName(QuickCheckpointKind kind, System.DateTime timestampLocal, int cycle, int cyclePercent)
         {
             int c = Math.Max(1, cycle);
             int p = Math.Max(0, Math.Min(99, cyclePercent));
@@ -90,7 +90,7 @@ namespace Shared.ServerMode
                 default: return false;
             }
 
-            if (!DateTime.TryParseExact(parts[2] + "_" + parts[3], "yyyyMMdd_HHmmss", CultureInfo.InvariantCulture, DateTimeStyles.None, out var ts))
+            if (!System.DateTime.TryParseExact(parts[2] + "_" + parts[3], "yyyyMMdd_HHmmss", CultureInfo.InvariantCulture, DateTimeStyles.None, out var ts))
                 return false;
 
             if (parts[4].Length < 2 || (parts[4][0] != 'c' && parts[4][0] != 'C'))
