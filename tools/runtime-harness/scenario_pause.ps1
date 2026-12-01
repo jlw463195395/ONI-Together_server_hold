@@ -41,10 +41,14 @@ try {
     "CLIENT READY after {0:N0}s: {1}" -f $c.Seconds, $c.Status
     if (-not $c.Ok) { throw 'client did not get into the game' }
 
-    $h = Wait-Status host 'paused=False' 30
-    Check 'host resumes after the join without an unpause' $h.Ok ("+{0:N1}s {1}" -f $h.Seconds, (Get-Pause $h.Status))
+    # All modes now stay paused on resume and after players join until someone manually presses Play.
+    Start-Sleep -Seconds 3
+    $h = Invoke-Oni host 'status' 20
+    Check 'host stays paused after join until manual play' ((Get-Field $h 'paused') -eq 'True' -and (Get-Field $h 'holdOwned') -eq 'False') (Get-Pause $h)
+    $t = Invoke-Oni host 'toggle' 20
+    Check 'one manual toggle resumes host after join' ($t -match 'paused=False') (Get-Pause $t)
     $k = Wait-Status client 'paused=False' 10
-    Check 'client runs after the join' $k.Ok ("+{0:N1}s {1}" -f $k.Seconds, (Get-Pause $k.Status))
+    Check 'client runs after manual play' $k.Ok ("+{0:N1}s {1}" -f $k.Seconds, (Get-Pause $k.Status))
 
     $t = Invoke-Oni host 'toggle' 20
     Check 'one host toggle pauses' ($t -match 'paused=True') (Get-Pause $t)
@@ -83,14 +87,8 @@ try {
     # The LAN host counts itself, so players=1 means the client is gone.
     $h = Wait-Status host 'players=1 ' 90
     "HOST AFTER CLIENT LEFT (+{0:N0}s): {1}" -f $h.Seconds, $h.Status
-    if ($Server) {
-        $h = Wait-Status host 'paused=True' 10
-        Check 'host pauses once the last client left' ($h.Ok -and (Get-Field $h.Status 'hold') -match 'Empty') (Get-Pause $h.Status)
-    } else {
-        Start-Sleep -Seconds 3
-        $s = Invoke-Oni host 'status' 20
-        Check 'listen host keeps running after the client left' ($s -match 'paused=False') (Get-Pause $s)
-    }
+    $h = Wait-Status host 'paused=True' 10
+    Check 'host auto-pauses immediately when client disconnects' $h.Ok ("+{0:N1}s {1}" -f $h.Seconds, (Get-Pause $h.Status))
 }
 catch {
     $aborted = $true

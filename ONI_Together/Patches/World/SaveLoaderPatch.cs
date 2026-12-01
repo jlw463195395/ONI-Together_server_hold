@@ -68,6 +68,7 @@ namespace ONI_Together.Patches.World
 			using var _ = Profiler.Scope();
 
 			SaveHelper.ClearMultiplayerSaveLoad();
+			ONI_Together.ServerMode.QuickCheckpointService.OnWorldSpawned();
 		}
 
         [HarmonyPostfix]

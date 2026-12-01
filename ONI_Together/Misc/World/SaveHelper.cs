@@ -127,7 +127,7 @@ public static class SaveHelper
 	/// DoLoad shuts the sim down at once but swaps the scene a frame later. In that frame a
 	/// selected duplicant's vitals panel or an open overlay reads freed Grid arrays and throws.
 	/// </summary>
-	private static void CloseWorldUiBeforeReload()
+	internal static void CloseWorldUiBeforeReload()
 	{
 		try
 		{

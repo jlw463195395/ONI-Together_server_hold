@@ -345,6 +345,18 @@ namespace ONI_Together.Networking.Transport.Lan
             DebugConsole.Log("[LiteNetLibServer] Remote client connected: " + clientId + " (" + peer.Address + ":" + peer.Port + ")");
         }
 
+        private bool IsClientPendingLoad(ulong clientId, MultiplayerPlayer player)
+        {
+            if (player != null && player.readyState == ClientReadyState.Loading)
+                return true;
+            for (int i = 0; i < _loadingClients.Count; i++)
+            {
+                if (_loadingClients[i].ClientId == clientId)
+                    return true;
+            }
+            return false;
+        }
+
         private void OnPeerDisconnected(NetPeer peer, DisconnectInfo disconnectInfo)
         {
             using var _ = Profiler.Scope();
@@ -355,11 +367,20 @@ namespace ONI_Together.Networking.Transport.Lan
                 _clientIdByPeerId.Remove(peer.Id);
                 ClientList.Remove(clientId);
 
+                string disconnectedName = null;
+                bool wasLoading = false;
                 if (MultiplayerSession.ConnectedPlayers.TryGetValue(clientId, out var player))
                 {
+                    disconnectedName = player.PlayerName;
+                    wasLoading = IsClientPendingLoad(clientId, player);
                     player.Connection = null;
                     MultiplayerSession.RemoveConnectedPlayer(clientId);
-                    DebugConsole.Log("[LiteNetLibServer] Player " + clientId + " disconnected. Reason: " + disconnectInfo.Reason);
+                    DebugConsole.Log($"[LiteNetLibServer] Player {clientId} ({disconnectedName}) disconnected. Reason: {disconnectInfo.Reason} loading={wasLoading}");
+                }
+
+                if (!wasLoading && clientId != MultiplayerSession.HostUserID && !ONI_Together.ServerMode.QuickCheckpointService.IsReloading)
+                {
+                    Utils.PauseSimOnPlayerLeft(disconnectedName);
                 }
 
                 ReadyManager.RefreshReadyState();

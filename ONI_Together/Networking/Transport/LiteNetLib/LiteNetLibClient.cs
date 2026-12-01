@@ -37,6 +37,7 @@ namespace ONI_Together.Networking.Transport.Lan
         /// WaitForConnectionSuccess tell that apart from a connection that is still pending.
         /// </summary>
         private static bool _connectedEventDelivered;
+        private static int _connectGeneration;
 
         // LAN Discovery
         private static NetManager _discoveryClient;
@@ -163,6 +164,7 @@ namespace ONI_Together.Networking.Transport.Lan
             {
                 if (_serverPeer != null && _serverPeer.ConnectionState == ConnectionState.Connected)
                     return;
+                Disconnect();
             }
 
             MultiplayerSession.ServerIp = ip;
@@ -192,18 +194,19 @@ namespace ONI_Together.Networking.Transport.Lan
             _connectedEventDelivered = false;
             _serverPeer = _client.Connect(ip, port, writer);
 
-            int timeout = Configuration.Instance.Client.TimeoutSeconds;
-            CoroutineRunner.RunOne(WaitForConnectionSuccess(timeout));
+            int timeout = GameClient.IsWaitingForHostReload ? 2 : Configuration.Instance.Client.TimeoutSeconds;
+            int gen = ++_connectGeneration;
+            CoroutineRunner.RunOne(WaitForConnectionSuccess(timeout, gen));
         }
 
-        private IEnumerator WaitForConnectionSuccess(int timeoutSeconds)
+        private IEnumerator WaitForConnectionSuccess(int timeoutSeconds, int generation)
         {
             float elapsed = 0f;
             float connectedWithoutEventSince = -1f;
 
             while (elapsed < timeoutSeconds)
             {
-                if (_connectedEventDelivered)
+                if (generation != _connectGeneration || _connectedEventDelivered)
                     yield break;
 
                 if (_serverPeer != null && _serverPeer.ConnectionState == ConnectionState.Connected)
@@ -225,8 +228,18 @@ namespace ONI_Together.Networking.Transport.Lan
                 elapsed += 0.5f;
             }
 
+            if (generation != _connectGeneration)
+                yield break;
+
             if (_serverPeer == null || _serverPeer.ConnectionState != ConnectionState.Connected)
             {
+                if (GameClient.IsWaitingForHostReload)
+                {
+                    DebugConsole.Log("[LiteNetLibClient] Host still reloading; will retry connection.");
+                    Disconnect();
+                    OnClientDisconnected?.Invoke();
+                    yield break;
+                }
                 DebugConsole.LogError("[LiteNetLibClient] Connection timed out.");
                 Disconnect();
                 OnReturnToMenu?.Invoke(
@@ -271,6 +284,12 @@ namespace ONI_Together.Networking.Transport.Lan
 
             OnClientDisconnected?.Invoke();
             MultiplayerSession.ConnectedPlayers.Clear();
+
+            if (GameClient.IsWaitingForHostReload)
+            {
+                DebugConsole.Log($"[LiteNetLibClient] Disconnected while waiting for host reload ({disconnectInfo.Reason}).");
+                return;
+            }
 
             var (reason, message) = GetDisconnectInfo(disconnectInfo);
             DebugConsole.Log($"[LiteNetLibClient] Disconnected from server. Reason: {disconnectInfo.Reason} ({reason})");

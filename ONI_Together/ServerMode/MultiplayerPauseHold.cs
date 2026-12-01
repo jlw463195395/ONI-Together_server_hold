@@ -24,7 +24,7 @@ namespace ONI_Together.ServerMode
 		// The screen the hold's state belongs to; a new world brings a new screen and a fresh counter.
 		private static SpeedControlScreen _screen;
 
-		public static bool ResumeWhenAllReady => ServerOverride || (Configuration.Instance?.Host?.Server?.ResumeWhenAllReady ?? true);
+		public static bool ResumeWhenAllReady => Configuration.Instance?.Host?.Server?.ResumeWhenAllReady ?? false;
 
 		public static bool PauseWhileEmpty => ServerOverride || (Configuration.Instance?.Host?.Server?.PauseWhileEmpty ?? false);
 
@@ -89,6 +89,36 @@ namespace ONI_Together.ServerMode
 			if (PauseWhileEmpty)
 				Apply(screen, Hold.Set(PauseHoldReason.Empty, true, resume), "server empty");
 			Apply(screen, Hold.Release(PauseHoldReason.Joining | PauseHoldReason.HardSync, resume), "nobody left to sync");
+		}
+
+		/// <summary>
+		/// A remote player dropped mid-game (not a normal save-load reconnect): pause the simulation immediately
+		/// so they do not lose progress, mark the pause sticky until someone manually resumes, and notify chat.
+		/// </summary>
+		public static void OnPlayerDisconnected(string playerName)
+		{
+			if (!TryGetHostScreen(out var screen))
+				return;
+
+			bool wasPaused = screen.IsPaused;
+			if (!wasPaused)
+			{
+				screen.TogglePause(false);
+				GameSpeedSyncer.Instance?.RequestSetSpeed((int)GameSpeedSyncer.SpeedState.Paused);
+			}
+			Hold.MarkPlayerPaused();
+
+			string who = string.IsNullOrWhiteSpace(playerName) ? "玩家" : playerName.Trim();
+			DebugConsole.Log($"[PauseHold] player '{who}' disconnected: auto-paused (wasPaused={wasPaused}, pauses={PauseCount(screen)}, reasons={DescribeReasons()})");
+			try
+			{
+				string msg = string.Format(STRINGS.UI.SERVER_MODE.PLAYER_DISCONNECTED_PAUSED, who);
+				OxySyncChat.AddSystemMessage(msg);
+			}
+			catch (System.Exception ex)
+			{
+				DebugConsole.LogWarning($"[PauseHold] Disconnect chat notice failed: {ex.Message}");
+			}
 		}
 
 		/// <summary>The session ends (host stops or quits): leave at most one pause behind, then forget the hold.</summary>

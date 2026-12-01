@@ -141,8 +141,6 @@ namespace Shared.SharedUniverse
             var values = (saved ?? new ServerModeValues()).Clone();
             values.DedicatedServer = Dedicated;
             values.PauseWhileEmpty = Dedicated;
-            if (Dedicated)
-                values.ResumeWhenAllReady = true;
             values.PerWorldImmigration = PerWorldImmigration;
             values.PerPlayerResearch = PerPlayerResearch;
             values.PerPlayerSchedules = PerPlayerSchedules;
@@ -267,7 +265,7 @@ namespace Shared.SharedUniverse
     {
         public bool DedicatedServer;
         public bool PauseWhileEmpty;
-        public bool ResumeWhenAllReady = true;
+        public bool ResumeWhenAllReady = false;
         public bool PerWorldImmigration = true;
         public bool PerPlayerResearch = true;
         public bool PerPlayerSchedules = true;
@@ -355,7 +353,6 @@ namespace Shared.SharedUniverse
             {
                 values.DedicatedServer = true;
                 values.PauseWhileEmpty = true;
-                values.ResumeWhenAllReady = true;
                 overridden |= ServerModeOverride.Server;
             }
             string? stories = StoryTraitsOverride(env(StoryTraitsEnv));

@@ -94,6 +94,35 @@ namespace ONI_Together.Patches
 					}
 				});
 
+				// Host-only Quick SL (save checkpoint & rollback dialog) buttons.
+				if (MultiplayerSession.IsHostInSession)
+				{
+					try
+					{
+						AddButton(__instance, STRINGS.UI.SERVER_MODE.QUICK_SL_PAUSE_SAVE, () =>
+						{
+							try
+							{
+								ONI_Together.ServerMode.QuickCheckpointService.SaveCheckpoint(Shared.ServerMode.QuickCheckpointKind.Manual);
+							}
+							catch (System.Exception ex)
+							{
+								DebugConsole.LogWarning($"[PauseScreenPatch] Quick SL save failed: {ex.Message}");
+							}
+							PauseScreen.Instance?.Show(false);
+						});
+						AddButton(__instance, STRINGS.UI.SERVER_MODE.QUICK_SL_PAUSE_LOAD, () =>
+						{
+							PauseScreen.Instance?.Show(false);
+							ONI_Together.ServerMode.QuickCheckpointScreen.Open();
+						});
+					}
+					catch (System.Exception ex)
+					{
+						DebugConsole.LogWarning($"[PauseScreenPatch] Adding Quick SL buttons failed: {ex.Message}");
+					}
+				}
+
 				// When hosting over direct LAN/Tailscale, offer a one-click copy of the shareable IP:Port.
 				if (MultiplayerSession.IsHostInSession && !NetworkConfig.IsSteamConfig())
 				{

@@ -142,7 +142,7 @@ static class HostFlowTests
         var server = new HostUniverseOptions { Dedicated = true, StoryTraits = "RANDOM" }.ApplyTo(saved);
         True(server.DedicatedServer, "dedicated");
         True(server.PauseWhileEmpty, "dedicated pauses while empty");
-        True(server.ResumeWhenAllReady, "dedicated resumes when everyone is ready");
+        False(server.ResumeWhenAllReady, "all modes stay paused until manual play");
         Equal("random", server.StoryTraits);
         Equal(6, server.Homes);
     }
@@ -180,7 +180,7 @@ static class HostFlowTests
             [ServerModeSettings.CommandPipelineEnv] = "off",
         };
         var forced = ServerModeSettings.Effective(saved, k => env.TryGetValue(k, out var v) ? v : null, out var all);
-        True(forced.DedicatedServer && forced.PauseWhileEmpty && forced.ResumeWhenAllReady, "ONI_TOGETHER_SERVER=1");
+        True(forced.DedicatedServer && forced.PauseWhileEmpty && !forced.ResumeWhenAllReady, "ONI_TOGETHER_SERVER=1 keeps manual resume");
         Equal("all", forced.StoryTraits);
         False(forced.PerWorldImmigration);
         False(forced.CommandPipeline);

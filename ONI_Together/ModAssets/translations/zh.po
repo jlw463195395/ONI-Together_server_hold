@@ -1362,3 +1362,178 @@ msgstr "复制联机地址（{0}）"
 msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.COPY_ADDRESS_CHAT"
 msgid "Copied server address to clipboard: {0}"
 msgstr "已复制联机地址到剪贴板：{0}"
+
+#. ONI_Together.STRINGS.UI.CONFIGURATION.TITLES.SERVER_MODE.QUICK_SL_INTERVAL
+msgctxt "ONI_Together.STRINGS.UI.CONFIGURATION.TITLES.SERVER_MODE.QUICK_SL_INTERVAL"
+msgid "Quick SL Auto-Checkpoint Interval"
+msgstr "快速 SL 自动检查点周期"
+
+#. ONI_Together.STRINGS.UI.CONFIGURATION.TOOLTIPS.SERVER_MODE.QUICK_SL_INTERVAL
+msgctxt "ONI_Together.STRINGS.UI.CONFIGURATION.TOOLTIPS.SERVER_MODE.QUICK_SL_INTERVAL"
+msgid "How often the host automatically saves a Quick SL checkpoint (skipping timelapse screenshots, never while paused). Default: every 0.5 cycle (half day)."
+msgstr "主机自动保存快速 SL 检查点的频率（跳过延时摄影截图，暂停时不计时）。默认每 0.5 周期（半天）。"
+
+#. ONI_Together.STRINGS.UI.CONFIGURATION.TITLES.SERVER_MODE.QUICK_SL_MAX_COUNT
+msgctxt "ONI_Together.STRINGS.UI.CONFIGURATION.TITLES.SERVER_MODE.QUICK_SL_MAX_COUNT"
+msgid "Quick SL Rolling Auto Checkpoints"
+msgstr "快速 SL 自动检查点滚动保留数"
+
+#. ONI_Together.STRINGS.UI.CONFIGURATION.TOOLTIPS.SERVER_MODE.QUICK_SL_MAX_COUNT
+msgctxt "ONI_Together.STRINGS.UI.CONFIGURATION.TOOLTIPS.SERVER_MODE.QUICK_SL_MAX_COUNT"
+msgid "Maximum number of automatic Quick SL checkpoints kept on disk (oldest pruned automatically). Manual checkpoints are kept separately."
+msgstr "磁盘上最多滚动保留多少个自动检查点（超出的旧检查点自动清理）；手动存点独立计数保留。"
+
+#. ONI_Together.STRINGS.UI.SERVER_MODE.PLAYER_DISCONNECTED_PAUSED
+msgctxt "ONI_Together.STRINGS.UI.SERVER_MODE.PLAYER_DISCONNECTED_PAUSED"
+msgid "{0} disconnected; the game has been automatically paused."
+msgstr "{0} 已掉线，游戏已自动暂停。"
+
+#. ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_PAUSE_SAVE
+msgctxt "ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_PAUSE_SAVE"
+msgid "Quick Save Checkpoint (Ctrl+F5)"
+msgstr "快速存点（Ctrl+F5）"
+
+#. ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_PAUSE_LOAD
+msgctxt "ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_PAUSE_LOAD"
+msgid "Quick Load / Checkpoints (Ctrl+F9)"
+msgstr "快速回档 / 检查点（Ctrl+F9）"
+
+#. ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_DIALOG_TITLE
+msgctxt "ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_DIALOG_TITLE"
+msgid "Quick SL — Checkpoints"
+msgstr "快速 SL —— 检查点管理"
+
+#. ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_DIALOG_INTRO
+msgctxt "ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_DIALOG_INTRO"
+msgid "Host-only checkpoints (skipping timelapse screenshots). Rolling back automatically saves a Pre-SL backup and reloads all connected players to the chosen checkpoint (paused)."
+msgstr "仅房主可操作（存点跳过延时摄影截图）。回档前会自动保留一份 [回档前] 备份，随后所有在线玩家自动重载到所选检查点并停在暂停状态。"
+
+#. ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_INTERVAL_BUTTON
+msgctxt "ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_INTERVAL_BUTTON"
+msgid "Auto Save: {0}"
+msgstr "自动存点：{0}"
+
+#. ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_SAVE_NOW_BUTTON
+msgctxt "ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_SAVE_NOW_BUTTON"
+msgid "Save Checkpoint Now (Ctrl+F5)"
+msgstr "立即存点（Ctrl+F5）"
+
+#. ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_LOAD_LATEST_BUTTON
+msgctxt "ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_LOAD_LATEST_BUTTON"
+msgid "Rollback To Latest: {0}"
+msgstr "回档到最近检查点：{0}"
+
+#. ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_ROW_LOAD_BUTTON
+msgctxt "ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_ROW_LOAD_BUTTON"
+msgid "Rollback"
+msgstr "回档"
+
+#. ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_CLOSE_BUTTON
+msgctxt "ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_CLOSE_BUTTON"
+msgid "Close"
+msgstr "关闭"
+
+#. ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_CONFIRM_TEXT
+msgctxt "ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_CONFIRM_TEXT"
+msgid "Rollback everyone to {0}?\nCurrent progress will be backed up as [Pre-SL] first; all players will automatically reload and start paused."
+msgstr "确认将所有人回档到 {0}？\n回档前会自动保存一份 [回档前] 备份；所有在线玩家会自动重载该检查点，并在加载完成后保持暂停。"
+
+#. ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_CONFIRM_YES
+msgctxt "ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_CONFIRM_YES"
+msgid "Confirm Rollback"
+msgstr "确认回档"
+
+#. ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_CONFIRM_NO
+msgctxt "ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_CONFIRM_NO"
+msgid "Cancel"
+msgstr "取消"
+
+#. ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_EMPTY
+msgctxt "ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_EMPTY"
+msgid "No checkpoints saved yet. Click 'Save Checkpoint Now' or wait for the next auto-checkpoint."
+msgstr "当前还没有检查点。可点击上方「立即存点」或等待自动存点。"
+
+#. ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_SAVED_MANUAL
+msgctxt "ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_SAVED_MANUAL"
+msgid "Saved manual checkpoint: Cycle {0} ({1}%) — press Ctrl+F9 to rollback."
+msgstr "已保存手动检查点：第 {0} 周期 {1}%（按 Ctrl+F9 可回档）。"
+
+#. ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_SAVED_AUTO
+msgctxt "ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_SAVED_AUTO"
+msgid "Auto-saved Quick SL checkpoint: Cycle {0} ({1}%)."
+msgstr "已自动保存快速 SL 检查点：第 {0} 周期 {1}%。"
+
+#. ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_SAVE_FAILED
+msgctxt "ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_SAVE_FAILED"
+msgid "Could not save checkpoint (see Player.log)."
+msgstr "保存检查点失败（详见 Player.log）。"
+
+#. ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_RELOAD_FAILED
+msgctxt "ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_RELOAD_FAILED"
+msgid "Rollback failed: {0}"
+msgstr "回档失败：{0}"
+
+#. ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_HOST_RELOADING
+msgctxt "ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_HOST_RELOADING"
+msgid "Rolling back to checkpoint {0}..."
+msgstr "正在回档到检查点 {0}..."
+
+#. ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_CLIENT_WAITING
+msgctxt "ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_CLIENT_WAITING"
+msgid "Host is rolling back to checkpoint {0}. Waiting to auto-reconnect..."
+msgstr "房主正在回档到检查点 {0}，请稍候自动重连..."
+
+#. ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_CLIENT_DOWNLOADING
+msgctxt "ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_CLIENT_DOWNLOADING"
+msgid "Host finished rollback. Downloading checkpoint save..."
+msgstr "房主回档完成，正在同步检查点存档..."
+
+#. ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_CLIENT_TIMEOUT
+msgctxt "ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_CLIENT_TIMEOUT"
+msgid "Timed out waiting for the host to finish rolling back. You can rejoin manually from the Multiplayer menu."
+msgstr "等待房主回档超时，你可以从主菜单「联机」手动重新加入。"
+
+#. ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_KIND_AUTO
+msgctxt "ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_KIND_AUTO"
+msgid "Auto"
+msgstr "自动"
+
+#. ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_KIND_MANUAL
+msgctxt "ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_KIND_MANUAL"
+msgid "Manual"
+msgstr "手动"
+
+#. ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_KIND_PRERELOAD
+msgctxt "ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_KIND_PRERELOAD"
+msgid "Pre-SL"
+msgstr "回档前"
+
+#. ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_INT_OFF
+msgctxt "ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_INT_OFF"
+msgid "Off"
+msgstr "关闭"
+
+#. ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_INT_QUARTER
+msgctxt "ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_INT_QUARTER"
+msgid "Every 0.25 Cycle"
+msgstr "每 0.25 周期（四分之一天）"
+
+#. ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_INT_HALF
+msgctxt "ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_INT_HALF"
+msgid "Every 0.5 Cycle (Half Day)"
+msgstr "每 0.5 周期（半天）"
+
+#. ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_INT_FULL
+msgctxt "ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_INT_FULL"
+msgid "Every 1 Cycle"
+msgstr "每 1 周期（1 天）"
+
+#. ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_INT_3M
+msgctxt "ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_INT_3M"
+msgid "Every 3 Min (Unpaused)"
+msgstr "每 3 分钟（非暂停）"
+
+#. ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_INT_5M
+msgctxt "ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_INT_5M"
+msgid "Every 5 Min (Unpaused)"
+msgstr "每 5 分钟（非暂停）"

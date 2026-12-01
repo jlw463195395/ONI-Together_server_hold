@@ -79,9 +79,10 @@ try {
     "CLIENT READY after {0:N0}s: {1}" -f $c.Seconds, $c.Status
     if (-not $c.Ok) { throw 'client did not get into the game' }
 
+    Invoke-Oni host 'toggle' 20 | Out-Null
     $hr = Wait-Status host 'paused=False' 30
     $cr = Wait-Status client 'paused=False' 30
-    Check 'host and client running after join' ($hr.Ok -and $cr.Ok) "host=$($hr.Ok) client=$($cr.Ok)"
+    Check 'host and client running after manual unpause' ($hr.Ok -and $cr.Ok) "host=$($hr.Ok) client=$($cr.Ok)"
     Invoke-Oni host 'speed 1' 20 | Out-Null
 
     # 2. Initial duplicant census
@@ -145,8 +146,9 @@ try {
     $c2 = Wait-Status client 'client=InGame' 300
     "CLIENT REJOINED after {0:N0}s: {1}" -f $c2.Seconds, $c2.Status
     if (-not $c2.Ok) { throw 'client did not get into the game on rejoin' }
+    Invoke-Oni host 'toggle' 20 | Out-Null
     $cr2 = Wait-Status client 'paused=False' 30
-    Check 'client running after rejoin' $cr2.Ok $cr2.Status
+    Check 'client running after rejoin and manual unpause' $cr2.Ok $cr2.Status
 
     $hd3 = Get-Dupes host 'h3'
     $cd3 = Get-Dupes client 'c3'

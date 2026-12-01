@@ -325,6 +325,8 @@ namespace ONI_Together.DebugTools
 					return ONI_Together.SharedUniverse.PerPlayerCommands.Schedules(a, WriteJson);
 				case "mail":
 					return ONI_Together.SharedUniverse.PodMailCommands.Run(a, WriteJson);
+				case "sl":
+					return ONI_Together.ServerMode.QuickCheckpointService.Command(a, WriteJson);
 				case "xy":
 				{
 					int cell = ParseCell(a[1]);

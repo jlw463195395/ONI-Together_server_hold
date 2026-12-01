@@ -94,6 +94,7 @@ namespace ONI_Together
 				go.AddComponent<NetIdActivityTracker>();
 				go.AddComponent<DiscordRichPresence>();
 				go.AddComponent<SteamPresenceUpdater>();
+				go.AddComponent<ONI_Together.ServerMode.QuickCheckpointBehaviour>();
 				TestHarness.Init(go);
 
 				// CHECKPOINT 5

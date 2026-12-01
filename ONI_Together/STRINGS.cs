@@ -84,6 +84,8 @@ namespace ONI_Together
 						public static LocString CELL_RESYNC = "Chunk Repair (Cell Resync)";
 						public static LocString STORAGE_RECONCILE = "Storage Contents From The Host";
 						public static LocString ROCKET_SYNC = "Rocket Sync";
+						public static LocString QUICK_SL_INTERVAL = "Quick SL Auto-Checkpoint Interval";
+						public static LocString QUICK_SL_MAX_COUNT = "Quick SL Rolling Auto Checkpoints";
 					}
                 }
 
@@ -150,6 +152,8 @@ namespace ONI_Together
 						public static LocString CELL_RESYNC = "The host regularly compares 16x16 chunks of the world each player looks at with that player's copy and resends the chunks that drifted.\nNeeds Per-Player Cell Sync. Host setting, applies at once.";
 						public static LocString STORAGE_RECONCILE = "Items stored in buildings (fabricator inputs, construction materials, fridges, tanks) are compared with the host's and corrected; clients no longer create stored items themselves.\nOff: every machine fills its own storages, as before. Host setting, applies to every player at once.";
 						public static LocString ROCKET_SYNC = "Rocket assembly, launch, flight, landing, destinations, fog of war, space POIs and crew run on the host only; clients follow the host and their rocket buttons become requests.\nOff: every machine runs its own rockets, as before (rocket interiors stay host-made). Host setting, applies to every player at once.";
+						public static LocString QUICK_SL_INTERVAL = "How often the host automatically saves a Quick SL checkpoint (skipping timelapse screenshots, never while paused). Default: every 0.5 cycle (half day).";
+						public static LocString QUICK_SL_MAX_COUNT = "Maximum number of automatic Quick SL checkpoints kept on disk (oldest pruned automatically). Manual checkpoints are kept separately.";
 					}
                 }
             }
@@ -1184,6 +1188,41 @@ namespace ONI_Together
 				public static LocString REFUSED_BAD_DESTINATION = "The destination is no longer another player's home.";
 				public static LocString REFUSED_EMPTY = "The outbox is empty.";
 				public static LocString ARRIVED_POPUP = "Mail from {0}: {1}";
+			}
+
+			public class SERVER_MODE
+			{
+				public static LocString PLAYER_DISCONNECTED_PAUSED = "{0} disconnected; the game has been automatically paused.";
+				public static LocString QUICK_SL_PAUSE_SAVE = "Quick Save Checkpoint (Ctrl+F5)";
+				public static LocString QUICK_SL_PAUSE_LOAD = "Quick Load / Checkpoints (Ctrl+F9)";
+				public static LocString QUICK_SL_DIALOG_TITLE = "Quick SL — Checkpoints";
+				public static LocString QUICK_SL_DIALOG_INTRO = "Host-only checkpoints (skipping timelapse screenshots). Rolling back automatically saves a Pre-SL backup and reloads all connected players to the chosen checkpoint (paused).";
+				public static LocString QUICK_SL_INTERVAL_BUTTON = "Auto Save: {0}";
+				public static LocString QUICK_SL_SAVE_NOW_BUTTON = "Save Checkpoint Now (Ctrl+F5)";
+				public static LocString QUICK_SL_LOAD_LATEST_BUTTON = "Rollback To Latest: {0}";
+				public static LocString QUICK_SL_ROW_LOAD_BUTTON = "Rollback";
+				public static LocString QUICK_SL_CLOSE_BUTTON = "Close";
+				public static LocString QUICK_SL_CONFIRM_TEXT = "Rollback everyone to {0}?\nCurrent progress will be backed up as [Pre-SL] first; all players will automatically reload and start paused.";
+				public static LocString QUICK_SL_CONFIRM_YES = "Confirm Rollback";
+				public static LocString QUICK_SL_CONFIRM_NO = "Cancel";
+				public static LocString QUICK_SL_EMPTY = "No checkpoints saved yet. Click 'Save Checkpoint Now' or wait for the next auto-checkpoint.";
+				public static LocString QUICK_SL_SAVED_MANUAL = "Saved manual checkpoint: Cycle {0} ({1}%) — press Ctrl+F9 to rollback.";
+				public static LocString QUICK_SL_SAVED_AUTO = "Auto-saved Quick SL checkpoint: Cycle {0} ({1}%).";
+				public static LocString QUICK_SL_SAVE_FAILED = "Could not save checkpoint (see Player.log).";
+				public static LocString QUICK_SL_RELOAD_FAILED = "Rollback failed: {0}";
+				public static LocString QUICK_SL_HOST_RELOADING = "Rolling back to checkpoint {0}...";
+				public static LocString QUICK_SL_CLIENT_WAITING = "Host is rolling back to checkpoint {0}. Waiting to auto-reconnect...";
+				public static LocString QUICK_SL_CLIENT_DOWNLOADING = "Host finished rollback. Downloading checkpoint save...";
+				public static LocString QUICK_SL_CLIENT_TIMEOUT = "Timed out waiting for the host to finish rolling back. You can rejoin manually from the Multiplayer menu.";
+				public static LocString QUICK_SL_KIND_AUTO = "Auto";
+				public static LocString QUICK_SL_KIND_MANUAL = "Manual";
+				public static LocString QUICK_SL_KIND_PRERELOAD = "Pre-SL";
+				public static LocString QUICK_SL_INT_OFF = "Off";
+				public static LocString QUICK_SL_INT_QUARTER = "Every 0.25 Cycle";
+				public static LocString QUICK_SL_INT_HALF = "Every 0.5 Cycle (Half Day)";
+				public static LocString QUICK_SL_INT_FULL = "Every 1 Cycle";
+				public static LocString QUICK_SL_INT_3M = "Every 3 Min (Unpaused)";
+				public static LocString QUICK_SL_INT_5M = "Every 5 Min (Unpaused)";
 			}
 		}
 	}

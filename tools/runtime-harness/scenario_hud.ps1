@@ -52,6 +52,7 @@ try {
     if (-not (Wait-OniReady client 90)) { throw 'client harness not ready within 90 s (dev mod not loaded?)' }
     $s = Wait-Status client 'client=InGame' 300
     if ($s -notmatch 'client=InGame') { throw 'client did not get into the game' }
+    Invoke-Oni host 'toggle' 20 | Out-Null
     Wait-Status host 'paused=False' 30 | Out-Null
     Invoke-Oni host 'speed 2' 20 | Out-Null
     Start-Sleep -Seconds 5

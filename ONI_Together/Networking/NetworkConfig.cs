@@ -129,6 +129,8 @@ namespace ONI_Together.Networking
         public static void Stop()
         {
             ONI_Together.ServerMode.MultiplayerPauseHold.OnSessionEnded();
+            ONI_Together.ServerMode.QuickCheckpointService.OnSessionEnded();
+            GameClient.CancelHostReloadWait();
             GameClient.IsHardSyncInProgress = false;
 
             switch(transport)

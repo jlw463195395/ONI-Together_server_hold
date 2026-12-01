@@ -150,6 +150,12 @@ namespace Shared.ServerMode
             return wasPaused && isPaused ? PauseHoldAction.Resume : PauseHoldAction.None;
         }
 
+        /// <summary>Marks the pause as sticky (e.g. a player disconnected mid-game) until someone manually unpauses.</summary>
+        public void MarkPlayerPaused()
+        {
+            PlayerPaused = true;
+        }
+
         /// <summary>The pause counter reached zero: whatever pause the hold or a player had is gone.</summary>
         public void OnRunning()
         {

@@ -1,0 +1,458 @@
+using System.Collections;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using ONI_Together.DebugTools;
+using ONI_Together.Menus;
+using ONI_Together.Misc;
+using ONI_Together.Networking;
+using ONI_Together.Networking.Components;
+using ONI_Together.Networking.OxySync.Components;
+using ONI_Together.Networking.Packets.Architecture;
+using ONI_Together.Networking.Packets.Core;
+using Shared.ServerMode;
+using UnityEngine;
+using UnityEngine.EventSystems;
+using SM = ONI_Together.STRINGS.UI.SERVER_MODE;
+
+namespace ONI_Together.ServerMode
+{
+	/// <summary>
+	/// Host-side Quick SL (checkpoint save/load) service.
+	/// Saves full .sav snapshots into &lt;colony_dir&gt;/oni_together_checkpoints/ without touching
+	/// SaveLoader's active save pointer or taking timelapse screenshots, prunes old checkpoints
+	/// by kind, and coordinates full host+client rollback reloads.
+	/// </summary>
+	public static class QuickCheckpointService
+	{
+		public static bool IsReloading { get; private set; }
+
+		private static readonly QuickCheckpointScheduler Scheduler = new QuickCheckpointScheduler();
+
+		public static QuickCheckpointInterval CurrentInterval
+		{
+			get => Configuration.Instance?.Host?.Server?.QuickCheckpointInterval ?? QuickCheckpointInterval.CycleHalf;
+			set
+			{
+				var cfg = Configuration.Instance;
+				if (cfg?.Host?.Server == null)
+					return;
+				cfg.Host.Server.QuickCheckpointInterval = value;
+				cfg.Save();
+				DebugConsole.Log($"[QuickSL] Auto-checkpoint interval set to {value}");
+			}
+		}
+
+		public static int MaxAutoCount =>
+			Mathf.Clamp(Configuration.Instance?.Host?.Server?.QuickCheckpointMaxCount ?? QuickCheckpointRules.DefaultMaxAuto, 2, 20);
+
+		public static void OnWorldSpawned()
+		{
+			IsReloading = false;
+			float gameTime = GameClock.Instance != null ? GameClock.Instance.GetTime() : 0f;
+			Scheduler.Reset(gameTime);
+		}
+
+		public static void OnSessionEnded()
+		{
+			Scheduler.Clear();
+		}
+
+		public static string GetCheckpointDir()
+		{
+			string active = SaveLoader.GetActiveSaveFilePath();
+			if (string.IsNullOrEmpty(active))
+				return null;
+			string dir = Path.GetDirectoryName(active);
+			if (string.IsNullOrEmpty(dir))
+				return null;
+			return Path.Combine(dir, QuickCheckpointRules.SubFolderName);
+		}
+
+		public static List<QuickCheckpointMeta> ListCheckpoints()
+		{
+			var result = new List<QuickCheckpointMeta>();
+			try
+			{
+				string dir = GetCheckpointDir();
+				if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir))
+					return result;
+
+				foreach (string file in Directory.GetFiles(dir, "cp_*.sav"))
+				{
+					string name = Path.GetFileName(file);
+					if (!QuickCheckpointRules.TryParseFileName(name, out var meta) || meta == null)
+						continue;
+					meta.FullPath = file;
+					try { meta.FileSizeBytes = new FileInfo(file).Length; }
+					catch { meta.FileSizeBytes = 0; }
+					result.Add(meta);
+				}
+			}
+			catch (System.Exception ex)
+			{
+				DebugConsole.LogWarning($"[QuickSL] Listing checkpoints failed: {ex.Message}");
+			}
+			return QuickCheckpointRules.SortNewestFirst(result);
+		}
+
+		public static QuickCheckpointMeta SaveCheckpoint(QuickCheckpointKind kind, bool silent = false)
+		{
+			if (!MultiplayerSession.IsHost || !Utils.IsInGame() || SaveLoader.Instance == null)
+				return null;
+			if (IsReloading && kind != QuickCheckpointKind.PreReload)
+				return null;
+
+			try
+			{
+				string dir = GetCheckpointDir();
+				if (string.IsNullOrEmpty(dir))
+				{
+					DebugConsole.LogWarning("[QuickSL] Cannot save checkpoint: active save path is empty.");
+					return null;
+				}
+				Directory.CreateDirectory(dir);
+
+				int cycle = GameClock.Instance != null ? GameClock.Instance.GetCycle() + 1 : 1;
+				int pct = GameClock.Instance != null
+					? Mathf.Clamp(Mathf.FloorToInt(GameClock.Instance.GetCurrentCycleAsPercentage() * 100f), 0, 99)
+					: 0;
+				var now = System.DateTime.Now;
+				string fileName = QuickCheckpointRules.FormatFileName(kind, now, cycle, pct);
+				string fullPath = Path.Combine(dir, fileName);
+
+				// Handle same-second back-to-back saves cleanly.
+				if (File.Exists(fullPath))
+				{
+					now = now.AddSeconds(1);
+					fileName = QuickCheckpointRules.FormatFileName(kind, now, cycle, pct);
+					fullPath = Path.Combine(dir, fileName);
+				}
+
+				float t0 = Time.realtimeSinceStartup;
+				// isAutoSave=false skips Klei autosave pruning; updateSavePointer=false keeps the real colony save path intact.
+				SaveLoader.Instance.Save(fullPath, isAutoSave: false, updateSavePointer: false);
+				float elapsedMs = (Time.realtimeSinceStartup - t0) * 1000f;
+
+				if (GameClock.Instance != null)
+					Scheduler.Reset(GameClock.Instance.GetTime());
+
+				long bytes = File.Exists(fullPath) ? new FileInfo(fullPath).Length : 0;
+				var meta = new QuickCheckpointMeta
+				{
+					FileName = fileName,
+					FullPath = fullPath,
+					Kind = kind,
+					TimestampLocal = now,
+					Cycle = cycle,
+					CyclePercent = pct,
+					FileSizeBytes = bytes,
+				};
+
+				PruneOldCheckpoints();
+				DebugConsole.Log($"[QuickSL] Saved {kind} checkpoint {fileName} ({bytes / 1024} KB) in {elapsedMs:F0} ms");
+
+				if (!silent)
+				{
+					string chatText = kind == QuickCheckpointKind.Manual
+						? string.Format(SM.QUICK_SL_SAVED_MANUAL, cycle, pct)
+						: string.Format(SM.QUICK_SL_SAVED_AUTO, cycle, pct);
+					try { OxySyncChat.AddSystemMessage(chatText); }
+					catch (System.Exception ex) { DebugConsole.LogWarning($"[QuickSL] Chat notify failed: {ex.Message}"); }
+				}
+
+				return meta;
+			}
+			catch (System.Exception ex)
+			{
+				DebugConsole.LogWarning($"[QuickSL] SaveCheckpoint({kind}) failed: {ex}");
+				return null;
+			}
+		}
+
+		private static void PruneOldCheckpoints()
+		{
+			try
+			{
+				var all = ListCheckpoints();
+				var toDelete = QuickCheckpointRules.SelectToPrune(
+					all,
+					maxAuto: MaxAutoCount,
+					maxManual: QuickCheckpointRules.DefaultMaxManual,
+					maxPreReload: QuickCheckpointRules.DefaultMaxPreReload);
+				foreach (var item in toDelete)
+				{
+					try
+					{
+						if (!string.IsNullOrEmpty(item.FullPath) && File.Exists(item.FullPath))
+							File.Delete(item.FullPath);
+					}
+					catch (System.Exception ex)
+					{
+						DebugConsole.LogWarning($"[QuickSL] Deleting old checkpoint {item.FileName} failed: {ex.Message}");
+					}
+				}
+			}
+			catch (System.Exception ex)
+			{
+				DebugConsole.LogWarning($"[QuickSL] PruneOldCheckpoints failed: {ex.Message}");
+			}
+		}
+
+		public static bool ReloadCheckpoint(string checkpointPath, out string error)
+		{
+			error = string.Empty;
+			if (!MultiplayerSession.IsHost || !MultiplayerSession.InActiveSession || !Utils.IsInGame())
+			{
+				error = "not hosting in game";
+				return false;
+			}
+			if (IsReloading || GameServerHardSync.IsHardSyncInProgress)
+			{
+				error = "a reload or hard sync is already in progress";
+				return false;
+			}
+			if (string.IsNullOrEmpty(checkpointPath) || !File.Exists(checkpointPath))
+			{
+				error = "checkpoint file not found";
+				return false;
+			}
+
+			string activeSave = SaveLoader.GetActiveSaveFilePath();
+			if (string.IsNullOrEmpty(activeSave))
+			{
+				error = "active save path is empty";
+				return false;
+			}
+
+			IsReloading = true;
+			QuickCheckpointScreen.Close("reload");
+			PauseScreen.Instance?.Show(false);
+			CoroutineRunner.RunOne(ReloadHostCoroutine(checkpointPath, activeSave));
+			return true;
+		}
+
+		private static IEnumerator ReloadHostCoroutine(string checkpointPath, string activeSavePath)
+		{
+			string fileName = Path.GetFileName(checkpointPath);
+			DebugConsole.Log($"[QuickSL] Starting multiplayer rollback reload to {fileName}...");
+			try
+			{
+				MultiplayerPauseHold.Acquire(PauseHoldReason.HardSync, "quick sl reload");
+				// Save a pre-reload backup so an accidental SL can always be rolled forward.
+				SaveCheckpoint(QuickCheckpointKind.PreReload, silent: true);
+
+				string label = FormatLabel(checkpointPath);
+				string clientMsg = string.Format(SM.QUICK_SL_CLIENT_WAITING, label);
+				string hostMsg = string.Format(SM.QUICK_SL_HOST_RELOADING, label);
+
+				MultiplayerOverlay.Show(hostMsg);
+				PacketSender.SendToAllClients(new HostReloadingPacket(clientMsg));
+			}
+			catch (System.Exception ex)
+			{
+				DebugConsole.LogWarning($"[QuickSL] Pre-reload notify failed: {ex}");
+			}
+
+			// Give the transport time to flush HostReloadingPacket to all connected clients.
+			yield return new WaitForSecondsRealtime(0.45f);
+
+			try
+			{
+				// Copy checkpoint over the colony's active save so ONI's save pointer & future saves stay intact.
+				string fullSrc = Path.GetFullPath(checkpointPath);
+				string fullDst = Path.GetFullPath(activeSavePath);
+				if (!string.Equals(fullSrc, fullDst, System.StringComparison.OrdinalIgnoreCase))
+				{
+					string dstDir = Path.GetDirectoryName(fullDst);
+					if (!string.IsNullOrEmpty(dstDir))
+						Directory.CreateDirectory(dstDir);
+					File.Copy(fullSrc, fullDst, overwrite: true);
+				}
+
+				MultiplayerSession.ShouldHostAfterLoad = true;
+				NetworkConfig.Stop();
+				NetworkIdentityRegistry.Clear();
+				MultiplayerSession.PlayerCursors.Clear();
+				SaveHelper.CloseWorldUiBeforeReload();
+
+				DebugConsole.Log($"[QuickSL] Calling LoadScreen.DoLoad({fullDst})");
+				LoadScreen.DoLoad(fullDst);
+			}
+			catch (System.Exception ex)
+			{
+				IsReloading = false;
+				MultiplayerOverlay.Close();
+				DebugConsole.LogWarning($"[QuickSL] Reload failed: {ex}");
+			}
+		}
+
+		internal static void TickFromBehaviour()
+		{
+			if (!MultiplayerSession.IsHost || !MultiplayerSession.InActiveSession || !Utils.IsInGame())
+				return;
+			if (IsReloading || GameServerHardSync.IsHardSyncInProgress)
+				return;
+
+			// Auto-checkpoint cadence check
+			var clock = GameClock.Instance;
+			var speed = SpeedControlScreen.Instance;
+			if (clock != null && speed != null)
+			{
+				if (Scheduler.ShouldAutoSave(CurrentInterval, clock.GetTime(), Time.unscaledDeltaTime, speed.IsPaused))
+				{
+					SaveCheckpoint(QuickCheckpointKind.Auto);
+				}
+			}
+
+			// Host hotkeys: Ctrl+F5 (Quick Save), Ctrl+F9 (Quick Load dialog)
+			bool ctrl = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
+			if (!ctrl || IsTextInputFocused())
+				return;
+
+			if (Input.GetKeyDown(KeyCode.F5))
+			{
+				SaveCheckpoint(QuickCheckpointKind.Manual);
+			}
+			else if (Input.GetKeyDown(KeyCode.F9))
+			{
+				QuickCheckpointScreen.Toggle();
+			}
+		}
+
+		private static bool IsTextInputFocused()
+		{
+			var selected = EventSystem.current != null ? EventSystem.current.currentSelectedGameObject : null;
+			if (selected == null)
+				return false;
+			return selected.GetComponent<TMPro.TMP_InputField>() != null
+				|| selected.GetComponent<UnityEngine.UI.InputField>() != null;
+		}
+
+		public static string FormatLabel(string path)
+		{
+			string name = Path.GetFileName(path);
+			if (QuickCheckpointRules.TryParseFileName(name, out var meta) && meta != null)
+				return FormatLabel(meta);
+			return name;
+		}
+
+		public static string FormatLabel(QuickCheckpointMeta meta)
+		{
+			string kind = KindLabel(meta.Kind);
+			return string.Format(CultureInfo.InvariantCulture, "[{0}] 第 {1} 周期 {2:D2}% ({3:HH:mm:ss})", kind, meta.Cycle, meta.CyclePercent, meta.TimestampLocal);
+		}
+
+		public static string KindLabel(QuickCheckpointKind kind) => kind switch
+		{
+			QuickCheckpointKind.Manual => SM.QUICK_SL_KIND_MANUAL,
+			QuickCheckpointKind.PreReload => SM.QUICK_SL_KIND_PRERELOAD,
+			_ => SM.QUICK_SL_KIND_AUTO,
+		};
+
+		public static string IntervalLabel(QuickCheckpointInterval interval) => interval switch
+		{
+			QuickCheckpointInterval.Off => SM.QUICK_SL_INT_OFF,
+			QuickCheckpointInterval.CycleQuarter => SM.QUICK_SL_INT_QUARTER,
+			QuickCheckpointInterval.CycleHalf => SM.QUICK_SL_INT_HALF,
+			QuickCheckpointInterval.CycleFull => SM.QUICK_SL_INT_FULL,
+			QuickCheckpointInterval.Real3Min => SM.QUICK_SL_INT_3M,
+			QuickCheckpointInterval.Real5Min => SM.QUICK_SL_INT_5M,
+			_ => SM.QUICK_SL_INT_HALF,
+		};
+
+		// ---- TestHarness: sl [list NAME|save [auto|manual]|load [latest|INDEX]|interval VALUE|open|close] ----
+		public static string Command(string[] a, System.Func<string, object, string> writeJson)
+		{
+			string sub = a.Length > 1 ? a[1].ToLowerInvariant() : "list";
+			switch (sub)
+			{
+				case "list":
+				{
+					var list = ListCheckpoints();
+					var rows = new List<object>(list.Count);
+					for (int i = 0; i < list.Count; i++)
+					{
+						var m = list[i];
+						rows.Add(new Dictionary<string, object>
+						{
+							["index"] = i,
+							["file"] = m.FileName,
+							["kind"] = m.Kind.ToString(),
+							["cycle"] = m.Cycle,
+							["percent"] = m.CyclePercent,
+							["bytes"] = m.FileSizeBytes,
+							["time"] = m.TimestampLocal.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture),
+						});
+					}
+					var payload = new Dictionary<string, object>
+					{
+						["interval"] = CurrentInterval.ToString(),
+						["maxAuto"] = MaxAutoCount,
+						["reloading"] = IsReloading,
+						["count"] = list.Count,
+						["checkpoints"] = rows,
+					};
+					string name = a.Length > 2 ? a[2] : "list";
+					return writeJson("sl_" + name, payload) + $" interval={CurrentInterval} count={list.Count} reloading={IsReloading}";
+				}
+				case "save":
+				{
+					var kind = a.Length > 2 && a[2].ToLowerInvariant() == "auto"
+						? QuickCheckpointKind.Auto
+						: QuickCheckpointKind.Manual;
+					var saved = SaveCheckpoint(kind);
+					return saved != null
+						? $"saved {saved.FileName} cycle={saved.Cycle} pct={saved.CyclePercent} bytes={saved.FileSizeBytes}"
+						: "save failed";
+				}
+				case "load":
+				{
+					var list = ListCheckpoints();
+					if (list.Count == 0) return "load failed: no checkpoints";
+					int idx = 0;
+					if (a.Length > 2 && a[2].ToLowerInvariant() != "latest")
+					{
+						if (!int.TryParse(a[2], NumberStyles.None, CultureInfo.InvariantCulture, out idx) || idx < 0 || idx >= list.Count)
+							return $"load failed: invalid index '{a[2]}' (count={list.Count})";
+					}
+					var target = list[idx];
+					if (!ReloadCheckpoint(target.FullPath, out string err))
+						return $"load failed: {err}";
+					return $"reloading {target.FileName} cycle={target.Cycle} pct={target.CyclePercent}";
+				}
+				case "interval":
+				{
+					if (a.Length < 3) return $"interval={CurrentInterval}";
+					if (!QuickCheckpointRules.TryParseInterval(a[2], out var parsed))
+						return $"interval failed: unknown '{a[2]}'";
+					CurrentInterval = parsed;
+					return $"interval={CurrentInterval}";
+				}
+				case "open":
+					QuickCheckpointScreen.Open();
+					return $"open={QuickCheckpointScreen.IsOpen}";
+				case "close":
+					QuickCheckpointScreen.Close("harness");
+					return $"open={QuickCheckpointScreen.IsOpen}";
+				default:
+					return "usage: sl [list NAME|save [auto|manual]|load [latest|INDEX]|interval off|quarter|half|full|3m|5m|open|close]";
+			}
+		}
+	}
+
+	internal sealed class QuickCheckpointBehaviour : MonoBehaviour
+	{
+		private void Update()
+		{
+			try
+			{
+				QuickCheckpointService.TickFromBehaviour();
+			}
+			catch (System.Exception ex)
+			{
+				DebugConsole.LogWarning($"[QuickSL] Behaviour update failed: {ex.Message}");
+			}
+		}
+	}
+}

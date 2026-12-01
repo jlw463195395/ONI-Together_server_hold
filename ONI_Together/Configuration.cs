@@ -166,6 +166,22 @@ namespace ONI_Together
             set => Host.Server.RocketSync = value;
         }
 
+        [Option("STRINGS.UI.CONFIGURATION.TITLES.SERVER_MODE.QUICK_SL_INTERVAL", "STRINGS.UI.CONFIGURATION.TOOLTIPS.SERVER_MODE.QUICK_SL_INTERVAL", "STRINGS.UI.CONFIGURATION.HEADERS.A_SERVER_MODE")]
+        [JsonIgnore]
+        public Shared.ServerMode.QuickCheckpointInterval QuickCheckpointInterval
+        {
+            get => Host.Server.QuickCheckpointInterval;
+            set => Host.Server.QuickCheckpointInterval = value;
+        }
+
+        [Option("STRINGS.UI.CONFIGURATION.TITLES.SERVER_MODE.QUICK_SL_MAX_COUNT", "STRINGS.UI.CONFIGURATION.TOOLTIPS.SERVER_MODE.QUICK_SL_MAX_COUNT", "STRINGS.UI.CONFIGURATION.HEADERS.A_SERVER_MODE")]
+        [JsonIgnore]
+        public int QuickCheckpointMaxCount
+        {
+            get => Host.Server.QuickCheckpointMaxCount;
+            set => Host.Server.QuickCheckpointMaxCount = Mathf.Clamp(value, 2, 20);
+        }
+
         [Option("STRINGS.UI.CONFIGURATION.TITLES.CLIENT_SETTINGS.MAX_MESSAGES_PER_POLL", "STRINGS.UI.CONFIGURATION.TOOLTIPS.CLIENT_SETTINGS.MAX_MESSAGES_PER_POLL", "STRINGS.UI.CONFIGURATION.HEADERS.B_CLIENT_SETTINGS")]
         [JsonIgnore]
         public int ClientMaxMessagesPerPoll
@@ -397,11 +413,14 @@ namespace ONI_Together
         // Legacy setting from before the interval option. Only read to migrate old configs.
         [JsonProperty("HardSyncAtCycleStart")] public bool LegacyHardSyncAtCycleStart { get; set; } = false;
         [JsonProperty] public int HardSyncCycleInterval { get; set; } = 0;
-        [JsonProperty] public bool PauseSimOnPlayerDisconnect { get; set; } = false;
+        [JsonProperty] public bool PauseSimOnPlayerDisconnect { get; set; } = true;
         [JsonProperty] public ServerTickRate TickRate { get; set; } = ServerTickRate.TPS_60;
         // Give back the mod's own pause (server start, join, hard sync) once every player is ready;
-        // false keeps the game paused, and one unpause resumes it. A player's pause always stays.
-        [JsonProperty] public bool ResumeWhenAllReady { get; set; } = true;
+        // false (default) keeps the game paused so players manually unpause once everyone is ready.
+        [JsonProperty] public bool ResumeWhenAllReady { get; set; } = false;
+        // Quick SL automatic checkpoint cadence and rolling retention cap.
+        [JsonProperty] public Shared.ServerMode.QuickCheckpointInterval QuickCheckpointInterval { get; set; } = Shared.ServerMode.QuickCheckpointInterval.CycleHalf;
+        [JsonProperty] public int QuickCheckpointMaxCount { get; set; } = Shared.ServerMode.QuickCheckpointRules.DefaultMaxAuto;
         // Server use: keep the game paused while no player is connected. ONI_TOGETHER_SERVER=1 forces both on.
         [JsonProperty] public bool PauseWhileEmpty { get; set; } = false;
         // Shared universe: the host does not play (dedicated server), so it claims no home and the start world with its

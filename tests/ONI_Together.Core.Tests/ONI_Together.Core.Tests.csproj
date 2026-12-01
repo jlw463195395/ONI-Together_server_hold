@@ -11,6 +11,7 @@
     <Compile Include="../../Shared/Networking/RecentPlacementTracker.cs" Link="Production/RecentPlacementTracker.cs" />
     <Compile Include="../../Shared/Networking/HostAddressDetector.cs" Link="Production/HostAddressDetector.cs" />
     <Compile Include="../../Shared/ServerMode/PauseHold.cs" Link="Production/PauseHold.cs" />
+    <Compile Include="../../Shared/ServerMode/QuickCheckpointRules.cs" Link="Production/QuickCheckpointRules.cs" />
     <Compile Include="../../Shared/Diagnostics/EntityRecord.cs" Link="Production/EntityRecord.cs" />
     <Compile Include="../../Shared/Diagnostics/EntityDiff.cs" Link="Production/EntityDiff.cs" />
     <Compile Include="../../Shared/Diagnostics/EntityOrigin.cs" Link="Production/EntityOrigin.cs" />

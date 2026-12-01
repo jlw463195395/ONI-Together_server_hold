@@ -497,13 +497,12 @@ namespace ONI_Together.Misc
             }
         }
 
-        public static void PauseSimOnPlayerLeft()
+        public static void PauseSimOnPlayerLeft(string playerName = null)
         {
-	        if (!MultiplayerSession.IsHost) return;
-	        if (!Configuration.Instance.PauseSimOnPlayerDisconnect) return;
-	        
-	        if(!SpeedControlScreen.Instance.IsPaused)
-				SpeedControlScreen.Instance.TogglePause(false);
+	        if (!MultiplayerSession.IsHost || !MultiplayerSession.InActiveSession) return;
+	        if (!(Configuration.Instance?.Host?.Server?.PauseSimOnPlayerDisconnect ?? true)) return;
+
+	        ONI_Together.ServerMode.MultiplayerPauseHold.OnPlayerDisconnected(playerName);
         }
 
         public static string CompressString(string text)

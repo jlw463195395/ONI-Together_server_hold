@@ -31,6 +31,8 @@ namespace ONI_Together.Networking
 		private static CachedConnectionInfo? _cachedConnectionInfo = null;
 
 		public static bool IsHardSyncInProgress = false;
+		public static bool IsWaitingForHostReload { get; private set; }
+		private static int _hostReloadToken = 0;
 		private static bool _modVerificationSent = false;
 
 		// Auto-reconnect state
@@ -298,7 +300,22 @@ namespace ONI_Together.Networking
 				return;
 			}
 
-			DebugConsole.Log($"[GameClient] ContinueConnectionFlow - IsInMenu: {Utils.IsInMenu()}, IsInGame: {Utils.IsInGame()}, HardSyncInProgress: {IsHardSyncInProgress}");
+			DebugConsole.Log($"[GameClient] ContinueConnectionFlow - IsInMenu: {Utils.IsInMenu()}, IsInGame: {Utils.IsInGame()}, HardSyncInProgress: {IsHardSyncInProgress}, WaitingForHostReload: {IsWaitingForHostReload}");
+
+			if (IsWaitingForHostReload)
+			{
+				DebugConsole.Log("[GameClient] Reconnected after host Quick SL reload - requesting rolled-back save file");
+				IsWaitingForHostReload = false;
+				_cachedConnectionInfo = null;
+				PacketHandler.readyToProcess = true;
+				ReadyManager.SendReadyStatusPacket(ClientReadyState.Unready);
+				MultiplayerOverlay.Show(STRINGS.UI.SERVER_MODE.QUICK_SL_CLIENT_DOWNLOADING);
+				PacketSender.SendToHost(new SaveFileRequestPacket
+				{
+					Requester = MultiplayerSession.LocalUserID
+				});
+				return;
+			}
 
 			ReadyManager.SendReadyStatusPacket(ClientReadyState.Unready);
 
@@ -420,8 +437,99 @@ namespace ONI_Together.Networking
 			_reconnectAttempt = 0;
 		}
 
+		public static void BeginHostReloadWait(string message)
+		{
+			if (MultiplayerSession.IsHost)
+				return;
+
+			int token = ++_hostReloadToken;
+			IsWaitingForHostReload = true;
+			IsHardSyncInProgress = false;
+			ResetReconnectState();
+			CacheCurrentServer();
+
+			string display = string.IsNullOrWhiteSpace(message)
+				? (string)STRINGS.UI.SERVER_MODE.QUICK_SL_CLIENT_WAITING
+				: message;
+			MultiplayerOverlay.Show(display);
+
+			try { Disconnect(); }
+			catch (Exception ex) { DebugConsole.LogWarning($"[GameClient] Disconnect during host reload wait failed: {ex.Message}"); }
+
+			CoroutineRunner.RunOne(WaitAndReconnectAfterHostReloadCoroutine(token));
+		}
+
+		public static void CancelHostReloadWait()
+		{
+			if (!IsWaitingForHostReload)
+				return;
+			IsWaitingForHostReload = false;
+			_hostReloadToken++;
+		}
+
+		private static IEnumerator WaitAndReconnectAfterHostReloadCoroutine(int token)
+		{
+			// Let the host stop its server and start LoadScreen.DoLoad first.
+			yield return new WaitForSecondsRealtime(3.5f);
+
+			const int maxAttempts = 45; // ~115 s max
+			for (int attempt = 1; attempt <= maxAttempts; attempt++)
+			{
+				if (!IsWaitingForHostReload || token != _hostReloadToken)
+					yield break;
+
+				if (!_cachedConnectionInfo.HasValue)
+				{
+					DebugConsole.LogWarning("[GameClient] No cached server info while waiting for host reload.");
+					break;
+				}
+
+				if (State == ClientState.Disconnected || State == ClientState.Error)
+				{
+					var info = _cachedConnectionInfo.Value;
+					DebugConsole.Log($"[GameClient] Host reload reconnect attempt {attempt}/{maxAttempts}...");
+					try
+					{
+						if (NetworkConfig.IsSteamConfig())
+						{
+							MultiplayerSession.HostUserID = info.HostSteamID;
+							ConnectToHost(showLoadingScreen: false);
+						}
+						else if (NetworkConfig.IsLanConfig())
+						{
+							ConnectToHost(showLoadingScreen: false, ip: info.ServerIp, port: info.ServerPort);
+						}
+						else if (NetworkConfig.IsCustomConfig)
+						{
+							ConnectToHost(showLoadingScreen: false);
+						}
+					}
+					catch (Exception ex)
+					{
+						DebugConsole.LogWarning($"[GameClient] Host reload reconnect attempt {attempt} failed: {ex.Message}");
+					}
+				}
+
+				yield return new WaitForSecondsRealtime(2.5f);
+			}
+
+			if (IsWaitingForHostReload && token == _hostReloadToken)
+			{
+				IsWaitingForHostReload = false;
+				DebugConsole.LogWarning("[GameClient] Timed out waiting for host to finish Quick SL reload.");
+				CoroutineRunner.RunOne(ShowMessageAndReturnToTitle(
+					STRINGS.UI.MP_OVERLAY.CLIENT.LITENETLIB.CONNECTION_TIMED_OUT,
+					STRINGS.UI.SERVER_MODE.QUICK_SL_CLIENT_TIMEOUT));
+			}
+		}
+
 		private static IEnumerator ShowMessageAndReturnToTitle(string reason = "", string message = "")
 		{
+			if (IsWaitingForHostReload)
+			{
+				DebugConsole.Log($"[GameClient] Suppressing return-to-title while waiting for host reload ({reason})");
+				yield break;
+			}
 			// Auto-reconnect on transient network drops while in game (not on host close, kick, or protocol mismatch)
 			bool isTransientDrop =
 				string.IsNullOrEmpty(reason)
