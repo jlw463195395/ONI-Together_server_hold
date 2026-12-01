@@ -322,7 +322,9 @@ namespace ONI_Together.ServerMode
 
 		private static bool IsTextInputFocused()
 		{
-			var selected = EventSystem.current != null ? EventSystem.current.currentSelectedGameObject : null;
+			var selected = UnityEngine.EventSystems.EventSystem.current != null
+				? UnityEngine.EventSystems.EventSystem.current.currentSelectedGameObject
+				: null;
 			if (selected == null)
 				return false;
 			return selected.GetComponent<TMPro.TMP_InputField>() != null
