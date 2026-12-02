@@ -25,7 +25,7 @@ namespace ONI_Together.Patches.World.Buildings
 
 				if (!MultiplayerSession.InActiveSession || !MultiplayerSession.IsHost)
 					return;
-				if (__instance.IsNullOrDestroyed())
+				if (__instance.IsNullOrDestroyed() || __instance.GetNetId() == 0)
 					return;
 				PacketSender.SendToAllClients(new OperationalStatePacket(__instance));
 			}
@@ -39,7 +39,7 @@ namespace ONI_Together.Patches.World.Buildings
 
 				if (!MultiplayerSession.InActiveSession || !MultiplayerSession.IsHost)
 					return;
-				if (__instance.IsNullOrDestroyed())
+				if (__instance.IsNullOrDestroyed() || __instance.GetNetId() == 0)
 					return;
 				PacketSender.SendToAllClients(new OperationalStatePacket(__instance));
 			}
@@ -53,7 +53,7 @@ namespace ONI_Together.Patches.World.Buildings
 
 				if (!MultiplayerSession.InActiveSession || !MultiplayerSession.IsHost)
 					return;
-				if (__instance.IsNullOrDestroyed())
+				if (__instance.IsNullOrDestroyed() || __instance.GetNetId() == 0)
 					return;
 				PacketSender.SendToAllClients(new OperationalStatePacket(__instance));
 			}

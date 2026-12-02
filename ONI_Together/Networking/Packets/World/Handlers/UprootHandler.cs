@@ -13,6 +13,23 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 
 		public int[] SupportedConfigHashes => _hashes;
 
+		public static Uprootable FindUprootableAtCell(int cell)
+		{
+			if (!Grid.IsValidCell(cell)) return null;
+
+			var plantObj = Grid.Objects[cell, (int)ObjectLayer.Plants];
+			if (plantObj != null && plantObj.TryGetComponent<Uprootable>(out var plantUprootable))
+				return plantUprootable;
+
+			for (int layer = 0; layer < (int)ObjectLayer.NumLayers; layer++)
+			{
+				var obj = Grid.Objects[cell, layer];
+				if (obj != null && obj.TryGetComponent<Uprootable>(out var uprootable))
+					return uprootable;
+			}
+			return null;
+		}
+
 		public bool TryApplyConfig(GameObject go, BuildingConfigPacket packet)
 		{
 			using var _ = Profiler.Scope();
@@ -24,22 +41,10 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 			if (!Grid.IsValidCell(packet.Cell)) return false;
 
 			// Find the plant at the cell - check the go first, then search grid objects
-			Uprootable uprootable = go.GetComponent<Uprootable>();
+			Uprootable uprootable = go != null ? go.GetComponent<Uprootable>() : null;
 
 			if (uprootable == null)
-			{
-				// Search for the plant entity at this cell
-				// Plants can be on different object layers
-				for (int layer = 0; layer < (int)ObjectLayer.NumLayers; layer++)
-				{
-					var obj = Grid.Objects[packet.Cell, layer];
-					if (obj != null)
-					{
-						uprootable = obj.GetComponent<Uprootable>();
-						if (uprootable != null) break;
-					}
-				}
-			}
+				uprootable = FindUprootableAtCell(packet.Cell);
 
 			if (uprootable == null) return false;
 

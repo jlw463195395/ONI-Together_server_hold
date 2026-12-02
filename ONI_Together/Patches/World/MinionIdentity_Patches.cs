@@ -35,6 +35,8 @@ namespace ONI_Together.Patches.World
 
 				if (ApplyingPacket)
 					return;
+				if (__instance == null || !__instance.addToIdentityList)
+					return;
 				int netId = __instance.GetNetId();
 				if (netId == 0)
 				{

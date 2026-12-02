@@ -21,6 +21,9 @@ namespace ONI_Together.Patches.Duplicant
 			// Check if we are currently applying a packet to avoid loops
 			if (DuplicantPriorityPacket.IsApplying) return;
 
+			if (__instance.TryGetComponent<MinionIdentity>(out var minion) && !minion.addToIdentityList)
+				return;
+
 			var identity = __instance.GetComponent<NetworkIdentity>();
 			if (identity != null && identity.NetId == 0)
 			{

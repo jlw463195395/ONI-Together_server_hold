@@ -322,13 +322,7 @@ namespace ONI_Together.ServerMode
 
 		private static bool IsTextInputFocused()
 		{
-			var selected = UnityEngine.EventSystems.EventSystem.current != null
-				? UnityEngine.EventSystems.EventSystem.current.currentSelectedGameObject
-				: null;
-			if (selected == null)
-				return false;
-			return selected.GetComponent<TMPro.TMP_InputField>() != null
-				|| selected.GetComponent<UnityEngine.UI.InputField>() != null;
+			return ONI_Together.Misc.Utils.IsAnyTextInputFocused();
 		}
 
 		public static string FormatLabel(string path)

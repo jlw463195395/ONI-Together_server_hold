@@ -248,7 +248,7 @@ namespace ONI_Together.Patches.KleiPatches
 
 				try
 				{
-					if (!Utils.IsHostMinion(__instance))
+					if (!Utils.IsHostMinion(__instance) || __instance.GetNetId() == 0)
 						return;
 
 					PacketSender.SendToAllClients(new SymbolVisibilityTogglePacket(__instance, symbol, is_visible));

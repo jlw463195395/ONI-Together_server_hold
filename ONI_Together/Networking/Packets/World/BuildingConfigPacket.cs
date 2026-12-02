@@ -34,6 +34,7 @@ namespace ONI_Together.Networking.Packets.World
 		public string StringValue = ""; // For tag names and text fields
 
 		public static bool IsApplyingPacket = false;
+		private static readonly int UprootPlantHash = "UprootPlant".GetHashCode();
         
 		// Delay refreshing because things like storage lockers cause lag
 		private static float _lastRefreshTime = -999f;
@@ -78,7 +79,35 @@ namespace ONI_Together.Networking.Packets.World
 
 			//DebugConsole.Log($"[BuildingConfigPacket] Received a config update packet. NetId={NetId}, Cell={Cell}");
 
-			if (!NetworkIdentityRegistry.TryGet(NetId, out var identity) || identity == null)
+			// UprootPlant packets target plants by Cell with NetId == 0. Never fall through to
+			// ObjectLayer.Building or OverrideNetId(0) on a construction site sitting over the plant.
+			if (ConfigHash == UprootPlantHash && NetId == 0)
+			{
+				var uprootable = UprootHandler.FindUprootableAtCell(Cell);
+				if (uprootable == null)
+					return;
+
+				try
+				{
+					IsApplyingPacket = true;
+					ApplyConfig(uprootable.gameObject);
+				}
+				finally
+				{
+					Task.Run(async () =>
+					{
+						await Task.Delay(15);
+						IsApplyingPacket = false;
+					});
+				}
+
+				if (MultiplayerSession.IsHost)
+					PacketSender.SendToAllExcluding(this, new HashSet<ulong> { MultiplayerSession.HostUserID, Sender });
+				return;
+			}
+
+			NetworkIdentity identity = null;
+			if (NetId == 0 || !NetworkIdentityRegistry.TryGet(NetId, out identity) || identity == null)
 			{
 				// Attempt to find building by cell
 				if (Grid.IsValidCell(Cell))
@@ -89,14 +118,22 @@ namespace ONI_Together.Networking.Packets.World
 					if (buildingGO != null)
 					{
 						identity = buildingGO.GetComponent<NetworkIdentity>();
-						if (identity)
+						if (NetId != 0)
 						{
-							identity.OverrideNetId(NetId); // Override properly from the host
+							if (identity)
+							{
+								identity.OverrideNetId(NetId); // Override properly from the host
+							}
+							else
+							{
+								identity = buildingGO.AddOrGet<NetworkIdentity>();
+								identity.NetId = NetId; // Client forces the NetId from Host
+								identity.RegisterIdentity();
+							}
 						}
-						else
+						else if (identity == null)
 						{
 							identity = buildingGO.AddOrGet<NetworkIdentity>();
-							identity.NetId = NetId; // Client forces the NetId from Host
 							identity.RegisterIdentity();
 						}
 
@@ -166,7 +203,8 @@ namespace ONI_Together.Networking.Packets.World
 
             try
             {
-                if (go.TryGetComponent<KSelectable>(out var selectable) && SelectTool.Instance.selected == selectable)
+                if (Utils.IsAnyTextInputFocused()) return;
+                if (go.TryGetComponent<KSelectable>(out var selectable) && SelectTool.Instance != null && SelectTool.Instance.selected == selectable)
                 {
                     SelectTool.Instance.Select(null, true);
                     SelectTool.Instance.Select(selectable, true);

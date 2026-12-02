@@ -205,11 +205,33 @@ namespace ONI_Together.Misc
 				return false;
 			return true;
 		}
+		public static bool IsAnyTextInputFocused(GameObject ignoreRoot = null)
+		{
+			var es = UnityEngine.EventSystems.EventSystem.current;
+			var selected = es != null ? es.currentSelectedGameObject : null;
+			if (selected == null)
+				return false;
+			if (ignoreRoot != null && (selected == ignoreRoot || selected.transform.IsChildOf(ignoreRoot.transform)))
+				return false;
+			var tmp = selected.GetComponentInParent<TMP_InputField>();
+			if (tmp != null && tmp.isFocused)
+				return true;
+			var legacy = selected.GetComponentInParent<UnityEngine.UI.InputField>();
+			if (legacy != null && legacy.isFocused)
+				return true;
+			var screen = selected.GetComponentInParent<KScreen>();
+			if (screen != null && screen.isEditing)
+				return true;
+			return false;
+		}
 		public static void RefreshIfSelected(MonoBehaviour behavior)
 		{
 			using var _ = Profiler.Scope();
 
 			if (behavior.IsNullOrDestroyed() || !behavior.TryGetComponent<KSelectable>(out var selectable))
+				return;
+
+			if (IsAnyTextInputFocused())
 				return;
 
 			if(SelectTool.Instance?.selected == selectable)

@@ -24,7 +24,12 @@ namespace ONI_Together.Patches.KleiPatches
 		{
 			// Broader than IsHostMinion: covers bottlers / storage bins / any networked
 			// building that uses SymbolOverrideController for visual state (Bug-G).
-			// Still rejects non-networked GameObjects (previews, particles) via NetId==0.
+			// Rejects non-networked GameObjects (previews, particles) via NetId==0 and
+			// UI preview duplicants (Printing Pod / DGSM cards) via addToIdentityList==false.
+			if (soc == null)
+				return false;
+			if (soc.TryGetComponent<MinionIdentity>(out var minion) && !minion.addToIdentityList)
+				return false;
 			return Utils.IsHostEntityWithNetId(soc, out _);
 		}
 

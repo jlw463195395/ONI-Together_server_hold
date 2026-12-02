@@ -71,6 +71,9 @@ public static class DuplicantSpawnPatch
 	{
 		using var _ = Profiler.Scope();
 
+		if (go != null && go.TryGetComponent<MinionIdentity>(out var minion) && !minion.addToIdentityList)
+			return;
+
 		go.AddOrGet<MinionMultiplayerInitializer>();
 	}
 }

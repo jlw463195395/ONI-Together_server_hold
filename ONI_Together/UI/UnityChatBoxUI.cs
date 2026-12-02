@@ -46,8 +46,10 @@ namespace ONI_Together.UI
 
 		public UnityChatBoxUI() : base()
 		{
-			ConsumeMouseScroll = true;
 		}
+
+		private float _lastExternalInputTime = -10f;
+		private const float ExternalInputSubmitCooldownSec = 0.25f;
 
 		public static UnityChatBoxUI Instance = null;
 
@@ -152,7 +154,12 @@ namespace ONI_Together.UI
 				Refresh();
 				Debug.Log("Chatbox Loc position: " + transform.localPosition);
 			}
-			this.ConsumeMouseScroll = show;
+			else if (MsgInput != null && MsgInput.isEditing)
+			{
+				MsgInput.ExternalStopEditing();
+			}
+			if (IsActive())
+				this.ConsumeMouseScroll = show;
 		}
 		public override void OnPrefabInit()
 		{
@@ -237,7 +244,13 @@ namespace ONI_Together.UI
 		}
 		public static bool IsFocused()
 		{
-			return Instance != null && Instance.MsgInput?.isEditing == true;
+			return Instance != null
+				&& Instance.gameObject != null
+				&& Instance.gameObject.activeInHierarchy
+				&& Instance.MsgInput != null
+				&& Instance.MsgInput.isEditing
+				&& Instance.MsgInput.inputField != null
+				&& Instance.MsgInput.inputField.isFocused;
 		}
 
 		void RestoreSavedPosition()
@@ -305,7 +318,13 @@ namespace ONI_Together.UI
 		}
 		public override float GetSortKey()
 		{
-			return mouseOver || MsgInput.isEditing ? 100 : base.GetSortKey();
+			return mouseOver || (MsgInput != null && MsgInput.isEditing) ? 100 : base.GetSortKey();
+		}
+
+		private void Update()
+		{
+			if (Utils.IsAnyTextInputFocused(gameObject) || (CameraController.Instance != null && CameraController.Instance.DisableUserCameraControl))
+				_lastExternalInputTime = Time.unscaledTime;
 		}
 
 
@@ -434,19 +453,33 @@ namespace ONI_Together.UI
 		public override void OnKeyDown(KButtonEvent e)
 		{
 			base.OnKeyDown(e);
-			if (mouseOver)
+			if (MsgInput == null)
+				return;
+
+			if (MsgInput.isEditing)
 			{
-				if (e.TryConsume(Action.Escape) && MsgInput.isEditing)
-				{
+				if (e.TryConsume(Action.Escape))
 					MsgInput.ExternalStopEditing();
-				}
+				else
+					e.TryConsume(Action.DialogSubmit);
+				return;
 			}
-			if (e.TryConsume(Action.DialogSubmit) && !MsgInput.isEditing)
+
+			if (!gameObject.activeInHierarchy)
+				return;
+
+			// Do not hijack Enter/Escape while the player is typing in another rename/input box
+			// (EditableTitleBar, schedule title, search filter, IME confirmation, etc.).
+			bool externalInputActive = Utils.IsAnyTextInputFocused(gameObject)
+				|| (CameraController.Instance != null && CameraController.Instance.DisableUserCameraControl)
+				|| (Time.unscaledTime - _lastExternalInputTime) < ExternalInputSubmitCooldownSec;
+			if (externalInputActive)
+				return;
+
+			if (e.TryConsume(Action.DialogSubmit))
 			{
 				MsgInput.ExternalStartEditing();
 			}
-			e.TryConsume(Action.DialogSubmit);
-			e.TryConsume(Action.Escape);
 		}
 		public static bool ChatActive => Instance.gameObject.activeSelf;
 

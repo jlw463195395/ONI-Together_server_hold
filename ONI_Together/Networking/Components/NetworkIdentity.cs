@@ -35,6 +35,11 @@ namespace ONI_Together.Networking.Components
 				return;
 			}
 
+			// Preview/UI duplicants (Printing Pod / CharacterContainer / DGSM cards) have
+			// addToIdentityList == false and never exist as world entities on clients.
+			if (TryGetComponent<MinionIdentity>(out var previewMinion) && !previewMinion.addToIdentityList)
+				return;
+
 			// Try to handle deterministic ID for buildings first
 			if (NetId == 0)
 			{

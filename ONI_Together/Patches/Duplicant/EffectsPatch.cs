@@ -15,6 +15,7 @@ namespace ONI_Together.Patches.Duplicant
 	internal class EffectsPatch
 	{
 		private static bool TogglingEffectFromPacket = false;
+		private static readonly HashedString RecTimeEffectHash = new HashedString("RecTimeEffect");
 
 		public static void AddEffect(Effects minionEffects, string effectId, bool shouldSave)
 		{
@@ -27,8 +28,10 @@ namespace ONI_Together.Patches.Duplicant
 			{
 				minionEffects.Add(newEffect, shouldSave);
 			}
-			else
+			else if (!string.Equals(effectId, "RecTimeEffect", StringComparison.Ordinal))
+			{
 				DebugConsole.LogWarning("Could not find effect with id " + effectId);
+			}
 
 			TogglingEffectFromPacket = false;
 		}
@@ -59,6 +62,14 @@ namespace ONI_Together.Patches.Duplicant
 					return true;
 				if (newEffect == null || !__instance.HasTag(GameTags.BaseMinion))
 					return true;
+				if (__instance.TryGetComponent<MinionIdentity>(out var minion) && !minion.addToIdentityList)
+					return true;
+				if (__instance.GetNetId() == 0)
+					return true;
+				// Dynamic per-instance effects (e.g. RecreationTimeMonitor's "RecTimeEffect") are not
+				// registered in Db.Get().effects and are simulated locally by clients; skip broadcasting.
+				if (string.IsNullOrEmpty(newEffect.Id) || Db.Get().effects.TryGet(newEffect.Id) == null)
+					return true;
 
 				// Clients also run Effects.Add locally: several game state machines
 				// use the returned EffectInstance directly (e.g. BionicOilMonitor.noOil,
@@ -87,15 +98,19 @@ namespace ONI_Together.Patches.Duplicant
 				using var _ = Profiler.Scope();
 
 				if (!MultiplayerSession.InActiveSession) return true;
+				if (effect_id == RecTimeEffectHash)
+					return true;
 				if (MultiplayerSession.IsClient && !TogglingEffectFromPacket)
 					return false;
 
 				if (!__instance.HasTag(GameTags.BaseMinion))
 					return true;
+				if (__instance.TryGetComponent<MinionIdentity>(out var minion) && !minion.addToIdentityList)
+					return true;
 
 				// Klei calls Effects.Remove even when the minion does not have the effect;
 				// skip broadcasting no-op removals to save bandwidth.
-				if (MultiplayerSession.IsHost && __instance.HasEffect(effect_id))
+				if (MultiplayerSession.IsHost && __instance.GetNetId() != 0 && __instance.HasEffect(effect_id))
 					PacketSender.SendToAllClients(new ToggleEffectPacket(__instance, effect_id));
 
 				return true;

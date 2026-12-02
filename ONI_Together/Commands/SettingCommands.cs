@@ -162,6 +162,8 @@ namespace ONI_Together.Commands
 		{
 			try
 			{
+				if (ONI_Together.Misc.Utils.IsAnyTextInputFocused())
+					return;
 				if (go.TryGetComponent<KSelectable>(out var selectable) && SelectTool.Instance != null && SelectTool.Instance.selected == selectable)
 				{
 					SelectTool.Instance.Select(null, true);

@@ -150,7 +150,8 @@ namespace UI.lib.UIcmp //Source: Aki
 		private void OnEditEnd(string input)
 		{
 			isEditing = false;
-			inputField.DeactivateInputField();
+			if (inputField != null)
+				inputField.DeactivateInputField();
 		}
 
 		public void ExternalStartEditing() => OnEditStart();
@@ -158,16 +159,20 @@ namespace UI.lib.UIcmp //Source: Aki
 		private void OnEditStart()
 		{
 			isEditing = true;
-			inputField.Select();
-			inputField.ActivateInputField();
+			if (inputField != null)
+			{
+				inputField.Select();
+				inputField.ActivateInputField();
+			}
 
-			KScreenManager.Instance.RefreshStack();
+			KScreenManager.Instance?.RefreshStack();
 		}
 		public void ExternalStopEditing()
 		{
 			isEditing = false;
-			inputField.DeactivateInputField();
-			KScreenManager.Instance.RefreshStack();
+			if (inputField != null)
+				inputField.DeactivateInputField();
+			KScreenManager.Instance?.RefreshStack();
 		}
 
 		public override void OnKeyDown(KButtonEvent e)
