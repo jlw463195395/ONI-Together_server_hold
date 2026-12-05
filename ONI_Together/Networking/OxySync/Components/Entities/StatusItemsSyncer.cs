@@ -46,7 +46,14 @@ namespace ONI_Together.Networking.OxySync.Components
         [SyncVar(Hook = nameof(OnStatusItemsChanged), SendMode = (int)PacketSendMode.ReliableImmediate)]
         private byte[] _statusBlob;
 
-        private float _syncTimer;
+        private static readonly HashSet<StatusItemsSyncer> _activeInstances = new HashSet<StatusItemsSyncer>();
+        private static readonly List<StatusItemsSyncer> _ownershipSnapshot = new List<StatusItemsSyncer>();
+
+        static StatusItemsSyncer()
+        {
+            PerPlayerOwnership.OnOwnershipChanged += OnGlobalOwnershipChanged;
+        }
+
         private readonly Dictionary<string, SyncedSlot> _activeSlots = new Dictionary<string, SyncedSlot>();
         private readonly List<Guid> _staleLocalScratch = new List<Guid>(4);
         private readonly Dictionary<string, StatusItemEntry> _desiredScratch = new Dictionary<string, StatusItemEntry>(8);
@@ -65,37 +72,25 @@ namespace ONI_Together.Networking.OxySync.Components
                 recieverType = StatusRecieverType.DUPLICANT;
                 InterestGroup = -1;
             }
+            _activeInstances.Add(this);
             base.OnSpawn();
         }
 
-        private void Update()
+        public override void OnCleanUp()
         {
-            if (!inSession)
-                return;
+            _activeInstances.Remove(this);
+            base.OnCleanUp();
+        }
 
-            if (!isServer)
-            {
-                // O(1) version check: only re-evaluate per-world notification visibility when claims change.
-                int ownershipVersion = PerPlayerOwnership.OwnershipVersion;
-                if (_lastOwnershipVersion == ownershipVersion)
-                    return;
-                _lastOwnershipVersion = ownershipVersion;
+        public override void OnForcedCleanUp()
+        {
+            _activeInstances.Remove(this);
+            base.OnForcedCleanUp();
+        }
 
-                if (_lastAppliedEntries != null && _selectable != null && !_selectable.IsNullOrDestroyed())
-                {
-                    int notifyState = ShouldNotifyLocally() ? 1 : 0;
-                    if (_lastNotifyState != -1 && notifyState != _lastNotifyState)
-                        Apply(_lastAppliedEntries);
-                }
-                return;
-            }
-
-            _syncTimer += UnityEngine.Time.unscaledDeltaTime;
-            if (_syncTimer < 0.5f)
-                return;
-            _syncTimer = 0f;
-
-            if (_selectable == null)
+        public override void RefreshHostSyncVars()
+        {
+            if (!inSession || !isServer || _selectable == null)
                 return;
 
             // Off-screen chunk entities receive a reliable full snapshot when a
@@ -105,6 +100,45 @@ namespace ONI_Together.Networking.OxySync.Components
                 return;
 
             TryUpdateStatusBlob(_selectable.GetStatusItemGroup());
+        }
+
+        private static void OnGlobalOwnershipChanged()
+        {
+            if (_activeInstances.Count == 0)
+                return;
+
+            int ownershipVersion = PerPlayerOwnership.OwnershipVersion;
+            _ownershipSnapshot.Clear();
+            foreach (var syncer in _activeInstances)
+                _ownershipSnapshot.Add(syncer);
+
+            for (int i = 0; i < _ownershipSnapshot.Count; i++)
+            {
+                var syncer = _ownershipSnapshot[i];
+                if (syncer == null || syncer.IsNullOrDestroyed())
+                {
+                    _activeInstances.Remove(syncer);
+                    continue;
+                }
+                if (!syncer.inSession || syncer.isServer)
+                    continue;
+                syncer.RefreshLocalNotifyVisibility(ownershipVersion);
+            }
+            _ownershipSnapshot.Clear();
+        }
+
+        private void RefreshLocalNotifyVisibility(int ownershipVersion)
+        {
+            if (_lastOwnershipVersion == ownershipVersion)
+                return;
+            _lastOwnershipVersion = ownershipVersion;
+
+            if (_lastAppliedEntries != null && _selectable != null && !_selectable.IsNullOrDestroyed())
+            {
+                int notifyState = ShouldNotifyLocally() ? 1 : 0;
+                if (_lastNotifyState != -1 && notifyState != _lastNotifyState)
+                    Apply(_lastAppliedEntries);
+            }
         }
 
         private static readonly byte[] EmptyStatusBlob = new byte[] { 0 };

@@ -403,7 +403,7 @@ namespace ONI_Together.Networking.OxySync.Components
 
                     totalChanges += ProcessBehaviourTick(behaviour, now);
 
-                    if ((Stopwatch.GetTimestamp() - startTicks) * StopwatchTicksToMs >= NON_TRANSFORM_BUDGET_MS)
+                    if ((visited & 63) == 0 && (Stopwatch.GetTimestamp() - startTicks) * StopwatchTicksToMs >= NON_TRANSFORM_BUDGET_MS)
                         break;
                 }
             }

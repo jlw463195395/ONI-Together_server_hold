@@ -20,9 +20,12 @@ namespace ONI_Together.SharedUniverse
 		/// <summary>Monotonically incremented whenever home claims or universe info change.</summary>
 		public static int OwnershipVersion { get; private set; }
 
+		internal static event System.Action OnOwnershipChanged;
+
 		internal static void NotifyOwnershipChanged()
 		{
 			OwnershipVersion++;
+			OnOwnershipChanged?.Invoke();
 		}
 
 		public static string LocalKey
