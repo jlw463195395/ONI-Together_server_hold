@@ -75,8 +75,8 @@ namespace ONI_Together.Networking.Packets.Events
 		{
 			using var _ = Profiler.Scope();
 
-			// Filter world-scoped notifications to the player's claimed home world + currently viewed world.
-			if (WorldId >= 0 && !WorldImmigration.NotifiesLocalPlayer(WorldId))
+			// Show notifications for own home world + all non-other-player-home worlds (outer asteroids, rockets, global).
+			if (WorldId >= 0 && !PerPlayerOwnership.IsWorldRelevantToLocalPlayer(WorldId))
 				return;
 
 			NotificationType type = NotificationType.Bad;

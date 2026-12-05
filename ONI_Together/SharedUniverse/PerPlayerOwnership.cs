@@ -35,6 +35,28 @@ namespace ONI_Together.SharedUniverse
 
 		public static string OwnerOf(GameObject go) => go == null ? null : OwnerOfWorld(go.GetMyWorldId());
 
+		/// <summary>
+		/// True when <paramref name="worldId"/> is another player's claimed home world (or a rocket landed on it).
+		/// Own claimed home, outer/unclaimed asteroids, and rockets in space return false.
+		/// </summary>
+		public static bool IsOtherPlayersHome(int worldId)
+		{
+			if (!MultiplayerSession.InActiveSession || worldId < 0 || worldId == byte.MaxValue)
+				return false;
+			if (UseHostView && SharedUniverseSettings.IsDedicatedServer && MultiplayerSession.IsHost)
+				return false;
+			string owner = OwnerOfWorld(worldId);
+			if (string.IsNullOrEmpty(owner))
+				return false;
+			string local = LocalKey;
+			if (string.IsNullOrEmpty(local))
+				return false;
+			return !string.Equals(owner, local, System.StringComparison.Ordinal);
+		}
+
+		/// <summary>True for own home world, outer/unclaimed worlds, rockets in space, and global (-1) alerts.</summary>
+		public static bool IsWorldRelevantToLocalPlayer(int worldId) => !IsOtherPlayersHome(worldId);
+
 		/// <summary>A rocket interior maps to the world it is landed on; other worlds map to themselves.</summary>
 		public static int HomeWorldOf(int worldId)
 		{

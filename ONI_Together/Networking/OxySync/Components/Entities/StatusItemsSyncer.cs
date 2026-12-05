@@ -102,7 +102,7 @@ namespace ONI_Together.Networking.OxySync.Components
         private bool ShouldNotifyLocally()
         {
             int worldId = gameObject != null ? gameObject.GetMyWorldId() : -1;
-            return WorldImmigration.NotifiesLocalPlayer(worldId);
+            return PerPlayerOwnership.IsWorldRelevantToLocalPlayer(worldId);
         }
 
         private void OnStatusItemsChanged(byte[] oldValue, byte[] newValue)
