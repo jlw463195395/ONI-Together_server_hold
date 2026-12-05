@@ -107,9 +107,9 @@ namespace ONI_Together.SharedUniverse
 	/// </summary>
 	internal sealed class PodMailConfigHandler : IBuildingConfigHandler
 	{
-		public static readonly int DestinationHash = "PodMailDestination".GetHashCode();
-		public static readonly int AutoSendHash = "PodMailAutoSend".GetHashCode();
-		public static readonly int SendNowHash = "PodMailSendNow".GetHashCode();
+		public static readonly int DestinationHash = Shared.Helpers.DeterministicHash.Hash32("PodMailDestination");
+		public static readonly int AutoSendHash = Shared.Helpers.DeterministicHash.Hash32("PodMailAutoSend");
+		public static readonly int SendNowHash = Shared.Helpers.DeterministicHash.Hash32("PodMailSendNow");
 
 		private static readonly int[] Hashes = { DestinationHash, AutoSendHash, SendNowHash };
 

@@ -23,7 +23,7 @@ namespace ONI_Together.Networking.OxySync.Components
         {
             // Set NetId and InterestGroup BEFORE base.OnSpawn() so OxySyncManager registers
             // this behaviour under the deterministic GameClock NetId instead of 0.
-            NetId = nameof(GameClock).GetHashCode();
+            NetId = Shared.Helpers.DeterministicHash.Hash32(nameof(GameClock));
             InterestGroup = -1;
             base.OnSpawn();
             Instance = this;

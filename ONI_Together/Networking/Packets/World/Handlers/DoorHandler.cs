@@ -10,9 +10,9 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 	/// </summary>
 	public class DoorHandler : IBuildingConfigHandler
 	{
-		private static readonly int DoorStateHash = "DoorState".GetHashCode();
-		private static readonly int DoorStateCompleteHash = "DoorStateComplete".GetHashCode();
-		private static readonly int DoorOpenStateHash = "DoorOpenState".GetHashCode();
+		private static readonly int DoorStateHash = Shared.Helpers.DeterministicHash.Hash32("DoorState");
+		private static readonly int DoorStateCompleteHash = Shared.Helpers.DeterministicHash.Hash32("DoorStateComplete");
+		private static readonly int DoorOpenStateHash = Shared.Helpers.DeterministicHash.Hash32("DoorOpenState");
 
 		private static readonly AccessTools.FieldRef<Door, Door.Controller.Instance> ControllerRef =
 			AccessTools.FieldRefAccess<Door, Door.Controller.Instance>("controller");

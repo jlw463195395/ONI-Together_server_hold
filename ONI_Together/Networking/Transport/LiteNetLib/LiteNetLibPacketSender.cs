@@ -11,6 +11,14 @@ namespace ONI_Together.Networking.Transport.Lan
     {
         public override bool SendPacket(object conn, IPacket packet, PacketSendMode sendType = PacketSendMode.ReliableImmediate)
         {
+            if (conn is not NetPeer peer || peer.ConnectionState != ConnectionState.Connected)
+                return false;
+
+            return SendSerializedPacket(conn, packet, PacketSender.SerializePacketForSending(packet), sendType);
+        }
+
+        public override bool SendSerializedPacket(object conn, IPacket packet, byte[] bytes, PacketSendMode sendType = PacketSendMode.ReliableImmediate)
+        {
             using var _ = Profiler.Scope();
 
             if (conn is not NetPeer peer)
@@ -18,8 +26,6 @@ namespace ONI_Together.Networking.Transport.Lan
 
             if (peer.ConnectionState != ConnectionState.Connected)
                 return false;
-
-            byte[] bytes = PacketSender.SerializePacketForSending(packet);
 
             // A large priority packet (a save chunk) is split into ChunkedPackets below, which
             // do not carry the marker interface; the flag on the send mode does.

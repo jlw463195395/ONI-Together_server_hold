@@ -38,7 +38,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(go),
-				ConfigHash = "ClusterCometDetectorState".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("ClusterCometDetectorState"),
 				Value = (float)(int)newState,
 				ConfigType = BuildingConfigType.Float
 			};
@@ -84,7 +84,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(go),
-				ConfigHash = "ClusterCometDetectorTarget".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("ClusterCometDetectorTarget"),
 				Value = 0f,
 				SliderIndex = targetNetId, // Store target NetId in SliderIndex
 				ConfigType = BuildingConfigType.Float
@@ -133,7 +133,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(go),
-				ConfigHash = "CometDetectorTarget".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("CometDetectorTarget"),
 				Value = 0f,
 				SliderIndex = targetNetId, // Store target NetId in SliderIndex (-1 means null/meteors)
 				ConfigType = BuildingConfigType.Float

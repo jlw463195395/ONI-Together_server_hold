@@ -11,7 +11,7 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 	{
 		private static readonly int[] _hashes = new int[]
 		{
-			"Capacity".GetHashCode(),
+			Shared.Helpers.DeterministicHash.Hash32("Capacity"),
 		};
 
 		public int[] SupportedConfigHashes => _hashes;
@@ -20,12 +20,17 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 		{
 			using var _ = Profiler.Scope();
 
-			if (packet.ConfigHash != "Capacity".GetHashCode()) return false;
+			if (packet.ConfigHash != Shared.Helpers.DeterministicHash.Hash32("Capacity")) return false;
 
 			var capacityControl = go.GetComponent<IUserControlledCapacity>();
 			if (capacityControl == null) return false;
 
 			capacityControl.UserMaxCapacity = packet.Value;
+			if (capacityControl is ONI_Together.SharedUniverse.PodMailbox mailBox)
+			{
+				ONI_Together.SharedUniverse.PodMailPatches.RefreshActiveCapacityScreen(mailBox);
+				ONI_Together.SharedUniverse.PodMailSideScreen.RefreshOpen();
+			}
 			//DebugConsole.Log($"[CapacityHandler] Set UserMaxCapacity={packet.Value} on {go.name}");
 			return true;
 		}

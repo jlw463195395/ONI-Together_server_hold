@@ -23,7 +23,7 @@ namespace ONI_Together.Networking.Synchronization
 		private const float SEND_INTERVAL = 2f;
 		private const float FULL_RESEND_INTERVAL = 30f;
 		private const float CHANGE_EPSILON = 0.01f;
-		private static readonly int KcalSyncTagHash = "ONI_TOGETHER_WORLD_KCAL".GetHashCode();
+		private static readonly int KcalSyncTagHash = Shared.Helpers.DeterministicHash.Hash32("ONI_TOGETHER_WORLD_KCAL");
 
 		public struct Amounts
 		{

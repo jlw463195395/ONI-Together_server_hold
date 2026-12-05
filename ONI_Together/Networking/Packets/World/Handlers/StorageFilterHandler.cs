@@ -12,10 +12,10 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 	{
 		private static readonly int[] _hashes = new int[]
 		{
-			"StorageFilterAdd".GetHashCode(),
-			"StorageFilterRemove".GetHashCode(),
-			"StorageFilterSet".GetHashCode(),
-			"StorageSweepOnly".GetHashCode(),
+			Shared.Helpers.DeterministicHash.Hash32("StorageFilterAdd"),
+			Shared.Helpers.DeterministicHash.Hash32("StorageFilterRemove"),
+			Shared.Helpers.DeterministicHash.Hash32("StorageFilterSet"),
+			Shared.Helpers.DeterministicHash.Hash32("StorageSweepOnly"),
 		};
 
 		public int[] SupportedConfigHashes => _hashes;
@@ -30,7 +30,7 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 			var treeFilterable = go.GetComponent<TreeFilterable>();
 			if (treeFilterable != null)
 			{
-				if (hash == "StorageFilterAdd".GetHashCode())
+				if (hash == Shared.Helpers.DeterministicHash.Hash32("StorageFilterAdd"))
 				{
 					if (packet.ConfigType == BuildingConfigType.String && !string.IsNullOrEmpty(packet.StringValue))
 					{
@@ -41,7 +41,7 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 					}
 				}
 
-				if (hash == "StorageFilterRemove".GetHashCode())
+				if (hash == Shared.Helpers.DeterministicHash.Hash32("StorageFilterRemove"))
 				{
 					if (packet.ConfigType == BuildingConfigType.String && !string.IsNullOrEmpty(packet.StringValue))
 					{
@@ -55,7 +55,7 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 
 			// Handle Storage sweep-only
 			var storage = go.GetComponent<Storage>();
-			if (storage != null && hash == "StorageSweepOnly".GetHashCode())
+			if (storage != null && hash == Shared.Helpers.DeterministicHash.Hash32("StorageSweepOnly"))
 			{
 				storage.SetOnlyFetchMarkedItems(packet.Value > 0.5f);
 				//DebugConsole.Log($"[StorageFilterHandler] Set SweepOnly={packet.Value > 0.5f} on {go.name}");

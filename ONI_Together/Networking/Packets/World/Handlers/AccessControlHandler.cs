@@ -12,11 +12,11 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 	{
     private static readonly int[] _hashes = new int[]
 		{
-			"AccessControlDefault".GetHashCode(),
-			"AccessControlMinion".GetHashCode(),
-			"AccessControlClear".GetHashCode(),
-			"AccessControlRobot".GetHashCode(),
-			"AccessControlRobotClear".GetHashCode(),
+			Shared.Helpers.DeterministicHash.Hash32("AccessControlDefault"),
+			Shared.Helpers.DeterministicHash.Hash32("AccessControlMinion"),
+			Shared.Helpers.DeterministicHash.Hash32("AccessControlClear"),
+			Shared.Helpers.DeterministicHash.Hash32("AccessControlRobot"),
+			Shared.Helpers.DeterministicHash.Hash32("AccessControlRobotClear"),
 		};
 
 		public int[] SupportedConfigHashes => _hashes;
@@ -31,7 +31,7 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 			if (accessControl == null) return false;
 
 			// Handle default group permission
-			if (hash == "AccessControlDefault".GetHashCode())
+			if (hash == Shared.Helpers.DeterministicHash.Hash32("AccessControlDefault"))
 			{
 				if (!string.IsNullOrEmpty(packet.StringValue))
 				{
@@ -44,7 +44,7 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 			}
 
 			// Handle individual minion permission via NetID
-			if (hash == "AccessControlMinion".GetHashCode())
+			if (hash == Shared.Helpers.DeterministicHash.Hash32("AccessControlMinion"))
 			{
 				int minionNetId = packet.SliderIndex;
 				AccessControl.Permission permission = (AccessControl.Permission)(int)packet.Value;
@@ -70,7 +70,7 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 			}
 
 			// Handle clear individual minion permission
-			if (hash == "AccessControlClear".GetHashCode())
+			if (hash == Shared.Helpers.DeterministicHash.Hash32("AccessControlClear"))
 			{
 				int minionNetId = packet.SliderIndex;
 
@@ -94,7 +94,7 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 			}
 
 			// Handle robot tag permission (FetchDrone, ScoutRover, MorbRover)
-			if (hash == "AccessControlRobot".GetHashCode())
+			if (hash == Shared.Helpers.DeterministicHash.Hash32("AccessControlRobot"))
 			{
 				if (!string.IsNullOrEmpty(packet.StringValue))
 				{
@@ -107,7 +107,7 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 			}
 
 			// Handle clear robot tag permission
-			if (hash == "AccessControlRobotClear".GetHashCode())
+			if (hash == Shared.Helpers.DeterministicHash.Hash32("AccessControlRobotClear"))
 			{
 				if (!string.IsNullOrEmpty(packet.StringValue))
 				{

@@ -59,7 +59,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.gameObject),
-				ConfigHash = "ReceptacleEntityTag".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("ReceptacleEntityTag"),
 				Value = 0,
 				ConfigType = BuildingConfigType.String,
 				StringValue = entityTag.IsValid ? entityTag.Name : ""
@@ -69,7 +69,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.gameObject),
-				ConfigHash = "ReceptacleFilterTag".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("ReceptacleFilterTag"),
 				Value = 0,
 				ConfigType = BuildingConfigType.String,
 				StringValue = additionalFilterTag.IsValid ? additionalFilterTag.Name : ""
@@ -120,7 +120,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.gameObject),
-				ConfigHash = "ReceptacleCancelRequest".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("ReceptacleCancelRequest"),
 				Value = 1f,
 				ConfigType = BuildingConfigType.Float
 			};

@@ -66,7 +66,9 @@ namespace ONI_Together.Networking
 		// Version 17 adds HostReloadingPacket for multiplayer Quick SL checkpoint rollback, plus default manual-resume and disconnect auto-pause.
 		// Version 18 appends source world & entity NetId to NotificationPacket and TargetNetId to DiagnosticPacket,
 		// adds full-world duplicant StatusItemsSyncer with per-world alert notifications, door cleanup/sealing/open-state sync, and gas-element resync.
-		public const int CurrentProtocolVersion = 18;
+		// Version 19 replaces runtime-dependent string.GetHashCode() wire/config/OxySync/NetId hashes with cross-runtime deterministic FNV-1a (Shared.Helpers.DeterministicHash.Hash32)
+		// for full Mono <-> .NET CoreCLR (oni-moono) wire interoperability, plus zero-allocation packet/OxySync/reconciler hot-path optimizations and Blueprints integration.
+		public const int CurrentProtocolVersion = 19;
 
 		private static int? _packetFingerprint;
 		private static string _modVersion;

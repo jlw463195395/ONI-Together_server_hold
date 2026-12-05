@@ -29,7 +29,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.gameObject),
-				ConfigHash = "LimitValve".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("LimitValve"),
 				Value = __instance.Limit,
 				ConfigType = BuildingConfigType.Float
 			};
@@ -57,7 +57,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.targetLimitValve.gameObject),
-				ConfigHash = "LimitValve".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("LimitValve"),
 				Value = __instance.targetLimit,
 				ConfigType = BuildingConfigType.Float
 			};
@@ -87,7 +87,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.targetLimitValve.gameObject),
-				ConfigHash = "LimitValve".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("LimitValve"),
 				Value = input,
 				ConfigType = BuildingConfigType.Float
 			};

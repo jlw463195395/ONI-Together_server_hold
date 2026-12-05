@@ -12,9 +12,9 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 
 		private static readonly int[] _hashes =
 		{
-			HitPointsKey.GetHashCode(),
-			EmptyConduitKey.GetHashCode(),
-			StateMachineStateSyncer.ConfigKey.GetHashCode()
+			Shared.Helpers.DeterministicHash.Hash32(HitPointsKey),
+			Shared.Helpers.DeterministicHash.Hash32(EmptyConduitKey),
+			Shared.Helpers.DeterministicHash.Hash32(StateMachineStateSyncer.ConfigKey)
 		};
 
 		public int[] SupportedConfigHashes => _hashes;
@@ -23,7 +23,7 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 		{
 			using var _ = Profiler.Scope();
 
-			if (packet.ConfigHash == HitPointsKey.GetHashCode())
+			if (packet.ConfigHash == Shared.Helpers.DeterministicHash.Hash32(HitPointsKey))
 			{
 				var hp = go.GetComponent<BuildingHP>();
 				if (hp == null)
@@ -32,7 +32,7 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 				return true;
 			}
 
-			if (packet.ConfigHash == EmptyConduitKey.GetHashCode())
+			if (packet.ConfigHash == Shared.Helpers.DeterministicHash.Hash32(EmptyConduitKey))
 			{
 				var workable = go.GetComponent<EmptyConduitWorkable>();
 				if (workable == null)
@@ -44,7 +44,7 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 				return true;
 			}
 
-			if (packet.ConfigHash != StateMachineStateSyncer.ConfigKey.GetHashCode() ||
+			if (packet.ConfigHash != Shared.Helpers.DeterministicHash.Hash32(StateMachineStateSyncer.ConfigKey) ||
 				string.IsNullOrEmpty(packet.StringValue))
 				return false;
 

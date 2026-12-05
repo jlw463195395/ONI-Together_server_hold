@@ -50,7 +50,7 @@ namespace ONI_Together.Networking.OxySync.Components
             // OxySync lookup is indexed under the telepad's previous NetId.
             _telepad = GetComponent<Telepad>();
             _worldId = gameObject.GetMyWorldId();
-            NetId = (nameof(Telepad) + "_" + _worldId).GetHashCode();
+            NetId = Shared.Helpers.DeterministicHash.Hash32(nameof(Telepad) + "_" + _worldId);
 
             base.OnSpawn();
 

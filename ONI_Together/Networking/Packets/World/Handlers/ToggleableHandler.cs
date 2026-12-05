@@ -19,8 +19,8 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 
         private static readonly int[] _hashes = new int[]
         {
-            "QueueToggleable".GetHashCode(),
-            "ToggleableChange".GetHashCode(),
+            Shared.Helpers.DeterministicHash.Hash32("QueueToggleable"),
+            Shared.Helpers.DeterministicHash.Hash32("ToggleableChange"),
         };
 
         public int[] SupportedConfigHashes => _hashes;
@@ -55,7 +55,7 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 
             bool targetState = packet.Value > 0.5f;
 
-            if (packet.ConfigHash == "QueueToggleable".GetHashCode())
+            if (packet.ConfigHash == Shared.Helpers.DeterministicHash.Hash32("QueueToggleable"))
             {
                 //DebugConsole.Log($"[ToggleableHandler] Queue Toggleable Change current={toggleable.IsToggleQueued(targetIndex)} new={targetState}");
 
@@ -63,7 +63,7 @@ namespace ONI_Together.Networking.Packets.World.Handlers
                 if (targetState != toggleable.IsToggleQueued(targetIndex)) toggleable.Toggle(targetIndex);
                 return true;
             }
-            else if (packet.ConfigHash == "ToggleableChange".GetHashCode())
+            else if (packet.ConfigHash == Shared.Helpers.DeterministicHash.Hash32("ToggleableChange"))
             {
                 IToggleHandler handler = targets[targetIndex].Key;
                 //DebugConsole.Log($"[ToggleableHandler] Changing Toggleable State current={handler.IsHandlerOn()} new={targetState}");

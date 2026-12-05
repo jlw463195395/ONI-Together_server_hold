@@ -158,51 +158,90 @@ namespace ONI_Together.Networking.Components
 			bool forceRefresh = (Time.unscaledTime - _lastForceRefresh) >= FORCE_REFRESH_INTERVAL;
 			if (forceRefresh) _lastForceRefresh = Time.unscaledTime;
 
-			var packet = new ConduitContentsPacket();
+			_viewportListScratch.Clear();
+			ws.GetActiveClientViewports(_viewportListScratch);
+			if (_viewportListScratch.Count == 0)
+				return;
+
+			_visitedCellsScratch.Clear();
 			int totalSent = 0;
 			int pipeCellsScanned = 0;
 			int pipeCellsVisible = 0;
 			int gasLayer = (int)ObjectLayer.GasConduit;
 			int liquidLayer = (int)ObjectLayer.LiquidConduit;
+			int gridW = Grid.WidthInCells;
+			int gridH = Grid.HeightInCells;
+			const int margin = 2;
 
-			for (int cell = 0; cell < Grid.CellCount; cell++)
+			for (int v = 0; v < _viewportListScratch.Count; v++)
 			{
-				if (!Grid.IsValidCell(cell)) continue;
+				var rect = _viewportListScratch[v].Rect;
+				int minX = Mathf.Max(0, rect.xMin - margin);
+				int maxX = Mathf.Min(gridW - 1, rect.xMax + margin - 1);
+				int minY = Mathf.Max(0, rect.yMin - margin);
+				int maxY = Mathf.Min(gridH - 1, rect.yMax + margin - 1);
 
-				// Cheap pipe presence check — most cells have no pipe.
-				bool hasGas = gasFlow != null && Grid.Objects[cell, gasLayer] != null;
-				bool hasLiquid = liquidFlow != null && Grid.Objects[cell, liquidLayer] != null;
-				if (!hasGas && !hasLiquid) continue;
-				pipeCellsScanned++;
-
-				// Visibility gate (invariant #1) — only allocate scratch use
-				// once per pipe cell, after the Grid.Objects rejection.
-				ws.GetClientsViewingCell(cell, _recipientScratch);
-				if (_recipientScratch.Count == 0) continue;
-				pipeCellsVisible++;
-
-				if (hasGas)
-					MaybeQueueCell(gasFlow, cell, ConduitContentsPacket.CONDUIT_GAS,
-						_shadowGasElement, _shadowGasMass, _shadowGasTemp, _shadowGasDirection,
-						packet, forceRefresh);
-				if (hasLiquid)
-					MaybeQueueCell(liquidFlow, cell, ConduitContentsPacket.CONDUIT_LIQUID,
-						_shadowLiquidElement, _shadowLiquidMass, _shadowLiquidTemp, _shadowLiquidDirection,
-						packet, forceRefresh);
-
-				if (packet.Updates.Count >= MAX_UPDATES_PER_PACKET)
+				for (int y = minY; y <= maxY; y++)
 				{
-					PacketSender.SendToAllClients(packet, PacketSendMode.Unreliable);
-					totalSent += packet.Updates.Count;
-					packet = new ConduitContentsPacket();
+					int rowBase = y * gridW;
+					for (int x = minX; x <= maxX; x++)
+					{
+						int cell = rowBase + x;
+						if (!_visitedCellsScratch.Add(cell))
+							continue;
+
+						bool hasGas = gasFlow != null && Grid.Objects[cell, gasLayer] != null;
+						bool hasLiquid = liquidFlow != null && Grid.Objects[cell, liquidLayer] != null;
+						if (!hasGas && !hasLiquid) continue;
+						pipeCellsScanned++;
+
+						ws.GetClientsViewingCell(cell, _recipientScratch, margin);
+						if (_recipientScratch.Count == 0) continue;
+						pipeCellsVisible++;
+
+						_cellUpdateScratch.Clear();
+						if (hasGas)
+							MaybeQueueCell(gasFlow, cell, ConduitContentsPacket.CONDUIT_GAS,
+								_shadowGasElement, _shadowGasMass, _shadowGasTemp, _shadowGasDirection,
+								_cellUpdateScratch, forceRefresh);
+						if (hasLiquid)
+							MaybeQueueCell(liquidFlow, cell, ConduitContentsPacket.CONDUIT_LIQUID,
+								_shadowLiquidElement, _shadowLiquidMass, _shadowLiquidTemp, _shadowLiquidDirection,
+								_cellUpdateScratch, forceRefresh);
+
+						if (_cellUpdateScratch.Count == 0)
+							continue;
+
+						foreach (ulong playerId in _recipientScratch)
+						{
+							if (!_perClientPackets.TryGetValue(playerId, out var clientPacket))
+							{
+								clientPacket = new ConduitContentsPacket();
+								_perClientPackets[playerId] = clientPacket;
+							}
+							for (int u = 0; u < _cellUpdateScratch.Count; u++)
+								clientPacket.Updates.Add(_cellUpdateScratch[u]);
+
+							if (clientPacket.Updates.Count >= MAX_UPDATES_PER_PACKET)
+							{
+								PacketSender.SendToPlayer(playerId, clientPacket, PacketSendMode.Unreliable);
+								totalSent += clientPacket.Updates.Count;
+								_perClientPackets[playerId] = new ConduitContentsPacket();
+							}
+						}
+					}
 				}
 			}
 
-			if (packet.Updates.Count > 0)
+			foreach (var kvp in _perClientPackets)
 			{
-				PacketSender.SendToAllClients(packet, PacketSendMode.Unreliable);
-				totalSent += packet.Updates.Count;
+				if (kvp.Value.Updates.Count > 0)
+				{
+					PacketSender.SendToPlayer(kvp.Key, kvp.Value, PacketSendMode.Unreliable);
+					totalSent += kvp.Value.Updates.Count;
+				}
 			}
+			_perClientPackets.Clear();
 
 			if (++_ticksSinceLog >= LOG_EVERY_N_TICKS && totalSent > 0)
 			{
@@ -210,6 +249,11 @@ namespace ONI_Together.Networking.Components
 				DebugConsole.Log($"[ConduitFlowSyncer] tick: pipes scanned={pipeCellsScanned}, visible={pipeCellsVisible}, updates sent={totalSent}, force={forceRefresh}");
 			}
 		}
+
+		private readonly List<(ulong PlayerId, RectInt Rect)> _viewportListScratch = new List<(ulong, RectInt)>();
+		private readonly HashSet<int> _visitedCellsScratch = new HashSet<int>();
+		private readonly List<ConduitCellUpdate> _cellUpdateScratch = new List<ConduitCellUpdate>(2);
+		private readonly Dictionary<ulong, ConduitContentsPacket> _perClientPackets = new Dictionary<ulong, ConduitContentsPacket>();
 
 		private static void PrimeShadow(ConduitFlow flow, int objectLayer, int[] shadowEl, float[] shadowMass, float[] shadowTemp, byte[] shadowDirection)
 		{
@@ -231,7 +275,7 @@ namespace ONI_Together.Networking.Components
 		// unconditionally during a force-refresh tick (catches packet drops).
 		private static void MaybeQueueCell(ConduitFlow flow, int cell, byte conduitType,
 			int[] shadowEl, float[] shadowMass, float[] shadowTemp, byte[] shadowDirection,
-			ConduitContentsPacket packet, bool forceRefresh)
+			List<ConduitCellUpdate> updates, bool forceRefresh)
 		{
 			var c = flow.GetContents(cell);
 			int el = (int)c.element;
@@ -262,7 +306,7 @@ namespace ONI_Together.Networking.Components
 			shadowTemp[cell] = c.temperature;
 			shadowDirection[cell] = direction;
 
-			packet.Updates.Add(new ConduitCellUpdate
+			updates.Add(new ConduitCellUpdate
 			{
 				Cell = cell,
 				ConduitType = conduitType,

@@ -21,12 +21,19 @@ namespace ONI_Together.Networking.Transport.Steam
 
         public override bool SendPacket(object conn, IPacket packet, PacketSendMode sendType = PacketSendMode.ReliableImmediate)
         {
+            if (conn is not HSteamNetConnection)
+                return false;
+
+            return SendSerializedPacket(conn, packet, PacketSender.SerializePacketForSending(packet), sendType);
+        }
+
+        public override bool SendSerializedPacket(object conn, IPacket packet, byte[] bytes, PacketSendMode sendType = PacketSendMode.ReliableImmediate)
+        {
             using var _ = Profiler.Scope();
 
             if (conn is not HSteamNetConnection s_conn)
                 return false;
 
-            var bytes = PacketSender.SerializePacketForSending(packet);
             var _sendType = ConvertSendType(sendType);
             bool isReliable = (sendType & PacketSendMode.Reliable) == PacketSendMode.Reliable;
 

@@ -23,6 +23,14 @@ namespace ONI_Together.Networking.Transport.External
 
         public override bool SendPacket(object conn, IPacket packet, PacketSendMode sendType = PacketSendMode.ReliableImmediate)
         {
+            if (conn is not ulong)
+                return false;
+
+            return SendSerializedPacket(conn, packet, PacketSender.SerializePacketForSending(packet), sendType);
+        }
+
+        public override bool SendSerializedPacket(object conn, IPacket packet, byte[] bytes, PacketSendMode sendType = PacketSendMode.ReliableImmediate)
+        {
             using var _ = Profiler.Scope();
 
             if (conn is not ulong playerId)
@@ -31,7 +39,6 @@ namespace ONI_Together.Networking.Transport.External
             if (packet is IPriorityPacket)
                 sendType |= PacketSendMode.Priority;
 
-            byte[] bytes = PacketSender.SerializePacketForSending(packet);
             return SendChunkedIfNeeded(conn, bytes, packet, sendType,
                 (_, chunkBytes, chunkPacket, chunkMode) => SendRaw(playerId, chunkBytes, chunkPacket, chunkMode));
         }

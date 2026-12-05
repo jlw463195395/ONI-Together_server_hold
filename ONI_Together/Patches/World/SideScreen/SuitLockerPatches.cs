@@ -65,7 +65,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.gameObject),
-				ConfigHash = "SuitLockerRequestSuit".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("SuitLockerRequestSuit"),
 				Value = 1f,
 				ConfigType = BuildingConfigType.Boolean
 			};
@@ -94,7 +94,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.gameObject),
-				ConfigHash = "SuitLockerNoSuit".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("SuitLockerNoSuit"),
 				Value = 0f,
 				ConfigType = BuildingConfigType.Boolean
 			};
@@ -123,7 +123,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.gameObject),
-				ConfigHash = "SuitLockerDropSuit".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("SuitLockerDropSuit"),
 				Value = 1f,
 				ConfigType = BuildingConfigType.Boolean
 			};

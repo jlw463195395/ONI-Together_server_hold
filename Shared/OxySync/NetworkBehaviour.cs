@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Linq.Expressions;
+using LinqExpr = System.Linq.Expressions.Expression;
+using Shared.Helpers;
 using Shared.OxySync.Attributes;
 
 namespace Shared.OxySync
@@ -27,9 +29,11 @@ namespace Shared.OxySync
         public static Action<string>? LogWarning;
         public static Func<ulong>? LocalUserIdQuery;
 
-        private static readonly Dictionary<Type, int> BehaviourIdCache = new();
+        private static readonly Dictionary<Type, BehaviourTypeMetadata> MetadataCache = new();
+        private static readonly IReadOnlyDictionary<int, CachedMethod> EmptyMethods = new Dictionary<int, CachedMethod>();
 
-        private List<SyncVarField>? _syncVarFields;
+        private BehaviourTypeMetadata? _meta;
+        private SyncVarField[]? _syncVarFields;
         private Dictionary<int, CachedMethod>? _commandMethods;
         private Dictionary<int, CachedMethod>? _clientRpcMethods;
         private Dictionary<int, CachedMethod>? _targetRpcMethods;
@@ -56,13 +60,13 @@ namespace Shared.OxySync
             _syncVarFields ?? (IReadOnlyList<SyncVarField>)Array.Empty<SyncVarField>();
 
         public IReadOnlyDictionary<int, CachedMethod> Commands =>
-            _commandMethods ?? (IReadOnlyDictionary<int, CachedMethod>)new Dictionary<int, CachedMethod>();
+            _commandMethods ?? EmptyMethods;
 
         public IReadOnlyDictionary<int, CachedMethod> ClientRpcs =>
-            _clientRpcMethods ?? (IReadOnlyDictionary<int, CachedMethod>)new Dictionary<int, CachedMethod>();
+            _clientRpcMethods ?? EmptyMethods;
 
         public IReadOnlyDictionary<int, CachedMethod> TargetRpcs =>
-            _targetRpcMethods ?? (IReadOnlyDictionary<int, CachedMethod>)new Dictionary<int, CachedMethod>();
+            _targetRpcMethods ?? EmptyMethods;
 
         public struct SyncVarField
         {
@@ -73,6 +77,20 @@ namespace Shared.OxySync
             public float Epsilon;
             public int InterestGroup;
             public int SendMode;
+            public Func<object, object?>? Getter;
+            internal Action<object, object?>? Setter;
+            internal Action<object, object?, object?>? HookInvoker;
+
+            internal object? ReadValue(object instance) =>
+                Getter != null ? Getter(instance) : Info.GetValue(instance);
+
+            internal void WriteValue(object instance, object? value)
+            {
+                if (Setter != null)
+                    Setter(instance, value);
+                else
+                    Info.SetValue(instance, value);
+            }
         }
 
         public struct CachedMethod
@@ -83,24 +101,201 @@ namespace Shared.OxySync
             public int InterestGroup;
             public int SendMode;
             public bool IncludeHost;
+            internal bool RequireServer;
+            internal bool RequireClient;
+            internal bool RequireHost;
+        }
+
+        private sealed class BehaviourTypeMetadata
+        {
+            public int BehaviourId;
+            public SyncVarField[] SyncVarTemplates = Array.Empty<SyncVarField>();
+            public Dictionary<int, int>? SyncVarHashToIndex;
+            public Dictionary<int, CachedMethod>? Commands;
+            public Dictionary<int, CachedMethod>? ClientRpcs;
+            public Dictionary<int, CachedMethod>? TargetRpcs;
         }
 
         public override void OnSpawn()
         {
             base.OnSpawn();
-            BehaviourId = ResolveBehaviourId(GetType());
-            DiscoverSyncVars();
-            DiscoverRpcs();
+            var meta = GetOrBuildMetadata(GetType());
+            _meta = meta;
+            BehaviourId = meta.BehaviourId;
+            InitializeFromMetadata(meta);
             OnSpawned?.Invoke(this);
         }
 
-        private static int ResolveBehaviourId(Type type)
+        private static BehaviourTypeMetadata GetOrBuildMetadata(Type type)
         {
-            if (BehaviourIdCache.TryGetValue(type, out int id)) return id;
-            id = (type.FullName ?? type.Name).GetHashCode();
-            BehaviourIdCache[type] = id;
-            return id;
+            if (MetadataCache.TryGetValue(type, out var cached))
+                return cached;
+
+            var meta = new BehaviourTypeMetadata
+            {
+                BehaviourId = DeterministicHash.Hash32(type.FullName ?? type.Name),
+            };
+
+            int classDefaultGroup = type.GetCustomAttribute<InterestGroupAttribute>()?.Group ?? -1;
+
+            var fields = GetFieldsIncludingBaseTypes(type);
+            var syncList = new List<SyncVarField>();
+            foreach (var field in fields)
+            {
+                var attr = field.GetCustomAttribute<SyncVarAttribute>();
+                if (attr == null) continue;
+
+                MethodInfo? hook = null;
+                if (!string.IsNullOrEmpty(attr.Hook))
+                    hook = type.GetMethod(attr.Hook, FLAGS);
+
+                int group = attr.InterestGroup != -1 ? attr.InterestGroup : classDefaultGroup;
+
+                syncList.Add(new SyncVarField
+                {
+                    Info = field,
+                    Hash = DeterministicHash.Hash32(field.Name),
+                    LastSentValue = null,
+                    Hook = hook,
+                    Epsilon = attr.Epsilon,
+                    InterestGroup = group,
+                    SendMode = attr.SendMode,
+                    Getter = CompileGetter(field),
+                    Setter = CompileSetter(field),
+                    HookInvoker = hook != null ? CompileHook(hook) : null,
+                });
+            }
+
+            if (syncList.Count > 64)
+                throw new InvalidOperationException($"[OxySync] {type.Name} declares {syncList.Count} [SyncVar] fields; the limit is 64.");
+
+            meta.SyncVarTemplates = syncList.Count > 0 ? syncList.ToArray() : Array.Empty<SyncVarField>();
+            if (syncList.Count > 0)
+            {
+                var hashToIdx = new Dictionary<int, int>(syncList.Count);
+                for (int i = 0; i < syncList.Count; i++)
+                    hashToIdx[syncList[i].Hash] = i;
+                meta.SyncVarHashToIndex = hashToIdx;
+            }
+
+            var methods = GetMethodsIncludingBaseTypes(type);
+            foreach (var method in methods)
+            {
+                var cmdAttr = method.GetCustomAttribute<CommandAttribute>();
+                if (cmdAttr != null)
+                {
+                    ValidateMethodPrefix(method, "Cmd", "Command");
+                    (meta.Commands ??= new())[DeterministicHash.Hash32(method.Name)] = MakeCachedMethod(method, cmdAttr);
+                }
+                var rpcAttr = method.GetCustomAttribute<ClientRpcAttribute>();
+                if (rpcAttr != null)
+                {
+                    ValidateMethodPrefix(method, "Rpc", "ClientRpc");
+                    (meta.ClientRpcs ??= new())[DeterministicHash.Hash32(method.Name)] = MakeCachedMethod(method, rpcAttr, classDefaultGroup);
+                }
+                var tgtAttr = method.GetCustomAttribute<TargetRpcAttribute>();
+                if (tgtAttr != null)
+                {
+                    ValidateMethodPrefix(method, "Target", "TargetRpc");
+                    (meta.TargetRpcs ??= new())[DeterministicHash.Hash32(method.Name)] = MakeCachedMethod(method, tgtAttr);
+                }
+            }
+
+            MetadataCache[type] = meta;
+            return meta;
         }
+
+        private void InitializeFromMetadata(BehaviourTypeMetadata meta)
+        {
+            _commandMethods = meta.Commands;
+            _clientRpcMethods = meta.ClientRpcs;
+            _targetRpcMethods = meta.TargetRpcs;
+            _syncVarHashToIndex = meta.SyncVarHashToIndex;
+            _syncVarDirtyBits = 0;
+
+            var templates = meta.SyncVarTemplates;
+            if (templates.Length == 0)
+            {
+                _syncVarFields = Array.Empty<SyncVarField>();
+                return;
+            }
+
+            var fields = new SyncVarField[templates.Length];
+            for (int i = 0; i < templates.Length; i++)
+            {
+                var f = templates[i];
+                f.LastSentValue = f.ReadValue(this);
+                fields[i] = f;
+            }
+            _syncVarFields = fields;
+        }
+
+        private static Func<object, object?> CompileGetter(FieldInfo field)
+        {
+            try
+            {
+                var inst = LinqExpr.Parameter(typeof(object), "inst");
+                var cast = LinqExpr.Convert(inst, field.DeclaringType!);
+                var access = LinqExpr.Field(cast, field);
+                var box = LinqExpr.Convert(access, typeof(object));
+                return LinqExpr.Lambda<Func<object, object?>>(box, inst).Compile();
+            }
+            catch
+            {
+                return obj => field.GetValue(obj);
+            }
+        }
+
+        private static Action<object, object?> CompileSetter(FieldInfo field)
+        {
+            try
+            {
+                var inst = LinqExpr.Parameter(typeof(object), "inst");
+                var val = LinqExpr.Parameter(typeof(object), "val");
+                var castInst = LinqExpr.Convert(inst, field.DeclaringType!);
+                LinqExpr convertedVal = field.FieldType.IsValueType
+                    ? LinqExpr.Condition(
+                        LinqExpr.Equal(val, LinqExpr.Constant(null, typeof(object))),
+                        LinqExpr.Default(field.FieldType),
+                        LinqExpr.Convert(val, field.FieldType))
+                    : (LinqExpr)LinqExpr.Convert(val, field.FieldType);
+                var assign = LinqExpr.Assign(LinqExpr.Field(castInst, field), convertedVal);
+                return LinqExpr.Lambda<Action<object, object?>>(assign, inst, val).Compile();
+            }
+            catch
+            {
+                return (obj, v) => field.SetValue(obj, v);
+            }
+        }
+
+        private static Action<object, object?, object?>? CompileHook(MethodInfo hook)
+        {
+            try
+            {
+                var pars = hook.GetParameters();
+                if (pars.Length != 2)
+                    return null;
+                var inst = LinqExpr.Parameter(typeof(object), "inst");
+                var oldP = LinqExpr.Parameter(typeof(object), "oldVal");
+                var newP = LinqExpr.Parameter(typeof(object), "newVal");
+                var castInst = LinqExpr.Convert(inst, hook.DeclaringType!);
+                LinqExpr ConvertArg(ParameterExpression p, Type targetType) =>
+                    targetType.IsValueType
+                        ? LinqExpr.Condition(
+                            LinqExpr.Equal(p, LinqExpr.Constant(null, typeof(object))),
+                            LinqExpr.Default(targetType),
+                            LinqExpr.Convert(p, targetType))
+                        : (LinqExpr)LinqExpr.Convert(p, targetType);
+                var call = LinqExpr.Call(castInst, hook, ConvertArg(oldP, pars[0].ParameterType), ConvertArg(newP, pars[1].ParameterType));
+                return LinqExpr.Lambda<Action<object, object?, object?>>(call, inst, oldP, newP).Compile();
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        public virtual void RefreshHostSyncVars() { }
 
         public override void OnCleanUp()
         {
@@ -132,49 +327,6 @@ namespace Shared.OxySync
             }
         }
 
-        private void DiscoverSyncVars()
-        {
-            var fields = GetFieldsIncludingBaseTypes(GetType());
-            var list = new List<SyncVarField>();
-            int classDefaultGroup = GetType().GetCustomAttribute<InterestGroupAttribute>()?.Group ?? -1;
-
-            foreach (var field in fields)
-            {
-                var attr = field.GetCustomAttribute<SyncVarAttribute>();
-                if (attr == null) continue;
-
-                MethodInfo? hook = null;
-                if (!string.IsNullOrEmpty(attr.Hook))
-                {
-                    hook = GetType().GetMethod(attr.Hook, FLAGS);
-                }
-
-                int group = attr.InterestGroup != -1 ? attr.InterestGroup : classDefaultGroup;
-
-                list.Add(new SyncVarField
-                {
-                    Info = field,
-                    Hash = field.Name.GetHashCode(),
-                    LastSentValue = field.GetValue(this),
-                    Hook = hook,
-                    Epsilon = attr.Epsilon,
-                    InterestGroup = group,
-                    SendMode = attr.SendMode,
-                });
-            }
-
-            _syncVarFields = list;
-
-            if (list.Count > 64)
-                throw new InvalidOperationException($"[OxySync] {GetType().Name} declares {list.Count} [SyncVar] fields; the limit is 64.");
-
-            _syncVarHashToIndex = new Dictionary<int, int>();
-            for (int i = 0; i < list.Count; i++)
-                _syncVarHashToIndex[list[i].Hash] = i;
-
-            _syncVarDirtyBits = 0;
-        }
-
         private static IEnumerable<MethodInfo> GetMethodsIncludingBaseTypes(Type type)
         {
             var type_ = type;
@@ -184,34 +336,6 @@ namespace Shared.OxySync
                     yield return method;
 
                 type_ = type_.BaseType;
-            }
-        }
-
-        private void DiscoverRpcs()
-        {
-            var methods = GetMethodsIncludingBaseTypes(GetType());
-            int classDefaultGroup = GetType().GetCustomAttribute<InterestGroupAttribute>()?.Group ?? -1;
-
-            foreach (var method in methods)
-            {
-                var cmdAttr = method.GetCustomAttribute<CommandAttribute>();
-                if (cmdAttr != null)
-                {
-                    ValidateMethodPrefix(method, "Cmd", "Command");
-                    (_commandMethods ??= new())[method.Name.GetHashCode()] = MakeCachedMethod(method, cmdAttr);
-                }
-                var rpcAttr = method.GetCustomAttribute<ClientRpcAttribute>();
-                if (rpcAttr != null)
-                {
-                    ValidateMethodPrefix(method, "Rpc", "ClientRpc");
-                    (_clientRpcMethods ??= new())[method.Name.GetHashCode()] = MakeCachedMethod(method, rpcAttr, classDefaultGroup);
-                }
-                var tgtAttr = method.GetCustomAttribute<TargetRpcAttribute>();
-                if (tgtAttr != null)
-                {
-                    ValidateMethodPrefix(method, "Target", "TargetRpc");
-                    (_targetRpcMethods ??= new())[method.Name.GetHashCode()] = MakeCachedMethod(method, tgtAttr);
-                }
             }
         }
 
@@ -231,10 +355,13 @@ namespace Shared.OxySync
             return new CachedMethod
             {
                 Info = method,
-                Hash = method.Name.GetHashCode(),
+                Hash = DeterministicHash.Hash32(method.Name),
                 ArgTypes = method.GetParameters().Select(p => p.ParameterType).ToArray(),
                 InterestGroup = -1,
                 SendMode = attr.SendMode,
+                RequireServer = method.GetCustomAttribute<ServerAttribute>() != null,
+                RequireClient = method.GetCustomAttribute<ClientAttribute>() != null,
+                RequireHost = attr.RequiresHost,
             };
         }
 
@@ -243,11 +370,13 @@ namespace Shared.OxySync
             return new CachedMethod
             {
                 Info = method,
-                Hash = method.Name.GetHashCode(),
+                Hash = DeterministicHash.Hash32(method.Name),
                 ArgTypes = method.GetParameters().Select(p => p.ParameterType).ToArray(),
                 InterestGroup = attr.InterestGroup != -1 ? attr.InterestGroup : classDefaultGroup,
                 SendMode = attr.SendMode,
                 IncludeHost = attr.IncludeHost,
+                RequireServer = method.GetCustomAttribute<ServerAttribute>() != null,
+                RequireClient = method.GetCustomAttribute<ClientAttribute>() != null,
             };
         }
 
@@ -256,10 +385,12 @@ namespace Shared.OxySync
             return new CachedMethod
             {
                 Info = method,
-                Hash = method.Name.GetHashCode(),
+                Hash = DeterministicHash.Hash32(method.Name),
                 ArgTypes = method.GetParameters().Select(p => p.ParameterType).ToArray(),
                 InterestGroup = -1,
                 SendMode = attr.SendMode,
+                RequireServer = method.GetCustomAttribute<ServerAttribute>() != null,
+                RequireClient = method.GetCustomAttribute<ClientAttribute>() != null,
             };
         }
 
@@ -267,7 +398,7 @@ namespace Shared.OxySync
         {
             if (!inSession) return;
 
-            var hash = methodName.GetHashCode();
+            var hash = DeterministicHash.Hash32(methodName);
 
             if (_commandMethods == null || !_commandMethods.ContainsKey(hash))
             {
@@ -319,7 +450,7 @@ namespace Shared.OxySync
         {
             if (!inSession || !isServer) return;
 
-            var hash = methodName.GetHashCode();
+            var hash = DeterministicHash.Hash32(methodName);
 
             if (_clientRpcMethods == null || !_clientRpcMethods.ContainsKey(hash))
             {
@@ -357,7 +488,7 @@ namespace Shared.OxySync
         {
             if (!inSession || !isServer) return;
 
-            var hash = methodName.GetHashCode();
+            var hash = DeterministicHash.Hash32(methodName);
 
             if (_clientRpcMethods == null || !_clientRpcMethods.ContainsKey(hash))
             {
@@ -393,7 +524,7 @@ namespace Shared.OxySync
         {
             if (!inSession || !isServer) return;
 
-            var hash = methodName.GetHashCode();
+            var hash = DeterministicHash.Hash32(methodName);
 
             if (_targetRpcMethods == null || !_targetRpcMethods.ContainsKey(hash))
             {
@@ -421,25 +552,20 @@ namespace Shared.OxySync
 
         public virtual void ApplySyncVar(int fieldHash, object value, long timestamp = 0)
         {
-            if (_syncVarFields == null) return;
+            if (_syncVarFields == null || _syncVarHashToIndex == null) return;
+            if (!_syncVarHashToIndex.TryGetValue(fieldHash, out int i)) return;
 
-            for (int i = 0; i < _syncVarFields.Count; i++)
+            ref var field = ref _syncVarFields[i];
+            var oldValue = field.ReadValue(this);
+            field.WriteValue(this, value);
+            field.LastSentValue = value;
+
+            if (field.Hook != null && !Equals(oldValue, value))
             {
-                var field = _syncVarFields[i];
-                if (field.Hash != fieldHash) continue;
-
-                var oldValue = field.Info.GetValue(this);
-                field.Info.SetValue(this, value);
-
-                var updated = field;
-                updated.LastSentValue = value;
-                _syncVarFields[i] = updated;
-
-                if (field.Hook != null && !Equals(oldValue, value))
-                {
+                if (field.HookInvoker != null)
+                    field.HookInvoker(this, oldValue, value);
+                else
                     field.Hook.Invoke(this, new[] { oldValue, value });
-                }
-                return;
             }
         }
 
@@ -466,17 +592,17 @@ namespace Shared.OxySync
 
         private void InvokeMethod(CachedMethod method, byte[] args)
         {
-            if (method.Info.GetCustomAttribute<ServerAttribute>() != null && !isServer)
+            if (method.RequireServer && !isServer)
             {
                 LogWarning?.Invoke($"[OxySync] '{method.Info.Name}' is [Server] but called on client — skipped.");
                 return;
             }
-            if (method.Info.GetCustomAttribute<ClientAttribute>() != null && !isClient)
+            if (method.RequireClient && !isClient)
             {
                 LogWarning?.Invoke($"[OxySync] '{method.Info.Name}' is [Client] but called on server — skipped.");
                 return;
             }
-            if (method.Info.GetCustomAttribute<CommandAttribute>()?.RequiresHost == true && !isServer)
+            if (method.RequireHost && !isServer)
             {
                 LogWarning?.Invoke($"[OxySync] Command '{method.Info.Name}' requires host — skipped.");
                 return;
@@ -550,43 +676,40 @@ namespace Shared.OxySync
 
         public object? GetSyncVarValue(int fieldHash)
         {
-            if (_syncVarFields == null) return null;
-            foreach (var field in _syncVarFields)
-            {
-                if (field.Hash == fieldHash)
-                    return field.Info.GetValue(this);
-            }
-            return null;
+            if (_syncVarFields == null || _syncVarHashToIndex == null) return null;
+            return _syncVarHashToIndex.TryGetValue(fieldHash, out int i)
+                ? _syncVarFields[i].ReadValue(this)
+                : null;
         }
 
         public void SetSyncVarValue(int fieldHash, object value)
         {
-            if (_syncVarFields == null) return;
-            for (int i = 0; i < _syncVarFields.Count; i++)
-            {
-                var field = _syncVarFields[i];
-                if (field.Hash != fieldHash) continue;
+            if (_syncVarFields == null || _syncVarHashToIndex == null) return;
+            if (!_syncVarHashToIndex.TryGetValue(fieldHash, out int i)) return;
 
-                field.Info.SetValue(this, value);
-                var updated = field;
-                updated.LastSentValue = value;
-                _syncVarFields[i] = updated;
-                MarkSyncVarAsDirty(fieldHash);
-                return;
-            }
+            ref var field = ref _syncVarFields[i];
+            field.WriteValue(this, value);
+            field.LastSentValue = value;
+            _syncVarDirtyBits |= 1UL << i;
         }
 
         public void SyncLastSentValues()
         {
             if (_syncVarFields == null) return;
-            for (int i = 0; i < _syncVarFields.Count; i++)
+            for (int i = 0; i < _syncVarFields.Length; i++)
             {
-                var field = _syncVarFields[i];
-                field.LastSentValue = field.Info.GetValue(this);
-                _syncVarFields[i] = field;
+                ref var field = ref _syncVarFields[i];
+                field.LastSentValue = field.ReadValue(this);
             }
         }
-        
+
+        internal object? ReadSyncVarAt(int index)
+        {
+            return _syncVarFields != null && (uint)index < (uint)_syncVarFields.Length
+                ? _syncVarFields[index].ReadValue(this)
+                : null;
+        }
+
         /// <summary>
         ///  Flags a specific field hash as dirty
         /// </summary>
@@ -615,7 +738,7 @@ namespace Shared.OxySync
         public void MarkAllDirty()
         {
             if (_syncVarFields != null)
-                _syncVarDirtyBits = _syncVarFields.Count < 64 ? (1UL << _syncVarFields.Count) - 1 : ulong.MaxValue;
+                _syncVarDirtyBits = _syncVarFields.Length < 64 ? (1UL << _syncVarFields.Length) - 1 : ulong.MaxValue;
         }
     }
 }

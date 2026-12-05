@@ -33,12 +33,43 @@ namespace ONI_Together.DebugTools
         }
 
         private const int BUFFER_CAPACITY = 50000;
-        private PacketTrackData[] _incomingBuf = new PacketTrackData[BUFFER_CAPACITY];
-        private PacketTrackData[] _outgoingBuf = new PacketTrackData[BUFFER_CAPACITY];
+        private PacketTrackData[] _incomingBuf;
+        private PacketTrackData[] _outgoingBuf;
         private int _incomingHead;
         private int _outgoingHead;
         private int _incomingCount;
         private int _outgoingCount;
+        private int _lastTabFrame = -10;
+
+        private bool IsCapturingDetails => showWindow || (Time.frameCount - _lastTabFrame <= 2);
+
+        private void EnsureBuffersAllocated()
+        {
+            _incomingBuf ??= new PacketTrackData[BUFFER_CAPACITY];
+            _outgoingBuf ??= new PacketTrackData[BUFFER_CAPACITY];
+        }
+
+        private void ReleaseBuffersIfClosed()
+        {
+            if (IsCapturingDetails)
+                return;
+            if (_incomingBuf != null)
+            {
+                Array.Clear(_incomingBuf, 0, _incomingBuf.Length);
+                _incomingBuf = null;
+                _incomingHead = 0;
+                _incomingCount = 0;
+            }
+            if (_outgoingBuf != null)
+            {
+                Array.Clear(_outgoingBuf, 0, _outgoingBuf.Length);
+                _outgoingBuf = null;
+                _outgoingHead = 0;
+                _outgoingCount = 0;
+            }
+            if (_inspectWindows.Count > 0)
+                _inspectWindows.Clear();
+        }
 
         private int _ppsInCount;
         private int _ppsOutCount;
@@ -151,29 +182,39 @@ namespace ONI_Together.DebugTools
 
         public static void TrackSent(PacketTrackData data)
         {
-            if (_instance._paused) return;
-            data.TrackId = _instance._nextTrackId++;
+            var inst = _instance;
+            if (inst == null || inst._paused) return;
+            inst._ppsOutCount++;
+            inst._combOutBytes += data.size;
+            if (!inst.IsCapturingDetails) return;
+            inst.EnsureBuffersAllocated();
+            data.TrackId = inst._nextTrackId++;
             data.Timestamp = Time.realtimeSinceStartup;
-            BufferAdd(_instance._outgoingBuf, ref _instance._outgoingHead, ref _instance._outgoingCount, data);
-            _instance._ppsOutCount++;
-            _instance._combOutBytes += data.size;
-            RecordBw(_instance._outBw, data.packet.GetType().Name, data.size);
+            BufferAdd(inst._outgoingBuf, ref inst._outgoingHead, ref inst._outgoingCount, data);
+            RecordBw(inst._outBw, data.packet.GetType().Name, data.size);
         }
 
         public static void TrackIncoming(PacketTrackData data)
         {
-            if (_instance._paused) return;
-            data.TrackId = _instance._nextTrackId++;
+            var inst = _instance;
+            if (inst == null || inst._paused) return;
+            inst._ppsInCount++;
+            inst._combInBytes += data.size;
+            if (!inst.IsCapturingDetails) return;
+            inst.EnsureBuffersAllocated();
+            data.TrackId = inst._nextTrackId++;
             data.Timestamp = Time.realtimeSinceStartup;
-            BufferAdd(_instance._incomingBuf, ref _instance._incomingHead, ref _instance._incomingCount, data);
-            _instance._ppsInCount++;
-            _instance._combInBytes += data.size;
-            RecordBw(_instance._inBw, data.packet.GetType().Name, data.size);
+            BufferAdd(inst._incomingBuf, ref inst._incomingHead, ref inst._incomingCount, data);
+            RecordBw(inst._inBw, data.packet.GetType().Name, data.size);
         }
 
         public void Clear()
         {
             using var _ = Profiler.Scope();
+            if (_instance._incomingBuf != null)
+                Array.Clear(_instance._incomingBuf, 0, _instance._incomingBuf.Length);
+            if (_instance._outgoingBuf != null)
+                Array.Clear(_instance._outgoingBuf, 0, _instance._outgoingBuf.Length);
             _instance._incomingHead = 0;
             _instance._outgoingHead = 0;
             _instance._incomingCount = 0;
@@ -238,20 +279,31 @@ namespace ONI_Together.DebugTools
         public void Toggle()
         {
             showWindow = !showWindow;
+            if (!showWindow)
+                ReleaseBuffersIfClosed();
         }
 
         public void ShowWindow()
         {
-            if (!showWindow) return;
+            if (!showWindow)
+            {
+                ReleaseBuffersIfClosed();
+                return;
+            }
+            EnsureBuffersAllocated();
             if (ImGui.Begin("Packet Tracker", ref showWindow))
             {
                 DrawContent();
             }
             ImGui.End();
+            if (!showWindow)
+                ReleaseBuffersIfClosed();
         }
 
         public void ShowInTab()
         {
+            _lastTabFrame = Time.frameCount;
+            EnsureBuffersAllocated();
             DrawContent();
         }
 

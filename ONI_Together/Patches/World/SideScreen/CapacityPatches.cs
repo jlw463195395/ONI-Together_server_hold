@@ -23,11 +23,12 @@ namespace ONI_Together.Patches.World.SideScreen
 			if (BuildingConfigPacket.IsApplyingPacket) return;
 			if (__instance.target == null) return;
 
-			// Get the GameObject from the IUserControlledCapacity target
+			// Get the GameObject from the IUserControlledCapacity target.
+			// Send target.UserMaxCapacity (always authoritative kg even when a custom UI such as PodMailbox displays units/kcal).
 			var targetComponent = __instance.target as Component;
 			if (targetComponent != null)
 			{
-				SideScreenSyncHelper.SyncCapacityChange(targetComponent.gameObject, newValue);
+				SideScreenSyncHelper.SyncCapacityChange(targetComponent.gameObject, __instance.target.UserMaxCapacity);
 			}
 		}
 	}

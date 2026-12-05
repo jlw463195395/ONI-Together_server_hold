@@ -18,9 +18,9 @@ namespace ONI_Together.Networking.OxySync.Components
             _generator = GetComponent<Generator>();
         }
 
-        private void Update()
+        public override void RefreshHostSyncVars()
         {
-            if (!isServer || _generator == null) return;
+            if (!isServer || !inSession || _generator == null) return;
             _joulesAvailable = _generator.JoulesAvailable;
         }
 

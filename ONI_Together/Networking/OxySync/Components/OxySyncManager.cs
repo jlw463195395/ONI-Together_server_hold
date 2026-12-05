@@ -19,13 +19,19 @@ namespace ONI_Together.Networking.OxySync.Components
         public static OxySyncManager? Instance { get; private set; }
 
         private readonly List<ISyncBehaviour> _behaviours = new();
+        private readonly HashSet<ISyncBehaviour> _behaviourSet = new();
+        private readonly List<ISyncBehaviour> _transformBehaviours = new();
+        private readonly List<ISyncBehaviour> _otherBehaviours = new();
+        private readonly Dictionary<NetworkBehaviour, NativeSyncBehaviour> _nativeToAdapter = new();
         private readonly Dictionary<(int Group, PacketSendMode Mode), List<(int Hash, Variant Value)>> _changedByGroup = new();
+        private readonly Stack<List<(int Hash, Variant Value)>> _changeListPool = new();
         private readonly HashSet<Type> _explicitGroupTypes = new();
         private readonly Dictionary<int, HashSet<ISyncBehaviour>> _behavioursByGroup = new();
 
         private readonly Dictionary<(int, int), ISyncBehaviour> _behaviourLookup = new();
         private readonly Dictionary<(int NetId, int TypeHash), int> _typeOrdinals = new();
 
+        private static readonly double StopwatchTicksToMs = 1000.0 / Stopwatch.Frequency;
         private float _tickAccumulator;
         private int _nonTransformCursor;
         private const double NON_TRANSFORM_BUDGET_MS = 2.5;
@@ -232,8 +238,14 @@ namespace ONI_Together.Networking.OxySync.Components
 		private void Register(NetworkBehaviour behaviour)
 		{
             if (behaviour == null) return;
-            RegisterSyncBehaviour(new NativeSyncBehaviour(behaviour));
+            if (_nativeToAdapter.ContainsKey(behaviour)) return;
+            var adapter = new NativeSyncBehaviour(behaviour);
+            _nativeToAdapter[behaviour] = adapter;
+            RegisterSyncBehaviour(adapter);
 		}
+
+        private static bool IsTransformBehaviour(ISyncBehaviour behaviour)
+            => behaviour is NativeSyncBehaviour native && native.Native is NetworkTransform;
 
         /// <summary>
         /// Registers an already-adapted behaviour. Used by the native path (via <see cref="Register"/>)
@@ -243,8 +255,14 @@ namespace ONI_Together.Networking.OxySync.Components
         {
             if (behaviour == null) return;
 
-            if (!_behaviours.Contains(behaviour))
+            if (_behaviourSet.Add(behaviour))
+            {
                 _behaviours.Add(behaviour);
+                if (IsTransformBehaviour(behaviour))
+                    _transformBehaviours.Add(behaviour);
+                else
+                    _otherBehaviours.Add(behaviour);
+            }
 
             behaviour.RefreshSyncVars();
 
@@ -282,14 +300,22 @@ namespace ONI_Together.Networking.OxySync.Components
             if (behaviour == null) return;
             if (Instance == null) return;
 
-            for (int i = 0; i < _behaviours.Count; i++)
+            if (_nativeToAdapter.TryGetValue(behaviour, out var adapter))
             {
-                if (_behaviours[i] is NativeSyncBehaviour native && native.Native == behaviour)
-                {
-                    UnregisterSyncBehaviour(_behaviours[i]);
-                    return;
-                }
+                _nativeToAdapter.Remove(behaviour);
+                UnregisterSyncBehaviour(adapter);
+                return;
             }
+        }
+
+        private static void SwapRemove(List<ISyncBehaviour> list, ISyncBehaviour item)
+        {
+            int idx = list.IndexOf(item);
+            if (idx < 0) return;
+            int last = list.Count - 1;
+            if (idx != last)
+                list[idx] = list[last];
+            list.RemoveAt(last);
         }
 
         /// <summary>
@@ -299,12 +325,20 @@ namespace ONI_Together.Networking.OxySync.Components
         {
             if (behaviour == null) return;
 
-            _behaviours.Remove(behaviour);
+            if (_behaviourSet.Remove(behaviour))
+            {
+                SwapRemove(_behaviours, behaviour);
+                if (IsTransformBehaviour(behaviour))
+                    SwapRemove(_transformBehaviours, behaviour);
+                else
+                    SwapRemove(_otherBehaviours, behaviour);
+            }
+            if (behaviour is NativeSyncBehaviour native && native.Native != null)
+                _nativeToAdapter.Remove(native.Native);
 
             _behaviourLookup.Remove((behaviour.NetId, behaviour.BehaviourId));
 
             RemoveBehaviourFromGroupIndex(behaviour, behaviour.InterestGroup);
-            behaviour.RefreshSyncVars();
             int fieldCount = behaviour.SyncVarCount;
             for (int i = 0; i < fieldCount; i++)
             {
@@ -326,51 +360,50 @@ namespace ONI_Together.Networking.OxySync.Components
             _tickAccumulator -= GameServer.TickInterval;
             ONI_Together.DebugTools.NetStats.RecordServerTick();
 
-            var sw = Stopwatch.StartNew();
+            long startTicks = Stopwatch.GetTimestamp();
             int totalChanges = 0;
             float now = Time.unscaledTime;
 
-            // Pass 1: Always process NetworkTransform behaviours first so duplicants and critters
-            // never stall behind large numbers of building/plant syncers in mid/late-game colonies.
-            for (int i = _behaviours.Count - 1; i >= 0; i--)
+            // Pass 1: Process only NetworkTransform behaviours directly (O(dupes+critters), not O(all buildings/plants)).
+            for (int i = _transformBehaviours.Count - 1; i >= 0; i--)
             {
-                var behaviour = _behaviours[i];
+                var behaviour = _transformBehaviours[i];
                 if (behaviour.IsDestroyed)
                 {
-                    _behaviours.RemoveAt(i);
+                    RemoveDestroyedAt(_transformBehaviours, i, behaviour);
                     continue;
                 }
 
-                if (behaviour is NativeSyncBehaviour native && native.Native is NetworkTransform)
-                {
-                    totalChanges += ProcessBehaviourTick(behaviour, now);
-                }
+                totalChanges += ProcessBehaviourTick(behaviour, now);
             }
 
-            // Pass 2: Process remaining behaviours with a fair rotating cursor and per-tick time budget.
-            int count = _behaviours.Count;
+            // Pass 2: Process non-transform behaviours with a fair rotating cursor and per-tick time budget.
+            int count = _otherBehaviours.Count;
             if (count > 0)
             {
                 if (_nonTransformCursor >= count)
                     _nonTransformCursor = 0;
 
                 int visited = 0;
-                while (visited < count)
+                while (visited < count && _otherBehaviours.Count > 0)
                 {
+                    if (_nonTransformCursor >= _otherBehaviours.Count)
+                        _nonTransformCursor = 0;
                     int idx = _nonTransformCursor;
-                    _nonTransformCursor = (_nonTransformCursor + 1) % count;
-                    visited++;
-
-                    var behaviour = _behaviours[idx];
+                    var behaviour = _otherBehaviours[idx];
                     if (behaviour.IsDestroyed)
+                    {
+                        RemoveDestroyedAt(_otherBehaviours, idx, behaviour);
+                        count = _otherBehaviours.Count;
                         continue;
+                    }
 
-                    if (behaviour is NativeSyncBehaviour native && native.Native is NetworkTransform)
-                        continue;
+                    _nonTransformCursor = (idx + 1) % _otherBehaviours.Count;
+                    visited++;
 
                     totalChanges += ProcessBehaviourTick(behaviour, now);
 
-                    if (sw.Elapsed.TotalMilliseconds >= NON_TRANSFORM_BUDGET_MS)
+                    if ((Stopwatch.GetTimestamp() - startTicks) * StopwatchTicksToMs >= NON_TRANSFORM_BUDGET_MS)
                         break;
                 }
             }
@@ -379,9 +412,34 @@ namespace ONI_Together.Networking.OxySync.Components
 
             if (totalChanges > 0)
             {
-                sw.Stop();
-                SyncStats.RecordSync(SyncStats.OxySync, totalChanges, totalChanges * 16, sw.ElapsedMilliseconds);
+                long elapsedMs = (long)((Stopwatch.GetTimestamp() - startTicks) * StopwatchTicksToMs);
+                SyncStats.RecordSync(SyncStats.OxySync, totalChanges, totalChanges * 16, elapsedMs);
             }
+        }
+
+        private void RemoveDestroyedAt(List<ISyncBehaviour> bucket, int index, ISyncBehaviour behaviour)
+        {
+            int last = bucket.Count - 1;
+            if (index != last)
+                bucket[index] = bucket[last];
+            bucket.RemoveAt(last);
+            if (_behaviourSet.Remove(behaviour))
+                SwapRemove(_behaviours, behaviour);
+            if (behaviour is NativeSyncBehaviour native && native.Native != null)
+                _nativeToAdapter.Remove(native.Native);
+        }
+
+        private void RecycleChangedByGroup()
+        {
+            if (_changedByGroup.Count == 0)
+                return;
+            foreach (var list in _changedByGroup.Values)
+            {
+                list.Clear();
+                if (_changeListPool.Count < 32)
+                    _changeListPool.Push(list);
+            }
+            _changedByGroup.Clear();
         }
 
         private int ProcessBehaviourTick(ISyncBehaviour behaviour, float now)
@@ -416,8 +474,8 @@ namespace ONI_Together.Networking.OxySync.Components
 
             ulong manualDirty = behaviour.GetAndClearDirtyBits();
 
-            _changedByGroup.Clear();
-            CollectChanges(behaviour, manualDirty, _changedByGroup);
+            RecycleChangedByGroup();
+            CollectChanges(behaviour, manualDirty, _changedByGroup, _changeListPool);
 
             if (_changedByGroup.Count == 0)
                 return 0;
@@ -487,10 +545,10 @@ namespace ONI_Together.Networking.OxySync.Components
 
         internal static void CollectChanges(NetworkBehaviour behaviour, ulong manualDirty, Dictionary<(int Group, PacketSendMode Mode), List<(int Hash, Variant Value)>> changes)
         {
-            CollectChanges(new NativeSyncBehaviour(behaviour), manualDirty, changes);
+            CollectChanges(new NativeSyncBehaviour(behaviour), manualDirty, changes, null);
         }
 
-        internal static void CollectChanges(ISyncBehaviour behaviour, ulong manualDirty, Dictionary<(int Group, PacketSendMode Mode), List<(int Hash, Variant Value)>> changes)
+        internal static void CollectChanges(ISyncBehaviour behaviour, ulong manualDirty, Dictionary<(int Group, PacketSendMode Mode), List<(int Hash, Variant Value)>> changes, Stack<List<(int Hash, Variant Value)>> listPool = null)
         {
             int fieldCount = behaviour.SyncVarCount;
 
@@ -503,7 +561,7 @@ namespace ONI_Together.Networking.OxySync.Components
                 if (index >= fieldCount) continue;
 
                 var field = behaviour.GetSyncVar(index);
-                AddChange(changes, behaviour, field, VariantHelper.ObjectToVariant(field.GetValue()));
+                AddChange(changes, behaviour, field, VariantHelper.ObjectToVariant(field.GetValue()), listPool);
             }
 
             for (int j = 0; j < fieldCount; j++)
@@ -517,18 +575,18 @@ namespace ONI_Together.Networking.OxySync.Components
                 if (!VariantHelper.ValuesDiffer(currentVariant, lastVariant, field.Epsilon))
                     continue;
 
-                AddChange(changes, behaviour, field, currentVariant);
+                AddChange(changes, behaviour, field, currentVariant, listPool);
             }
         }
 
-        private static void AddChange(Dictionary<(int Group, PacketSendMode Mode), List<(int Hash, Variant Value)>> changes, ISyncBehaviour behaviour, SyncVarDescriptor field, Variant value)
+        private static void AddChange(Dictionary<(int Group, PacketSendMode Mode), List<(int Hash, Variant Value)>> changes, ISyncBehaviour behaviour, SyncVarDescriptor field, Variant value, Stack<List<(int Hash, Variant Value)>> listPool)
         {
             int group = field.InterestGroup;
             if (group == -1) group = behaviour.InterestGroup;
             var key = (group, (PacketSendMode)field.SendMode);
             if (!changes.TryGetValue(key, out var list))
             {
-                list = new List<(int Hash, Variant Value)>();
+                list = (listPool != null && listPool.Count > 0) ? listPool.Pop() : new List<(int Hash, Variant Value)>();
                 changes[key] = list;
             }
             list.Add((field.Hash, value));

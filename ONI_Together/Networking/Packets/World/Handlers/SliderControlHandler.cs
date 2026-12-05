@@ -11,8 +11,8 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 	{
 		private static readonly int[] _hashes = new int[]
 		{
-			"Slider".GetHashCode(),
-			"SliderIndex".GetHashCode(),
+			Shared.Helpers.DeterministicHash.Hash32("Slider"),
+			Shared.Helpers.DeterministicHash.Hash32("SliderIndex"),
 		};
 
 		public int[] SupportedConfigHashes => _hashes;
@@ -24,7 +24,7 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 			int hash = packet.ConfigHash;
 
 			// Handle single slider control
-			if (hash == "Slider".GetHashCode())
+			if (hash == Shared.Helpers.DeterministicHash.Hash32("Slider"))
 			{
 				var singleSlider = go.GetComponent<ISingleSliderControl>();
 				if (singleSlider != null)
@@ -43,7 +43,7 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 			}
 
 			// Handle indexed slider control
-			if (hash == "SliderIndex".GetHashCode() && packet.ConfigType == BuildingConfigType.SliderIndex)
+			if (hash == Shared.Helpers.DeterministicHash.Hash32("SliderIndex") && packet.ConfigType == BuildingConfigType.SliderIndex)
 			{
 				var sliderControl = go.GetComponent<ISliderControl>();
 				if (sliderControl != null)

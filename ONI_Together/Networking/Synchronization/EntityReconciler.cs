@@ -125,13 +125,16 @@ namespace ONI_Together.Networking.Synchronization
 				&& building.GetComponent<RocketModuleCluster>() == null && InReplicatedWorld(building.gameObject);
 		}
 
-		private static bool Counts(Pickupable item, out NetworkIdentity identity)
+		internal static bool Counts(Pickupable item, out NetworkIdentity identity) => Counts(item, out identity, out _);
+
+		private static bool Counts(Pickupable item, out NetworkIdentity identity, out PrimaryElement primaryElement)
 		{
 			identity = null;
+			primaryElement = null;
 			if (item == null || item.storage != null || !item.gameObject.activeInHierarchy || item.IsEntombed) return false;
 			var go = item.gameObject;
 			if (go.GetComponent<CreatureBrain>() != null || go.GetComponent<Health>() != null || go.GetComponent<MinionIdentity>() != null) return false;
-			if (!go.TryGetComponent<KPrefabID>(out _) || go.GetComponent<PrimaryElement>() == null || go.name.Contains("Locator")) return false;
+			if (!go.TryGetComponent<KPrefabID>(out _) || !go.TryGetComponent(out primaryElement) || go.name.Contains("Locator")) return false;
 			identity = go.GetExistingNetIdentity();
 			return identity != null && identity.NetId != 0 && InReplicatedWorld(go);
 		}
@@ -147,22 +150,28 @@ namespace ONI_Together.Networking.Synchronization
 			var result = new Dictionary<int, ChunkDigest>(chunks.Count);
 			foreach (int chunk in chunks) result[chunk] = default;
 			int width = Grid.WidthInCells;
-			foreach (var building in global::Components.BuildingCompletes.Items)
+			var buildings = global::Components.BuildingCompletes.Items;
+			for (int i = 0; i < buildings.Count; i++)
 			{
-				if (!Counts(building)) continue;
+				var building = buildings[i];
+				if (building == null || building.Def == null) continue;
 				int cell = Grid.PosToCell(building);
 				int chunk = EntityDigest.ChunkOf(cell, width);
 				if (!result.TryGetValue(chunk, out var d)) continue;
+				if (!Counts(building)) continue;
 				d.Add(EntityDigest.Building(cell, building.PrefabID().GetHashCode(), OrientationOf(building), (int)building.Def.ObjectLayer));
 				result[chunk] = d;
 			}
-			foreach (var item in global::Components.Pickupables.Items)
+			var pickupables = global::Components.Pickupables.Items;
+			for (int i = 0; i < pickupables.Count; i++)
 			{
-				if (!Counts(item, out var identity)) continue;
+				var item = pickupables[i];
+				if (item == null || item.storage != null) continue;
 				int cell = Grid.PosToCell(item);
 				int chunk = EntityDigest.ChunkOf(cell, width);
 				if (!result.TryGetValue(chunk, out var d)) continue;
-				d.Add(EntityDigest.Item(identity.NetId, item.PrefabID().GetHashCode(), cell, item.GetComponent<PrimaryElement>().Mass));
+				if (!Counts(item, out var identity, out var pe)) continue;
+				d.Add(EntityDigest.Item(identity.NetId, item.PrefabID().GetHashCode(), cell, pe.Mass));
 				result[chunk] = d;
 			}
 			return result;

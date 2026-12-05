@@ -32,7 +32,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.gameObject),
-				ConfigHash = "SmartReservoirActivate".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("SmartReservoirActivate"),
 				Value = __instance.activateValue,
 				ConfigType = BuildingConfigType.Float
 			};
@@ -40,7 +40,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.gameObject),
-				ConfigHash = "SmartReservoirDeactivate".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("SmartReservoirDeactivate"),
 				Value = __instance.deactivateValue,
 				ConfigType = BuildingConfigType.Float
 			};
@@ -114,7 +114,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.gameObject),
-				ConfigHash = "MassageTableActivate".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("MassageTableActivate"),
 				Value = __instance.ActivateValue,
 				ConfigType = BuildingConfigType.Float
 			};
@@ -127,7 +127,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.gameObject),
-				ConfigHash = "MassageTableDeactivate".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("MassageTableDeactivate"),
 				Value = __instance.DeactivateValue,
 				ConfigType = BuildingConfigType.Float
 			};
@@ -157,7 +157,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.gameObject),
-				ConfigHash = "MassageTableActivate".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("MassageTableActivate"),
 				Value = value,
 				ConfigType = BuildingConfigType.Float
 			};
@@ -187,7 +187,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.gameObject),
-				ConfigHash = "MassageTableDeactivate".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("MassageTableDeactivate"),
 				Value = value,
 				ConfigType = BuildingConfigType.Float
 			};
@@ -219,7 +219,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.gameObject),
-				ConfigHash = "Activate".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("Activate"),
 				Value = value,
 				ConfigType = BuildingConfigType.Float
 			};
@@ -249,7 +249,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.gameObject),
-				ConfigHash = "Deactivate".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("Deactivate"),
 				Value = value,
 				ConfigType = BuildingConfigType.Float
 			};
@@ -283,7 +283,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.gameObject),
-				ConfigHash = "SmartReservoirActivate".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("SmartReservoirActivate"),
 				Value = value,
 				ConfigType = BuildingConfigType.Float
 			};
@@ -313,7 +313,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.gameObject),
-				ConfigHash = "SmartReservoirDeactivate".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("SmartReservoirDeactivate"),
 				Value = value,
 				ConfigType = BuildingConfigType.Float
 			};

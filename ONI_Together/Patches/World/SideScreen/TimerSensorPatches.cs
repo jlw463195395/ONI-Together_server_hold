@@ -31,7 +31,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.targetSensor.gameObject),
-				ConfigHash = "CritterCountCritters".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("CritterCountCritters"),
 				Value = __instance.targetSensor.countCritters ? 1f : 0f,
 				ConfigType = BuildingConfigType.Boolean
 			};
@@ -58,7 +58,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.targetSensor.gameObject),
-				ConfigHash = "CritterCountEggs".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("CritterCountEggs"),
 				Value = __instance.targetSensor.countEggs ? 1f : 0f,
 				ConfigType = BuildingConfigType.Boolean
 			};
@@ -89,7 +89,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.gameObject),
-				ConfigHash = "TimerOnDuration".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("TimerOnDuration"),
 				Value = __instance.onDuration,
 				ConfigType = BuildingConfigType.Float
 			};
@@ -97,7 +97,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.gameObject),
-				ConfigHash = "TimerOffDuration".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("TimerOffDuration"),
 				Value = __instance.offDuration,
 				ConfigType = BuildingConfigType.Float
 			};
@@ -137,7 +137,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.targetTimedSwitch.gameObject),
-				ConfigHash = "TimerOnDuration".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("TimerOnDuration"),
 				Value = __instance.targetTimedSwitch.onDuration,
 				ConfigType = BuildingConfigType.Float
 			};
@@ -145,7 +145,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.targetTimedSwitch.gameObject),
-				ConfigHash = "TimerOffDuration".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("TimerOffDuration"),
 				Value = __instance.targetTimedSwitch.offDuration,
 				ConfigType = BuildingConfigType.Float
 			};
@@ -183,7 +183,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.gameObject),
-				ConfigHash = "StartTime".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("StartTime"),
 				Value = __instance.startTime,
 				ConfigType = BuildingConfigType.Float
 			};
@@ -191,7 +191,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.gameObject),
-				ConfigHash = "Duration".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("Duration"),
 				Value = __instance.duration,
 				ConfigType = BuildingConfigType.Float
 			};
@@ -230,7 +230,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.targetTimedSwitch.gameObject),
-				ConfigHash = "StartTime".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("StartTime"),
 				Value = __instance.startTime.value,
 				ConfigType = BuildingConfigType.Float
 			};
@@ -238,7 +238,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.targetTimedSwitch.gameObject),
-				ConfigHash = "Duration".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("Duration"),
 				Value = __instance.duration.value,
 				ConfigType = BuildingConfigType.Float
 			};

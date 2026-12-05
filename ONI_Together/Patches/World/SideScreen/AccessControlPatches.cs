@@ -28,7 +28,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.gameObject),
-				ConfigHash = "AccessControlDefault".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("AccessControlDefault"),
 				Value = (float)(int)permission,
 				ConfigType = BuildingConfigType.String,
 				StringValue = groupTag.Name
@@ -69,7 +69,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.gameObject),
-				ConfigHash = "AccessControlMinion".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("AccessControlMinion"),
 				Value = (int)permission,
 				SliderIndex = minionNetId,
 				ConfigType = BuildingConfigType.Float
@@ -112,7 +112,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.gameObject),
-				ConfigHash = "AccessControlClear".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("AccessControlClear"),
 				Value = 0f,
 				SliderIndex = minionNetId,
 				ConfigType = BuildingConfigType.Float
@@ -145,7 +145,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.gameObject),
-				ConfigHash = "AccessControlRobot".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("AccessControlRobot"),
 				Value = (float)(int)permission,
 				ConfigType = BuildingConfigType.String,
 				StringValue = gameTag.Name
@@ -178,7 +178,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.gameObject),
-				ConfigHash = "AccessControlRobotClear".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("AccessControlRobotClear"),
 				Value = 0f,
 				ConfigType = BuildingConfigType.String,
 				StringValue = tag.Name

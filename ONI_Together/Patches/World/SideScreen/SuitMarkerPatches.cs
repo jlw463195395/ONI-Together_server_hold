@@ -30,7 +30,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.gameObject),
-				ConfigHash = "SuitMarkerTraversal".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("SuitMarkerTraversal"),
 				Value = 1f, // 1 = Only when room available
 				ConfigType = BuildingConfigType.Boolean
 			};
@@ -59,7 +59,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.gameObject),
-				ConfigHash = "SuitMarkerTraversal".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("SuitMarkerTraversal"),
 				Value = 0f, // 0 = Always allow
 				ConfigType = BuildingConfigType.Boolean
 			};

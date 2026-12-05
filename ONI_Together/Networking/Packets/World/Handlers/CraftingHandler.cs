@@ -6,7 +6,7 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 {
 	/// <summary>
 	/// Handles ComplexFabricator recipe queue sync for crafting stations.
-	/// Uses ConfigType.RecipeQueue where ConfigHash = recipe.id.GetHashCode() and Value = count.
+	/// Uses ConfigType.RecipeQueue where ConfigHash = Shared.Helpers.DeterministicHash.Hash32(recipe.id) and Value = count.
 	/// </summary>
 	public class CraftingHandler : IBuildingConfigHandler
 	{
@@ -33,7 +33,7 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 			// Find the matching recipe in the available recipes
 			foreach (var recipe in fabricator.GetRecipes())
 			{
-				if (recipe.id.GetHashCode() == targetRecipeHash)
+				if (Shared.Helpers.DeterministicHash.Hash32(recipe.id) == targetRecipeHash)
 				{
 					fabricator.SetRecipeQueueCount(recipe, count);
 					//DebugConsole.Log($"[CraftingHandler] Set recipe '{recipe.id}' count={count} on {go.name}");

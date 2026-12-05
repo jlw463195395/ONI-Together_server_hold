@@ -20,22 +20,22 @@ namespace ONI_Together.Commands
 	/// </summary>
 	internal sealed class SettingCommandHandler : CellCommandHandler
 	{
-		private static readonly int Threshold = "Threshold".GetHashCode();
-		private static readonly int ThresholdDir = "ThresholdDir".GetHashCode();
-		private static readonly int ThresholdDirection = "ThresholdDirection".GetHashCode();
-		private static readonly int Slider = "Slider".GetHashCode();
-		private static readonly int Capacity = "Capacity".GetHashCode();
-		private static readonly int DoorState = "DoorState".GetHashCode();
-		private static readonly int StorageFilterAdd = "StorageFilterAdd".GetHashCode();
-		private static readonly int StorageFilterRemove = "StorageFilterRemove".GetHashCode();
-		private static readonly int StorageSweepOnly = "StorageSweepOnly".GetHashCode();
-		private static readonly int FilterTagString = "FilterTagString".GetHashCode();
-		private static readonly int FilterTag = "FilterTag".GetHashCode();
-		private static readonly int FilterElement = "FilterElement".GetHashCode();
-		private static readonly int Checkbox = "Checkbox".GetHashCode();
-		private static readonly int QueueToggleable = "QueueToggleable".GetHashCode();
-		private static readonly int UprootPlant = "UprootPlant".GetHashCode();
-		private static readonly int StorageFilterSet = "StorageFilterSet".GetHashCode();
+		private static readonly int Threshold = Shared.Helpers.DeterministicHash.Hash32("Threshold");
+		private static readonly int ThresholdDir = Shared.Helpers.DeterministicHash.Hash32("ThresholdDir");
+		private static readonly int ThresholdDirection = Shared.Helpers.DeterministicHash.Hash32("ThresholdDirection");
+		private static readonly int Slider = Shared.Helpers.DeterministicHash.Hash32("Slider");
+		private static readonly int Capacity = Shared.Helpers.DeterministicHash.Hash32("Capacity");
+		private static readonly int DoorState = Shared.Helpers.DeterministicHash.Hash32("DoorState");
+		private static readonly int StorageFilterAdd = Shared.Helpers.DeterministicHash.Hash32("StorageFilterAdd");
+		private static readonly int StorageFilterRemove = Shared.Helpers.DeterministicHash.Hash32("StorageFilterRemove");
+		private static readonly int StorageSweepOnly = Shared.Helpers.DeterministicHash.Hash32("StorageSweepOnly");
+		private static readonly int FilterTagString = Shared.Helpers.DeterministicHash.Hash32("FilterTagString");
+		private static readonly int FilterTag = Shared.Helpers.DeterministicHash.Hash32("FilterTag");
+		private static readonly int FilterElement = Shared.Helpers.DeterministicHash.Hash32("FilterElement");
+		private static readonly int Checkbox = Shared.Helpers.DeterministicHash.Hash32("Checkbox");
+		private static readonly int QueueToggleable = Shared.Helpers.DeterministicHash.Hash32("QueueToggleable");
+		private static readonly int UprootPlant = Shared.Helpers.DeterministicHash.Hash32("UprootPlant");
+		private static readonly int StorageFilterSet = Shared.Helpers.DeterministicHash.Hash32("StorageFilterSet");
 
 		/// <summary>
 		/// Which setting a Setting command changes (PendingCommandTable part): a newer pending change of another setting
@@ -219,7 +219,7 @@ namespace ONI_Together.Commands
 						return System.Array.Empty<byte>();
 					foreach (var recipe in fabricator.GetRecipes())
 					{
-						if (recipe.id.GetHashCode() == hash)
+						if (Shared.Helpers.DeterministicHash.Hash32(recipe.id) == hash)
 							return Value(hash, BuildingConfigType.RecipeQueue, fabricator.GetRecipeQueueCount(recipe));
 					}
 					return System.Array.Empty<byte>();

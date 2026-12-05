@@ -11,10 +11,10 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 	{
 		private static readonly int[] _hashes = new int[]
 		{
-			"TimerOnDuration".GetHashCode(),
-			"TimerOffDuration".GetHashCode(),
-			"StartTime".GetHashCode(),
-			"Duration".GetHashCode(),
+			Shared.Helpers.DeterministicHash.Hash32("TimerOnDuration"),
+			Shared.Helpers.DeterministicHash.Hash32("TimerOffDuration"),
+			Shared.Helpers.DeterministicHash.Hash32("StartTime"),
+			Shared.Helpers.DeterministicHash.Hash32("Duration"),
 		};
 
 		public int[] SupportedConfigHashes => _hashes;
@@ -29,13 +29,13 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 			var timerSensor = go.GetComponent<LogicTimerSensor>();
 			if (timerSensor != null)
 			{
-				if (hash == "TimerOnDuration".GetHashCode())
+				if (hash == Shared.Helpers.DeterministicHash.Hash32("TimerOnDuration"))
 				{
 					timerSensor.onDuration = packet.Value;
 					//DebugConsole.Log($"[TimerSensorHandler] Set onDuration={packet.Value} on {go.name}");
 					return true;
 				}
-				if (hash == "TimerOffDuration".GetHashCode())
+				if (hash == Shared.Helpers.DeterministicHash.Hash32("TimerOffDuration"))
 				{
 					timerSensor.offDuration = packet.Value;
 					//DebugConsole.Log($"[TimerSensorHandler] Set offDuration={packet.Value} on {go.name}");
@@ -47,13 +47,13 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 			var cycleSensor = go.GetComponent<LogicTimeOfDaySensor>();
 			if (cycleSensor != null)
 			{
-				if (hash == "StartTime".GetHashCode())
+				if (hash == Shared.Helpers.DeterministicHash.Hash32("StartTime"))
 				{
 					cycleSensor.startTime = packet.Value;
 					//DebugConsole.Log($"[TimerSensorHandler] Set startTime={packet.Value} on {go.name}");
 					return true;
 				}
-				if (hash == "Duration".GetHashCode())
+				if (hash == Shared.Helpers.DeterministicHash.Hash32("Duration"))
 				{
 					cycleSensor.duration = packet.Value;
 					//DebugConsole.Log($"[TimerSensorHandler] Set duration={packet.Value} on {go.name}");

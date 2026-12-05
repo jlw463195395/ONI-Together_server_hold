@@ -1,4 +1,5 @@
 using ONI_Together.DebugTools;
+using Shared.Helpers;
 using Shared.Profiling;
 using UnityEngine;
 
@@ -43,7 +44,7 @@ namespace ONI_Together.Networking
 			int hash = cell.GetHashCode()
 				^ go.PrefabID().GetHashCode()
 				^ entityHash
-				^ workable.GetType().Name.GetHashCode()
+				^ DeterministicHash.Hash32(workable.GetType().Name)
 				^ ((int)workable.workTime).GetHashCode()
 				^ workable.multitoolHitEffectTag.GetHashCode()
 				^ workable.multitoolContext.GetHashCode();
@@ -71,7 +72,7 @@ namespace ONI_Together.Networking
 			int hash = go.PrefabID().GetHashCode();
 			if(useCell)
 				hash = hash ^ cell.GetHashCode();
-			hash = hash ^ go.GetProperName().GetHashCode() ^ primaryElement.ElementID.GetHashCode() ^ primaryElement.Mass.GetHashCode() ^ primaryElement.Temperature.GetHashCode();
+			hash = hash ^ DeterministicHash.Hash32(go.GetProperName()) ^ primaryElement.ElementID.GetHashCode() ^ primaryElement.Mass.GetHashCode() ^ primaryElement.Temperature.GetHashCode();
 
 			int breakoff = 0;
 			if (useBreakOff)

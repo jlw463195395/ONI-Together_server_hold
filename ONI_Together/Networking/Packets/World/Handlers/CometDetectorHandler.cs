@@ -12,9 +12,9 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 	{
 		private static readonly int[] _hashes = new int[]
 		{
-			"ClusterCometDetectorState".GetHashCode(),
-			"ClusterCometDetectorTarget".GetHashCode(),
-			"CometDetectorTarget".GetHashCode(),
+			Shared.Helpers.DeterministicHash.Hash32("ClusterCometDetectorState"),
+			Shared.Helpers.DeterministicHash.Hash32("ClusterCometDetectorTarget"),
+			Shared.Helpers.DeterministicHash.Hash32("CometDetectorTarget"),
 		};
 
 		public int[] SupportedConfigHashes => _hashes;
@@ -28,7 +28,7 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 			// ==================== DLC (Spaced Out) ====================
 
 			// ClusterCometDetector state (meteors, ballistic, rocket)
-			if (hash == "ClusterCometDetectorState".GetHashCode())
+			if (hash == Shared.Helpers.DeterministicHash.Hash32("ClusterCometDetectorState"))
 			{
 				var clusterDetector = go.GetSMI<ClusterCometDetector.Instance>();
 				if (clusterDetector != null)
@@ -41,7 +41,7 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 			}
 
 			// ClusterCometDetector target (which rocket to track)
-			if (hash == "ClusterCometDetectorTarget".GetHashCode())
+			if (hash == Shared.Helpers.DeterministicHash.Hash32("ClusterCometDetectorTarget"))
 			{
 				var clusterDetector = go.GetSMI<ClusterCometDetector.Instance>();
 				if (clusterDetector != null)
@@ -67,7 +67,7 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 			// ==================== Base Game ====================
 
 			// CometDetector target craft
-			if (hash == "CometDetectorTarget".GetHashCode())
+			if (hash == Shared.Helpers.DeterministicHash.Hash32("CometDetectorTarget"))
 			{
 				var detector = go.GetSMI<CometDetector.Instance>();
 				if (detector != null)

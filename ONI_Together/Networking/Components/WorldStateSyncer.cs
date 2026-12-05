@@ -115,9 +115,35 @@ namespace ONI_Together.Networking.Components
 		{
 			using var _ = Profiler.Scope();
 
-			var recipients = new HashSet<ulong>();
-			GetClientsViewingCell(cell, recipients, margin);
-			return recipients.Count > 0;
+			if (!Grid.IsValidCell(cell))
+				return false;
+
+			Grid.CellToXY(cell, out int x, out int y);
+			foreach (var kvp in _clientViewports)
+			{
+				if (!MultiplayerSession.ConnectedPlayers.TryGetValue(kvp.Key, out var player) || player.Connection == null)
+					continue;
+				var rect = kvp.Value;
+				if (x >= rect.xMin - margin
+					&& x < rect.xMax + margin
+					&& y >= rect.yMin - margin
+					&& y < rect.yMax + margin)
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+
+		public void GetActiveClientViewports(List<(ulong PlayerId, RectInt Rect)> dest)
+		{
+			dest.Clear();
+			foreach (var kvp in _clientViewports)
+			{
+				if (!MultiplayerSession.ConnectedPlayers.TryGetValue(kvp.Key, out var player) || player.Connection == null)
+					continue;
+				dest.Add((kvp.Key, kvp.Value));
+			}
 		}
 
 		/// <summary>

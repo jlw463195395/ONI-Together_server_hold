@@ -52,30 +52,20 @@ namespace ONI_Together
 
             ModAssets.LoadAssetBundles();
 
-            string logPath = System.IO.Path.Combine(Application.dataPath, "../ONI_Together_Log.txt");
-
 			try
 			{
 				DebugConsole.Init(); // Init console first to catch logs
 				PacketTracker.Init();
 				DebugConsole.Log("[ONI_Together] Loaded Oxygen Not Included Together Multiplayer Mod.");
 
-                // CHECKPOINT 1
-                System.IO.File.AppendAllText(logPath, "[Trace] Checkpoint 1: Pre-DebugMenu\n");
 				DebugMenu.Init();
 				SyncHud.Init();
 
-                // CHECKPOINT 2
-                System.IO.File.AppendAllText(logPath, "[Trace] Checkpoint 2: Pre-SteamLobby\n");
 				SteamLobby.Initialize();
 
-				// CHECKPOINT 3
-				System.IO.File.AppendAllText(logPath, "[Trace] Checkpoint 3: Pre-GameObjects\n");
 				var go = new GameObject("Multiplayer_Modules");
 				UnityEngine.Object.DontDestroyOnLoad(go);
 
-				// CHECKPOINT 4
-				System.IO.File.AppendAllText(logPath, "[Trace] Checkpoint 4: Pre-Components\n");
 				go.AddComponent<NetworkingComponent>();
 				go.AddComponent<UIVisibilityController>();
 				go.AddComponent<MainThreadExecutor>();
@@ -97,20 +87,14 @@ namespace ONI_Together
 				go.AddComponent<ONI_Together.ServerMode.QuickCheckpointBehaviour>();
 				TestHarness.Init(go);
 
-				// CHECKPOINT 5
-				System.IO.File.AppendAllText(logPath, "[Trace] Checkpoint 5: Pre-Listeners\n");
 				SetupListeners();
 
-				// CHECKPOINT 6
-				System.IO.File.AppendAllText(logPath, "[Trace] Checkpoint 6: Pre-ResLoad\n");
 				LoadAssetBundles();
 
 				foreach (var res in Assembly.GetExecutingAssembly().GetManifestResourceNames())
 				{
 					DebugConsole.Log("Embedded Resource: " + res);
 				}
-
-				System.IO.File.AppendAllText(logPath, "[Trace] Checkpoint 7: Success\n");
 			}
 			catch (Exception ex)
 			{
@@ -155,10 +139,13 @@ namespace ONI_Together
 		{
 			using var _ = Profiler.Scope();
 
-			// Load custom asset bundles
-			string cursor_bundle = GetBundleBasedOnPlatform("ONI_Together.Assets.bundles.playercursor_win.bundle",
-															"ONI_Together.Assets.bundles.playercursor_mac.bundle",
-															"ONI_Together.Assets.bundles.playercursor_lin.bundle");
+			// Load custom asset bundles. Select shader-bearing cursor bundle by active graphics API
+			// so Vulkan / OpenGLCore (e.g. oni-moono on Windows) receives platform 15/18 shader programs
+			// instead of D3D11-only programs.
+			string cursor_bundle = GetShaderBundleForActiveRenderer(
+				"ONI_Together.Assets.bundles.playercursor_win.bundle",
+				"ONI_Together.Assets.bundles.playercursor_mac.bundle",
+				"ONI_Together.Assets.bundles.playercursor_lin.bundle");
 			LoadAssetBundle("playercursorbundle", cursor_bundle);
 
             string network_indicators = GetBundleBasedOnPlatform("ONI_Together.Assets.bundles.networkindicators_win.bundle",
@@ -217,6 +204,23 @@ namespace ONI_Together
 			{
 				DebugConsole.LogError($"LoadAssetBundle: Could not load AssetBundle from resource '{resourceName}'");
 				return null;
+			}
+		}
+
+		public string GetShaderBundleForActiveRenderer(string d3d_bundle, string metal_bundle, string gl_vulkan_bundle)
+		{
+			switch (SystemInfo.graphicsDeviceType)
+			{
+				case UnityEngine.Rendering.GraphicsDeviceType.Vulkan:
+				case UnityEngine.Rendering.GraphicsDeviceType.OpenGLCore:
+					return gl_vulkan_bundle;
+				case UnityEngine.Rendering.GraphicsDeviceType.Metal:
+					return metal_bundle;
+				case UnityEngine.Rendering.GraphicsDeviceType.Direct3D11:
+				case UnityEngine.Rendering.GraphicsDeviceType.Direct3D12:
+					return d3d_bundle;
+				default:
+					return GetBundleBasedOnPlatform(d3d_bundle, metal_bundle, gl_vulkan_bundle);
 			}
 		}
 
@@ -281,7 +285,7 @@ namespace ONI_Together
 
         public static void InitializeAllIntegrations()
         {
-            // Integrations API removed - was unused (0 implementations). Keep as no-op for compatibility.
+            ONI_Together.Integrations.BlueprintsIntegration.Initialize(Harmony);
         }
     }
 }

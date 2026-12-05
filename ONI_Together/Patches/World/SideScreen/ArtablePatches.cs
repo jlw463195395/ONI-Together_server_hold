@@ -40,7 +40,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.gameObject),
-				ConfigHash = "ArtableState".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("ArtableState"),
 				ConfigType = BuildingConfigType.String,
 				StringValue = stageID ?? ""
 			};
@@ -70,7 +70,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.gameObject),
-				ConfigHash = "ArtableDefault".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("ArtableDefault"),
 				ConfigType = BuildingConfigType.Boolean,
 				Value = 0f
 			};

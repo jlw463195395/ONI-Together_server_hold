@@ -37,7 +37,7 @@ namespace ONI_Together.Patches.World
 			var packet = new BuildingConfigPacket
 			{
 				NetId = identity.NetId,
-				ConfigHash = configId.GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32(configId),
 				Value = value,
 				ConfigType = BuildingConfigType.Float
 			};

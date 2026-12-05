@@ -153,7 +153,7 @@ namespace ONI_Together.Commands
 			{
 				NetId = netId,
 				Cell = cell,
-				ConfigHash = config.GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32(config),
 				Value = number ? value : 0f,
 				ConfigType = number ? BuildingConfigType.Float : BuildingConfigType.String,
 				StringValue = number ? string.Empty : a[4],

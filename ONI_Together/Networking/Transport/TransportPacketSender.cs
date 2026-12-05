@@ -11,16 +11,18 @@ namespace ONI_Together.Networking.Transport
         private readonly Dictionary<object, Queue<(IPacket packet, PacketSendMode sendMode)>> _pendingQueues = new Dictionary<object, Queue<(IPacket packet, PacketSendMode sendMode)>>();
         private readonly List<object> _emptyConnections = new List<object>();
 
+        internal bool ShouldBypassQueue(IPacket packet, PacketSendMode sendType)
+        {
+            return !Configuration.Instance.EnablePacketQueue || IsLatencySensitive(sendType)
+                || packet is ILatencySensitivePacket
+                || (sendType & PacketSendMode.Priority) != 0 || packet is IPriorityPacket;
+        }
+
         public bool SendToConnection(object conn, IPacket packet, PacketSendMode sendType = PacketSendMode.ReliableImmediate)
         {
 			// Never put latency-sensitive snapshots behind reliable state traffic.
 			// Old movement data has no value and causes visible catch-up/teleports.
-			if (!Configuration.Instance.EnablePacketQueue || IsLatencySensitive(sendType)
-				|| packet is ILatencySensitivePacket
-				// Session control (hard sync, ready, save transfer, pause, clock) must not
-				// wait in this FIFO behind the world stream either; the transport's
-				// priority lane would be pointless if it did.
-				|| (sendType & PacketSendMode.Priority) != 0 || packet is IPriorityPacket)
+			if (ShouldBypassQueue(packet, sendType))
 				return SendPacket(conn, packet, sendType);
             // queue it
             if (!_pendingQueues.TryGetValue(conn, out var queue))
@@ -69,6 +71,9 @@ namespace ONI_Together.Networking.Transport
         }
 
         public abstract bool SendPacket(object conn, IPacket packet, PacketSendMode sendType = PacketSendMode.ReliableImmediate);
+
+        public virtual bool SendSerializedPacket(object conn, IPacket packet, byte[] bytes, PacketSendMode sendType = PacketSendMode.ReliableImmediate)
+            => SendPacket(conn, packet, sendType);
 
         private const int MAX_PAYLOAD_BYTES = 1000;
 

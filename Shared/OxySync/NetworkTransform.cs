@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using ONI_Together.Networking;
+using Shared.Helpers;
 using Shared.OxySync.Attributes;
 using UnityEngine;
 
@@ -31,7 +32,7 @@ namespace Shared.OxySync
         public Transform target;
 
         public CoordinateSpace coordinateSpace = CoordinateSpace.World;
-        public UpdateMethod updateMethod = UpdateMethod.Update;
+        public UpdateMethod updateMethod = UpdateMethod.LateUpdate;
 
         public float snapThreshold = 4.0f;
         /// <summary>Consecutive snapshots farther apart than this (cells) are a teleport: not interpolated across the map.</summary>
@@ -83,9 +84,9 @@ namespace Shared.OxySync
             _netScale = target.localScale;
             SyncInterval = 0.05f;
             _snapshots = new List<SnapshotEntry>(16);
-            NetPositionHash = nameof(_netPosition).GetHashCode();
-            NetRotationHash = nameof(_netRotation).GetHashCode();
-            NetScaleHash = nameof(_netScale).GetHashCode();
+            NetPositionHash = DeterministicHash.Hash32(nameof(_netPosition));
+            NetRotationHash = DeterministicHash.Hash32(nameof(_netRotation));
+            NetScaleHash = DeterministicHash.Hash32(nameof(_netScale));
         }
 
         public override void ApplySyncVar(int fieldHash, object value, long timestamp)
@@ -227,22 +228,9 @@ namespace Shared.OxySync
                 _snapshots.RemoveAt(0);
         }
 
-        private void Update()
-        {
-            if (updateMethod == UpdateMethod.Update)
-                Poll();
-        }
-
-        private void FixedUpdate()
-        {
-            if (updateMethod == UpdateMethod.FixedUpdate)
-                Poll();
-        }
-
         private void LateUpdate()
         {
-            if (updateMethod == UpdateMethod.LateUpdate)
-                Poll();
+            Poll();
         }
 
         private void Poll()

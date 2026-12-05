@@ -11,7 +11,7 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 	{
 		private static readonly int[] _hashes = new int[]
 		{
-			"GeoTunerGeyser".GetHashCode(),
+			Shared.Helpers.DeterministicHash.Hash32("GeoTunerGeyser"),
 		};
 
 		public int[] SupportedConfigHashes => _hashes;
@@ -20,7 +20,7 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 		{
 			using var _ = Profiler.Scope();
 
-			if (packet.ConfigHash != "GeoTunerGeyser".GetHashCode()) return false;
+			if (packet.ConfigHash != Shared.Helpers.DeterministicHash.Hash32("GeoTunerGeyser")) return false;
 
 			var geoTuner = go.GetSMI<GeoTuner.Instance>();
 			if (geoTuner == null) return false;

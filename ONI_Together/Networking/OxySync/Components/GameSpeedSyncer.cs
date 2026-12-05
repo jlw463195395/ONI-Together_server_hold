@@ -29,7 +29,7 @@ namespace ONI_Together.Networking.OxySync.Components
         {
             // Set NetId and InterestGroup BEFORE base.OnSpawn() so OxySyncManager registers
             // this behaviour under the deterministic SpeedControlScreen NetId instead of 0.
-            NetId = nameof(SpeedControlScreen).GetHashCode();
+            NetId = Shared.Helpers.DeterministicHash.Hash32(nameof(SpeedControlScreen));
             InterestGroup = -1;
             base.OnSpawn();
             Instance = this;

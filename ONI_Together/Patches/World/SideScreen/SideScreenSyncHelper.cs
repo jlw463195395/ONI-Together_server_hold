@@ -28,7 +28,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(target.gameObject),
-				ConfigHash = "Slider".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("Slider"),
 				Value = value,
 				ConfigType = BuildingConfigType.SliderIndex,
 				SliderIndex = sliderIndex
@@ -57,7 +57,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(target),
-				ConfigHash = "Threshold".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("Threshold"),
 				Value = value,
 				ConfigType = BuildingConfigType.Float
 			};
@@ -81,7 +81,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(target),
-				ConfigHash = "ThresholdDir".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("ThresholdDir"),
 				Value = activateAbove ? 1f : 0f,
 				ConfigType = BuildingConfigType.Boolean
 			};
@@ -103,7 +103,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(target),
-				ConfigHash = "Checkbox".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("Checkbox"),
 				Value = value ? 1f : 0f,
 				ConfigType = BuildingConfigType.Boolean
 			};
@@ -125,7 +125,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(target),
-				ConfigHash = "Capacity".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("Capacity"),
 				Value = value,
 				ConfigType = BuildingConfigType.Float
 			};
@@ -149,7 +149,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(target),
-				ConfigHash = "DoorState".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("DoorState"),
 				Value = (float)(int)state,
 				ConfigType = BuildingConfigType.Float
 			};
@@ -173,7 +173,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(target),
-				ConfigHash = "DoorStateComplete".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("DoorStateComplete"),
 				Value = (float)(int)state,
 				ConfigType = BuildingConfigType.Float
 			};
@@ -196,7 +196,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(target),
-				ConfigHash = "DoorOpenState".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("DoorOpenState"),
 				Value = isOpen ? 1f : 0f,
 				ConfigType = BuildingConfigType.Boolean
 			};
@@ -218,7 +218,7 @@ namespace ONI_Together.Patches.World.SideScreen
             {
                 NetId = identity.NetId,
                 Cell = Grid.PosToCell(target),
-                ConfigHash = "QueueToggleable".GetHashCode(),
+                ConfigHash = Shared.Helpers.DeterministicHash.Hash32("QueueToggleable"),
                 Value = expectedQueue ? 1f : 0f,
                 ConfigType = BuildingConfigType.Boolean
             };
@@ -243,7 +243,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(target),
-				ConfigHash = "ToggleableChange".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("ToggleableChange"),
 				Value = buildingEnabled ? 1f : 0f,
 				ConfigType = BuildingConfigType.Boolean
 			};

@@ -11,9 +11,9 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 	{
 		private static readonly int[] _hashes = new int[]
 		{
-			"Threshold".GetHashCode(),
-			"ThresholdDirection".GetHashCode(),
-			"ThresholdDir".GetHashCode(),
+			Shared.Helpers.DeterministicHash.Hash32("Threshold"),
+			Shared.Helpers.DeterministicHash.Hash32("ThresholdDirection"),
+			Shared.Helpers.DeterministicHash.Hash32("ThresholdDir"),
 		};
 
 		public int[] SupportedConfigHashes => _hashes;
@@ -27,14 +27,14 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 
 			int hash = packet.ConfigHash;
 
-			if (hash == "Threshold".GetHashCode())
+			if (hash == Shared.Helpers.DeterministicHash.Hash32("Threshold"))
 			{
 				thresholdSwitch.Threshold = packet.Value;
 				//DebugConsole.Log($"[ThresholdSwitchHandler] Set Threshold={packet.Value} on {go.name}");
 				return true;
 			}
 
-			if (hash == "ThresholdDirection".GetHashCode() || hash == "ThresholdDir".GetHashCode())
+			if (hash == Shared.Helpers.DeterministicHash.Hash32("ThresholdDirection") || hash == Shared.Helpers.DeterministicHash.Hash32("ThresholdDir"))
 			{
 				thresholdSwitch.ActivateAboveThreshold = packet.Value > 0.5f;
 				//DebugConsole.Log($"[ThresholdSwitchHandler] Set ActivateAboveThreshold={packet.Value > 0.5f} on {go.name}");

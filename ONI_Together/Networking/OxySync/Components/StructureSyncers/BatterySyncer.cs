@@ -11,6 +11,7 @@ namespace ONI_Together.Networking.OxySync.Components
     public class BatterySyncer : NetworkBehaviour
     {
         private Battery _battery;
+        private float _meterTimer;
 
         [SyncVar(Hook = nameof(OnJoulesChanged))]
         private float _joulesAvailable;
@@ -21,18 +22,19 @@ namespace ONI_Together.Networking.OxySync.Components
             _battery = GetComponent<Battery>();
         }
 
+        public override void RefreshHostSyncVars()
+        {
+            if (!isServer || !inSession || _battery == null) return;
+            _joulesAvailable = _battery.JoulesAvailable;
+        }
+
         private void Update()
         {
-            if (_battery == null) return;
-            if (isClient)
-            {
-                UpdateMeter(_joulesAvailable);
-                return;
-            }
-
-            if (!isServer) return;
-
-            _joulesAvailable = _battery.JoulesAvailable;
+            if (!isClient || _battery == null) return;
+            _meterTimer += Time.unscaledDeltaTime;
+            if (_meterTimer < 0.25f) return;
+            _meterTimer = 0f;
+            UpdateMeter(_joulesAvailable);
         }
 
         private void OnJoulesChanged(float oldValue, float newValue)

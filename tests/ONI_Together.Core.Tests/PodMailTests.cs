@@ -19,6 +19,7 @@ static class PodMailTests
         ("mail save data: old saves are empty, broken entries are dropped with a reason", SaveMigrationAndRepair),
         ("mail reconcile keeps present items, drops empty shipments, returns orphans", Reconcile),
         ("mail snapshot round trip and bounds", SnapshotRoundTrip),
+        ("mail dynamic units follow selected items (units, kcal, kg, mixed)", DynamicUnits),
     };
 
     static void TransitTiming()
@@ -261,6 +262,50 @@ static class PodMailTests
         }
         tooMany.Position = 0;
         Throws(() => PodMailSnapshot.Read(new BinaryReader(tooMany)));
+    }
+
+    static void DynamicUnits()
+    {
+        // Empty -> kg
+        Equal(PodMailUnitKind.MassKg, PodMailUnits.Resolve(Array.Empty<PodMailItemSpec>()).Kind);
+
+        // Seeds (1 kg/unit) -> Units
+        var seedMode = PodMailUnits.Resolve(new[] { new PodMailItemSpec(false, 0f, true, 1f) });
+        Equal(PodMailUnitKind.Units, seedMode.Kind);
+        True(seedMode.WholeValues, "units use whole numbers");
+        Near(5f, seedMode.KgToDisplay(5f));
+        Near(5f, seedMode.DisplayToKg(5f, 20000f));
+        Near(200f, seedMode.SliderMaxDisplay(10f, 20000f));
+        Near(500f, seedMode.SliderMaxDisplay(500f, 20000f)); // never clips existing value
+
+        // Atmo Suits (200 kg/unit) -> Units with 200 kg conversion
+        var suitMode = PodMailUnits.Resolve(new[] { new PodMailItemSpec(false, 0f, true, 200f) });
+        Equal(PodMailUnitKind.Units, suitMode.Kind);
+        Near(2f, suitMode.KgToDisplay(400f));
+        Near(600f, suitMode.DisplayToKg(3f, 20000f));
+        Near(100f, suitMode.SliderMaxDisplay(400f, 20000f)); // capped at 20000/200 = 100
+
+        // Mixed unit weights (seed 1 kg + suit 200 kg) -> fallback to MassKg
+        var mixedUnits = PodMailUnits.Resolve(new[]
+        {
+            new PodMailItemSpec(false, 0f, true, 1f),
+            new PodMailItemSpec(false, 0f, true, 200f),
+        });
+        Equal(PodMailUnitKind.MassKg, mixedUnits.Kind);
+
+        // Uniform food (Berry Sludge 4000 kcal/kg) -> Kcal
+        var foodMode = PodMailUnits.Resolve(new[] { new PodMailItemSpec(true, 4000f, false, 1f) });
+        Equal(PodMailUnitKind.Kcal, foodMode.Kind);
+        Near(4000f, foodMode.KgToDisplay(1f));
+        Near(2.5f, foodMode.DisplayToKg(10000f, 20000f));
+
+        // Mixed food + ore -> MassKg
+        var mixedFood = PodMailUnits.Resolve(new[]
+        {
+            new PodMailItemSpec(true, 4000f, false, 1f),
+            new PodMailItemSpec(false, 0f, false, 1f),
+        });
+        Equal(PodMailUnitKind.MassKg, mixedFood.Kind);
     }
 
     // ---- helpers ----------------------------------------------------------------------------

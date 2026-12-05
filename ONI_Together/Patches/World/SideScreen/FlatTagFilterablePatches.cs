@@ -33,7 +33,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.gameObject),
-				ConfigHash = "FlatTagFilter".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("FlatTagFilter"),
 				Value = isSelected ? 1f : 0f,
 				ConfigType = BuildingConfigType.String,
 				StringValue = tag.Name

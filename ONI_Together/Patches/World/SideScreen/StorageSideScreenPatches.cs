@@ -33,7 +33,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.targetLogicCounter.gameObject),
-				ConfigHash = "CounterMaxCount".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("CounterMaxCount"),
 				Value = newValue,
 				ConfigType = BuildingConfigType.Float
 			};
@@ -64,7 +64,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.targetLogicCounter.gameObject),
-				ConfigHash = "CounterAdvanced".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("CounterAdvanced"),
 				Value = __instance.targetLogicCounter.advancedMode ? 1f : 0f,
 				ConfigType = BuildingConfigType.Boolean
 			};
@@ -95,7 +95,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.targetLogicCounter.gameObject),
-				ConfigHash = "CounterReset".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("CounterReset"),
 				Value = 1f,
 				ConfigType = BuildingConfigType.Float
 			};
@@ -125,7 +125,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.gameObject),
-				ConfigHash = "StorageSweepOnly".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("StorageSweepOnly"),
 				Value = is_set ? 1f : 0f,
 				ConfigType = BuildingConfigType.Boolean
 			};
@@ -168,7 +168,7 @@ namespace ONI_Together.Patches.World.SideScreen
 				{
 					NetId = identity.NetId,
 					Cell = Grid.PosToCell(__instance.gameObject),
-					ConfigHash = recipe.id.GetHashCode(),
+					ConfigHash = Shared.Helpers.DeterministicHash.Hash32(recipe.id),
 					Value = count,
 					ConfigType = BuildingConfigType.RecipeQueue
 				};
@@ -205,7 +205,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.gameObject),
-				ConfigHash = "FoodStorageSpicedFoodOnly".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("FoodStorageSpicedFoodOnly"),
 				Value = __instance.SpicedFoodOnly ? 1f : 0f,
 				ConfigType = BuildingConfigType.Boolean
 			};
@@ -235,7 +235,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.gameObject),
-				ConfigHash = "FoodStorageSpicedFoodOnly".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("FoodStorageSpicedFoodOnly"),
 				Value = value ? 1f : 0f,
 				ConfigType = BuildingConfigType.Boolean
 			};

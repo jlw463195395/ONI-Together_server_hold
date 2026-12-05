@@ -45,7 +45,7 @@ public class OxySyncChat : NetworkBehaviour
     {
         base.OnSpawn();
         Instance = this;
-        NetId = nameof(OxySyncChat).GetHashCode();
+        NetId = Shared.Helpers.DeterministicHash.Hash32(nameof(OxySyncChat));
         InterestGroup = -1;
         
         if (Game.Instance != null)

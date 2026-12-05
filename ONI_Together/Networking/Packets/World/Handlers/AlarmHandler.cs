@@ -12,17 +12,17 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 		private static readonly int[] _hashes = new int[]
 		{
 			// New hash names (from side screen patches)
-			"AlarmName".GetHashCode(),
-			"AlarmTooltip".GetHashCode(),
-			"AlarmPause".GetHashCode(),
-			"AlarmZoom".GetHashCode(),
-			"AlarmType".GetHashCode(),
+			Shared.Helpers.DeterministicHash.Hash32("AlarmName"),
+			Shared.Helpers.DeterministicHash.Hash32("AlarmTooltip"),
+			Shared.Helpers.DeterministicHash.Hash32("AlarmPause"),
+			Shared.Helpers.DeterministicHash.Hash32("AlarmZoom"),
+			Shared.Helpers.DeterministicHash.Hash32("AlarmType"),
 			// Legacy hash names (from OnCopySettings patch)
-			"AlarmNotificationName".GetHashCode(),
-			"AlarmNotificationTooltip".GetHashCode(),
-			"AlarmNotificationType".GetHashCode(),
-			"AlarmPauseOnNotify".GetHashCode(),
-			"AlarmZoomOnNotify".GetHashCode(),
+			Shared.Helpers.DeterministicHash.Hash32("AlarmNotificationName"),
+			Shared.Helpers.DeterministicHash.Hash32("AlarmNotificationTooltip"),
+			Shared.Helpers.DeterministicHash.Hash32("AlarmNotificationType"),
+			Shared.Helpers.DeterministicHash.Hash32("AlarmPauseOnNotify"),
+			Shared.Helpers.DeterministicHash.Hash32("AlarmZoomOnNotify"),
 		};
 
 		public int[] SupportedConfigHashes => _hashes;
@@ -37,7 +37,7 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 			int hash = packet.ConfigHash;
 
 			// Name (both old and new hash)
-			if (hash == "AlarmName".GetHashCode() || hash == "AlarmNotificationName".GetHashCode())
+			if (hash == Shared.Helpers.DeterministicHash.Hash32("AlarmName") || hash == Shared.Helpers.DeterministicHash.Hash32("AlarmNotificationName"))
 			{
 				if (packet.ConfigType == BuildingConfigType.String && !string.IsNullOrEmpty(packet.StringValue))
 				{
@@ -49,7 +49,7 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 			}
 
 			// Tooltip (both old and new hash)
-			if (hash == "AlarmTooltip".GetHashCode() || hash == "AlarmNotificationTooltip".GetHashCode())
+			if (hash == Shared.Helpers.DeterministicHash.Hash32("AlarmTooltip") || hash == Shared.Helpers.DeterministicHash.Hash32("AlarmNotificationTooltip"))
 			{
 				if (packet.ConfigType == BuildingConfigType.String)
 				{
@@ -61,7 +61,7 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 			}
 
 			// Pause (both old and new hash)
-			if (hash == "AlarmPause".GetHashCode() || hash == "AlarmPauseOnNotify".GetHashCode())
+			if (hash == Shared.Helpers.DeterministicHash.Hash32("AlarmPause") || hash == Shared.Helpers.DeterministicHash.Hash32("AlarmPauseOnNotify"))
 			{
 				alarm.pauseOnNotify = packet.Value > 0.5f;
 				alarm.UpdateNotification(true);
@@ -70,7 +70,7 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 			}
 
 			// Zoom (both old and new hash)
-			if (hash == "AlarmZoom".GetHashCode() || hash == "AlarmZoomOnNotify".GetHashCode())
+			if (hash == Shared.Helpers.DeterministicHash.Hash32("AlarmZoom") || hash == Shared.Helpers.DeterministicHash.Hash32("AlarmZoomOnNotify"))
 			{
 				alarm.zoomOnNotify = packet.Value > 0.5f;
 				alarm.UpdateNotification(true);
@@ -79,7 +79,7 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 			}
 
 			// Type (both old and new hash)
-			if (hash == "AlarmType".GetHashCode() || hash == "AlarmNotificationType".GetHashCode())
+			if (hash == Shared.Helpers.DeterministicHash.Hash32("AlarmType") || hash == Shared.Helpers.DeterministicHash.Hash32("AlarmNotificationType"))
 			{
 				alarm.notificationType = (NotificationType)(int)packet.Value;
 				alarm.UpdateNotification(true);

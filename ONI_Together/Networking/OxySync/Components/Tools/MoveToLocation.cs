@@ -69,7 +69,7 @@ namespace ONI_Together.Networking.OxySync.Components.Tools
         {
             // Set NetId and InterestGroup BEFORE base.OnSpawn() so OxySyncManager registers
             // this behaviour under the deterministic NetId instead of 0.
-            NetId = nameof(MoveToLocationToolSyncer).GetHashCode();
+            NetId = Shared.Helpers.DeterministicHash.Hash32(nameof(MoveToLocationToolSyncer));
             InterestGroup = -1;
             base.OnSpawn();
             Instance = this;
@@ -93,7 +93,7 @@ namespace ONI_Together.Networking.OxySync.Components.Tools
             }
 
             Instance.moveToAuthorization.Clear();
-            Instance.NetId = nameof(MoveToLocationToolSyncer).GetHashCode();
+            Instance.NetId = Shared.Helpers.DeterministicHash.Hash32(nameof(MoveToLocationToolSyncer));
         }
 
         public static bool IsAuthorized(int targetNetId, int targetCell)

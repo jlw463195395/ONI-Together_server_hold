@@ -11,10 +11,10 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 	{
 		private static readonly int[] _hashes = new int[]
 		{
-			"ReceptacleEntityTag".GetHashCode(),
-			"ReceptacleFilterTag".GetHashCode(),
-			"ReceptacleCancelRequest".GetHashCode(),
-			"IncubatorAutoReplace".GetHashCode(),
+			Shared.Helpers.DeterministicHash.Hash32("ReceptacleEntityTag"),
+			Shared.Helpers.DeterministicHash.Hash32("ReceptacleFilterTag"),
+			Shared.Helpers.DeterministicHash.Hash32("ReceptacleCancelRequest"),
+			Shared.Helpers.DeterministicHash.Hash32("IncubatorAutoReplace"),
 		};
 
 		public int[] SupportedConfigHashes => _hashes;
@@ -29,7 +29,7 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 			var receptacle = go.GetComponent<SingleEntityReceptacle>();
 			if (receptacle != null)
 			{
-				if (hash == "ReceptacleEntityTag".GetHashCode())
+				if (hash == Shared.Helpers.DeterministicHash.Hash32("ReceptacleEntityTag"))
 				{
 					if (packet.ConfigType == BuildingConfigType.String)
 					{
@@ -48,13 +48,13 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 					}
 				}
 
-				if (hash == "ReceptacleFilterTag".GetHashCode())
+				if (hash == Shared.Helpers.DeterministicHash.Hash32("ReceptacleFilterTag"))
 				{
 					// Additional filter tag (for mutations, etc.) is handled together with entity tag
 					return true;
 				}
 
-				if (hash == "ReceptacleCancelRequest".GetHashCode())
+				if (hash == Shared.Helpers.DeterministicHash.Hash32("ReceptacleCancelRequest"))
 				{
 					receptacle.CancelActiveRequest();
 					//DebugConsole.Log($"[ReceptacleHandler] Cancelled request on {go.name}");
@@ -64,7 +64,7 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 
 			// Handle EggIncubator auto-replace
 			var incubator = go.GetComponent<EggIncubator>();
-			if (incubator != null && hash == "IncubatorAutoReplace".GetHashCode())
+			if (incubator != null && hash == Shared.Helpers.DeterministicHash.Hash32("IncubatorAutoReplace"))
 			{
 				incubator.autoReplaceEntity = packet.Value > 0.5f;
 				//DebugConsole.Log($"[ReceptacleHandler] Set autoReplaceEntity={incubator.autoReplaceEntity} on {go.name}");

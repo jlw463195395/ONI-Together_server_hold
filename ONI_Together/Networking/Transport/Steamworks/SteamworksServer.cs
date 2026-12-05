@@ -280,22 +280,22 @@ namespace ONI_Together.Networking.Transport.Steam
         {
             using var _ = Profiler.Scope();
 
-            // Get connection info to check actual state
+            // Get connection info to check actual state. When GetConnectionInfo fails (e.g. under a broker
+            // that only tracks connections after AcceptConnection), proceed to AcceptConnection which validates state.
             SteamNetConnectionInfo_t info = default;
-            if (!SteamNetworkingSockets.GetConnectionInfo(conn, out info))
+            bool hasInfo = SteamNetworkingSockets.GetConnectionInfo(conn, out info);
+            if (!hasInfo)
             {
-                DebugConsole.LogWarning($"[GameServer] TryAcceptConnection: Could not get connection info for {clientId}");
+                DebugConsole.LogWarning($"[GameServer] TryAcceptConnection: Could not get connection info for {clientId}; proceeding to AcceptConnection");
             }
             else
             {
                 DebugConsole.Log($"[GameServer] TryAcceptConnection: Connection state for {clientId} is {info.m_eState}");
-            }
-
-            // Only accept if in Connecting state
-            if (info.m_eState != ESteamNetworkingConnectionState.k_ESteamNetworkingConnectionState_Connecting)
-            {
-                DebugConsole.LogWarning($"[GameServer] TryAcceptConnection: Connection {clientId} is not in Connecting state (actual: {info.m_eState}), skipping accept");
-                return;
+                if (info.m_eState != ESteamNetworkingConnectionState.k_ESteamNetworkingConnectionState_Connecting)
+                {
+                    DebugConsole.LogWarning($"[GameServer] TryAcceptConnection: Connection {clientId} is not in Connecting state (actual: {info.m_eState}), skipping accept");
+                    return;
+                }
             }
 
             var result = SteamNetworkingSockets.AcceptConnection(conn);

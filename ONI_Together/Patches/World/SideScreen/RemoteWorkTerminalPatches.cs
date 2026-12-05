@@ -41,7 +41,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.gameObject),
-				ConfigHash = "RemoteWorkTerminalDock".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("RemoteWorkTerminalDock"),
 				Value = 0f,
 				SliderIndex = dockNetId, // Store dock NetId
 				ConfigType = BuildingConfigType.Float

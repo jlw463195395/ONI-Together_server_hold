@@ -86,6 +86,10 @@ namespace ONI_Together.Networking.Components
 				PendingAnimationChanges.Add(syncer);
 		}
 
+		private readonly List<AnimStateSyncer> _trackedScratch = new List<AnimStateSyncer>(256);
+		private readonly List<AnimStateSyncer> _pendingScratch = new List<AnimStateSyncer>(64);
+		private readonly List<ulong> _completedRequestersScratch = new List<ulong>(8);
+
 		public static List<AnimStateSyncer> GetTrackedSyncers()
 		{
 			using var _ = Profiler.Scope();
@@ -97,6 +101,16 @@ namespace ONI_Together.Networking.Components
 					syncers.Add(syncer);
 			}
 			return syncers;
+		}
+
+		private void FillTrackedScratch()
+		{
+			_trackedScratch.Clear();
+			foreach (var syncer in TrackedSyncers)
+			{
+				if (syncer != null)
+					_trackedScratch.Add(syncer);
+			}
 		}
 
 		public void QueueResyncRequest(ulong requesterId, IEnumerable<int> netIds)
@@ -147,19 +161,19 @@ namespace ONI_Together.Networking.Components
 			ProcessPendingRequests();
 			ProcessPendingAnimationChanges();
 
-			var trackedSyncers = GetTrackedSyncers();
-			if (trackedSyncers.Count == 0)
+			FillTrackedScratch();
+			if (_trackedScratch.Count == 0)
 				return;
 
 			bool applyBackoff = ShouldBackOffForSteamQueue();
 
 			// Spread the full scan across five 200ms ticks to avoid bursty correction traffic.
-			for (int i = 0; i < trackedSyncers.Count; i++)
+			for (int i = 0; i < _trackedScratch.Count; i++)
 			{
 				if (i % ShardCount != _currentShard)
 					continue;
 
-				ProcessSyncer(trackedSyncers[i], applyBackoff);
+				ProcessSyncer(_trackedScratch[i], applyBackoff);
 			}
 
 			_currentShard = (_currentShard + 1) % ShardCount;
@@ -172,21 +186,23 @@ namespace ONI_Together.Networking.Components
 			if (PendingAnimationChanges.Count == 0)
 				return;
 
-			var changed = new List<AnimStateSyncer>(PendingAnimationChanges);
+			_pendingScratch.Clear();
+			foreach (var s in PendingAnimationChanges)
+				_pendingScratch.Add(s);
 			PendingAnimationChanges.Clear();
 			float now = Time.unscaledTime;
 
-			foreach (var syncer in changed)
+			for (int i = 0; i < _pendingScratch.Count; i++)
 			{
+				var syncer = _pendingScratch[i];
 				if (syncer == null || !syncer.EnsureRegistered())
+					continue;
+				if (!TryCollectVisibleRecipients(syncer))
 					continue;
 				if (!syncer.TryBuildSnapshot(out var packet, out var activityKey))
 					continue;
 
 				UpdateObservedState(syncer, activityKey, now);
-				if (!TryCollectVisibleRecipients(syncer))
-					continue;
-
 				SendSnapshotToVisibleClients(packet, syncer, now);
 				_sendsActivity++;
 			}
@@ -200,13 +216,13 @@ namespace ONI_Together.Networking.Components
 				return;
 
 			float now = Time.unscaledTime;
-			var completed = new List<ulong>();
+			_completedRequestersScratch.Clear();
 
 			foreach (var kvp in _pendingResyncRequests)
 			{
 				if (!MultiplayerSession.ConnectedPlayers.TryGetValue(kvp.Key, out var player) || player.Connection == null)
 				{
-					completed.Add(kvp.Key);
+					_completedRequestersScratch.Add(kvp.Key);
 					continue;
 				}
 
@@ -219,21 +235,16 @@ namespace ONI_Together.Networking.Components
 					if (!syncer.TryBuildSnapshot(out var packet, out var activityKey))
 						continue;
 
-                    // Reliable: resync responses are small and low-frequency; a dropped
-                    // response otherwise cascades into another client retry loop.
-                    // A syncer the shard sweep has not visited yet has no state; UpdateObservedState creates it. (This
-                    // used to log "Syncer not registered" and drop the reply, e.g. for tree branches a joining client
-                    // asked about: a soft [ERROR] line in the host log and a client left retrying.)
                     PacketSender.SendToPlayer(kvp.Key, packet, PacketSendMode.Reliable);
 					UpdateObservedState(syncer, activityKey, now);
 					_syncStates[syncer].LastSentTime = now;
 				}
 
-				completed.Add(kvp.Key);
+				_completedRequestersScratch.Add(kvp.Key);
 			}
 
-			foreach (var requesterId in completed)
-				_pendingResyncRequests.Remove(requesterId);
+			for (int i = 0; i < _completedRequestersScratch.Count; i++)
+				_pendingResyncRequests.Remove(_completedRequestersScratch[i]);
 		}
 
 		private void ProcessSyncer(AnimStateSyncer syncer, bool applyBackoff)
@@ -243,21 +254,18 @@ namespace ONI_Together.Networking.Components
 			if (syncer == null)
 				return;
 
+			// Cull off-screen entities BEFORE building/allocating AnimSyncPacket snapshots.
+			if (!TryCollectVisibleRecipients(syncer))
+			{
+				_skipsOffscreen++;
+				return;
+			}
+
 			if (!syncer.TryBuildSnapshot(out var packet, out var activityKey))
 				return;
 
 			float now = Time.unscaledTime;
 			bool activityChanged = UpdateObservedState(syncer, activityKey, now);
-			bool visible = TryCollectVisibleRecipients(syncer);
-
-			// No viewer, no send. Off-screen fan-out to all clients wasted bandwidth
-			// across distant viewports; request-based resync covers join-in-progress,
-			// and the next shard visit resyncs when a client re-enters the cell.
-			if (!visible)
-			{
-				_skipsOffscreen++;
-				return;
-			}
 
 			var syncState = _syncStates[syncer];
 

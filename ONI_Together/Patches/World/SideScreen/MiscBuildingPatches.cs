@@ -28,7 +28,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.gameObject),
-				ConfigHash = "BottleEmptierAllowManualPump".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("BottleEmptierAllowManualPump"),
 				Value = __instance.allowManualPumpingStationFetching ? 1f : 0f,
 				ConfigType = BuildingConfigType.Boolean
 			};
@@ -55,7 +55,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.gameObject),
-				ConfigHash = "AutomationOnly".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("AutomationOnly"),
 				Value = only ? 1f : 0f,
 				ConfigType = BuildingConfigType.Boolean
 			};
@@ -84,7 +84,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.gameObject),
-				ConfigHash = "DirectionControl".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("DirectionControl"),
 				Value = (int)new_direction,
 				ConfigType = BuildingConfigType.Float
 			};
@@ -113,7 +113,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.gameObject),
-				ConfigHash = "IceMachineElement".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("IceMachineElement"),
 				StringValue = option.tag.Name,
 				ConfigType = BuildingConfigType.String
 			};

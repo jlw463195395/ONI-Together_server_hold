@@ -23,7 +23,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = 0,
 				Cell = cell,
-				ConfigHash = "UprootPlant".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("UprootPlant"),
 				Value = 1f,
 				ConfigType = BuildingConfigType.Float
 			};

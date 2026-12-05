@@ -39,18 +39,16 @@ namespace ONI_Together.Networking.OxySync.Components
             _harvest = GetComponent<HarvestDesignatable>();
         }
 
-        private void Update()
+        public override void RefreshHostSyncVars()
         {
-            if (_growing == null) return;
-            if (isClient) return;
-            if (!isServer || !inSession) return;
+            if (_growing == null || !isServer || !inSession) return;
 
             _maturity = _growing.PercentGrown();
-			_oldAge = _growing.PercentOldAge();
+            _oldAge = _growing.PercentOldAge();
             _isWilting = _wilt != null && _wilt.IsWilting();
             _isHarvestReady = _harvest != null && _harvest.CanBeHarvested();
-			_harvestWhenReady = _harvest != null && _harvest.HarvestWhenReady;
-			_markedForHarvest = _harvest != null && _harvest.MarkedForHarvest;
+            _harvestWhenReady = _harvest != null && _harvest.HarvestWhenReady;
+            _markedForHarvest = _harvest != null && _harvest.MarkedForHarvest;
         }
 
         private void OnMaturityChanged(float oldValue, float newValue)

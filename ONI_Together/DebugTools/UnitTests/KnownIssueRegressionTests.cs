@@ -19,7 +19,7 @@ namespace ONI_Together.DebugTools.UnitTests
 		[UnitTest(name: "Known issues: Bottle Emptier configuration key", category: "KnownIssues")]
 		public static UnitTestResult BottleEmptierProtocolKey()
 		{
-			int expected = "BottleEmptierAllowManualPump".GetHashCode();
+			int expected = Shared.Helpers.DeterministicHash.Hash32("BottleEmptierAllowManualPump");
 			if (!new MiscBuildingHandler().SupportedConfigHashes.Contains(expected))
 				return UnitTestResult.Fail("Bottle Emptier receiver does not advertise the sender key");
 			return UnitTestResult.Pass("Bottle Emptier sender/receiver key is registered");
@@ -127,9 +127,9 @@ namespace ONI_Together.DebugTools.UnitTests
 		public static UnitTestResult RuntimeStateHandlerKeys()
 		{
 			var hashes = new AuthoritativeStateHandler().SupportedConfigHashes;
-			if (!hashes.Contains(AuthoritativeStateHandler.HitPointsKey.GetHashCode()) ||
-				!hashes.Contains(AuthoritativeStateHandler.EmptyConduitKey.GetHashCode()) ||
-				!hashes.Contains(StateMachineStateSyncer.ConfigKey.GetHashCode()))
+			if (!hashes.Contains(Shared.Helpers.DeterministicHash.Hash32(AuthoritativeStateHandler.HitPointsKey)) ||
+				!hashes.Contains(Shared.Helpers.DeterministicHash.Hash32(AuthoritativeStateHandler.EmptyConduitKey)) ||
+				!hashes.Contains(Shared.Helpers.DeterministicHash.Hash32(StateMachineStateSyncer.ConfigKey)))
 				return UnitTestResult.Fail("A known-issue runtime state key is not registered");
 			return UnitTestResult.Pass("Known-issue runtime state keys are registered");
 		}

@@ -22,6 +22,19 @@ namespace ONI_Together.Networking.Components
 
 		public CursorState cursorState = CursorState.NONE;
 
+		private bool _hasLastSentCursor;
+		private float _lastCursorPacketSentAt;
+		private Vector3 _lastSentCursorPos;
+		private int _lastViewMinX, _lastViewMinY, _lastViewMaxX, _lastViewMaxY;
+		private CursorState _lastCursorState;
+		private string _lastBuildPrefabId;
+		private Orientation _lastBuildOrientation;
+		private bool _lastBuildAllowed;
+		private bool _lastDragging;
+		private Vector3 _lastAreaDownPos;
+		private bool _lastBrushPreview;
+		private byte _lastBrushRadius;
+
 		private void Awake()
 		{
 			using var _ = Profiler.Scope();
@@ -175,6 +188,38 @@ namespace ONI_Together.Networking.Components
 			GetAreaVisualizerState(interfaceTool, out Vector3 areaDownPos, out bool dragging,
 				out DragTool.Mode dragMode, out Vector2 lengthLimit,
 				out bool hasBrushPreview, out byte brushRadius);
+
+			// Skip redundant 10 Hz cursor packets when cursor, viewport, tool, and drag state are unchanged;
+			// emit a 1 Hz keepalive so remote viewports stay fresh.
+			float now = Time.unscaledTime;
+			bool changed = !_hasLastSentCursor
+				|| (cursorWorldPos - _lastSentCursorPos).sqrMagnitude > 0.0004f
+				|| minX != _lastViewMinX || minY != _lastViewMinY || maxX != _lastViewMaxX || maxY != _lastViewMaxY
+				|| cursorState != _lastCursorState
+				|| buildToolPrefabId != _lastBuildPrefabId
+				|| buildingOrientation != _lastBuildOrientation
+				|| allowedToPlaceBuilding != _lastBuildAllowed
+				|| dragging != _lastDragging
+				|| hasBrushPreview != _lastBrushPreview
+				|| brushRadius != _lastBrushRadius
+				|| hasUtilityPath
+				|| (dragging && (areaDownPos - _lastAreaDownPos).sqrMagnitude > 0.0004f);
+
+			if (!changed && now - _lastCursorPacketSentAt < 1.0f)
+				return;
+
+			_hasLastSentCursor = true;
+			_lastCursorPacketSentAt = now;
+			_lastSentCursorPos = cursorWorldPos;
+			_lastViewMinX = minX; _lastViewMinY = minY; _lastViewMaxX = maxX; _lastViewMaxY = maxY;
+			_lastCursorState = cursorState;
+			_lastBuildPrefabId = buildToolPrefabId;
+			_lastBuildOrientation = buildingOrientation;
+			_lastBuildAllowed = allowedToPlaceBuilding;
+			_lastDragging = dragging;
+			_lastAreaDownPos = areaDownPos;
+			_lastBrushPreview = hasBrushPreview;
+			_lastBrushRadius = brushRadius;
 
 			var packet = new PlayerCursorPacket
 			{

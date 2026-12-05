@@ -32,11 +32,16 @@ namespace ONI_Together.SharedUniverse
 		private bool _activeKnown;
 		private bool _priorityRef;
 		private int _worldId = -1;
+		private PodMailUnitMode _unitMode = PodMailUnitMode.DefaultMass;
 
 		public Storage Outbox { get; private set; }
 		public Storage Transit { get; private set; }
 		public Telepad Telepad { get; private set; }
+		public TreeFilterable Filterable => _filterable;
 		public bool IsActive => _active;
+		/// <summary>Local-only UI toggle: collapsed by default so clicking the Printing Pod stays compact.</summary>
+		public bool IsUiExpanded { get; set; }
+		public PodMailUnitMode UnitMode => _unitMode;
 		public int WorldId => _worldId >= 0 ? _worldId : (_worldId = gameObject.GetMyWorldId());
 		public int Destination => destinationWorld;
 		public bool AutoSend => autoSend;
@@ -76,12 +81,17 @@ namespace ONI_Together.SharedUniverse
 			_worldId = gameObject.GetMyWorldId();
 			if (!Boxes.Contains(this))
 				Boxes.Add(this);
+			if (_filterable != null)
+				_filterable.OnFilterChanged += OnFilterChanged;
 			SetActive(false, force: true);
+			RefreshUnitMode();
 			_filtered.FilterChanged();
 		}
 
 		public override void OnCleanUp()
 		{
+			if (_filterable != null)
+				_filterable.OnFilterChanged -= OnFilterChanged;
 			Boxes.Remove(this);
 			_filtered?.CleanUp();
 			base.OnCleanUp();
@@ -89,8 +99,97 @@ namespace ONI_Together.SharedUniverse
 
 		public override void OnForcedCleanUp()
 		{
+			if (_filterable != null)
+				_filterable.OnFilterChanged -= OnFilterChanged;
 			Boxes.Remove(this);
 			base.OnForcedCleanUp();
+		}
+
+		private void OnFilterChanged(HashSet<Tag> tags)
+		{
+			RefreshUnitMode();
+			PodMailPatches.RefreshActiveCapacityScreen(this);
+			PodMailSideScreen.RefreshOpen();
+		}
+
+		/// <summary>Recomputes the display unit (Units / kcal / kg) from currently checked filter items.</summary>
+		public void RefreshUnitMode()
+		{
+			if (_filterable == null)
+			{
+				_unitMode = PodMailUnitMode.DefaultMass;
+				return;
+			}
+
+			var tags = _filterable.GetTags();
+			if (tags == null || tags.Count == 0)
+			{
+				_unitMode = PodMailUnitMode.DefaultMass;
+				return;
+			}
+
+			var specs = new List<PodMailItemSpec>(tags.Count);
+			foreach (var tag in tags)
+			{
+				if (!tag.IsValid)
+					continue;
+				var food = EdiblesManager.GetFoodInfo(tag.Name);
+				if (food != null && food.CaloriesPerUnit > 0f)
+				{
+					// ONI FoodInfo.CaloriesPerUnit is in calories per 1 kg (e.g. 600,000 = 600 kcal/kg).
+					specs.Add(new PodMailItemSpec(true, food.CaloriesPerUnit / 1000f, false, 1f));
+					continue;
+				}
+				if (ElementLoader.GetElement(tag) != null)
+				{
+					specs.Add(new PodMailItemSpec(false, 0f, false, 1f));
+					continue;
+				}
+				var prefab = Assets.TryGetPrefab(tag);
+				if (prefab != null && prefab.TryGetComponent<PrimaryElement>(out var pe) && pe.MassPerUnit > 0f)
+				{
+					specs.Add(new PodMailItemSpec(false, 0f, true, pe.MassPerUnit));
+				}
+				else
+				{
+					specs.Add(new PodMailItemSpec(false, 0f, false, 1f));
+				}
+			}
+			_unitMode = PodMailUnits.Resolve(specs);
+		}
+
+		public string DisplayUnitLabel
+		{
+			get
+			{
+				switch (_unitMode.Kind)
+				{
+					case PodMailUnitKind.Units:
+						return global::STRINGS.UI.UNITSUFFIXES.UNITS;
+					case PodMailUnitKind.Kcal:
+						return global::STRINGS.UI.UNITSUFFIXES.CALORIES.KILOCALORIE;
+					default:
+						return GameUtil.GetCurrentMassUnit();
+				}
+			}
+		}
+
+		public float DisplayMaxCapacity => _unitMode.SliderMaxDisplay(UserMaxCapacity, MaxCapacity);
+		public bool DisplayWholeValues => _unitMode.WholeValues;
+		public float KgToDisplay(float kg) => _unitMode.KgToDisplay(kg);
+		public float DisplayToKg(float display) => _unitMode.DisplayToKg(display, MaxCapacity);
+
+		public string FormatAmount(float kg)
+		{
+			switch (_unitMode.Kind)
+			{
+				case PodMailUnitKind.Units:
+					return string.Format("{0:0} {1}", _unitMode.KgToDisplay(kg), global::STRINGS.UI.UNITSUFFIXES.UNITS.ToString().Trim());
+				case PodMailUnitKind.Kcal:
+					return GameUtil.GetFormattedCalories(_unitMode.KgToDisplay(kg) * 1000f);
+				default:
+					return GameUtil.GetFormattedMass(kg);
+			}
 		}
 
 		/// <summary>Applies the host's verdict (host: its own rules; client: the snapshot). Cheap when nothing changes.</summary>

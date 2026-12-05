@@ -48,7 +48,7 @@ namespace ONI_Together.Patches.World.SideScreen
 				{
 					NetId = identity.NetId,
 					Cell = Grid.PosToCell(go),
-					ConfigHash = "LogicSwitchState".GetHashCode(),
+					ConfigHash = Shared.Helpers.DeterministicHash.Hash32("LogicSwitchState"),
 					Value = targetState ? 1f : 0f,
 					ConfigType = BuildingConfigType.Boolean
 				};
@@ -131,7 +131,7 @@ namespace ONI_Together.Patches.World.SideScreen
 				{
 					NetId = identity.NetId,
 					Cell = Grid.PosToCell(go),
-					ConfigHash = "LogicSwitchState".GetHashCode(),
+					ConfigHash = Shared.Helpers.DeterministicHash.Hash32("LogicSwitchState"),
 					Value = currentState ? 1f : 0f,
 					ConfigType = BuildingConfigType.Boolean
 				};

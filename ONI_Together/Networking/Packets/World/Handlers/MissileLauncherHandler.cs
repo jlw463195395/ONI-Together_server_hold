@@ -11,7 +11,7 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 	{
 		private static readonly int[] _hashes = new int[]
 		{
-			"MissileLauncherAmmo".GetHashCode(),
+			Shared.Helpers.DeterministicHash.Hash32("MissileLauncherAmmo"),
 		};
 
 		public int[] SupportedConfigHashes => _hashes;
@@ -20,7 +20,7 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 		{
 			using var _ = Profiler.Scope();
 
-			if (packet.ConfigHash != "MissileLauncherAmmo".GetHashCode()) return false;
+			if (packet.ConfigHash != Shared.Helpers.DeterministicHash.Hash32("MissileLauncherAmmo")) return false;
 
 			var missileLauncher = go.GetSMI<MissileLauncher.Instance>();
 			if (missileLauncher == null) return false;

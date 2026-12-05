@@ -12,12 +12,12 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 	{
 		private static readonly int[] _hashes = new int[]
 		{
-			"Activate".GetHashCode(),
-			"Deactivate".GetHashCode(),
-			"SmartReservoirActivate".GetHashCode(),
-			"SmartReservoirDeactivate".GetHashCode(),
-			"MassageTableActivate".GetHashCode(),
-			"MassageTableDeactivate".GetHashCode(),
+			Shared.Helpers.DeterministicHash.Hash32("Activate"),
+			Shared.Helpers.DeterministicHash.Hash32("Deactivate"),
+			Shared.Helpers.DeterministicHash.Hash32("SmartReservoirActivate"),
+			Shared.Helpers.DeterministicHash.Hash32("SmartReservoirDeactivate"),
+			Shared.Helpers.DeterministicHash.Hash32("MassageTableActivate"),
+			Shared.Helpers.DeterministicHash.Hash32("MassageTableDeactivate"),
 		};
 
 		public int[] SupportedConfigHashes => _hashes;
@@ -32,13 +32,13 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 			int hash = packet.ConfigHash;
 
 			// Handle SmartReservoir specific hashes
-			if (hash == "SmartReservoirActivate".GetHashCode())
+			if (hash == Shared.Helpers.DeterministicHash.Hash32("SmartReservoirActivate"))
 			{
 				activationRange.ActivateValue = packet.Value;
 				//DebugConsole.Log($"[ActivationRangeHandler] Set SmartReservoir ActivateValue={packet.Value}");
 				return true;
 			}
-			if (hash == "SmartReservoirDeactivate".GetHashCode())
+			if (hash == Shared.Helpers.DeterministicHash.Hash32("SmartReservoirDeactivate"))
 			{
 				activationRange.DeactivateValue = packet.Value;
 				//DebugConsole.Log($"[ActivationRangeHandler] Set SmartReservoir DeactivateValue={packet.Value}");
@@ -46,13 +46,13 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 			}
 
 			// Handle MassageTable specific hashes
-			if (hash == "MassageTableActivate".GetHashCode())
+			if (hash == Shared.Helpers.DeterministicHash.Hash32("MassageTableActivate"))
 			{
 				activationRange.ActivateValue = packet.Value;
 				//DebugConsole.Log($"[ActivationRangeHandler] Set MassageTable ActivateValue={packet.Value}");
 				return true;
 			}
-			if (hash == "MassageTableDeactivate".GetHashCode())
+			if (hash == Shared.Helpers.DeterministicHash.Hash32("MassageTableDeactivate"))
 			{
 				activationRange.DeactivateValue = packet.Value;
 				//DebugConsole.Log($"[ActivationRangeHandler] Set MassageTable DeactivateValue={packet.Value}");
@@ -60,13 +60,13 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 			}
 
 			// Handle generic hashes (e.g., Smart Battery)
-			if (hash == "Activate".GetHashCode())
+			if (hash == Shared.Helpers.DeterministicHash.Hash32("Activate"))
 			{
 				activationRange.ActivateValue = packet.Value;
 				//DebugConsole.Log($"[ActivationRangeHandler] Set ActivateValue={packet.Value}");
 				return true;
 			}
-			if (hash == "Deactivate".GetHashCode())
+			if (hash == Shared.Helpers.DeterministicHash.Hash32("Deactivate"))
 			{
 				activationRange.DeactivateValue = packet.Value;
 				//DebugConsole.Log($"[ActivationRangeHandler] Set DeactivateValue={packet.Value}");

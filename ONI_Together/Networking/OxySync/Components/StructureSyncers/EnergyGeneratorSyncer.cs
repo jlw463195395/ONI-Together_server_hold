@@ -11,6 +11,7 @@ namespace ONI_Together.Networking.OxySync.Components
         private Generator _generator;
         private EnergyGenerator _energyGen;
         private Storage _storage;
+        private float _meterTimer;
 
         [SyncVar(Hook = nameof(OnJoulesChanged))]
         private float _joulesAvailable;
@@ -26,26 +27,27 @@ namespace ONI_Together.Networking.OxySync.Components
             _storage = _energyGen?.storage;
         }
 
-        private void Update()
+        public override void RefreshHostSyncVars()
         {
-            if (_generator == null) return;
-            
-            if (isClient)
-            {
-                _energyGen.meter?.SetPositionPercent(_inputMassPercent); // Always updated the meter
-                return;
-            }
-            
-            if (!isServer) return;
+            if (!isServer || !inSession || _generator == null) return;
 
             _joulesAvailable = _generator.JoulesAvailable;
 
-            if (_energyGen != null && _energyGen.hasMeter && _storage != null)
+            if (_energyGen != null && _energyGen.hasMeter && _storage != null && _energyGen.formula.inputs != null && _energyGen.formula.inputs.Length > 0)
             {
                 var inputItem = _energyGen.formula.inputs[0];
                 float availableMass = _storage.GetMassAvailable(inputItem.tag);
                 _inputMassPercent = Mathf.Clamp01(availableMass / inputItem.maxStoredMass);
             }
+        }
+
+        private void Update()
+        {
+            if (!isClient || _energyGen == null) return;
+            _meterTimer += Time.unscaledDeltaTime;
+            if (_meterTimer < 0.25f) return;
+            _meterTimer = 0f;
+            _energyGen.meter?.SetPositionPercent(_inputMassPercent);
         }
 
         private void OnJoulesChanged(float oldValue, float newValue)

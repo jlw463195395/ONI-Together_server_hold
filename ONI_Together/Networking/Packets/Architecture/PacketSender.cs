@@ -55,17 +55,61 @@ namespace ONI_Together.Networking
         public static int MAX_PACKET_SIZE_RELIABLE = 512;
 		public static int MAX_PACKET_SIZE_UNRELIABLE = 1024;
 
+		[ThreadStatic]
+		private static System.IO.MemoryStream _tlsSendStream;
+		[ThreadStatic]
+		private static System.IO.BinaryWriter _tlsSendWriter;
+		[ThreadStatic]
+		private static bool _tlsSendBusy;
+
         public static byte[] SerializePacketForSending(IPacket packet)
 		{
 			using var _ = Profiler.Scope();
 
-			using (var ms = new System.IO.MemoryStream())
-			using (var writer = new System.IO.BinaryWriter(ms))
+			int packet_type = PacketRegistry.GetPacketId(packet);
+			if (!_tlsSendBusy)
 			{
-				int packet_type = PacketRegistry.GetPacketId(packet);
-				writer.Write(packet_type);
-				packet.Serialize(writer);
-				return ms.ToArray();
+				_tlsSendBusy = true;
+				try
+				{
+					var ms = _tlsSendStream;
+					var writer = _tlsSendWriter;
+					if (ms == null)
+					{
+						ms = new System.IO.MemoryStream(256);
+						writer = new System.IO.BinaryWriter(ms, System.Text.Encoding.UTF8, leaveOpen: true);
+						_tlsSendStream = ms;
+						_tlsSendWriter = writer;
+					}
+					else
+					{
+						ms.Position = 0;
+						ms.SetLength(0);
+					}
+					writer.Write(packet_type);
+					packet.Serialize(writer);
+					writer.Flush();
+					byte[] result = ms.ToArray();
+					// Release oversized pooled buffer after a huge packet (e.g. save chunk)
+					if (ms.Capacity > 65536)
+					{
+						_tlsSendStream = null;
+						_tlsSendWriter = null;
+					}
+					return result;
+				}
+				finally
+				{
+					_tlsSendBusy = false;
+				}
+			}
+
+			using (var fallbackMs = new System.IO.MemoryStream(256))
+			using (var fallbackWriter = new System.IO.BinaryWriter(fallbackMs))
+			{
+				fallbackWriter.Write(packet_type);
+				packet.Serialize(fallbackWriter);
+				return fallbackMs.ToArray();
 			}
 		}
 
@@ -223,6 +267,20 @@ namespace ONI_Together.Networking
 			return NetworkConfig.TransportPacketSender.SendToConnection(conn, packet, sendType);
 		}
 
+		private static bool SendPreSerializedToConnection(object conn, IPacket packet, ref byte[] cachedBytes, PacketSendMode sendType)
+		{
+			if (packet is IBulkablePacket bp)
+			{
+				AppendPendingBulkPacket(conn, packet, bp);
+				return true;
+			}
+			var transport = NetworkConfig.TransportPacketSender;
+			if (!transport.ShouldBypassQueue(packet, sendType))
+				return transport.SendToConnection(conn, packet, sendType);
+			cachedBytes ??= SerializePacketForSending(packet);
+			return transport.SendSerializedPacket(conn, packet, cachedBytes, sendType);
+		}
+
 		/// <summary>
 		/// Send a packet to a player by their SteamID.
 		/// </summary>
@@ -282,16 +340,14 @@ namespace ONI_Together.Networking
 		// does not flood the log. First 5 errors are logged in full, then 1/100 after.
 		private static long _sendErrorCount;
 
-		private static void TrySendToConnection(MultiplayerPlayer player, IPacket packet, PacketSendMode sendType)
+		private static void TrySendToConnection(MultiplayerPlayer player, IPacket packet, ref byte[] cachedBytes, PacketSendMode sendType)
 		{
 			try
 			{
-				SendToConnection(player.Connection, packet, sendType);
+				SendPreSerializedToConnection(player.Connection, packet, ref cachedBytes, sendType);
 			}
 			catch (Exception ex)
 			{
-				// A throw from the transport layer must not skip remaining connections in the broadcast.
-				// must not skip remaining connections in the broadcast. Log-and-continue.
 				long n = ++_sendErrorCount;
 				if (n <= 5 || n % 100 == 0)
 				{
@@ -304,6 +360,7 @@ namespace ONI_Together.Networking
 		public static void SendToAll(IPacket packet, ulong? exclude = null, PacketSendMode sendType = PacketSendMode.Reliable)
 		{
 			using var _ = Profiler.Scope();
+			byte[] cachedBytes = null;
 
             // Only send this packet if its being observed by a someone
             if (packet is IViewportCullable vp && WorldStateSyncer.Instance != null)
@@ -314,7 +371,7 @@ namespace ONI_Together.Networking
                     if (exclude.HasValue && player.PlayerId == exclude.Value) continue;
                     if (!CanBroadcastTo(player)) continue;
                     if (WorldStateSyncer.Instance.IsCellInPlayerViewport(player.PlayerId, cell))
-                        TrySendToConnection(player, packet, sendType);
+                        TrySendToConnection(player, packet, ref cachedBytes, sendType);
                 }
                 return;
             }
@@ -325,7 +382,7 @@ namespace ONI_Together.Networking
 					continue;
 
 				if (CanBroadcastTo(player))
-					TrySendToConnection(player, packet, sendType);
+					TrySendToConnection(player, packet, ref cachedBytes, sendType);
 			}
 		}
 
@@ -345,12 +402,13 @@ namespace ONI_Together.Networking
                 return;
             }
 
+            byte[] cachedBytes = null;
             foreach (var playerId in InterestGroupManager.GetGroupMemberIds(groupId))
             {
                 if (playerId == MultiplayerSession.HostUserID) continue;
                 if (!MultiplayerSession.ConnectedPlayers.TryGetValue(playerId, out var player)) continue;
                 if (!CanBroadcastTo(player)) continue;
-                TrySendToConnection(player, packet, sendType);
+                TrySendToConnection(player, packet, ref cachedBytes, sendType);
             }
         }
 
@@ -369,6 +427,7 @@ namespace ONI_Together.Networking
 		public static void SendToAllExcluding(IPacket packet, HashSet<ulong> excludedIds, PacketSendMode sendType = PacketSendMode.Reliable)
 		{
 			using var _ = Profiler.Scope();
+			byte[] cachedBytes = null;
 
             if (packet is IViewportCullable vp && WorldStateSyncer.Instance != null)
             {
@@ -378,7 +437,7 @@ namespace ONI_Together.Networking
                     if (excludedIds != null && excludedIds.Contains(player.PlayerId)) continue;
                     if (!CanBroadcastTo(player)) continue;
                     if (WorldStateSyncer.Instance.IsCellInPlayerViewport(player.PlayerId, cell))
-                        TrySendToConnection(player, packet, sendType);
+                        TrySendToConnection(player, packet, ref cachedBytes, sendType);
                 }
                 return;
             }
@@ -389,7 +448,7 @@ namespace ONI_Together.Networking
 					continue;
 
 				if (CanBroadcastTo(player))
-					TrySendToConnection(player, packet, sendType);
+					TrySendToConnection(player, packet, ref cachedBytes, sendType);
 			}
 		}
 

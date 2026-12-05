@@ -78,9 +78,10 @@ namespace ONI_Together.Networking.Packets.Architecture
 					if (!ShouldDispatchWithoutWorld(packet))
 						return;
 
-					Dispatch(packet);
+					string packetName = PacketRegistry.GetPacketName(type, packet);
+					Dispatch(packet, packetName);
 
-                    scope.End(packet.GetType().Name, data.Length);
+                    scope.End(packetName, data.Length);
 
                     PacketTracker.TrackIncoming(new PacketTracker.PacketTrackData
                     {
@@ -99,12 +100,12 @@ namespace ONI_Together.Networking.Packets.Architecture
 			}
 		}
 
-		private static void Dispatch(IPacket packet)
+		private static void Dispatch(IPacket packet, string packetName)
 		{
 			using var _ = Profiler.Scope();
 
 			string outer = NetworkIdentityRegistry.DispatchContext;
-			NetworkIdentityRegistry.DispatchContext = packet.GetType().Name;
+			NetworkIdentityRegistry.DispatchContext = packetName;
 			try
 			{
 				packet.OnDispatched();

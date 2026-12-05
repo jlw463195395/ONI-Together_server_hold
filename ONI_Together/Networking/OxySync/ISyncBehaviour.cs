@@ -51,7 +51,7 @@ namespace ONI_Together.Networking.OxySync
         }
 
         public static SyncVarDescriptor FromField(object instance, FieldInfo field, int hash,
-            object lastSentValue, float epsilon, int interestGroup, int sendMode)
+            object lastSentValue, float epsilon, int interestGroup, int sendMode, Func<object, object> compiledGetter = null)
         {
             return new SyncVarDescriptor
             {
@@ -63,7 +63,7 @@ namespace ONI_Together.Networking.OxySync
                 InterestGroup = interestGroup,
                 SendMode = sendMode,
                 _field = field,
-                _getter = GetOrCreateGetter(field),
+                _getter = compiledGetter ?? GetOrCreateGetter(field),
                 _instance = instance,
             };
         }

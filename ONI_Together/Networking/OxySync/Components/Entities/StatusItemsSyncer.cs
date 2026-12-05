@@ -104,9 +104,82 @@ namespace ONI_Together.Networking.OxySync.Components
             if (InterestGroup != -1 && !InterestGroupManager.HasPlayersInGroup(InterestGroup))
                 return;
 
-            byte[] next = Encode(_selectable.GetStatusItemGroup());
-            if (!ByteArraysEqual(_statusBlob, next))
-                _statusBlob = next;
+            TryUpdateStatusBlob(_selectable.GetStatusItemGroup());
+        }
+
+        private static readonly byte[] EmptyStatusBlob = new byte[] { 0 };
+        [ThreadStatic]
+        private static MemoryStream _encodeStream;
+        [ThreadStatic]
+        private static BinaryWriter _encodeWriter;
+        [ThreadStatic]
+        private static List<StatusItemGroup.Entry> _encodeEntries;
+
+        private void TryUpdateStatusBlob(StatusItemGroup group)
+        {
+            var entries = _encodeEntries ??= new List<StatusItemGroup.Entry>(16);
+            entries.Clear();
+            if (group != null)
+            {
+                foreach (var entry in group)
+                {
+                    if (entry.item == null || entry.item.Id == PrintablesStatusId)
+                        continue;
+                    entries.Add(entry);
+                    if (entries.Count >= StatusItemsPacket.MaxEntries)
+                        break;
+                }
+            }
+
+            if (entries.Count == 0)
+            {
+                if (_statusBlob == null || _statusBlob.Length != 1 || _statusBlob[0] != 0)
+                    _statusBlob = EmptyStatusBlob;
+                return;
+            }
+
+            var stream = _encodeStream;
+            var writer = _encodeWriter;
+            if (stream == null)
+            {
+                stream = new MemoryStream(256);
+                writer = new BinaryWriter(stream, Encoding.UTF8, true);
+                _encodeStream = stream;
+                _encodeWriter = writer;
+            }
+            else
+            {
+                stream.Position = 0;
+                stream.SetLength(0);
+            }
+
+            writer.Write((byte)entries.Count);
+            for (int i = 0; i < entries.Count; i++)
+            {
+                var entry = entries[i];
+                writer.Write(entry.item.Id ?? string.Empty);
+                writer.Write(entry.category?.Id ?? string.Empty);
+                writer.Write(entry.GetName() ?? string.Empty);
+                writer.Write(entry.item.GetTooltip(entry.data) ?? string.Empty);
+            }
+            writer.Flush();
+
+            int len = (int)stream.Length;
+            byte[] buf = stream.GetBuffer();
+            if (_statusBlob != null && _statusBlob.Length == len && BuffersEqual(_statusBlob, buf, len))
+                return;
+
+            var next = new byte[len];
+            Buffer.BlockCopy(buf, 0, next, 0, len);
+            _statusBlob = next;
+        }
+
+        private static bool BuffersEqual(byte[] a, byte[] b, int len)
+        {
+            for (int i = 0; i < len; i++)
+                if (a[i] != b[i])
+                    return false;
+            return true;
         }
 
         private bool ShouldNotifyLocally()

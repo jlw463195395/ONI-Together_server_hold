@@ -34,7 +34,7 @@ namespace ONI_Together.Networking.Packets.World
 		public string StringValue = ""; // For tag names and text fields
 
 		public static bool IsApplyingPacket = false;
-		private static readonly int UprootPlantHash = "UprootPlant".GetHashCode();
+		private static readonly int UprootPlantHash = Shared.Helpers.DeterministicHash.Hash32("UprootPlant");
         
 		// Delay refreshing because things like storage lockers cause lag
 		private static float _lastRefreshTime = -999f;

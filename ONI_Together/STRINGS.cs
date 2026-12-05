@@ -1188,6 +1188,11 @@ namespace ONI_Together
 				public static LocString REFUSED_BAD_DESTINATION = "The destination is no longer another player's home.";
 				public static LocString REFUSED_EMPTY = "The outbox is empty.";
 				public static LocString ARRIVED_POPUP = "Mail from {0}: {1}";
+				public static LocString EXPAND = "Configure";
+				public static LocString COLLAPSE = "Hide";
+				public static LocString EXPAND_TOOLTIP = "Show or hide the cross-asteroid mail item filter, capacity slider, and send controls.";
+				public static LocString SHIPMENTS_SUMMARY = "In transit: {0} (next in {1})";
+				public static LocString SHIPMENTS_MORE = "...and {0} more in transit";
 			}
 
 			public class SERVER_MODE

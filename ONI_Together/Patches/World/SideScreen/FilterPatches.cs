@@ -36,7 +36,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(targetGO),
-				ConfigHash = "FilterTagString".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("FilterTagString"),
 				Value = 0,
 				ConfigType = BuildingConfigType.String,
 				StringValue = tag.Name
@@ -104,7 +104,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(filterable.gameObject),
-				ConfigHash = configKey.GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32(configKey),
 				Value = 0,
 				ConfigType = BuildingConfigType.String,
 				StringValue = t.Name

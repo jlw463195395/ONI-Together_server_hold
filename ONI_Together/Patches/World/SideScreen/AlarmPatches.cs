@@ -32,7 +32,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.gameObject),
-				ConfigHash = "AlarmNotificationType".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("AlarmNotificationType"),
 				Value = (int)__instance.notificationType,
 				ConfigType = BuildingConfigType.Float
 			};
@@ -42,7 +42,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.gameObject),
-				ConfigHash = "AlarmPauseOnNotify".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("AlarmPauseOnNotify"),
 				Value = __instance.pauseOnNotify ? 1f : 0f,
 				ConfigType = BuildingConfigType.Boolean
 			};
@@ -52,7 +52,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.gameObject),
-				ConfigHash = "AlarmZoomOnNotify".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("AlarmZoomOnNotify"),
 				Value = __instance.zoomOnNotify ? 1f : 0f,
 				ConfigType = BuildingConfigType.Boolean
 			};
@@ -62,7 +62,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.gameObject),
-				ConfigHash = "AlarmNotificationName".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("AlarmNotificationName"),
 				Value = 0,
 				ConfigType = BuildingConfigType.String,
 				StringValue = __instance.notificationName ?? ""
@@ -73,7 +73,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.gameObject),
-				ConfigHash = "AlarmNotificationTooltip".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("AlarmNotificationTooltip"),
 				Value = 0,
 				ConfigType = BuildingConfigType.String,
 				StringValue = __instance.notificationTooltip ?? ""
@@ -119,7 +119,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.targetAlarm.gameObject),
-				ConfigHash = "AlarmName".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("AlarmName"),
 				ConfigType = BuildingConfigType.String,
 				StringValue = __instance.targetAlarm.notificationName ?? ""
 			};
@@ -150,7 +150,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.targetAlarm.gameObject),
-				ConfigHash = "AlarmTooltip".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("AlarmTooltip"),
 				ConfigType = BuildingConfigType.String,
 				StringValue = __instance.targetAlarm.notificationTooltip ?? ""
 			};
@@ -181,7 +181,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.targetAlarm.gameObject),
-				ConfigHash = "AlarmPause".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("AlarmPause"),
 				Value = __instance.targetAlarm.pauseOnNotify ? 1f : 0f,
 				ConfigType = BuildingConfigType.Boolean
 			};
@@ -212,7 +212,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.targetAlarm.gameObject),
-				ConfigHash = "AlarmZoom".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("AlarmZoom"),
 				Value = __instance.targetAlarm.zoomOnNotify ? 1f : 0f,
 				ConfigType = BuildingConfigType.Boolean
 			};
@@ -243,7 +243,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.targetAlarm.gameObject),
-				ConfigHash = "AlarmType".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("AlarmType"),
 				Value = (int)type,
 				ConfigType = BuildingConfigType.Float
 			};

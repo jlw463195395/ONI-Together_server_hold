@@ -132,6 +132,9 @@ namespace ONI_Together.Networking.Components
                 _tracked.Remove(netId);
         }
 
+        private readonly Dictionary<int, float> _lastRequestTime = new Dictionary<int, float>();
+        private const float CLIENT_IDLE_RESYNC_INTERVAL = 15f;
+
         private void ClientUpdate()
         {
             if (_tracked.Count == 0) return;
@@ -143,6 +146,7 @@ namespace ONI_Together.Networking.Components
             if (_clientRequestTimer < CLIENT_REQUEST_COOLDOWN) return;
             _clientRequestTimer = 0f;
 
+            float now = Time.unscaledTime;
             foreach (var kvp in _tracked)
             {
                 int netId = kvp.Key;
@@ -153,16 +157,26 @@ namespace ONI_Together.Networking.Components
 
                 int cell = Grid.PosToCell(entry.go);
                 if (!WorldStateSyncer.IsCellInRect(cell, viewport))
+                {
+                    // Allow prompt refresh when the player pans back to this building later.
+                    _lastRequestTime.Remove(netId);
+                    continue;
+                }
+
+                // Do not spam requests every 2s for idle visible logic buildings whose host state never changed.
+                // Request once on viewport entry (or if never received), then back off to low-rate keepalive resync.
+                bool hasEverReceived = _lastPacketTime.TryGetValue(netId, out var lastTime);
+                if (hasEverReceived && now - lastTime <= CLIENT_IDLE_RESYNC_INTERVAL)
+                    continue;
+                if (_lastRequestTime.TryGetValue(netId, out var lastReq) && now - lastReq < CLIENT_IDLE_RESYNC_INTERVAL)
                     continue;
 
-                if (!_lastPacketTime.TryGetValue(netId, out var lastTime) || Time.unscaledTime - lastTime > CLIENT_STALE_THRESHOLD)
+                _lastRequestTime[netId] = now;
+                PacketSender.SendToHost(new StructureStateRequestPacket
                 {
-                    PacketSender.SendToHost(new StructureStateRequestPacket
-                    {
-                        NetId = netId,
-                        RequesterId = MultiplayerSession.LocalUserID,
-                    }, PacketSendMode.ReliableImmediate);
-                }
+                    NetId = netId,
+                    RequesterId = MultiplayerSession.LocalUserID,
+                }, PacketSendMode.ReliableImmediate);
             }
         }
 

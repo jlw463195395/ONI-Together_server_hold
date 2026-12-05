@@ -31,7 +31,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.gameObject),
-				ConfigHash = "GeoTunerGeyser".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("GeoTunerGeyser"),
 				Value = geyserCell,
 				ConfigType = BuildingConfigType.Float
 			};
@@ -72,7 +72,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.gameObject),
-				ConfigHash = "MissileLauncherAmmo".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("MissileLauncherAmmo"),
 				Value = allowed ? 1f : 0f,
 				ConfigType = BuildingConfigType.String,
 				StringValue = tag.Name
@@ -114,7 +114,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.gameObject),
-				ConfigHash = "GantryToggle".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("GantryToggle"),
 				Value = __instance.IsSwitchedOn ? 1f : 0f,
 				ConfigType = BuildingConfigType.Boolean
 			};

@@ -29,7 +29,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.gameObject),
-				ConfigHash = "IncubatorAutoReplace".GetHashCode(),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("IncubatorAutoReplace"),
 				Value = __instance.autoReplaceEntity ? 1f : 0f,
 				ConfigType = BuildingConfigType.Boolean
 			};
@@ -67,7 +67,7 @@ namespace ONI_Together.Patches.World.SideScreen
 				{
 					NetId = identity.NetId,
 					Cell = Grid.PosToCell(incubator.gameObject),
-					ConfigHash = "IncubatorAutoReplace".GetHashCode(),
+					ConfigHash = Shared.Helpers.DeterministicHash.Hash32("IncubatorAutoReplace"),
 					Value = incubator.autoReplaceEntity ? 1f : 0f,
 					ConfigType = BuildingConfigType.Boolean
 				};

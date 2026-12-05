@@ -27,13 +27,13 @@ namespace ONI_Together.DebugTools.UnitTests
 			if (ProtocolCompatibility.CurrentProtocolVersion < 2)
 				return UnitTestResult.Fail("The handshake still permits pre-stable-hash OxySync peers");
 
-			int a1 = "CmdSetSpeed".GetHashCode();
-			int a2 = "CmdSetSpeed".GetHashCode();
+			int a1 = Shared.Helpers.DeterministicHash.Hash32("CmdSetSpeed");
+			int a2 = Shared.Helpers.DeterministicHash.Hash32("CmdSetSpeed");
 			if (a1 != a2)
 				return UnitTestResult.Fail($"Hash not deterministic: {a1} != {a2}");
-			if (a1 != "CmdSetSpeed".GetHashCode())
-				return UnitTestResult.Fail($"OxySyncHash should delegate to GetHashCode: got {a1} vs { "CmdSetSpeed".GetHashCode()}");
-            int b = "OtherMethod".GetHashCode();
+			if (a1 != Shared.Helpers.DeterministicHash.Hash32("CmdSetSpeed"))
+				return UnitTestResult.Fail($"OxySyncHash should delegate to GetHashCode: got {a1} vs { Shared.Helpers.DeterministicHash.Hash32("CmdSetSpeed")}");
+            int b = Shared.Helpers.DeterministicHash.Hash32("OtherMethod");
 			if (a1 == b)
 				return UnitTestResult.Fail("Different strings produced same hash");
 
@@ -115,7 +115,7 @@ namespace ONI_Together.DebugTools.UnitTests
             {
                 NetId = 12345,
                 BehaviourId = 2,
-                FieldHash = "health".GetHashCode(),
+                FieldHash = Shared.Helpers.DeterministicHash.Hash32("health"),
                 Value = (Variant)100f,
                 Timestamp = 987654321098L,
             };
@@ -148,10 +148,10 @@ namespace ONI_Together.DebugTools.UnitTests
         {
             var updates = new System.Collections.Generic.List<(int Hash, Variant Value)>
             {
-                ("hp".GetHashCode(), (Variant)80f),
-                ("dead".GetHashCode(), (Variant)false),
-                ("name".GetHashCode(), (Variant)"Alice"),
-                ("count".GetHashCode(), (Variant)42),
+                (Shared.Helpers.DeterministicHash.Hash32("hp"), (Variant)80f),
+                (Shared.Helpers.DeterministicHash.Hash32("dead"), (Variant)false),
+                (Shared.Helpers.DeterministicHash.Hash32("name"), (Variant)"Alice"),
+                (Shared.Helpers.DeterministicHash.Hash32("count"), (Variant)42),
             };
 
             var input = new SyncVarBatchPacket(999, 3, updates)
@@ -195,7 +195,7 @@ namespace ONI_Together.DebugTools.UnitTests
             {
                 NetId = 777,
                 BehaviourId = 1,
-                MethodHash = "TakeDamage".GetHashCode(),
+                MethodHash = Shared.Helpers.DeterministicHash.Hash32("TakeDamage"),
                 Args = new byte[] { 0x01, 0x02, 0x03 },
             };
 
@@ -227,7 +227,7 @@ namespace ONI_Together.DebugTools.UnitTests
             {
                 NetId = 555,
                 BehaviourId = 2,
-                MethodHash = "RpcHealed".GetHashCode(),
+                MethodHash = Shared.Helpers.DeterministicHash.Hash32("RpcHealed"),
                 Args = new byte[] { 0x0A },
                 TargetPlayerId = ulong.MaxValue,
             };
@@ -262,7 +262,7 @@ namespace ONI_Together.DebugTools.UnitTests
             {
                 NetId = 444,
                 BehaviourId = 3,
-                MethodHash = "RpcPrivateMsg".GetHashCode(),
+                MethodHash = Shared.Helpers.DeterministicHash.Hash32("RpcPrivateMsg"),
                 Args = Array.Empty<byte>(),
                 TargetPlayerId = 9001,
             };
@@ -1677,7 +1677,7 @@ namespace ONI_Together.DebugTools.UnitTests
                 var identity = behaviour.gameObject.AddOrGet<ONI_Together.Networking.Components.NetworkIdentity>();
                 identity.RegisterIdentity();
                 behaviour.NetId = identity.NetId;
-                behaviour.BehaviourId = behaviour.GetType().FullName.GetHashCode();
+                behaviour.BehaviourId = Shared.Helpers.DeterministicHash.Hash32(behaviour.GetType().FullName);
 
                 if (!SyncBehaviourResolver.TryResolve(identity.NetId, behaviour.BehaviourId, out var resolved) || resolved == null)
                     return UnitTestResult.Fail("Resolver could not resolve a registered native behaviour");

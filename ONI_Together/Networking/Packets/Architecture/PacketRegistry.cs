@@ -19,6 +19,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Linq.Expressions;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
@@ -29,6 +30,28 @@ namespace ONI_Together.Networking.Packets.Architecture
 	public static class PacketRegistry
 	{
 		private static readonly Dictionary<int, Type> _PacketTypes = new ();
+		private static readonly Dictionary<Type, int> _TypeToId = new ();
+		private static readonly Dictionary<int, Func<IPacket>> _Factories = new ();
+		private static readonly Dictionary<int, string> _IdToName = new ();
+
+        private static Func<IPacket> CompileFactory(Type packetType)
+        {
+            try
+            {
+                var ctor = packetType.GetConstructor(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, Type.EmptyTypes, null);
+                if (ctor != null)
+                {
+                    var newExpr = System.Linq.Expressions.Expression.New(ctor);
+                    var castExpr = System.Linq.Expressions.Expression.Convert(newExpr, typeof(IPacket));
+                    return System.Linq.Expressions.Expression.Lambda<Func<IPacket>>(castExpr).Compile();
+                }
+            }
+            catch
+            {
+                // Fallback to Activator below
+            }
+            return () => (IPacket)Activator.CreateInstance(packetType);
+        }
 
         public static bool HasRegisteredPacket(int type)
         {
@@ -40,6 +63,8 @@ namespace ONI_Together.Networking.Packets.Architecture
 		{
 			using var _ = Profiler.Scope();
 
+			if (_TypeToId.ContainsKey(type))
+				return true;
 			return _PacketTypes.ContainsKey(API_Helper.GetHashCode(type));
 		}
 
@@ -58,6 +83,9 @@ namespace ONI_Together.Networking.Packets.Architecture
                 }
 
 				_PacketTypes[id] = packageType;
+				_TypeToId[packageType] = id;
+				_Factories[id] = CompileFactory(packageType);
+				_IdToName[id] = packageType.Name;
 				DebugConsole.LogSuccess($"[PacketRegistry] Registered {packageType.Name} => {id}");
 			}
 			///Inheritance checks will fail for mod api packets, so these get wrapped in a generated type derived from ModApiPacket<T> at runtime
@@ -70,9 +98,16 @@ namespace ONI_Together.Networking.Packets.Architecture
 					DebugConsole.LogWarning($"[PacketRegistry] ModAPI Packet {packageType.Name} was already registered with {id}");
 					return;
 				}
+				var factory = CompileFactory(wrappedType);
 				_PacketTypes[id] = wrappedType;
+				_TypeToId[packageType] = id;
+				_Factories[id] = factory;
+				_IdToName[id] = packageType.Name;
 				var wrappedId = API_Helper.GetHashCode(wrappedType);
 				_PacketTypes[wrappedId] = wrappedType;
+				_TypeToId[wrappedType] = wrappedId;
+				_Factories[wrappedId] = factory;
+				_IdToName[wrappedId] = wrappedType.Name;
 				DebugConsole.LogSuccess($"[PacketRegistry] Registered from ModAPI: {packageType.Name} => {id} (unwrapped), {wrappedId} (wrapped)");
 			}
             else
@@ -82,10 +117,20 @@ namespace ONI_Together.Networking.Packets.Architecture
 		{
 			using var _ = Profiler.Scope();
 
+			if (_Factories.TryGetValue(type, out var factory))
+				return factory();
+
 			return _PacketTypes.TryGetValue(type, out var packetType)
 					? (IPacket)Activator.CreateInstance(packetType)
 					: throw new InvalidOperationException($"No packet registered for type {type}");
 		}
+
+        public static string GetPacketName(int id, IPacket packet)
+        {
+            if (_IdToName.TryGetValue(id, out var name))
+                return name;
+            return packet?.GetType().Name ?? string.Empty;
+        }
 
         /// <summary>The registered type of a packet id (NetStats names its rows with it).</summary>
         public static bool TryGetPacketType(int id, out Type type) => _PacketTypes.TryGetValue(id, out type);
@@ -95,11 +140,15 @@ namespace ONI_Together.Networking.Packets.Architecture
 	        using var scope = Profiler.Scope();
 
             var type = packet.GetType();
+            if (_TypeToId.TryGetValue(type, out int cachedId))
+                return cachedId;
+
             int id = API_Helper.GetHashCode(type);
 
 			if (!_PacketTypes.TryGetValue(id, out _))
                 throw new InvalidOperationException($"Packet type {type.Name} with id {id} is not registered");
 
+            _TypeToId[type] = id;
             return id;
         }
 

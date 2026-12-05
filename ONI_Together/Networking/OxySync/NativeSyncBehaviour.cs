@@ -1,4 +1,5 @@
 using System;
+using ONI_Together.Networking.Components;
 using Shared.OxySync;
 using UnityEngine;
 
@@ -11,17 +12,36 @@ namespace ONI_Together.Networking.OxySync
     public sealed class NativeSyncBehaviour : ISyncBehaviour
     {
         private readonly NetworkBehaviour _behaviour;
+        private readonly bool _isCustomNetId;
+        private NetworkIdentity _cachedIdentity;
+        private bool _identityResolved;
 
         public NativeSyncBehaviour(NetworkBehaviour behaviour)
         {
             _behaviour = behaviour;
+            // Detect subclasses that override virtual NetId (GameSpeedSyncer, GameTimeSyncer, OxySyncChat, etc.)
+            var prop = behaviour.GetType().GetProperty(nameof(NetworkBehaviour.NetId));
+            _isCustomNetId = prop != null && prop.GetGetMethod()?.DeclaringType != typeof(NetworkBehaviour);
         }
 
         public NetworkBehaviour Native => _behaviour;
 
         public int NetId
         {
-            get => _behaviour.NetId;
+            get
+            {
+                if (_isCustomNetId)
+                    return _behaviour.NetId;
+                if (_cachedIdentity == null && !_identityResolved && !_behaviour.IsNullOrDestroyed())
+                {
+                    _behaviour.TryGetComponent(out _cachedIdentity);
+                    if (_cachedIdentity != null)
+                        _identityResolved = true;
+                }
+                if (_cachedIdentity != null)
+                    return _cachedIdentity.NetId;
+                return _behaviour.NetId;
+            }
             set => _behaviour.NetId = value;
         }
 
@@ -59,6 +79,7 @@ namespace ONI_Together.Networking.OxySync
 
         public void RefreshSyncVars()
         {
+            _behaviour.RefreshHostSyncVars();
         }
 
         public SyncVarDescriptor GetSyncVar(int index)
@@ -71,23 +92,15 @@ namespace ONI_Together.Networking.OxySync
                 field.LastSentValue,
                 field.Epsilon,
                 field.InterestGroup,
-                field.SendMode);
+                field.SendMode,
+                field.Getter);
         }
 
         public ulong GetAndClearDirtyBits() => _behaviour.GetAndClearDirtyBits();
         public void MarkAllDirty() => _behaviour.MarkAllDirty();
 
         public void MarkSyncVarDirty(int fieldHash)
-            => _behaviour.SetSyncVarValue(fieldHash, GetRawValue(fieldHash));
-
-        private object GetRawValue(int fieldHash)
-        {
-            var fields = _behaviour.SyncVarFields;
-            for (int i = 0; i < fields.Count; i++)
-                if (fields[i].Hash == fieldHash)
-                    return fields[i].Info.GetValue(_behaviour);
-            return null;
-        }
+            => _behaviour.SetSyncVarValue(fieldHash, _behaviour.GetSyncVarValue(fieldHash));
 
         public void SyncLastSentValues() => _behaviour.SyncLastSentValues();
         public ulong SyncVarDirtyBits => _behaviour.SyncVarDirtyBits;

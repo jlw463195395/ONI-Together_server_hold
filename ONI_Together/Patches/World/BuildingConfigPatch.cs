@@ -49,7 +49,7 @@ namespace ONI_Together.Patches.World
 					{
 						NetId = identity.NetId,
 						Cell = Grid.PosToCell(__instance.gameObject),
-						ConfigHash = "LogicSwitchState".GetHashCode(),
+						ConfigHash = Shared.Helpers.DeterministicHash.Hash32("LogicSwitchState"),
 						Value = switchedOn ? 1f : 0f,
 						ConfigType = BuildingConfigType.Boolean
 					};
@@ -121,7 +121,7 @@ namespace ONI_Together.Patches.World
 				var packet = new BuildingConfigPacket
 				{
 					NetId = netId,
-					ConfigHash = configId.GetHashCode(),
+					ConfigHash = Shared.Helpers.DeterministicHash.Hash32(configId),
 					Value = value
 				};
 

@@ -37,8 +37,8 @@ namespace ONI_Together.Networking.OxySync.Components
 
         private bool _isMinion;
 
-        private static readonly int FlipXHash = nameof(_netFlipX).GetHashCode();
-        private static readonly int FlipYHash = nameof(_netFlipY).GetHashCode();
+        private static readonly int FlipXHash = Shared.Helpers.DeterministicHash.Hash32(nameof(_netFlipX));
+        private static readonly int FlipYHash = Shared.Helpers.DeterministicHash.Hash32(nameof(_netFlipY));
 
         // Client: facing, nav type and animation changes arrive on time, but the position is drawn
         // CurrentBufferMs behind the host (snapshot interpolation). Applied at once they ran ahead of the body:

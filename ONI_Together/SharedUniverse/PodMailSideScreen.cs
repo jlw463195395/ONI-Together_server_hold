@@ -22,6 +22,9 @@ namespace ONI_Together.SharedUniverse
 		private PodMailbox _target;
 		private bool _built;
 		private GameObject _status;
+		private GameObject _toggleExpand;
+		private GameObject _expandedBody;
+		private GameObject _hint;
 		private GameObject _destination;
 		private GameObject _autoSend;
 		private GameObject _sendNow;
@@ -88,24 +91,122 @@ namespace ONI_Together.SharedUniverse
 			{
 				Direction = PanelDirection.Vertical,
 				Alignment = TextAnchor.UpperLeft,
-				Spacing = 6,
-				Margin = new RectOffset(10, 10, 8, 8),
+				Spacing = 4,
+				Margin = new RectOffset(8, 8, 6, 6),
 				FlexSize = Vector2.right,
 			};
-			panel.AddChild(new PLabel("Status") { Text = " ", TextStyle = PUITuning.Fonts.TextDarkStyle, TextAlignment = TextAnchor.UpperLeft, FlexSize = Vector2.right }
-				.AddOnRealize(go => _status = go));
-			var destination = new PButton("Destination") { Text = " ", ToolTip = POD_MAIL.DESTINATION_TOOLTIP, FlexSize = Vector2.right, OnClick = _ => OnDestination() };
+
+			// Compact header row (always visible): status summary + expand/collapse toggle.
+			var headerRow = new PPanel("HeaderRow")
+			{
+				Direction = PanelDirection.Horizontal,
+				Alignment = TextAnchor.MiddleLeft,
+				Spacing = 6,
+				FlexSize = Vector2.right,
+			};
+			headerRow.AddChild(new PLabel("Status")
+			{
+				Text = " ",
+				TextStyle = PUITuning.Fonts.TextDarkStyle,
+				TextAlignment = TextAnchor.MiddleLeft,
+				FlexSize = Vector2.right,
+			}.AddOnRealize(go => _status = go));
+			var toggleBtn = new PButton("ToggleExpand")
+			{
+				Text = POD_MAIL.EXPAND,
+				ToolTip = POD_MAIL.EXPAND_TOOLTIP,
+				Margin = new RectOffset(8, 8, 3, 3),
+				OnClick = _ => OnToggleExpand(),
+			};
+			toggleBtn.SetKleiBlueStyle();
+			headerRow.AddChild(toggleBtn.AddOnRealize(go => _toggleExpand = go));
+			panel.AddChild(headerRow);
+
+			// Expanded controls body (hidden while collapsed so Printing Pod stays short).
+			var body = new PPanel("ExpandedBody")
+			{
+				Direction = PanelDirection.Vertical,
+				Alignment = TextAnchor.UpperLeft,
+				Spacing = 4,
+				FlexSize = Vector2.right,
+			};
+			var destination = new PButton("Destination")
+			{
+				Text = " ",
+				ToolTip = POD_MAIL.DESTINATION_TOOLTIP,
+				Margin = new RectOffset(8, 8, 4, 4),
+				FlexSize = Vector2.right,
+				OnClick = _ => OnDestination(),
+			};
 			destination.SetKleiBlueStyle();
-			panel.AddChild(destination.AddOnRealize(go => _destination = go));
-			var auto = new PButton("AutoSend") { Text = " ", ToolTip = POD_MAIL.AUTO_TOOLTIP, FlexSize = Vector2.right, OnClick = _ => OnAutoSend() };
+			body.AddChild(destination.AddOnRealize(go => _destination = go));
+
+			// 2-column horizontal row for Auto-Send + Send Now to save vertical height.
+			var actionRow = new PPanel("ActionRow")
+			{
+				Direction = PanelDirection.Horizontal,
+				Alignment = TextAnchor.MiddleCenter,
+				Spacing = 6,
+				FlexSize = Vector2.right,
+			};
+			var auto = new PButton("AutoSend")
+			{
+				Text = " ",
+				ToolTip = POD_MAIL.AUTO_TOOLTIP,
+				Margin = new RectOffset(6, 6, 4, 4),
+				FlexSize = Vector2.right,
+				OnClick = _ => OnAutoSend(),
+			};
 			auto.SetKleiBlueStyle();
-			panel.AddChild(auto.AddOnRealize(go => _autoSend = go));
-			var send = new PButton("SendNow") { Text = POD_MAIL.SEND_NOW, ToolTip = POD_MAIL.SEND_NOW_TOOLTIP, FlexSize = Vector2.right, OnClick = _ => OnSendNow() };
+			actionRow.AddChild(auto.AddOnRealize(go => _autoSend = go));
+
+			var send = new PButton("SendNow")
+			{
+				Text = POD_MAIL.SEND_NOW,
+				ToolTip = POD_MAIL.SEND_NOW_TOOLTIP,
+				Margin = new RectOffset(6, 6, 4, 4),
+				FlexSize = Vector2.right,
+				OnClick = _ => OnSendNow(),
+			};
 			send.SetKleiPinkStyle();
-			panel.AddChild(send.AddOnRealize(go => _sendNow = go));
-			panel.AddChild(new PLabel("Shipments") { Text = " ", TextStyle = PUITuning.Fonts.TextDarkStyle, TextAlignment = TextAnchor.UpperLeft, FlexSize = Vector2.right }
-				.AddOnRealize(go => _shipments = go));
+			actionRow.AddChild(send.AddOnRealize(go => _sendNow = go));
+			body.AddChild(actionRow);
+
+			body.AddChild(new PLabel("Hint")
+			{
+				Text = " ",
+				TextStyle = PUITuning.Fonts.TextDarkStyle,
+				TextAlignment = TextAnchor.UpperLeft,
+				FlexSize = Vector2.right,
+			}.AddOnRealize(go => _hint = go));
+
+			panel.AddChild(body.AddOnRealize(go => _expandedBody = go));
+
+			panel.AddChild(new PLabel("Shipments")
+			{
+				Text = " ",
+				TextStyle = PUITuning.Fonts.TextDarkStyle,
+				TextAlignment = TextAnchor.UpperLeft,
+				FlexSize = Vector2.right,
+			}.AddOnRealize(go => _shipments = go));
 			panel.AddTo(gameObject, 0);
+		}
+
+		private void OnToggleExpand()
+		{
+			try
+			{
+				if (_target == null)
+					return;
+				_target.IsUiExpanded = !_target.IsUiExpanded;
+				Refresh();
+				if (DetailsScreen.Instance != null)
+					DetailsScreen.Instance.Refresh(_target.gameObject);
+			}
+			catch (System.Exception ex)
+			{
+				Warn("toggle", ex);
+			}
 		}
 
 		private void OnDestination()
@@ -163,16 +264,45 @@ namespace ONI_Together.SharedUniverse
 				var state = PodMailState.Instance;
 				if (box == null || state == null || !_built)
 					return;
+
+				box.RefreshUnitMode();
 				var refusal = state.CheckSend(box);
-				SetText(_status, string.Format(POD_MAIL.STATUS, GameUtil.GetFormattedMass(box.AmountStored), GameUtil.GetFormattedMass(box.UserMaxCapacity))
-					+ "\n" + RefusalText(refusal));
-				SetText(_destination, box.Destination >= 0
-					? string.Format(POD_MAIL.DESTINATION, state.DescribeHome(box.Destination))
-					: POD_MAIL.DESTINATION_NONE.ToString());
-				SetText(_autoSend, box.AutoSend ? POD_MAIL.AUTO_ON : POD_MAIL.AUTO_OFF);
-				if (_sendNow != null)
-					PButton.SetButtonEnabled(_sendNow, refusal == PodMailRefusal.None);
-				SetText(_shipments, ShipmentText(state, box.WorldId));
+				bool expanded = box.IsUiExpanded;
+
+				SetText(_status, string.Format(POD_MAIL.STATUS, box.FormatAmount(box.AmountStored), box.FormatAmount(box.UserMaxCapacity)));
+				SetText(_toggleExpand, expanded ? POD_MAIL.COLLAPSE : POD_MAIL.EXPAND);
+
+				if (_expandedBody != null && _expandedBody.activeSelf != expanded)
+					_expandedBody.SetActive(expanded);
+
+				if (expanded)
+				{
+					SetText(_destination, box.Destination >= 0
+						? string.Format(POD_MAIL.DESTINATION, state.DescribeHome(box.Destination))
+						: POD_MAIL.DESTINATION_NONE.ToString());
+					SetText(_autoSend, box.AutoSend ? POD_MAIL.AUTO_ON : POD_MAIL.AUTO_OFF);
+					if (_sendNow != null)
+						PButton.SetButtonEnabled(_sendNow, refusal == PodMailRefusal.None);
+
+					if (_hint != null)
+					{
+						bool showHint = refusal != PodMailRefusal.None;
+						if (_hint.activeSelf != showHint)
+							_hint.SetActive(showHint);
+						if (showHint)
+							SetText(_hint, RefusalText(refusal));
+					}
+				}
+
+				string shipText = ShipmentText(state, box.WorldId, expanded);
+				if (_shipments != null)
+				{
+					bool showShips = !string.IsNullOrEmpty(shipText);
+					if (_shipments.activeSelf != showShips)
+						_shipments.SetActive(showShips);
+					if (showShips)
+						SetText(_shipments, shipText);
+				}
 			}
 			catch (System.Exception ex)
 			{
@@ -180,18 +310,36 @@ namespace ONI_Together.SharedUniverse
 			}
 		}
 
-		private static string ShipmentText(PodMailState state, int world)
+		private static string ShipmentText(PodMailState state, int world, bool expanded)
 		{
-			var lines = new List<string>();
-			foreach (var s in state.ShipmentViews().Where(s => s.From == world || s.To == world).OrderBy(s => s.ArriveAt))
+			var matching = state.ShipmentViews()
+				.Where(s => s.From == world || s.To == world)
+				.OrderBy(s => s.ArriveAt)
+				.ToList();
+			if (matching.Count == 0)
+				return string.Empty;
+
+			if (!expanded)
 			{
+				var next = matching[0];
+				string when = GameUtil.GetFormattedCycles(PodMailRules.Remaining(next.ArriveAt, state.Now));
+				return string.Format(POD_MAIL.SHIPMENTS_SUMMARY, matching.Count, when);
+			}
+
+			const int maxVisible = 3;
+			var lines = new List<string>(System.Math.Min(matching.Count, maxVisible) + 1);
+			for (int i = 0; i < matching.Count && i < maxVisible; i++)
+			{
+				var s = matching[i];
 				string when = GameUtil.GetFormattedCycles(PodMailRules.Remaining(s.ArriveAt, state.Now));
 				string what = GameUtil.GetFormattedMass(s.Mass);
 				lines.Add(s.From == world
 					? string.Format(POD_MAIL.SHIPMENT_TO, state.DescribeHome(s.To), what, when)
 					: string.Format(POD_MAIL.SHIPMENT_FROM, state.DescribeHome(s.From), what, when));
 			}
-			return lines.Count == 0 ? POD_MAIL.NO_SHIPMENTS.ToString() : string.Join("\n", lines.Take(8));
+			if (matching.Count > maxVisible)
+				lines.Add(string.Format(POD_MAIL.SHIPMENTS_MORE, matching.Count - maxVisible));
+			return string.Join("\n", lines);
 		}
 
 		public static string RefusalText(PodMailRefusal refusal)

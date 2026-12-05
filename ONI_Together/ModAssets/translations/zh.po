@@ -1108,6 +1108,31 @@ msgctxt "ONI_Together.STRINGS.UI.POD_MAIL.ARRIVED_POPUP"
 msgid "Mail from {0}: {1}"
 msgstr "来自 {0} 的邮件：{1}"
 
+#. ONI_Together.STRINGS.UI.POD_MAIL.EXPAND
+msgctxt "ONI_Together.STRINGS.UI.POD_MAIL.EXPAND"
+msgid "Configure"
+msgstr "展开寄件"
+
+#. ONI_Together.STRINGS.UI.POD_MAIL.COLLAPSE
+msgctxt "ONI_Together.STRINGS.UI.POD_MAIL.COLLAPSE"
+msgid "Hide"
+msgstr "收起"
+
+#. ONI_Together.STRINGS.UI.POD_MAIL.EXPAND_TOOLTIP
+msgctxt "ONI_Together.STRINGS.UI.POD_MAIL.EXPAND_TOOLTIP"
+msgid "Show or hide the cross-asteroid mail item filter, capacity slider, and send controls."
+msgstr "展开或收起跨星寄件的物品筛选、容量滑块与发送控制。"
+
+#. ONI_Together.STRINGS.UI.POD_MAIL.SHIPMENTS_SUMMARY
+msgctxt "ONI_Together.STRINGS.UI.POD_MAIL.SHIPMENTS_SUMMARY"
+msgid "In transit: {0} (next in {1})"
+msgstr "在途邮件：{0} 笔（最近 {1} 后到达）"
+
+#. ONI_Together.STRINGS.UI.POD_MAIL.SHIPMENTS_MORE
+msgctxt "ONI_Together.STRINGS.UI.POD_MAIL.SHIPMENTS_MORE"
+msgid "...and {0} more in transit"
+msgstr "…以及其余 {0} 笔在途"
+
 #. ONI_Together.STRINGS.UI.MAINMENU.MULTIPLAYER.LABEL
 msgctxt "ONI_Together.STRINGS.UI.MAINMENU.MULTIPLAYER.LABEL"
 msgid "MULTIPLAYER"

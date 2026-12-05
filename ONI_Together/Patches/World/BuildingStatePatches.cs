@@ -35,7 +35,7 @@ namespace ONI_Together.Patches.World
 				{
 					NetId = identity.NetId,
 					Cell = Grid.PosToCell(__instance.gameObject),
-					ConfigHash = AuthoritativeStateHandler.HitPointsKey.GetHashCode(),
+					ConfigHash = Shared.Helpers.DeterministicHash.Hash32(AuthoritativeStateHandler.HitPointsKey),
 					Value = __instance.HitPoints
 				}, PacketSendMode.ReliableImmediate);
 			}
@@ -66,7 +66,7 @@ namespace ONI_Together.Patches.World
 				{
 					NetId = identity.NetId,
 					Cell = Grid.PosToCell(__instance.gameObject),
-					ConfigHash = AuthoritativeStateHandler.HitPointsKey.GetHashCode(),
+					ConfigHash = Shared.Helpers.DeterministicHash.Hash32(AuthoritativeStateHandler.HitPointsKey),
 					Value = __instance.HitPoints
 				}, PacketSendMode.Reliable);
 			}
@@ -97,7 +97,7 @@ namespace ONI_Together.Patches.World
 				{
 					NetId = identity.NetId,
 					Cell = Grid.PosToCell(workable.gameObject),
-					ConfigHash = AuthoritativeStateHandler.EmptyConduitKey.GetHashCode(),
+					ConfigHash = Shared.Helpers.DeterministicHash.Hash32(AuthoritativeStateHandler.EmptyConduitKey),
 					Value = marked ? 1f : 0f,
 					ConfigType = BuildingConfigType.Boolean
 				});

@@ -72,7 +72,7 @@ namespace ONI_Together.Networking.Components
 					{
 						NetId = identity.NetId,
 						Cell = Grid.PosToCell(gameObject),
-						ConfigHash = ConfigKey.GetHashCode(),
+						ConfigHash = Shared.Helpers.DeterministicHash.Hash32(ConfigKey),
 						ConfigType = BuildingConfigType.String,
 						StringValue = typeName + "\n" + stateName
 					}, PacketSendMode.Reliable);

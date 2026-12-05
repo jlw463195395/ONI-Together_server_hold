@@ -11,9 +11,9 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 	{
 		private static readonly int[] _hashes = new int[]
 		{
-			"FilterElement".GetHashCode(),
-			"FilterTag".GetHashCode(),
-			"FilterTagString".GetHashCode(),
+			Shared.Helpers.DeterministicHash.Hash32("FilterElement"),
+			Shared.Helpers.DeterministicHash.Hash32("FilterTag"),
+			Shared.Helpers.DeterministicHash.Hash32("FilterTagString"),
 		};
 
 		public int[] SupportedConfigHashes => _hashes;
@@ -27,7 +27,7 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 
 			int hash = packet.ConfigHash;
 
-			if (hash == "FilterElement".GetHashCode())
+			if (hash == Shared.Helpers.DeterministicHash.Hash32("FilterElement"))
 			{
 				SimHashes elementHash = (SimHashes)(int)packet.Value;
 				Element element = ElementLoader.FindElementByHash(elementHash);
@@ -39,7 +39,7 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 				}
 			}
 
-			if (hash == "FilterTag".GetHashCode() || hash == "FilterTagString".GetHashCode())
+			if (hash == Shared.Helpers.DeterministicHash.Hash32("FilterTag") || hash == Shared.Helpers.DeterministicHash.Hash32("FilterTagString"))
 			{
 				if (packet.ConfigType == BuildingConfigType.String && !string.IsNullOrEmpty(packet.StringValue))
 				{

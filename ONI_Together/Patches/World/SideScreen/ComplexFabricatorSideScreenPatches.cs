@@ -71,7 +71,7 @@ namespace ONI_Together.Patches.World.SideScreen
 				{
 					NetId = identity.NetId,
 					Cell = Grid.PosToCell(__instance.gameObject),
-					ConfigHash = recipe.id.GetHashCode(),
+					ConfigHash = Shared.Helpers.DeterministicHash.Hash32(recipe.id),
 					Value = count,
 					ConfigType = BuildingConfigType.RecipeQueue
 				};
@@ -109,7 +109,7 @@ namespace ONI_Together.Patches.World.SideScreen
 				{
 					NetId = identity.NetId,
 					Cell = Grid.PosToCell(fabricator.gameObject),
-					ConfigHash = recipe.id.GetHashCode(),
+					ConfigHash = Shared.Helpers.DeterministicHash.Hash32(recipe.id),
 					Value = count,
 					ConfigType = BuildingConfigType.RecipeQueue
 				};

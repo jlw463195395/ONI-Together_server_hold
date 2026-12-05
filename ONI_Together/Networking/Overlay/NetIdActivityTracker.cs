@@ -1,5 +1,7 @@
 using Shared.Profiling;
+using System;
 using System.Collections.Generic;
+using System.Linq.Expressions;
 using System.Reflection;
 using UnityEngine;
 
@@ -18,10 +20,12 @@ namespace ONI_Together.Networking.Overlay
 
 		private readonly Dictionary<int, ActivityData> _activities = new Dictionary<int, ActivityData>();
 		private readonly List<KeyValuePair<int, ActivityData>> _decayScratch = new List<KeyValuePair<int, ActivityData>>();
-		private static readonly Dictionary<System.Type, FieldInfo> _netIdFieldCache = new Dictionary<System.Type, FieldInfo>();
+		private readonly List<int> _pruneScratch = new List<int>();
+		private static readonly Dictionary<Type, Func<object, int>> _netIdGetterCache = new Dictionary<Type, Func<object, int>>();
 
 		private const float DECAY_ALPHA = 0.9f;
 		private const float ACTIVITY_TIMEOUT = 5f;
+		private const float PRUNE_TIMEOUT = 30f;
 		private const float DECAY_INTERVAL = 1f;
 		private float _lastDecayTime;
 
@@ -43,10 +47,15 @@ namespace ONI_Together.Networking.Overlay
 				return;
 
 			_decayScratch.Clear();
+			_pruneScratch.Clear();
 			foreach (var kvp in _activities)
 			{
 				float elapsed = now - kvp.Value.lastActivityTime;
-				if (elapsed > ACTIVITY_TIMEOUT && kvp.Value.bytesPerSecond > 0.01f)
+				if (elapsed > PRUNE_TIMEOUT && kvp.Value.bytesPerSecond <= 0.01f)
+				{
+					_pruneScratch.Add(kvp.Key);
+				}
+				else if (elapsed > ACTIVITY_TIMEOUT && kvp.Value.bytesPerSecond > 0.01f)
 				{
 					var updated = kvp.Value;
 					updated.bytesPerSecond *= Mathf.Pow(DECAY_ALPHA, elapsed);
@@ -59,6 +68,10 @@ namespace ONI_Together.Networking.Overlay
 			{
 				var pair = _decayScratch[i];
 				_activities[pair.Key] = pair.Value;
+			}
+			for (int i = 0; i < _pruneScratch.Count; i++)
+			{
+				_activities.Remove(_pruneScratch[i]);
 			}
 		}
 
@@ -139,19 +152,34 @@ namespace ONI_Together.Networking.Overlay
 			if (packet == null) return 0;
 			var type = packet.GetType();
 
-			if (!_netIdFieldCache.TryGetValue(type, out var field))
+			if (!_netIdGetterCache.TryGetValue(type, out var getter))
 			{
-				field = type.GetField("NetId", BindingFlags.Public | BindingFlags.Instance);
+				var field = type.GetField("NetId", BindingFlags.Public | BindingFlags.Instance);
 				if (field == null || field.FieldType != typeof(int))
 				{
 					field = type.GetField("NetID", BindingFlags.Public | BindingFlags.Instance);
 					if (field != null && field.FieldType != typeof(int))
 						field = null;
 				}
-				_netIdFieldCache[type] = field;
+				if (field != null)
+				{
+					try
+					{
+						var param = System.Linq.Expressions.Expression.Parameter(typeof(object), "pkt");
+						var cast = System.Linq.Expressions.Expression.Convert(param, type);
+						var access = System.Linq.Expressions.Expression.Field(cast, field);
+						getter = System.Linq.Expressions.Expression.Lambda<Func<object, int>>(access, param).Compile();
+					}
+					catch
+					{
+						var captured = field;
+						getter = pkt => (int)captured.GetValue(pkt);
+					}
+				}
+				_netIdGetterCache[type] = getter;
 			}
 
-			return field != null ? (int)field.GetValue(packet) : 0;
+			return getter != null ? getter(packet) : 0;
 		}
 
 		public void Clear()
