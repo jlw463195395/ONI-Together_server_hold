@@ -39,14 +39,15 @@ namespace ONI_Together.Networking.OxySync.Components
 		/// <summary>Branch reports still waiting for their trunk (a removal cancels them).</summary>
 		private static readonly HashSet<int> _waiting = new HashSet<int>();
 
-		public static bool IsBranch(GameObject go) => go != null && go.GetSMI<PlantBranch.Instance>() != null;
+		public static bool IsBranch(GameObject go) =>
+			go != null && (go.GetSMI<PlantBranch.Instance>() != null || go.GetDef<PlantBranch.Def>() != null);
 
 		/// <summary>HOST: the branch, its trunk and its slot. False when <paramref name="go"/> is not a branch.</summary>
 		public static bool TryDescribe(GameObject go, out BranchData data)
 		{
 			data = default;
 			var branch = go != null ? go.GetSMI<PlantBranch.Instance>() : null;
-			if (branch == null)
+			if (branch == null && (go == null || go.GetDef<PlantBranch.Def>() == null))
 				return false;
 			int cell = Grid.PosToCell(go);
 			if (!Grid.IsValidCell(cell))
@@ -58,7 +59,7 @@ namespace ONI_Together.Networking.OxySync.Components
 			data.TrunkCell = Grid.InvalidCell;
 			var growing = go.GetComponent<Growing>();
 			data.Maturity = growing != null ? growing.PercentGrown() : 0f;
-			var trunk = branch.HasTrunk ? branch.trunk : null;
+			var trunk = branch != null && branch.HasTrunk ? branch.trunk : null;
 			if (trunk != null)
 			{
 				data.TrunkCell = Grid.PosToCell(trunk.gameObject);

@@ -282,7 +282,7 @@ namespace ONI_Together.Networking
 				case CursorState.WRANGLE: return "icon_action_capture";
 				case CursorState.EMPTY_PIPE: return "icon_action_empty_pipes";
 				case CursorState.CLEAR_FLOOR: return "icon_action_store";
-				case CursorState.MOVE_TO: return "icon_action_moveto";
+				case CursorState.MOVE_TO: return "action_control";
 				case CursorState.DISCONNECT: return "icon_action_disconnect";
 				// Sandbox tools
 				case CursorState.SANDBOX_BRUSH: return "brush";

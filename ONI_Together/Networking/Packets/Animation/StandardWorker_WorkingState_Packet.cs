@@ -100,7 +100,7 @@ namespace ONI_Together.Networking.Packets.Animation
 			{
 				if (logFailure)
 				{
-					DebugConsole.LogWarning($"[StandardWorker_WorkingState_Packet] Could not resolve workable {WorkableNetId} for worker {worker.name}");
+					DebugConsole.Log($"[StandardWorker_WorkingState_Packet] Could not resolve workable {WorkableNetId} for worker {worker.name}");
 				}
 				return false;
 			}

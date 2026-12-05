@@ -69,21 +69,26 @@ namespace ONI_Together.Networking.OxySync.Components
 
         public void BroadcastSpawn(Growing growing, SingleEntityReceptacle receptacleOverride = null)
         {
+            BroadcastSpawn(growing != null ? growing.gameObject : null, receptacleOverride);
+        }
+
+        public void BroadcastSpawn(GameObject plantGo, SingleEntityReceptacle receptacleOverride = null)
+        {
             using var _ = Profiler.Scope();
 
-            if (!CanBroadcast)
+            if (!CanBroadcast || plantGo == null)
                 return;
 
             // A branch lives with its trunk: report trunk and slot, never a stand-alone plant (PlantBranchSync).
-            if (receptacleOverride == null && growing != null && PlantBranchSync.IsBranch(growing.gameObject))
+            if (receptacleOverride == null && PlantBranchSync.IsBranch(plantGo))
             {
-                if (PlantBranchSync.TryDescribe(growing.gameObject, out var branch))
+                if (PlantBranchSync.TryDescribe(plantGo, out var branch))
                     CallClientRpc(nameof(RpcSpawnBranch), branch.BranchNetId, branch.TrunkNetId, branch.TrunkCell, branch.BranchCell,
                         branch.Slot, branch.Prefab ?? string.Empty, branch.Maturity);
                 return;
             }
 
-            if (!TryBuildPlantData(growing, out var data, receptacleOverride))
+            if (!TryBuildPlantData(plantGo, out var data, receptacleOverride))
                 return;
 
             CallClientRpc(nameof(RpcSpawnPlant),
@@ -94,22 +99,27 @@ namespace ONI_Together.Networking.OxySync.Components
 
         public void BroadcastRemove(Growing growing)
         {
+            BroadcastRemove(growing != null ? growing.gameObject : null);
+        }
+
+        public void BroadcastRemove(GameObject plantGo)
+        {
             using var _ = Profiler.Scope();
 
-            if (!CanBroadcast)
+            if (!CanBroadcast || plantGo == null)
                 return;
 
             // By NetId or by trunk and slot: the generic removal falls back to the receptacle's occupant, which for the
             // branch of a planted tree is the trunk.
-            if (growing != null && PlantBranchSync.IsBranch(growing.gameObject))
+            if (PlantBranchSync.IsBranch(plantGo))
             {
-                if (PlantBranchSync.TryDescribe(growing.gameObject, out var branch))
+                if (PlantBranchSync.TryDescribe(plantGo, out var branch))
                     CallClientRpc(nameof(RpcRemoveBranch), branch.BranchNetId, branch.TrunkNetId, branch.TrunkCell, branch.BranchCell,
                         branch.Slot, branch.Prefab ?? string.Empty);
                 return;
             }
 
-            if (!TryBuildPlantData(growing, out var data))
+            if (!TryBuildPlantData(plantGo, out var data))
                 return;
 
             CallClientRpc(nameof(RpcRemovePlant),
@@ -274,7 +284,7 @@ namespace ONI_Together.Networking.OxySync.Components
                     yield break;
             }
 
-            DebugConsole.LogWarning($"[PlantLifecycle] Failed to remove plant '{data.PlantPrefabTag}' at cell {data.Cell}");
+            DebugConsole.Log($"[PlantLifecycle] Plant '{data.PlantPrefabTag}' at cell {data.Cell} already absent on client");
         }
 
         private static bool HandleSpawnPlant(PlantData data)
@@ -319,28 +329,34 @@ namespace ONI_Together.Networking.OxySync.Components
 
         public static bool TryBuildPlantData(Growing growing, out PlantData data, SingleEntityReceptacle receptacleOverride = null)
         {
+            return TryBuildPlantData(growing != null ? growing.gameObject : null, out data, receptacleOverride);
+        }
+
+        public static bool TryBuildPlantData(GameObject plantGo, out PlantData data, SingleEntityReceptacle receptacleOverride = null)
+        {
             using var _ = Profiler.Scope();
 
             data = default;
 
-            if (growing == null || growing.gameObject == null)
+            if (plantGo == null)
                 return false;
 
-            int cell = Grid.PosToCell(growing.gameObject);
+            int cell = Grid.PosToCell(plantGo);
             if (!Grid.IsValidCell(cell))
                 return false;
 
-            if (!growing.TryGetComponent<KPrefabID>(out var kpid) || kpid == null)
+            if (!plantGo.TryGetComponent<KPrefabID>(out var kpid) || kpid == null)
                 return false;
 
-            int plantNetId = EnsureIdentity(growing.gameObject, 0);
+            int plantNetId = EnsureIdentity(plantGo, 0);
             int receptacleNetId = 0;
-            bool isWild = growing.IsWildPlanted();
+            Growing growing = plantGo.GetComponent<Growing>();
+            bool isWild = growing != null ? growing.IsWildPlanted() : true;
 
             var receptacle = receptacleOverride;
             if (receptacle == null)
             {
-                TryGetReceptacle(growing, out receptacle);
+                TryGetReceptacle(plantGo, out receptacle);
             }
 
             if (receptacle != null && receptacle.gameObject != null)
@@ -350,13 +366,13 @@ namespace ONI_Together.Networking.OxySync.Components
             }
 
             bool isWilting = false;
-            if (growing.TryGetComponent<WiltCondition>(out var wiltCondition) && wiltCondition != null)
+            if (plantGo.TryGetComponent<WiltCondition>(out var wiltCondition) && wiltCondition != null)
             {
                 isWilting = wiltCondition.IsWilting();
             }
 
             bool isHarvestReady = false;
-            if (growing.TryGetComponent<HarvestDesignatable>(out var harvestDesignatable) && harvestDesignatable != null)
+            if (plantGo.TryGetComponent<HarvestDesignatable>(out var harvestDesignatable) && harvestDesignatable != null)
             {
                 isHarvestReady = harvestDesignatable.CanBeHarvested();
             }
@@ -367,7 +383,7 @@ namespace ONI_Together.Networking.OxySync.Components
                 ReceptacleNetId = receptacleNetId,
                 Cell = cell,
                 PlantPrefabTag = kpid.PrefabTag.Name,
-                Maturity = growing.PercentGrown(),
+                Maturity = growing != null ? growing.PercentGrown() : 0f,
                 IsWilting = isWilting,
                 IsHarvestReady = isHarvestReady,
                 IsWild = isWild
@@ -389,20 +405,11 @@ namespace ONI_Together.Networking.OxySync.Components
             }
 
             var receptacle = ResolveReceptacle(data);
-            if (receptacle != null && receptacle.Occupant != null && receptacle.Occupant.TryGetComponent<Growing>(out var occupantPlant))
+            if (receptacle != null && receptacle.Occupant != null)
             {
-                bool samePlant = GetExistingIdentityId(occupantPlant.gameObject) == data.PlantNetId;
-                if (!samePlant &&
-                    occupantPlant.TryGetComponent<KPrefabID>(out var occupantKpid) &&
-                    occupantKpid != null &&
-                    string.Equals(occupantKpid.PrefabTag.Name, data.PlantPrefabTag))
+                if (MatchesPlant(receptacle.Occupant, data))
                 {
-                    samePlant = true;
-                }
-
-                if (samePlant)
-                {
-                    ApplyPlantState(occupantPlant, data);
+                    ApplyPlantState(receptacle.Occupant, data);
                     return true;
                 }
 
@@ -439,21 +446,10 @@ namespace ONI_Together.Networking.OxySync.Components
                 receptacle.ForceDeposit(plantGo);
             }
 
-            if (!TryFindLocalPlant(data, out var spawnedPlant))
-            {
-                spawnedPlant = plantGo.GetComponent<Growing>();
-            }
-
-            if (spawnedPlant == null)
-            {
-                DebugConsole.LogWarning($"[PlantLifecycle] Spawned plant '{data.PlantPrefabTag}' but could not resolve Growing at cell {data.Cell}");
-                return false;
-            }
-
-            ApplyPlantState(spawnedPlant, data);
+            ApplyPlantState(plantGo, data);
 
             DebugConsole.Log(receptacle != null
-                ? $"[PlantLifecycle] Spawned planted crop '{data.PlantPrefabTag}' at cell {data.Cell} for receptacle {data.ReceptacleNetId}"
+                ? $"[PlantLifecycle] Spawned planted plant '{data.PlantPrefabTag}' at cell {data.Cell} for receptacle {data.ReceptacleNetId}"
                 : $"[PlantLifecycle] Spawned wild plant '{data.PlantPrefabTag}' at cell {data.Cell}");
 
             return true;
@@ -463,15 +459,15 @@ namespace ONI_Together.Networking.OxySync.Components
         {
             using var _ = Profiler.Scope();
 
-            if (TryFindLocalPlant(data, out var growing) && growing != null && growing.gameObject != null)
+            if (TryFindLocalPlant(data, out var plantGo) && plantGo != null)
             {
-                Util.KDestroyGameObject(growing.gameObject);
+                Util.KDestroyGameObject(plantGo);
                 DebugConsole.Log($"[PlantLifecycle] Removed plant '{data.PlantPrefabTag}' at cell {data.Cell}");
                 return true;
             }
 
             var receptacle = ResolveReceptacle(data);
-            if (receptacle?.Occupant != null)
+            if (receptacle?.Occupant != null && MatchesPlant(receptacle.Occupant, data))
             {
                 Util.KDestroyGameObject(receptacle.Occupant);
                 DebugConsole.Log($"[PlantLifecycle] Removed receptacle occupant for plant '{data.PlantPrefabTag}' at cell {data.Cell}");
@@ -481,15 +477,29 @@ namespace ONI_Together.Networking.OxySync.Components
             return false;
         }
 
-        private static bool TryFindLocalPlant(PlantData data, out Growing growing)
+        private static bool MatchesPlant(GameObject candidate, PlantData data)
+        {
+            if (candidate == null)
+                return false;
+
+            if (data.PlantNetId != 0 && GetExistingIdentityId(candidate) == data.PlantNetId)
+                return true;
+
+            return !string.IsNullOrEmpty(data.PlantPrefabTag) &&
+                candidate.TryGetComponent<KPrefabID>(out var kpid) &&
+                kpid != null &&
+                string.Equals(kpid.PrefabTag.Name, data.PlantPrefabTag);
+        }
+
+        private static bool TryFindLocalPlant(PlantData data, out GameObject plantGo)
         {
             using var _ = Profiler.Scope();
 
-            growing = null;
+            plantGo = null;
 
-            if (data.PlantNetId != 0 && NetworkIdentityRegistry.TryGetComponent(data.PlantNetId, out Growing byId) && byId != null)
+            if (data.PlantNetId != 0 && NetworkIdentityRegistry.TryGetGameObject(data.PlantNetId, out var byId) && byId != null)
             {
-                growing = byId;
+                plantGo = byId;
                 return true;
             }
 
@@ -498,11 +508,26 @@ namespace ONI_Together.Networking.OxySync.Components
                 receptacleIdentity != null &&
                 receptacleIdentity.gameObject.TryGetComponent<SingleEntityReceptacle>(out var receptacle) &&
                 receptacle.Occupant != null &&
-                receptacle.Occupant.TryGetComponent<Growing>(out var byReceptacle) &&
-                byReceptacle != null)
+                MatchesPlant(receptacle.Occupant, data))
             {
-                growing = byReceptacle;
+                plantGo = receptacle.Occupant;
                 return true;
+            }
+
+            if (data.ReceptacleNetId == 0 && Grid.IsValidCell(data.Cell))
+            {
+                ObjectLayer[] plantLayers = { ObjectLayer.Plants, ObjectLayer.Building };
+                foreach (var layer in plantLayers)
+                {
+                    var obj = Grid.Objects[data.Cell, (int)layer];
+                    if (obj != null && MatchesPlant(obj, data) &&
+                        (obj.GetComponent<Growing>() != null ||
+                         (obj.TryGetComponent<KPrefabID>(out var kpid) && kpid != null && kpid.HasTag(GameTags.Plant))))
+                    {
+                        plantGo = obj;
+                        return true;
+                    }
+                }
             }
 
             return false;
@@ -541,22 +566,22 @@ namespace ONI_Together.Networking.OxySync.Components
             return null;
         }
 
-        private static bool TryGetReceptacle(Growing growing, out SingleEntityReceptacle receptacle)
+        private static bool TryGetReceptacle(GameObject plantGo, out SingleEntityReceptacle receptacle)
         {
             using var _ = Profiler.Scope();
 
             receptacle = null;
-            if (growing == null || growing.gameObject == null)
+            if (plantGo == null)
                 return false;
 
-            if (growing.TryGetComponent<ReceptacleMonitor>(out var rm) && rm != null)
+            if (plantGo.TryGetComponent<ReceptacleMonitor>(out var rm) && rm != null)
             {
                 receptacle = rm.GetReceptacle();
                 if (receptacle != null)
                     return true;
             }
 
-            receptacle = growing.GetComponentInParent<SingleEntityReceptacle>();
+            receptacle = plantGo.GetComponentInParent<SingleEntityReceptacle>();
             return receptacle != null;
         }
 
@@ -583,32 +608,35 @@ namespace ONI_Together.Networking.OxySync.Components
             return identity.NetId;
         }
 
-        private static void ApplyPlantState(Growing growing, PlantData data)
+        private static void ApplyPlantState(GameObject plantGo, PlantData data)
         {
             using var _ = Profiler.Scope();
 
-            if (growing == null || growing.gameObject == null)
+            if (plantGo == null)
                 return;
 
             try
             {
-                EnsureIdentity(growing.gameObject, data.PlantNetId);
+                EnsureIdentity(plantGo, data.PlantNetId);
 
-                float currentMaturity = growing.PercentGrown();
-                if (Mathf.Abs(currentMaturity - data.Maturity) > 0.001f)
+                if (plantGo.TryGetComponent<Growing>(out var growing) && growing != null)
                 {
-                    growing.OverrideMaturityLevel(data.Maturity);
+                    float currentMaturity = growing.PercentGrown();
+                    if (Mathf.Abs(currentMaturity - data.Maturity) > 0.001f)
+                    {
+                        growing.OverrideMaturityLevel(data.Maturity);
+                    }
                 }
 
-                if (!data.IsWild && TryGetReceptacle(growing, out var receptacle) && receptacle is PlantablePlot plot)
+                if (!data.IsWild && TryGetReceptacle(plantGo, out var receptacle) && receptacle is PlantablePlot plot)
                 {
-                    if (growing.TryGetComponent<ReceptacleMonitor>(out var rm) && rm != null)
+                    if (plantGo.TryGetComponent<ReceptacleMonitor>(out var rm) && rm != null)
                     {
                         rm.SetReceptacle(plot);
                     }
                 }
 
-                if (growing.TryGetComponent<WiltCondition>(out var wiltCondition) && wiltCondition != null)
+                if (plantGo.TryGetComponent<WiltCondition>(out var wiltCondition) && wiltCondition != null)
                 {
                     if (data.IsWilting && !wiltCondition.IsWilting())
                     {
@@ -620,7 +648,7 @@ namespace ONI_Together.Networking.OxySync.Components
                     }
                 }
 
-                if (growing.TryGetComponent<KBatchedAnimController>(out var kbac) && kbac != null)
+                if (plantGo.TryGetComponent<KBatchedAnimController>(out var kbac) && kbac != null)
                 {
                     kbac.SetVisiblity(true);
                     kbac.forceRebuild = true;

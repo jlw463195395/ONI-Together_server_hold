@@ -36,8 +36,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				__instance.requestedEntityTag = entityTag;
 				__instance.requestedEntityAdditionalFilterTag = additionalFilterTag;
-				if (!entityTag.IsValid)
-					__instance.SetPreview(Tag.Invalid);
+				__instance.SetPreview(entityTag, solid: entityTag.IsValid);
 			}
 			return false;
 		}

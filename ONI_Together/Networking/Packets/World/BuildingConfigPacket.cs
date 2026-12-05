@@ -8,7 +8,6 @@ using UnityEngine;
 using HarmonyLib;
 using Shared.Profiling;
 using System.Security.Principal;
-using System.Threading.Tasks;
 using ONI_Together.Misc;
 
 namespace ONI_Together.Networking.Packets.World
@@ -35,6 +34,7 @@ namespace ONI_Together.Networking.Packets.World
 
 		public static bool IsApplyingPacket = false;
 		private static readonly int UprootPlantHash = Shared.Helpers.DeterministicHash.Hash32("UprootPlant");
+		private static readonly int EmptyConduitHash = Shared.Helpers.DeterministicHash.Hash32(AuthoritativeStateHandler.EmptyConduitKey);
         
 		// Delay refreshing because things like storage lockers cause lag
 		private static float _lastRefreshTime = -999f;
@@ -87,18 +87,65 @@ namespace ONI_Together.Networking.Packets.World
 				if (uprootable == null)
 					return;
 
+				bool wasApplying = IsApplyingPacket;
+				IsApplyingPacket = true;
 				try
 				{
-					IsApplyingPacket = true;
 					ApplyConfig(uprootable.gameObject);
 				}
 				finally
 				{
-					Task.Run(async () =>
+					IsApplyingPacket = wasApplying;
+				}
+
+				if (MultiplayerSession.IsHost)
+					PacketSender.SendToAllExcluding(this, new HashSet<ulong> { MultiplayerSession.HostUserID, Sender });
+				return;
+			}
+
+			// EmptyConduitMarked targets Gas/Liquid conduits on conduit ObjectLayers (often co-located
+			// inside a FoundationTile/Building). Never fall through to ObjectLayer.Building or
+			// ObjectLayer.FoundationTile and corrupt a TileComplete's NetId.
+			if (ConfigHash == EmptyConduitHash)
+			{
+				GameObject conduitGo = null;
+				if (NetId != 0 && NetworkIdentityRegistry.TryGet(NetId, out var conduitIdentity) && conduitIdentity != null &&
+					conduitIdentity.gameObject != null && conduitIdentity.gameObject.GetComponent<EmptyConduitWorkable>() != null)
+				{
+					conduitGo = conduitIdentity.gameObject;
+				}
+				else
+				{
+					conduitGo = FindEmptyConduitAtCell(Cell, SliderIndex);
+					if (conduitGo != null && NetId != 0)
 					{
-						await Task.Delay(15);
-						IsApplyingPacket = false;
-					});
+						var existingId = conduitGo.GetComponent<NetworkIdentity>();
+						if (existingId != null)
+						{
+							existingId.OverrideNetId(NetId);
+						}
+						else
+						{
+							existingId = conduitGo.AddOrGet<NetworkIdentity>();
+							existingId.NetId = NetId;
+							existingId.RegisterIdentity();
+						}
+					}
+				}
+
+				if (conduitGo == null)
+					return;
+
+				bool wasApplying = IsApplyingPacket;
+				IsApplyingPacket = true;
+				try
+				{
+					ApplyConfig(conduitGo);
+					RefreshSideScreenIfOpen(conduitGo);
+				}
+				finally
+				{
+					IsApplyingPacket = wasApplying;
 				}
 
 				if (MultiplayerSession.IsHost)
@@ -184,12 +231,42 @@ namespace ONI_Together.Networking.Packets.World
             // All handlers are now in the registry
             if (BuildingConfigHandlerRegistry.TryHandle(go, this))
 			{
-				DebugConsole.Log($"[BuildingConfigPacket] Handled by registry for {go.name}");
                 return;
 			}
 
 			// Log unhandled configs for debugging
 			DebugConsole.LogWarning($"[BuildingConfigPacket] Unhandled config: Hash={ConfigHash}, Type={ConfigType}, Value={Value}, String={StringValue} on {go.name}");
+		}
+
+		private static GameObject FindEmptyConduitAtCell(int cell, int preferredLayer)
+		{
+			if (!Grid.IsValidCell(cell))
+				return null;
+
+			if (preferredLayer == (int)ObjectLayer.LiquidConduit ||
+				preferredLayer == (int)ObjectLayer.GasConduit ||
+				preferredLayer == (int)ObjectLayer.SolidConduit)
+			{
+				var preferred = Grid.Objects[cell, preferredLayer];
+				if (preferred != null && preferred.GetComponent<EmptyConduitWorkable>() != null)
+					return preferred;
+			}
+
+			ObjectLayer[] conduitLayers =
+			{
+				ObjectLayer.LiquidConduit,
+				ObjectLayer.GasConduit,
+				ObjectLayer.SolidConduit,
+			};
+
+			foreach (var layer in conduitLayers)
+			{
+				var obj = Grid.Objects[cell, (int)layer];
+				if (obj != null && obj.GetComponent<EmptyConduitWorkable>() != null)
+					return obj;
+			}
+
+			return null;
 		}
 
         private void RefreshSideScreenIfOpen(GameObject go)

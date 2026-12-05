@@ -13,6 +13,24 @@ namespace ONI_Together.Patches.World.Buildings
 		private const float SEND_INTERVAL = 0.5f;
 		private static readonly Dictionary<int, float> _nextSendTime = new();
 
+		[HarmonyPatch(typeof(ComplexFabricatorWorkable), "OnStartWork")]
+		public static class ComplexFabricatorWorkable_OnStartWork_Patch
+		{
+			public static bool Prefix(ComplexFabricatorWorkable __instance)
+			{
+				using var _ = Profiler.Scope();
+
+				if (!MultiplayerSession.InActiveSession || MultiplayerSession.IsHost)
+					return true;
+
+				if (__instance == null || !__instance.TryGetComponent<ComplexFabricator>(out var fabricator) ||
+					fabricator == null || fabricator.CurrentWorkingOrder == null)
+					return false;
+
+				return true;
+			}
+		}
+
 		[HarmonyPatch(typeof(ComplexFabricatorWorkable), nameof(ComplexFabricatorWorkable.UpdateOrderProgress))]
 		public class ComplexFabricatorWorkable_UpdateOrderProgress_Patch
 		{

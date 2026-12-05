@@ -339,5 +339,45 @@ namespace ONI_Together.Patches.World
 					SpawnUtils.BroadcastSpawn(__result, __result.activeSelf);
 			}
 		}
+
+		// --- Plug Slug (Staterpillar) sleeping connector buildings ---
+
+		[HarmonyPatch(typeof(Staterpillar), nameof(Staterpillar.SpawnConnectorBuilding))]
+		internal static class Staterpillar_SpawnConnectorBuilding_Patch
+		{
+			public static bool Prefix()
+			{
+				return !MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient;
+			}
+		}
+
+		[HarmonyPatch(typeof(Staterpillar), nameof(Staterpillar.EnableConnector))]
+		internal static class Staterpillar_EnableConnector_Patch
+		{
+			public static bool Prefix(Staterpillar __instance)
+			{
+				if (!MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient)
+					return true;
+
+				return __instance != null && __instance.GetConnectorBuilding() != null;
+			}
+		}
+
+		[HarmonyPatch(typeof(Staterpillar), nameof(Staterpillar.IsConnected))]
+		internal static class Staterpillar_IsConnected_Patch
+		{
+			public static bool Prefix(Staterpillar __instance, ref bool __result)
+			{
+				if (!MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient)
+					return true;
+
+				if (__instance == null || __instance.GetConnectorBuilding() == null)
+				{
+					__result = false;
+					return false;
+				}
+				return true;
+			}
+		}
 	}
 }

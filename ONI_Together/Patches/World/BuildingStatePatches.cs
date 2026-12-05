@@ -93,13 +93,22 @@ namespace ONI_Together.Patches.World
 				if (identity.NetId == 0)
 					return;
 
+				int conduitLayer = 0;
+				if (workable.TryGetComponent<Conduit>(out var conduit) && conduit != null)
+				{
+					conduitLayer = conduit.type == ConduitType.Gas
+						? (int)ObjectLayer.GasConduit
+						: (int)ObjectLayer.LiquidConduit;
+				}
+
 				PacketSender.SendToAllOtherPeers(new BuildingConfigPacket
 				{
 					NetId = identity.NetId,
 					Cell = Grid.PosToCell(workable.gameObject),
 					ConfigHash = Shared.Helpers.DeterministicHash.Hash32(AuthoritativeStateHandler.EmptyConduitKey),
 					Value = marked ? 1f : 0f,
-					ConfigType = BuildingConfigType.Boolean
+					ConfigType = BuildingConfigType.Boolean,
+					SliderIndex = conduitLayer
 				});
 			}
 		}
