@@ -139,7 +139,9 @@ namespace ONI_Together.Commands
 				return go;
 			if (!Grid.IsValidCell(packet.Cell))
 				return null;
-			return Grid.Objects[packet.Cell, (int)ObjectLayer.Building] ?? Grid.Objects[packet.Cell, (int)ObjectLayer.Plants];
+			return Grid.Objects[packet.Cell, (int)ObjectLayer.Building]
+				?? Grid.Objects[packet.Cell, (int)ObjectLayer.FoundationTile]
+				?? Grid.Objects[packet.Cell, (int)ObjectLayer.Plants];
 		}
 
 		private static bool ApplyConfig(GameObject go, BuildingConfigPacket packet)

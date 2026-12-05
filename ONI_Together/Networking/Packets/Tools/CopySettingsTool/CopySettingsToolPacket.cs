@@ -1,6 +1,7 @@
 ﻿using System.IO;
 using ONI_Together.Networking.Components;
 using ONI_Together.Networking.Packets.Architecture;
+using ONI_Together.Networking.Packets.World;
 using Shared.Profiling;
 
 namespace ONI_Together.Networking.Packets.Tools.CopySettingsTool;
@@ -53,7 +54,21 @@ public class CopySettingsToolPacket : IPacket
         if (targetId == null)
             return;
 
-		CopyBuildingSettings.ApplyCopy(targetId, identity.gameObject, sourceId, sourceSettings);
+        // On clients, suppress BuildingConfigPacket echo-back while applying a remote copy.
+        // On host, let ApplyCopy broadcast authoritative config/receptacle changes to all clients.
+        bool suppressEcho = !MultiplayerSession.IsHost;
+        bool wasApplying = BuildingConfigPacket.IsApplyingPacket;
+        if (suppressEcho)
+            BuildingConfigPacket.IsApplyingPacket = true;
+        try
+        {
+            CopyBuildingSettings.ApplyCopy(targetId, identity.gameObject, sourceId, sourceSettings);
+        }
+        finally
+        {
+            if (suppressEcho)
+                BuildingConfigPacket.IsApplyingPacket = wasApplying;
+        }
         Game.Instance.userMenu.Refresh(targetId.gameObject);
     }
 }
