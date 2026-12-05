@@ -402,6 +402,7 @@ namespace ONI_Together.Patches.GamePatches
 			DebugConsole.Log($"[ImmigrantScreen] ApplyOptionsToScreen: Applying {options.Count} options");
 
 			instance.selectedDeliverables.Clear();
+			instance.DisableProceedButton();
 
 			foreach (var option in options)
 			{
@@ -655,6 +656,43 @@ namespace ONI_Together.Patches.GamePatches
 		{
 			using var _ = Profiler.Scope();
 			ImmigrantScreenPatch.BroadcastReshuffledOptions();
+		}
+	}
+
+	// Vanilla CharacterContainer.GenerateCharacter resets selectButton.onClick to SelectDeliverable()
+	// without checking whether the controller is already at selectableCount (triggered when DGSM or a
+	// reshuffle rerolls another card while one card is already selected), causing AddDeliverable to
+	// call Debug.LogError("Tried to add minions beyond the allowed limit") and pop the crash screen.
+	[HarmonyPatch(typeof(CharacterSelectionController), nameof(CharacterSelectionController.AddDeliverable))]
+	public static class CharacterSelectionControllerAddDeliverablePatch
+	{
+		public static bool Prefix(CharacterSelectionController __instance, ITelepadDeliverable deliverable)
+		{
+			if (__instance == null || __instance.selectedDeliverables == null || deliverable == null)
+				return true;
+			if (__instance.selectedDeliverables.Contains(deliverable))
+				return true;
+			if (__instance.selectableCount <= 0)
+				return false;
+
+			while (__instance.selectedDeliverables.Count >= __instance.selectableCount)
+			{
+				if (!__instance.AllowsReplacing)
+					return false;
+
+				int before = __instance.selectedDeliverables.Count;
+				__instance.RemoveLast();
+				if (__instance.selectedDeliverables.Count >= before && __instance.selectedDeliverables.Count > 0)
+				{
+					// Stale deliverable whose container was rebuilt/reshuffled; drop it directly.
+					var stale = __instance.selectedDeliverables[__instance.selectedDeliverables.Count - 1];
+					__instance.RemoveDeliverable(stale);
+				}
+				if (__instance.selectedDeliverables.Count >= before)
+					return false;
+			}
+
+			return true;
 		}
 	}
 }
