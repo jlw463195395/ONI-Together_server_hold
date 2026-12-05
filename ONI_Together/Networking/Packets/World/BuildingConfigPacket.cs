@@ -114,7 +114,9 @@ namespace ONI_Together.Networking.Packets.World
 				{
 					// For multi-layered buildings, we might need a more specific search, but usually
 					// we just look for BuildingComplete components.
-					GameObject buildingGO = Grid.Objects[Cell, (int)ObjectLayer.Building];
+					GameObject buildingGO = Grid.Objects[Cell, (int)ObjectLayer.Building]
+						?? Grid.Objects[Cell, (int)ObjectLayer.FoundationTile]
+						?? Grid.Objects[Cell, (int)ObjectLayer.Plants];
 					if (buildingGO != null)
 					{
 						identity = buildingGO.GetComponent<NetworkIdentity>();
@@ -144,19 +146,16 @@ namespace ONI_Together.Networking.Packets.World
 
 			if (identity != null)
 			{
+				bool wasApplying = IsApplyingPacket;
+				IsApplyingPacket = true;
 				try
 				{
-					IsApplyingPacket = true;
 					ApplyConfig(identity.gameObject);
+					RefreshSideScreenIfOpen(identity.gameObject);
 				}
 				finally
 				{
-                    RefreshSideScreenIfOpen(identity.gameObject);
-                    Task.Run( async () =>
-                    {
-	                    await Task.Delay( 15 );
-	                    IsApplyingPacket = false;
-                    } );
+					IsApplyingPacket = wasApplying;
 				}
 
                 // HOST RELAY: re-broadcast to the other clients, not back to the sender. Serialize()

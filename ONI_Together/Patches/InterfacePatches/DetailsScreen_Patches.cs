@@ -124,8 +124,13 @@ namespace ONI_Together.Patches.InterfacePatches
 					return;
 
 				var es = UnityEngine.EventSystems.EventSystem.current;
-				string selectedName = es != null && es.currentSelectedGameObject != null ? es.currentSelectedGameObject.name : "null";
+				var selectedGo = es != null ? es.currentSelectedGameObject : null;
 				int compLen = Input.compositionString != null ? Input.compositionString.Length : 0;
+				// Normal Return submit via TMP_InputField.OnUpdateSelected keeps the input field selected
+				// with compLen==0 even after Unity consumes KeyDown; only log genuine mid-IME or focus-stolen exits.
+				if (compLen == 0 && __instance.inputField != null && selectedGo == __instance.inputField.gameObject)
+					return;
+				string selectedName = selectedGo != null ? selectedGo.name : "null";
 				string stack = new System.Diagnostics.StackTrace(1, false).ToString();
 				if (stack.Length > 400)
 					stack = stack.Substring(0, 400);

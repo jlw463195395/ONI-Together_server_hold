@@ -192,8 +192,13 @@ namespace ONI_Together.Misc
 			netId = 0;
 			if (!IsHostEntity(behavior))
 				return false;
-			netId = behavior.GetNetId();
-			return netId != 0;
+			// Never call GetNetId() here: GetNetId attaches a brand-new NetworkIdentity to UI previews
+			// (e.g. Printing Pod / DGSM MinionSelectPreview) and spams thousands of dead packets.
+			var identity = behavior.GetExistingNetIdentity();
+			if (identity == null || identity.NetId == 0)
+				return false;
+			netId = identity.NetId;
+			return true;
 		}
 		public static bool IsHostEntity(MonoBehaviour behavior)
 		{

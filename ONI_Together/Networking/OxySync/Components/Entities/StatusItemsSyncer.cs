@@ -48,8 +48,13 @@ namespace ONI_Together.Networking.OxySync.Components
 
         private float _syncTimer;
         private readonly Dictionary<string, SyncedSlot> _activeSlots = new Dictionary<string, SyncedSlot>();
+        private readonly List<Guid> _staleLocalScratch = new List<Guid>(4);
+        private readonly Dictionary<string, StatusItemEntry> _desiredScratch = new Dictionary<string, StatusItemEntry>(8);
+        private readonly Dictionary<string, int> _dupCountsScratch = new Dictionary<string, int>(8);
+        private readonly List<string> _removedKeysScratch = new List<string>(4);
         private List<StatusItemEntry> _lastAppliedEntries;
         private int _lastNotifyState = -1;
+        private int _lastOwnershipVersion = -1;
 
         public override void OnSpawn()
         {
@@ -70,7 +75,12 @@ namespace ONI_Together.Networking.OxySync.Components
 
             if (!isServer)
             {
-                // Re-evaluate per-world notification visibility when the client switches worlds or claims a home.
+                // O(1) version check: only re-evaluate per-world notification visibility when claims change.
+                int ownershipVersion = PerPlayerOwnership.OwnershipVersion;
+                if (_lastOwnershipVersion == ownershipVersion)
+                    return;
+                _lastOwnershipVersion = ownershipVersion;
+
                 if (_lastAppliedEntries != null && _selectable != null && !_selectable.IsNullOrDestroyed())
                 {
                     int notifyState = ShouldNotifyLocally() ? 1 : 0;
@@ -188,45 +198,46 @@ namespace ONI_Together.Networking.OxySync.Components
 
             bool allowNotify = ShouldNotifyLocally();
             _lastNotifyState = allowNotify ? 1 : 0;
+            _lastOwnershipVersion = PerPlayerOwnership.OwnershipVersion;
 
             // 1. Remove any non-synced local status items (except per-world printing pod availability)
             // so host-authoritative status items never duplicate local state machine alerts.
-            var staleLocal = new List<Guid>();
+            _staleLocalScratch.Clear();
             foreach (var existing in group)
             {
                 string id = existing.item?.Id;
                 if (id == PrintablesStatusId)
                     continue;
                 if (string.IsNullOrEmpty(id) || !id.StartsWith(SyncedPrefix, StringComparison.Ordinal))
-                    staleLocal.Add(existing.id);
+                    _staleLocalScratch.Add(existing.id);
             }
-            for (int i = 0; i < staleLocal.Count; i++)
-                group.RemoveStatusItem(staleLocal[i], immediate: true);
+            for (int i = 0; i < _staleLocalScratch.Count; i++)
+                group.RemoveStatusItem(_staleLocalScratch[i], immediate: true);
 
             // 2. Build desired map keyed by ItemId (disambiguating rare duplicate ids).
-            var desired = new Dictionary<string, StatusItemEntry>(entries.Count);
-            var dupCounts = new Dictionary<string, int>();
+            _desiredScratch.Clear();
+            _dupCountsScratch.Clear();
             for (int i = 0; i < entries.Count; i++)
             {
                 var entry = entries[i];
                 if (string.IsNullOrEmpty(entry.ItemId) || entry.ItemId == PrintablesStatusId)
                     continue;
-                dupCounts.TryGetValue(entry.ItemId, out int n);
-                dupCounts[entry.ItemId] = n + 1;
+                _dupCountsScratch.TryGetValue(entry.ItemId, out int n);
+                _dupCountsScratch[entry.ItemId] = n + 1;
                 string key = n == 0 ? entry.ItemId : $"{entry.ItemId}#{n}";
-                desired[key] = entry;
+                _desiredScratch[key] = entry;
             }
 
             // 3. Remove synced slots no longer present on the host (clears notifications cleanly).
-            var removedKeys = new List<string>();
+            _removedKeysScratch.Clear();
             foreach (var kv in _activeSlots)
             {
-                if (!desired.ContainsKey(kv.Key))
-                    removedKeys.Add(kv.Key);
+                if (!_desiredScratch.ContainsKey(kv.Key))
+                    _removedKeysScratch.Add(kv.Key);
             }
-            for (int i = 0; i < removedKeys.Count; i++)
+            for (int i = 0; i < _removedKeysScratch.Count; i++)
             {
-                string key = removedKeys[i];
+                string key = _removedKeysScratch[i];
                 var slot = _activeSlots[key];
                 group.RemoveStatusItem(slot.Guid, immediate: true);
                 _activeSlots.Remove(key);
@@ -234,7 +245,7 @@ namespace ONI_Together.Networking.OxySync.Components
 
             // 4. Add new items or update existing items in-place without tearing down DetailsScreen UI
             // or re-firing notification sounds every 0.5s.
-            foreach (var kv in desired)
+            foreach (var kv in _desiredScratch)
             {
                 string key = kv.Key;
                 var entry = kv.Value;

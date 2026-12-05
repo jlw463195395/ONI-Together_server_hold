@@ -1,10 +1,39 @@
 ﻿using HarmonyLib;
 using ONI_Together.DebugTools;
 using ONI_Together.Networking;
+using ONI_Together.Networking.Packets.Tools.Dig;
 using Shared.Profiling;
 
 namespace ONI_Together.Patches.ToolPatches.Dig
 {
+	[HarmonyPatch(typeof(Diggable), "OnSpawn")]
+	public static class Diggable_OnSpawn_Patch
+	{
+		public static void Postfix(Diggable __instance)
+		{
+			using var _ = Profiler.Scope();
+
+			if (!MultiplayerSession.IsHostInSession || __instance == null)
+				return;
+
+			// Constructable.PlaceDiggables spawns BuildDig diggers directly on the host once materials arrive
+			// (bypassing DigTool.PlaceDig). Clients never finish local fetchLists, so broadcast the dig marker
+			// immediately so clients share the deterministic DigPlacer NetId and show dig animations/progress.
+			if (__instance.choreTypeIdHash != Db.Get().ChoreTypes.BuildDig.IdHash)
+				return;
+
+			int cell = Grid.PosToCell(__instance);
+			if (!Grid.IsValidCell(cell))
+				return;
+
+			var priority = __instance.TryGetComponent<Prioritizable>(out var p)
+				? p.GetMasterPriority()
+				: new PrioritySetting(PriorityScreen.PriorityClass.basic, 5);
+
+			PacketSender.SendToAllClients(new DiggablePacket(cell, 0, priority));
+		}
+	}
+
 	[HarmonyPatch(typeof(Diggable), "OnStopWork")]
 	public static class DiggablePatch
 	{

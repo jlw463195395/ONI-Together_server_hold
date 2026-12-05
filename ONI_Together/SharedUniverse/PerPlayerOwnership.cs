@@ -14,7 +14,30 @@ namespace ONI_Together.SharedUniverse
 	/// </summary>
 	internal static class PerPlayerOwnership
 	{
-		public static string LocalKey => PlayerKey.TryNormalize(LocalPlayerKey.Get(), out string key) ? key : string.Empty;
+		private static string _cachedRawLocalKey;
+		private static string _cachedNormalizedLocalKey = string.Empty;
+
+		/// <summary>Monotonically incremented whenever home claims or universe info change.</summary>
+		public static int OwnershipVersion { get; private set; }
+
+		internal static void NotifyOwnershipChanged()
+		{
+			OwnershipVersion++;
+		}
+
+		public static string LocalKey
+		{
+			get
+			{
+				string raw = LocalPlayerKey.Get();
+				if (!string.Equals(raw, _cachedRawLocalKey, System.StringComparison.Ordinal))
+				{
+					_cachedRawLocalKey = raw;
+					_cachedNormalizedLocalKey = PlayerKey.TryNormalize(raw, out string key) ? key : string.Empty;
+				}
+				return _cachedNormalizedLocalKey;
+			}
+		}
 
 		private static bool UseHostView => !WorldImmigrationState.IsClientRoleNow();
 

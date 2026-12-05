@@ -37,7 +37,10 @@ namespace ONI_Together.Patches.World.Buildings
 
 				if (ApplyingPacket)
 					return;
-				PacketSender.SendToAllOtherPeers(new UserNameableChangePacket(__instance.GetNetId(), name));
+				var identity = __instance.GetExistingNetIdentity();
+				if (identity == null || identity.NetId == 0)
+					return;
+				PacketSender.SendToAllOtherPeers(new UserNameableChangePacket(identity.NetId, name));
 			}
 		}
 	}

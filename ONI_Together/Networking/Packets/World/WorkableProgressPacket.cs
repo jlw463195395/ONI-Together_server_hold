@@ -10,6 +10,17 @@ namespace ONI_Together.Networking.Packets.World
 {
 	internal class WorkableProgressPacket : IPacket
 	{
+		private static readonly System.Collections.Generic.Dictionary<System.Type, string> TypeNameCache =
+			new System.Collections.Generic.Dictionary<System.Type, string>();
+
+		private static string GetCachedTypeName(System.Type type)
+		{
+			if (type == null) return string.Empty;
+			if (!TypeNameCache.TryGetValue(type, out string name))
+				TypeNameCache[type] = name = type.AssemblyQualifiedName ?? string.Empty;
+			return name;
+		}
+
 		private int TargetNetId;
 		private string TargetTypeName;
 		private RemoteProgressKind ProgressKind;
@@ -40,10 +51,11 @@ namespace ONI_Together.Networking.Packets.World
 		{
 			using var _ = Profiler.Scope();
 
+			var id = fabricator.GetExistingNetIdentity();
 			var packet = new WorkableProgressPacket
 			{
-				TargetNetId = fabricator.GetNetId(),
-				TargetTypeName = fabricator.GetType().AssemblyQualifiedName,
+				TargetNetId = id != null ? id.NetId : 0,
+				TargetTypeName = GetCachedTypeName(fabricator.GetType()),
 				ProgressKind = RemoteProgressKind.ComplexFabricatorOrder,
 				PercentComplete = Mathf.Clamp01(fabricator.OrderProgress),
 				ShowProgressBar = showProgressBar,
@@ -83,13 +95,20 @@ namespace ONI_Together.Networking.Packets.World
 		{
 			using var _ = Profiler.Scope();
 
-			if (MultiplayerSession.IsHost)
+			if (MultiplayerSession.IsHost || TargetNetId == 0)
 				return;
+
+			// Hide packets for already-destroyed workables can clear RemoteProgressRegistry and return immediately.
+			if (!ShowProgressBar && !NetworkIdentityRegistry.Exists(TargetNetId))
+			{
+				RemoteProgressRegistry.Clear(TargetNetId, ProgressKind, hideTarget: false);
+				return;
+			}
 
 			if (TryApply())
 				return;
 
-			if (Game.Instance != null)
+			if (ShowProgressBar && Game.Instance != null)
 			{
 				Game.Instance.StartCoroutine(RetryApply(Clone()));
 			}
@@ -99,8 +118,9 @@ namespace ONI_Together.Networking.Packets.World
 		{
 			using var _ = Profiler.Scope();
 
-			TargetNetId = workable.GetNetId();
-			TargetTypeName = workable.GetType().AssemblyQualifiedName;
+			var id = workable.GetExistingNetIdentity();
+			TargetNetId = id != null ? id.NetId : 0;
+			TargetTypeName = GetCachedTypeName(workable.GetType());
 			ProgressKind = RemoteProgressKind.WorkablePercent;
 			PercentComplete = Mathf.Clamp01(workable.GetPercentComplete());
 			ShowProgressBar = showProgressBar;
@@ -202,18 +222,20 @@ namespace ONI_Together.Networking.Packets.World
 
 		private static IEnumerator RetryApply(WorkableProgressPacket packet)
 		{
-			for (int attempt = 0; attempt < 12; attempt++)
+			// Check Exists() before TryApply() so retries do not spam NetworkIdentityRegistry lookup failure stats.
+			for (int attempt = 0; attempt < 3; attempt++)
 			{
 				yield return null;
 
 				if (!MultiplayerSession.InActiveSession || MultiplayerSession.IsHost)
 					yield break;
 
+				if (!NetworkIdentityRegistry.Exists(packet.TargetNetId))
+					continue;
+
 				if (packet.TryApply())
 					yield break;
 			}
-
-			// Target finished or removed before retries completed; avoid spamming Player.log.
 		}
 	}
 }

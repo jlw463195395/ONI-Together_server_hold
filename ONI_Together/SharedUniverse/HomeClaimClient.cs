@@ -35,6 +35,7 @@ namespace ONI_Together.SharedUniverse
 		public static void OnInfo(UniverseInfo info)
 		{
 			State.OnInfo(info);
+			PerPlayerOwnership.NotifyOwnershipChanged();
 			DebugConsole.Log($"[SharedUniverse] Universe info from the host: {State.Describe()}");
 			if (State.Phase == ClaimClientPhase.Choosing && !_hintShown)
 			{
@@ -48,6 +49,7 @@ namespace ONI_Together.SharedUniverse
 		public static void OnResult(ClaimResultData result)
 		{
 			bool mine = State.OnResult(result);
+			PerPlayerOwnership.NotifyOwnershipChanged();
 			bool accepted = ClaimOutcomes.IsAccepted(result.Outcome);
 			if (accepted && result.Outcome != ClaimOutcome.AlreadyYours)
 			{
@@ -133,6 +135,7 @@ namespace ONI_Together.SharedUniverse
 			_pickerRequestId = 0;
 			HomePickerScreen.Reset();
 			ScheduleUi.Reset();
+			PerPlayerOwnership.NotifyOwnershipChanged();
 		}
 
 		public static string Describe()

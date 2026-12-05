@@ -51,6 +51,7 @@ namespace ONI_Together.SharedUniverse
 			});
 			foreach (string warning in warnings)
 				DebugConsole.LogWarning($"[SharedUniverse] Save data: {warning}");
+			PerPlayerOwnership.NotifyOwnershipChanged();
 			DebugConsole.Log($"[SharedUniverse] Loaded {Model.Players.Count} known players, {Model.Claims.ClaimedCount}/{Model.Claims.ClaimableCount} homes claimed.");
 		}
 

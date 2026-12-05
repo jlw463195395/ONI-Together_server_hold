@@ -281,16 +281,17 @@ namespace ONI_Together.Patches.GamePatches
 			PrintingPodSyncer.GetFor(screen.Telepad)?.RequestRefreshOptions(blob, screen.Telepad.GetMyWorldId());
 		}
 
-		static IEnumerator SetMinionDelayed(CharacterContainer container, MinionStartingStats stats)
+		private static int _applyGeneration;
+
+		static IEnumerator SetMinionDelayed(CharacterContainer container, MinionStartingStats stats, int generation)
 		{
 			using var _ = Profiler.Scope();
 
 			// Wait for end of frame to ensure proper initialization
 			yield return SequenceUtil.WaitForNextFrame;
 			// The screen can rebuild its cards in between (new options at a new cycle, a reroll from another
-			// player): the card this coroutine was started for is destroyed then, and SetMinion would throw a
-			// NullReferenceException that ONI shows as a crash screen (play test with friends, 2026-11-30).
-			if (container == null || container.gameObject == null)
+			// player): bail immediately if superseded or deactivated before calling SetMinion (DGSM hooks throw on inactive cards).
+			if (generation != _applyGeneration || container == null || container.gameObject == null || !container.gameObject.activeInHierarchy)
 				yield break;
 			try
 			{
@@ -315,13 +316,13 @@ namespace ONI_Together.Patches.GamePatches
 			}
 			DebugConsole.Log($"[ImmigrantScreen] SetMinionDelayed: Set minion '{stats.Name}' in container");
 		}
-		static IEnumerator SetCarePackageInfoDelayed(CarePackageContainer carePackageContainer, CarePackageInfo pkg)
+		static IEnumerator SetCarePackageInfoDelayed(CarePackageContainer carePackageContainer, CarePackageInfo pkg, int generation)
 		{
 			using var _ = Profiler.Scope();
 
 			// Wait for end of frame to ensure proper initialization
 			yield return SequenceUtil.WaitForNextFrame;
-			if (carePackageContainer == null || carePackageContainer.gameObject == null)
+			if (generation != _applyGeneration || carePackageContainer == null || carePackageContainer.gameObject == null || !carePackageContainer.gameObject.activeInHierarchy)
 				yield break;   // the card was rebuilt in between (see SetMinionDelayed)
 			carePackageContainer.info = pkg;
 			var packageInstance = new CarePackageContainer.CarePackageInstanceData();
@@ -404,6 +405,7 @@ namespace ONI_Together.Patches.GamePatches
 			instance.selectedDeliverables.Clear();
 			instance.DisableProceedButton();
 
+			int generation = ++_applyGeneration;
 			foreach (var option in options)
 			{
 				DebugConsole.Log($"[ImmigrantScreen]   Type={option.EntryType}, Id={(option.GetId())}");
@@ -414,7 +416,7 @@ namespace ONI_Together.Patches.GamePatches
 					characterContainer.SetController(instance);
 					characterContainer.SetReshufflingState(canRerollMinions);
 
-					Game.Instance.StartCoroutine(SetMinionDelayed(characterContainer, stats));
+					Game.Instance.StartCoroutine(SetMinionDelayed(characterContainer, stats, generation));
 					instance.containers.Add(characterContainer);
 				}
 				else if(deliverable is CarePackageInfo pkg)
@@ -422,7 +424,7 @@ namespace ONI_Together.Patches.GamePatches
 					CarePackageContainer carePackageContainer = Util.KInstantiateUI<CarePackageContainer>(instance.carePackageContainerPrefab.gameObject, instance.containerParent);
 					carePackageContainer.SetController(instance);
 					carePackageContainer.SetReshufflingState(canRerollCarePackages);
-					Game.Instance.StartCoroutine(SetCarePackageInfoDelayed(carePackageContainer, pkg));
+					Game.Instance.StartCoroutine(SetCarePackageInfoDelayed(carePackageContainer, pkg, generation));
 					instance.containers.Add(carePackageContainer);
 				}
 			}

@@ -34,6 +34,15 @@ namespace ONI_Together.Networking.Packets.Tools.Dig
                 Priority = ToolMenu.Instance.PriorityScreen.GetLastSelectedPriority();
         }
 
+        public DiggablePacket(int cell, int animationDelay, PrioritySetting priority)
+        {
+            using var _ = Profiler.Scope();
+
+            Cell           = cell;
+            AnimationDelay = animationDelay;
+            Priority       = priority;
+        }
+
         public void Serialize(BinaryWriter writer)
         {
             using var _ = Profiler.Scope();
@@ -61,6 +70,37 @@ namespace ONI_Together.Networking.Packets.Tools.Dig
             try
             {
                 GameObject game_object = DigTool.PlaceDig(Cell, AnimationDelay);
+                if (game_object == null && Grid.IsValidCell(Cell) && Grid.Solid[Cell] && Grid.Objects[Cell, (int)ObjectLayer.DigPlacer] == null)
+                {
+                    // DigTool.PlaceDig returns null when a Constructable occupies the cell, but host
+                    // Constructable.PlaceDiggables spawns a BuildDig DigPlacer there once materials arrive.
+                    bool hasConstructable = false;
+                    for (int layer = 0; layer < (int)ObjectLayer.NumLayers; layer++)
+                    {
+                        var occ = Grid.Objects[Cell, layer];
+                        if (occ != null && occ.GetComponent<Constructable>() != null)
+                        {
+                            hasConstructable = true;
+                            break;
+                        }
+                    }
+                    if (hasConstructable)
+                    {
+                        var prefab = Assets.GetPrefab(new Tag("DigPlacer"));
+                        if (prefab != null)
+                        {
+                            Vector3 pos = Grid.CellToPosCBC(Cell, Grid.SceneLayer.Move);
+                            game_object = Util.KInstantiate(prefab, pos);
+                            var diggable = game_object.GetComponent<Diggable>();
+                            if (diggable != null)
+                            {
+                                diggable.choreTypeIdHash = Db.Get().ChoreTypes.BuildDig.IdHash;
+                                diggable.digTypeFlags = 1;
+                            }
+                            game_object.SetActive(true);
+                        }
+                    }
+                }
                 Prioritizable prioritizable = game_object?.GetComponent<Prioritizable>();
                 // Inside the guard so PrioritizablePatch does not echo the priority back.
                 prioritizable?.SetMasterPriority(Priority);

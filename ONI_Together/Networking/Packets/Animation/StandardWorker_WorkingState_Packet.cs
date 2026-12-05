@@ -185,6 +185,10 @@ namespace ONI_Together.Networking.Packets.Animation
 				if (!MultiplayerSession.InActiveSession || MultiplayerSession.IsHost)
 					yield break;
 
+				// Avoid polluting NetworkIdentityRegistry failure counts on intermediate retry frames.
+				if (attempt < 9 && (!NetworkIdentityRegistry.Exists(packet.WorkerNetId) || !NetworkIdentityRegistry.Exists(packet.WorkableNetId)))
+					continue;
+
 				if (packet.TryApply(logFailure: attempt == 9))
 					yield break;
 			}

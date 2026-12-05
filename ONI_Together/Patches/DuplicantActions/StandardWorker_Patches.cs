@@ -56,6 +56,10 @@ namespace ONI_Together.Patches.DuplicantActions
                         return;
                 }
 
+				var workableId = start_work_info.workable != null ? start_work_info.workable.GetExistingNetIdentity() : null;
+				if (workableId == null || workableId.NetId == 0)
+					return;
+
                 PacketSender.SendToAllClients(new StandardWorker_WorkingState_Packet(__instance, start_work_info.workable, true));
 			}
 		}
@@ -77,11 +81,15 @@ namespace ONI_Together.Patches.DuplicantActions
 				if (workable == null || workable.IsNullOrDestroyed())
 					return;
 
-				PacketSender.SendToAllClients(WorkableProgressPacket.CreateHidden(workable), PacketSendMode.ReliableImmediate);
+				var workableId = workable.GetExistingNetIdentity();
+				if (workableId != null && workableId.NetId != 0)
+					PacketSender.SendToAllClients(WorkableProgressPacket.CreateHidden(workable), PacketSendMode.ReliableImmediate);
 
 				if (workable.TryGetComponent<ComplexFabricator>(out var fabricator) && fabricator != null && !fabricator.IsNullOrDestroyed())
 				{
-					PacketSender.SendToAllClients(WorkableProgressPacket.CreateComplexFabricator(fabricator, showProgressBar: false), PacketSendMode.ReliableImmediate);
+					var fabId = fabricator.GetExistingNetIdentity();
+					if (fabId != null && fabId.NetId != 0)
+						PacketSender.SendToAllClients(WorkableProgressPacket.CreateComplexFabricator(fabricator, showProgressBar: false), PacketSendMode.ReliableImmediate);
 				}
 			}
 
