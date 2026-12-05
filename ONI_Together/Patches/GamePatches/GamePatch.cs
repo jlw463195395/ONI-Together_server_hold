@@ -5,6 +5,9 @@ using ONI_Together.Misc.World;
 using ONI_Together.Networking;
 using ONI_Together.Networking.Components;
 using ONI_Together.Networking.OxySync.Components.Tools;
+using ONI_Together.Networking.Packets.Events;
+using ONI_Together.Networking.Synchronization;
+using ONI_Together.SharedUniverse;
 using ONI_Together.UI;
 using Shared.Profiling;
 
@@ -20,6 +23,11 @@ namespace ONI_Together.Patches.GamePatches
         public static void Postfix()
         {
             UnityChatBoxUI.DestroyInstance();
+            ConduitFlowSyncer.ResetOnLevelLoad();
+            WorldStateSyncer.ResetOnLevelLoad();
+            NotificationPacket.ResetOnLevelLoad();
+            ScheduleUi.Reset();
+            TableOwnerUi.Reset();
 		}
     }
 
@@ -36,7 +44,8 @@ namespace ONI_Together.Patches.GamePatches
       if (MultiplayerSession.IsHost)
       {
         InstantiationBatcher.Update();
-        WorldUpdateBatcher.Update();
+        if (!CellDeltaSyncer.Enabled)
+          WorldUpdateBatcher.Update();
       }
     }
   }

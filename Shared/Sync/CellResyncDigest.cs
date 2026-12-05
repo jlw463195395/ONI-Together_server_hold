@@ -56,10 +56,13 @@ namespace Shared.Sync
     /// </summary>
     public struct CellResyncDigest
     {
-        public const int WireBytes = 2 + 4 + 4 * 8 + 6 * 4;
+        public const int WireBytes = 2 + 4 + 2 + 4 + 4 * 8 + 6 * 4;
 
         public ushort Cells;
         public uint SolidHash;
+        /// <summary>Protocol 20: count and position/element hash of liquid cells >= 10g (catches 700g vent water &amp; bead liquid locks).</summary>
+        public ushort LiquidCells;
+        public uint LiquidHash;
         public ulong LiquidStrong, LiquidWeak, GasStrong, GasWeak;
         public float GasMass, LiquidMass, SolidMass;
         public float GasTemperature, LiquidTemperature, SolidTemperature;
@@ -68,6 +71,8 @@ namespace Shared.Sync
         {
             w.Write(Cells);
             w.Write(SolidHash);
+            w.Write(LiquidCells);
+            w.Write(LiquidHash);
             w.Write(LiquidStrong);
             w.Write(LiquidWeak);
             w.Write(GasStrong);
@@ -84,6 +89,8 @@ namespace Shared.Sync
         {
             Cells = r.ReadUInt16(),
             SolidHash = r.ReadUInt32(),
+            LiquidCells = r.ReadUInt16(),
+            LiquidHash = r.ReadUInt32(),
             LiquidStrong = r.ReadUInt64(),
             LiquidWeak = r.ReadUInt64(),
             GasStrong = r.ReadUInt64(),
@@ -102,19 +109,21 @@ namespace Shared.Sync
     {
         /// <summary>An element is "present" above this share of its phase's mass in the chunk, "strong" above the second.</summary>
         public const double WeakShare = 0.02, StrongShare = 0.10;
-        public const double LiquidWeakKg = 1.0, LiquidStrongKg = 10.0, GasWeakKg = 0.05, GasStrongKg = 0.5;
+        public const double LiquidWeakKg = 0.005, LiquidStrongKg = 0.05, GasWeakKg = 0.05, GasStrongKg = 0.5;
+        /// <summary>Minimum liquid cell mass (10 g) included in the position-sensitive liquid layout hash.</summary>
+        public const float LiquidCellMinKg = 0.01f;
         private const int MaxElements = 32;
 
         private readonly int[] _liquidElement = new int[MaxElements], _gasElement = new int[MaxElements];
         private readonly double[] _liquidMassOf = new double[MaxElements], _gasMassOf = new double[MaxElements];
-        private int _liquids, _gases, _cells;
-        private ulong _solid;
+        private int _liquids, _gases, _cells, _liquidCells;
+        private ulong _solid, _liquid;
         private double _gasMass, _liquidMass, _solidMass, _gasHeat, _liquidHeat, _solidHeat, _gasThermal, _liquidThermal, _solidThermal;
 
         public void Reset()
         {
-            _liquids = _gases = _cells = 0;
-            _solid = 0;
+            _liquids = _gases = _cells = _liquidCells = 0;
+            _solid = _liquid = 0;
             _gasMass = _liquidMass = _solidMass = _gasHeat = _liquidHeat = _solidHeat = _gasThermal = _liquidThermal = _solidThermal = 0;
         }
 
@@ -136,6 +145,11 @@ namespace Shared.Sync
                 case CellPhase.Liquid:
                     _liquidMass += mass; _liquidHeat += heat; _liquidThermal += thermal;
                     AddElement(_liquidElement, _liquidMassOf, ref _liquids, element, mass);
+                    if (mass >= LiquidCellMinKg)
+                    {
+                        _liquidCells++;
+                        _liquid += EntityDigest.Mix(((ulong)(uint)cell << 16) ^ (uint)element);
+                    }
                     break;
                 case CellPhase.Solid:
                     _solidMass += mass; _solidHeat += heat; _solidThermal += thermal;
@@ -158,6 +172,8 @@ namespace Shared.Sync
             {
                 Cells = (ushort)Math.Min(_cells, ushort.MaxValue),
                 SolidHash = (uint)(_solid ^ (_solid >> 32)),
+                LiquidCells = (ushort)Math.Min(_liquidCells, ushort.MaxValue),
+                LiquidHash = (uint)(_liquid ^ (_liquid >> 32)),
                 GasMass = (float)_gasMass,
                 LiquidMass = (float)_liquidMass,
                 SolidMass = (float)_solidMass,

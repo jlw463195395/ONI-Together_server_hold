@@ -135,6 +135,7 @@ namespace ONI_Together.SharedUniverse
 			_pickerRequestId = 0;
 			HomePickerScreen.Reset();
 			ScheduleUi.Reset();
+			TableOwnerUi.Reset();
 			PerPlayerOwnership.NotifyOwnershipChanged();
 		}
 

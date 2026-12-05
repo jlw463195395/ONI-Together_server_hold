@@ -25,14 +25,13 @@ public class CaptureToolPacket : IPacket
 
         Min = min;
         Max = max;
+        if (ToolMenu.Instance?.PriorityScreen != null)
+            Priority = ToolMenu.Instance.PriorityScreen.GetLastSelectedPriority();
     }
 
     public void Serialize(BinaryWriter writer)
     {
         using var _ = Profiler.Scope();
-
-        if (ToolMenu.Instance?.PriorityScreen != null)
-            Priority = ToolMenu.Instance.PriorityScreen.GetLastSelectedPriority();
 
         writer.Write(SenderId);
         writer.Write(Min);

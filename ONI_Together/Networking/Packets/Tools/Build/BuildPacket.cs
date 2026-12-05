@@ -145,8 +145,12 @@ namespace ONI_Together.Networking.Packets.Tools.Build
                 return null;
 
             GameObject visualizer = Util.KInstantiate(def.BuildingPreview, pos);
-            GameObject builtItem = def.TryReplaceTile(visualizer, pos, Orientation, selected_elements, "DEFAULT_FACADE");
-            Grid.Objects[Cell, (int)def.ReplacementLayer] = builtItem;
+            GameObject builtItem;
+            using (ONI_Together.Commands.ToolScopes.ActiveWorldOf(Cell))
+                builtItem = def.TryReplaceTile(visualizer, pos, Orientation, selected_elements, "DEFAULT_FACADE");
+            UnityEngine.Object.Destroy(visualizer);
+            if (builtItem != null)
+                Grid.Objects[Cell, (int)def.ReplacementLayer] = builtItem;
             return builtItem;
         }
 

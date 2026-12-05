@@ -1,12 +1,15 @@
 using ONI_Together.Networking.Packets.Architecture;
 using System.IO;
 using ONI_Together.Networking.Components;
+using ONI_Together.SharedUniverse;
 using Shared.Profiling;
 
 namespace ONI_Together.Networking.Packets.DuplicantActions
 {
     public class ConsumablePermissionPacket : IPacket
     {
+        public static bool IsApplying;
+
         private TableRow.RowType         RowType;
         private string                   ConsumableID;
         private TableScreen.ResultValues NewValue;
@@ -54,32 +57,53 @@ namespace ONI_Together.Networking.Packets.DuplicantActions
         {
             using var _ = Profiler.Scope();
 
-            switch (RowType)
+            bool appliedVisible = false;
+            IsApplying = true;
+            try
             {
-                case TableRow.RowType.Default:
+                switch (RowType)
                 {
-                    if (NewValue == TableScreen.ResultValues.True)
-                        ConsumerManager.instance.DefaultForbiddenTagsList.Remove(ConsumableID.ToTag());
-                    else
-                        ConsumerManager.instance.DefaultForbiddenTagsList.Add(ConsumableID.ToTag());
+                    case TableRow.RowType.Default:
+                    {
+                        // In per-player shared universe mode, default forbidden consumables are isolated per owner
+                        // via PlayerDefaultsState and must not overwrite ConsumerManager's global list.
+                        if (PlayerDefaultsState.Active)
+                            return;
 
-                    break;
-                }
-                case TableRow.RowType.Minion:
-                {
-                    NetworkIdentity identity;
-                    if (!NetworkIdentityRegistry.TryGet(NetId, out identity))
-                        return;
+                        var tag = ConsumableID.ToTag();
+                        if (NewValue == TableScreen.ResultValues.True)
+                        {
+                            ConsumerManager.instance.DefaultForbiddenTagsList.Remove(tag);
+                        }
+                        else if (!ConsumerManager.instance.DefaultForbiddenTagsList.Contains(tag))
+                        {
+                            ConsumerManager.instance.DefaultForbiddenTagsList.Add(tag);
+                        }
+                        appliedVisible = true;
+                        break;
+                    }
+                    case TableRow.RowType.Minion:
+                    {
+                        NetworkIdentity identity;
+                        if (!NetworkIdentityRegistry.TryGet(NetId, out identity) || identity == null)
+                            return;
 
-                    ConsumableConsumer component   = identity.GetComponent<ConsumableConsumer>();
-                    bool               can_consume = NewValue is TableScreen.ResultValues.True or TableScreen.ResultValues.ConditionalGroup;
+                        ConsumableConsumer component   = identity.GetComponent<ConsumableConsumer>();
+                        bool               can_consume = NewValue is TableScreen.ResultValues.True or TableScreen.ResultValues.ConditionalGroup;
 
-                    component?.SetPermitted(ConsumableID, can_consume);
-                    break;
+                        component?.SetPermitted(ConsumableID, can_consume);
+                        appliedVisible = TableOwnerUi.IsMinionVisible(identity.gameObject);
+                        break;
+                    }
                 }
             }
+            finally
+            {
+                IsApplying = false;
+            }
 
-            ManagementMenu.Instance.consumablesScreen.MarkRowsDirty();
+            if (appliedVisible && ManagementMenu.Instance?.consumablesScreen != null)
+                ManagementMenu.Instance.consumablesScreen.MarkRowsDirty();
         }
     }
 }

@@ -14,8 +14,59 @@ namespace ONI_Together.Networking.Packets.Events
 	public class NotificationPacket : IPacket
 	{
 		private const int MaxPendingNotifications = 100;
+		private const int MaxTrackedActiveNotifications = 200;
 		private static readonly Queue<NotificationPacket> PendingNotifications = new Queue<NotificationPacket>();
+		private static readonly List<(Notification notification, int worldId)> ActiveSyncedNotifications = new List<(Notification, int)>();
 		internal static bool IsApplying;
+
+		static NotificationPacket()
+		{
+			PerPlayerOwnership.OnOwnershipChanged += OnOwnershipChanged;
+		}
+
+		public static void ResetOnLevelLoad()
+		{
+			PendingNotifications.Clear();
+			ActiveSyncedNotifications.Clear();
+		}
+
+		private static bool ShouldDeferUntilOwnershipReady(int worldId)
+		{
+			if (worldId < 0)
+				return false;
+			if (!MultiplayerSession.IsClient)
+				return false;
+			return SharedUniverseState.Instance != null
+				&& SharedUniverseState.Instance.IsSharedUniverse
+				&& HomeClaimClient.State.Info == null;
+		}
+
+		private static void OnOwnershipChanged()
+		{
+			if (MultiplayerSession.IsHost)
+				return;
+
+			if (NotificationScreen.Instance != null && !ShouldDeferUntilOwnershipReady(0))
+				FlushPending();
+
+			for (int i = ActiveSyncedNotifications.Count - 1; i >= 0; i--)
+			{
+				var entry = ActiveSyncedNotifications[i];
+				if (entry.notification == null)
+				{
+					ActiveSyncedNotifications.RemoveAt(i);
+					continue;
+				}
+				if (entry.worldId >= 0 && PerPlayerOwnership.IsOtherPlayersHome(entry.worldId))
+				{
+					if (NotificationManager.Instance != null)
+						NotificationManager.Instance.RemoveNotification(entry.notification);
+					else
+						NotificationScreen.Instance?.RemoveNotification(entry.notification);
+					ActiveSyncedNotifications.RemoveAt(i);
+				}
+			}
+		}
 
 		public string Title;
 		public string Text;
@@ -51,7 +102,7 @@ namespace ONI_Together.Networking.Packets.Events
 
 			if (MultiplayerSession.IsHost) return;
 
-			if (NotificationScreen.Instance == null)
+			if (NotificationScreen.Instance == null || ShouldDeferUntilOwnershipReady(WorldId))
 			{
 				if (PendingNotifications.Count >= MaxPendingNotifications)
 					PendingNotifications.Dequeue();
@@ -67,8 +118,15 @@ namespace ONI_Together.Networking.Packets.Events
 			if (NotificationScreen.Instance == null)
 				return;
 
-			while (PendingNotifications.Count > 0)
-				PendingNotifications.Dequeue().Apply();
+			int count = PendingNotifications.Count;
+			for (int i = 0; i < count; i++)
+			{
+				var next = PendingNotifications.Dequeue();
+				if (ShouldDeferUntilOwnershipReady(next.WorldId))
+					PendingNotifications.Enqueue(next);
+				else
+					next.Apply();
+			}
 		}
 
 		private void Apply()
@@ -152,6 +210,9 @@ namespace ONI_Together.Networking.Packets.Events
 					NotificationManager.Instance.AddNotification(notification);
 				else
 					NotificationScreen.Instance?.AddNotification(notification);
+				if (ActiveSyncedNotifications.Count >= MaxTrackedActiveNotifications)
+					ActiveSyncedNotifications.RemoveAt(0);
+				ActiveSyncedNotifications.Add((notification, WorldId));
 			}
 			finally
 			{

@@ -62,6 +62,7 @@ namespace ONI_Together.Networking.OxySync.Components
         private List<StatusItemEntry> _lastAppliedEntries;
         private int _lastNotifyState = -1;
         private int _lastOwnershipVersion = -1;
+        private int _lastWorldId = -1;
 
         public override void OnSpawn()
         {
@@ -139,6 +140,41 @@ namespace ONI_Together.Networking.OxySync.Components
                 if (_lastNotifyState != -1 && notifyState != _lastNotifyState)
                     Apply(_lastAppliedEntries);
             }
+        }
+
+        /// <summary>CLIENT: re-evaluates alert visibility when a duplicant travels between worlds/rockets.</summary>
+        internal static void CheckDuplicantWorldMoves()
+        {
+            if (_activeInstances.Count == 0 || MultiplayerSession.IsHost)
+                return;
+
+            _ownershipSnapshot.Clear();
+            foreach (var syncer in _activeInstances)
+                _ownershipSnapshot.Add(syncer);
+
+            for (int i = 0; i < _ownershipSnapshot.Count; i++)
+            {
+                var syncer = _ownershipSnapshot[i];
+                if (syncer == null || syncer.IsNullOrDestroyed())
+                {
+                    _activeInstances.Remove(syncer);
+                    continue;
+                }
+                if (!syncer.inSession || syncer.isServer || syncer.recieverType != StatusRecieverType.DUPLICANT)
+                    continue;
+                if (syncer._lastAppliedEntries == null || syncer._selectable == null || syncer._selectable.IsNullOrDestroyed())
+                    continue;
+
+                int worldId = syncer.gameObject != null ? syncer.gameObject.GetMyWorldId() : -1;
+                if (worldId == syncer._lastWorldId)
+                    continue;
+
+                syncer._lastWorldId = worldId;
+                int notifyState = syncer.ShouldNotifyLocally() ? 1 : 0;
+                if (syncer._lastNotifyState != -1 && notifyState != syncer._lastNotifyState)
+                    syncer.Apply(syncer._lastAppliedEntries);
+            }
+            _ownershipSnapshot.Clear();
         }
 
         private static readonly byte[] EmptyStatusBlob = new byte[] { 0 };
@@ -306,6 +342,7 @@ namespace ONI_Together.Networking.OxySync.Components
             bool allowNotify = ShouldNotifyLocally();
             _lastNotifyState = allowNotify ? 1 : 0;
             _lastOwnershipVersion = PerPlayerOwnership.OwnershipVersion;
+            _lastWorldId = gameObject != null ? gameObject.GetMyWorldId() : -1;
 
             // 1. Remove any non-synced local status items (except per-world printing pod availability)
             // so host-authoritative status items never duplicate local state machine alerts.

@@ -107,6 +107,7 @@ namespace ONI_Together.SharedUniverse
 			WorldImmigrationState.OnClientReady();
 			PlayerResearchState.OnClientReady(connectionId);
 			PlayerScheduleState.OnClientReady(connectionId);
+			PlayerDefaultsState.OnClientReady(connectionId);
 			PodMailState.OnClientReady(connectionId);
 			ProcessQueue();
 		}
@@ -334,6 +335,7 @@ namespace ONI_Together.SharedUniverse
 					WorldImmigrationState.OnHomeClaimed(c.WorldId, result.Outcome, result.CrewSpawned);
 					PlayerResearchState.OnHomeClaimed(c.WorldId, decision.Key, result.Outcome);
 					PlayerScheduleState.OnHomeClaimed(c.WorldId, decision.Key, result.Outcome);
+					PlayerDefaultsState.OnHomeClaimed(c.WorldId, decision.Key, result.Outcome);
 					PerPlayerOwnership.NotifyOwnershipChanged();
 				}
 			}

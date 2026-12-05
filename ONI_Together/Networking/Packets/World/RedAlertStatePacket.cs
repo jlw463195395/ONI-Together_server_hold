@@ -13,8 +13,6 @@ namespace ONI_Together.Networking.Packets.World
         public int ActiveWorldID;
         public bool IsRedAlert;
 
-        private WorldContainer activeWorld;
-
         public void Serialize(BinaryWriter writer)
         {
             writer.Write(ActiveWorldID);
@@ -25,7 +23,6 @@ namespace ONI_Together.Networking.Packets.World
         {
             ActiveWorldID = reader.ReadInt32();
             IsRedAlert = reader.ReadBoolean();
-            activeWorld = ClusterManager.Instance.GetWorld(ActiveWorldID);
         }
 
         public void OnDispatched()
@@ -33,7 +30,8 @@ namespace ONI_Together.Networking.Packets.World
             if (MeterScreen_RedAlertPatch.IsSyncing) 
                 return;
 
-            if(activeWorld == null)
+            var activeWorld = ClusterManager.Instance?.GetWorld(ActiveWorldID);
+            if (activeWorld == null)
                 return;
 
             MeterScreen_RedAlertPatch.IsSyncing = true;

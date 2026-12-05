@@ -33,8 +33,10 @@ namespace ONI_Together.Networking.OxySync.Components
 
         private static readonly double StopwatchTicksToMs = 1000.0 / Stopwatch.Frequency;
         private float _tickAccumulator;
+        private float _clientWorldMoveTimer;
         private int _nonTransformCursor;
         private const double NON_TRANSFORM_BUDGET_MS = 2.5;
+        private const float CLIENT_WORLD_MOVE_INTERVAL = 2.0f;
 
         public int RegisteredCount => _behaviours.Count;
         public IReadOnlyList<ISyncBehaviour> AllBehaviours => _behaviours;
@@ -350,7 +352,19 @@ namespace ONI_Together.Networking.OxySync.Components
 
         private void Update()
         {
-            if (!MultiplayerSession.IsHost) return;
+            if (!MultiplayerSession.IsHost)
+            {
+                if (MultiplayerSession.InActiveSession)
+                {
+                    _clientWorldMoveTimer += Time.unscaledDeltaTime;
+                    if (_clientWorldMoveTimer >= CLIENT_WORLD_MOVE_INTERVAL)
+                    {
+                        _clientWorldMoveTimer = 0f;
+                        StatusItemsSyncer.CheckDuplicantWorldMoves();
+                    }
+                }
+                return;
+            }
             if (_behaviours.Count == 0) return;
 
             _tickAccumulator += Time.unscaledDeltaTime;
@@ -427,6 +441,17 @@ namespace ONI_Together.Networking.OxySync.Components
                 SwapRemove(_behaviours, behaviour);
             if (behaviour is NativeSyncBehaviour native && native.Native != null)
                 _nativeToAdapter.Remove(native.Native);
+            var lookupKey = (behaviour.NetId, behaviour.BehaviourId);
+            if (_behaviourLookup.TryGetValue(lookupKey, out var current) && ReferenceEquals(current, behaviour))
+                _behaviourLookup.Remove(lookupKey);
+            RemoveBehaviourFromGroupIndex(behaviour, behaviour.InterestGroup);
+            int fieldCount = behaviour.SyncVarCount;
+            for (int i = 0; i < fieldCount; i++)
+            {
+                int g = behaviour.GetSyncVar(i).InterestGroup;
+                if (g != -1)
+                    RemoveBehaviourFromGroupIndex(behaviour, g);
+            }
         }
 
         private void RecycleChangedByGroup()

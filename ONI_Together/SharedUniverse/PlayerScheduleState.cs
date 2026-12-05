@@ -153,6 +153,40 @@ namespace ONI_Together.SharedUniverse
 			return index >= 0 && list != null && index < list.Count ? list[index] : null;
 		}
 
+		/// <summary>HOST: returns or creates an owner-tagged 72-block Bionic schedule so bionics stay isolated per player.</summary>
+		public Schedule GetOrCreateBionicSchedule(string owner)
+		{
+			string cleanOwner = ScheduleRules.Clean(owner);
+			var list = Schedules;
+			if (cleanOwner == null || list == null)
+				return null;
+
+			for (int i = 0; i < list.Count; i++)
+			{
+				var s = list[i];
+				if (s != null && OwnerOf(s) == cleanOwner && (s.isDefaultForBionics || s.GetBlocks().Count >= 72))
+					return s;
+			}
+
+			var groups = Db.Get().ScheduleGroups;
+			var blocks = new List<ScheduleBlock>(72);
+			for (int day = 0; day < 3; day++)
+				blocks.AddRange(Schedule.GetScheduleBlocksFromGroupDefaults(groups.allGroups));
+			for (int i = 0; i < blocks.Count; i++)
+				blocks[i] = new ScheduleBlock(groups.Worktime.Name, groups.Worktime.Id);
+			for (int j = 1; j <= 6 && blocks.Count - j >= 0; j++)
+				blocks[blocks.Count - j] = new ScheduleBlock(groups.Sleep.Name, groups.Sleep.Id);
+			for (int k = 7; k <= 12 && blocks.Count - k >= 0; k++)
+				blocks[blocks.Count - k] = new ScheduleBlock(groups.Recreation.Name, groups.Recreation.Id);
+
+			string baseName = global::STRINGS.UI.SCHEDULESCREEN.SCHEDULE_NAME_DEFAULT_BIONIC.ToString();
+			string name = string.Format(PER_PLAYER.SCHEDULE_COPY_FORMAT, PerPlayerOwnership.NameOf(cleanOwner), baseName);
+			var created = CreateSchedule(name, blocks, alarm: true, owner: cleanOwner);
+			created.isDefaultForBionics = true;
+			BroadcastFull();
+			return created;
+		}
+
 		/// <summary>A schedule holds a duplicant on a world <paramref name="owner"/> owns.</summary>
 		public static bool HoldsDupeOf(Schedule schedule, string owner)
 		{

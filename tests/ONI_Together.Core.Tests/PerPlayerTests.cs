@@ -28,6 +28,9 @@ static class PerPlayerTests
         ("schedule migration keeps existing owners and ignores unclaimed worlds", ScheduleMigrationKeeps),
         ("schedule load plan and configured mode", ScheduleLoadPlans),
         ("schedule ownership snapshot round trip", OwnershipSnapshotRoundTrip),
+        ("player defaults: priorities, consumables, proximity, auto-disinfect isolation", PlayerDefaultsIsolation),
+        ("player defaults: save data and wire snapshot round trip with version ordering", PlayerDefaultsRoundTripAndVersion),
+        ("table owner visibility: own home + unclaimed/outer worlds, hides other homes", TableOwnerVisibilityRules),
     };
 
     // ---- fixtures -----------------------------------------------------------------------------
@@ -187,12 +190,13 @@ static class PerPlayerTests
 
     static void ResearchSnapshotRoundTrip()
     {
-        var s = new PlayerResearchSnapshot { Mode = ResearchMode.PerPlayer, DefaultOwner = KeyHost };
+        var s = new PlayerResearchSnapshot { Version = 7, Mode = ResearchMode.PerPlayer, DefaultOwner = KeyHost };
         s.Entries.Add(new PlayerResearchSnapshot.Entry { OwnerKey = KeyA, OwnerName = "Alice", TargetTechId = "Space" });
         s.Entries.Add(new PlayerResearchSnapshot.Entry { OwnerKey = "", OwnerName = "", TargetTechId = "Basic" });
         s.Points.Add(new PlayerResearchSnapshot.Progress { TechId = "Basic", TypeId = "basic", Points = 12.5f });
         s.Points.Add(new PlayerResearchSnapshot.Progress { TechId = "Power", TypeId = "basic", Points = float.NaN });
         var copy = RoundTrip(s.Write, PlayerResearchSnapshot.Read);
+        Equal(7, copy.Version);
         Equal(ResearchMode.PerPlayer, copy.Mode);
         Equal(KeyHost, copy.DefaultOwner);
         Equal(2, copy.Entries.Count);
@@ -205,7 +209,8 @@ static class PerPlayerTests
         using (var w = new BinaryWriter(bad, System.Text.Encoding.UTF8, true))
         {
             w.Write(PlayerResearchSnapshot.FormatVersion);
-            w.Write(1);
+            w.Write(1); // Version
+            w.Write(1); // Mode
             w.Write(string.Empty);
             w.Write(-3);
         }
@@ -318,6 +323,87 @@ static class PerPlayerTests
         Equal(KeyA, copy.Entries[0].OwnerKey);
         Equal(string.Empty, copy.Entries[1].OwnerKey);
         True(copy.Describe().Contains("#1 Other=shared"), copy.Describe());
+    }
+
+    // ---- player defaults & table visibility ---------------------------------------------------
+
+    static void PlayerDefaultsIsolation()
+    {
+        var model = new PlayerDefaultsModel();
+        True(model.SetPersonalPriority(KeyA, "Dig", 5), "A sets Dig=5");
+        True(model.SetPersonalPriority(KeyA, "Build", 0), "A sets Build=0");
+        False(model.SetPersonalPriority(KeyA, "Dig", 5));
+        Equal(5, model.GetPersonalPriority(KeyA, "Dig"));
+        Equal(3, model.GetPersonalPriority(KeyB, "Dig")); // B stays clean default
+
+        True(model.SetConsumablePermitted(KeyA, "MushBar", false), "A forbids MushBar");
+        True(model.IsConsumableForbidden(KeyA, "MushBar"), "A forbidden");
+        False(model.IsConsumableForbidden(KeyB, "MushBar")); // B stays permitted
+        True(model.SetConsumablePermitted(KeyA, "MushBar", true), "A re-permits MushBar");
+        False(model.IsConsumableForbidden(KeyA, "MushBar"));
+
+        True(model.SetAdvancedPersonalPriorities(KeyA, true), "A enables proximity");
+        True(model.GetAdvancedPersonalPriorities(KeyA), "A proximity true");
+        False(model.GetAdvancedPersonalPriorities(KeyB));
+
+        True(model.SetAutoDisinfect(KeyA, false, 25000), "A sets auto-disinfect");
+        model.GetAutoDisinfect(KeyA, out bool aEn, out int aGerms);
+        model.GetAutoDisinfect(KeyB, out bool bEn, out int bGerms);
+        False(aEn);
+        Equal(25000, aGerms);
+        True(bEn, "B default auto-disinfect on");
+        Equal(PlayerDefaultsEntry.DefaultMinGermCount, bGerms);
+
+        // Client optimistic update does not bump authoritative version.
+        int vBefore = model.Version;
+        True(model.SetPersonalPriority(KeyB, "Cook", 4, bumpVersion: false), "optimistic update");
+        Equal(vBefore, model.Version);
+    }
+
+    static void PlayerDefaultsRoundTripAndVersion()
+    {
+        var host = new PlayerDefaultsModel();
+        host.SetPersonalPriority(KeyHost, "Dig", 5);
+        host.SetConsumablePermitted(KeyHost, "RawEgg", false);
+        host.SetAdvancedPersonalPriorities(KeyHost, true);
+        host.SetAutoDisinfect(KeyHost, false, 50000);
+        host.SetPersonalPriority(KeyA, "Research", 4);
+
+        // Save/restore round trip.
+        var saved = host.Capture();
+        Equal(PlayerDefaultsSaveData.CurrentVersion, saved.Version);
+        var restored = new PlayerDefaultsModel();
+        restored.Restore(saved);
+        Equal(5, restored.GetPersonalPriority(KeyHost, "Dig"));
+        True(restored.IsConsumableForbidden(KeyHost, "RawEgg"), "restored forbidden");
+        True(restored.GetAdvancedPersonalPriorities(KeyHost), "restored proximity");
+        restored.GetAutoDisinfect(KeyHost, out bool en, out int germs);
+        False(en);
+        Equal(50000, germs);
+        Equal(4, restored.GetPersonalPriority(KeyA, "Research"));
+
+        // Wire snapshot round trip + monotonic version rejection.
+        var snapNew = host.BuildSnapshot();
+        var copyNew = RoundTrip(snapNew.Write, PlayerDefaultsSnapshot.Read);
+        var client = new PlayerDefaultsModel();
+        True(client.ApplySnapshot(copyNew), "apply newer snapshot");
+        Equal(5, client.GetPersonalPriority(KeyHost, "Dig"));
+
+        var staleSnap = new PlayerDefaultsSnapshot { Version = snapNew.Version - 1 };
+        False(client.ApplySnapshot(staleSnap));
+        Equal(5, client.GetPersonalPriority(KeyHost, "Dig"));
+    }
+
+    static void TableOwnerVisibilityRules()
+    {
+        True(TableOwnerVisibility.IsWorldVisible(false, KeyA, KeyB), "shared mode shows all");
+        True(TableOwnerVisibility.IsWorldVisible(true, ScheduleRules.ViewAll, KeyB), "all view shows all");
+        True(TableOwnerVisibility.IsWorldVisible(true, KeyA, KeyA), "own home visible");
+        True(TableOwnerVisibility.IsWorldVisible(true, KeyA, null), "unclaimed outer world/rocket visible");
+        True(TableOwnerVisibility.IsWorldVisible(true, KeyA, string.Empty), "empty owner visible");
+        False(TableOwnerVisibility.IsWorldVisible(true, KeyA, KeyB));
+        False(TableOwnerVisibility.IsMinionVisible(true, KeyA, KeyB));
+        True(TableOwnerVisibility.IsMinionVisible(true, KeyA, null), "outer world minion visible");
     }
 
     // ---- helpers ------------------------------------------------------------------------------

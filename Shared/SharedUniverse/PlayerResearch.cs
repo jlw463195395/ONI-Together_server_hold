@@ -321,7 +321,7 @@ namespace Shared.SharedUniverse
     /// </summary>
     public sealed class PlayerResearchSnapshot
     {
-        public const byte FormatVersion = 1;
+        public const byte FormatVersion = 2;
         public const int MaxEntries = 64;
         public const int MaxProgress = 512;
 
@@ -339,6 +339,8 @@ namespace Shared.SharedUniverse
             public float Points;
         }
 
+        /// <summary>Protocol 20 monotonic snapshot sequence so clients discard stale out-of-order unreliable progress snapshots.</summary>
+        public int Version;
         public ResearchMode Mode = ResearchMode.Global;
         /// <summary>Receiver of points from unclaimed worlds (clients cannot work it out: they lack the player order).</summary>
         public string DefaultOwner = string.Empty;
@@ -357,6 +359,7 @@ namespace Shared.SharedUniverse
         public void Write(BinaryWriter writer)
         {
             writer.Write(FormatVersion);
+            writer.Write(Version);
             writer.Write((int)Mode);
             writer.Write(DefaultOwner ?? string.Empty);
             int entries = Math.Min(Entries.Count, MaxEntries);
@@ -384,6 +387,7 @@ namespace Shared.SharedUniverse
             if (version != FormatVersion)
                 throw new InvalidDataException($"research snapshot format {version}, expected {FormatVersion}");
             var s = new PlayerResearchSnapshot();
+            s.Version = reader.ReadInt32();
             int mode = reader.ReadInt32();
             s.Mode = mode == (int)ResearchMode.PerPlayer ? ResearchMode.PerPlayer : ResearchMode.Global;
             s.DefaultOwner = PlayerResearchModel.TryOwner(reader.ReadString(), out string def) ? def : ResearchRouting.Unowned;

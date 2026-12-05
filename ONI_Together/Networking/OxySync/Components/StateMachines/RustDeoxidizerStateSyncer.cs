@@ -41,6 +41,7 @@ namespace ONI_Together.Networking.OxySync.StateMachines
                 _storage.OnStorageChange += OnStorageChanged;
 
                 _storageChangeHandle = _storage.Subscribe((int)GameHashes.OnStorageChange, OnStorageChangedGameHash);
+                _storageDirty = true;
             }
 
         }
@@ -108,6 +109,9 @@ namespace ONI_Together.Networking.OxySync.StateMachines
 
         protected override void OnServerSampleExtra()
         {
+            if (_rustDeoxidizer != null)
+                _maxMass = _rustDeoxidizer.maxMass;
+
             if (!_storageDirty || _storage == null)
                 return;
 
@@ -118,8 +122,6 @@ namespace ONI_Together.Networking.OxySync.StateMachines
                 _storageDirty = false;
                 _storageBlob = BuildingUtils.EncodeStorageToBytes(_storage);
             }
-
-            _maxMass = _rustDeoxidizer.maxMass;
         }
 
         protected override void OnClientApplyExtra()

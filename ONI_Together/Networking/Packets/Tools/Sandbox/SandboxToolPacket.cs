@@ -157,7 +157,7 @@ namespace ONI_Together.Networking.Packets.Tools.Sandbox
                         FindTool(SandboxFloodTool.instance)?.PaintCell(Cell);
                     break;
                 case SandboxToolAction.Sample:
-                    ApplySampleSettings();
+                    // Eyedropper is local-only UI state; each brush/sprinkle/flood packet already embeds its own sampled settings.
                     break;
                 case SandboxToolAction.Heat:
                     using (ApplySettings(SettingsMask.Heat))

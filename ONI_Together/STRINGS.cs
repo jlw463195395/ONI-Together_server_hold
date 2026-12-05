@@ -1163,6 +1163,9 @@ namespace ONI_Together
 				public static LocString SCHEDULE_VIEW_TOOLTIP = "Click to show the next player's schedules. Anyone may edit any schedule.";
 				public static LocString SCHEDULE_NAME_FORMAT = "{0}'s Schedule";
 				public static LocString SCHEDULE_COPY_FORMAT = "{1} ({0})";
+				public static LocString TABLE_VIEW = "Viewing: {0} (click to switch)";
+				public static LocString TABLE_VIEW_ALL = "Viewing: Everybody (click to switch)";
+				public static LocString TABLE_VIEW_TOOLTIP = "Click to switch between your colony, other players, and everybody. Default settings apply only to the viewed player.";
 			}
 
 			public class POD_MAIL

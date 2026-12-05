@@ -50,26 +50,27 @@ namespace ONI_Together.Networking.Packets.Social
         {
             using var _ = Profiler.Scope();
 
-            List<Schedule> schedules = ScheduleManager.Instance.schedules;
+            List<Schedule> schedules = ScheduleManager.Instance?.schedules;
             if (schedules == null) return;
 
-            // Somehow the schedules are out of sync
-            while (schedules.Count <= ScheduleIndex)
+            if (ScheduleIndex < 0 || ScheduleIndex >= schedules.Count)
             {
-                var defaultGroups = Db.Get().ScheduleGroups.allGroups;
-                ScheduleManager.Instance.AddSchedule(defaultGroups, "Synced Schedule", false);
+                ONI_Together.DebugTools.DebugConsole.LogWarning(
+                    $"[ScheduleBlockUpdatePacket] Ignoring out-of-range ScheduleIndex={ScheduleIndex} (schedules.Count={schedules.Count}).");
+                return;
             }
 
             var schedule = schedules[ScheduleIndex];
+            if (schedule?.blocks == null || BlockIndex < 0 || BlockIndex >= schedule.blocks.Count)
+                return;
 
             IsApplying = true;
             try
             {
                 var groups = Db.Get().ScheduleGroups;
-                var blocks = schedule.blocks;
 
                 var group = groups.resources.Find(g => g.Id == GroupId);
-                if(group != null)
+                if (group != null)
                 {
                     schedule.SetBlockGroup(BlockIndex, group);
                 }

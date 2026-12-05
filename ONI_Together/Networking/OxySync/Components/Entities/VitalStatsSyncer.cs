@@ -122,13 +122,18 @@ namespace ONI_Together.Networking.OxySync.Components
             if (identity.TryGetComponent<PrimaryElement>(out var element))
             {
                 int currentDiseaseCount = element.DiseaseCount;
-                int currentDiseaseIdx = element.DiseaseIdx;
+                byte currentDiseaseIdx = element.DiseaseIdx;
                 if (currentDiseaseIdx != targetDiseaseIdx)
                 {
-                    element.AddDisease(targetDiseaseIdx, targetDiseaseCount, "MP-Mod.SyncedDisease");
+                    if (currentDiseaseCount > 0)
+                        element.ModifyDiseaseCount(-currentDiseaseCount, "MP-Mod.SyncedDisease");
+                    if (targetDiseaseIdx != byte.MaxValue && targetDiseaseCount > 0)
+                        element.AddDisease(targetDiseaseIdx, targetDiseaseCount, "MP-Mod.SyncedDisease");
                 }
-                else if (!Mathf.Approximately(currentDiseaseCount, targetDiseaseCount))
+                else if (currentDiseaseCount != targetDiseaseCount)
+                {
                     element.ModifyDiseaseCount(targetDiseaseCount - currentDiseaseCount, "MP-Mod.SyncedDisease");
+                }
             }
         }
     }

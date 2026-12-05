@@ -1003,6 +1003,21 @@ msgctxt "ONI_Together.STRINGS.UI.PER_PLAYER.SCHEDULE_COPY_FORMAT"
 msgid "{1} ({0})"
 msgstr "{1}（{0}）"
 
+#. ONI_Together.STRINGS.UI.PER_PLAYER.TABLE_VIEW
+msgctxt "ONI_Together.STRINGS.UI.PER_PLAYER.TABLE_VIEW"
+msgid "Viewing: {0} (click to switch)"
+msgstr "当前查看：{0}（点击切换）"
+
+#. ONI_Together.STRINGS.UI.PER_PLAYER.TABLE_VIEW_ALL
+msgctxt "ONI_Together.STRINGS.UI.PER_PLAYER.TABLE_VIEW_ALL"
+msgid "Viewing: Everybody (click to switch)"
+msgstr "当前查看：所有玩家（点击切换）"
+
+#. ONI_Together.STRINGS.UI.PER_PLAYER.TABLE_VIEW_TOOLTIP
+msgctxt "ONI_Together.STRINGS.UI.PER_PLAYER.TABLE_VIEW_TOOLTIP"
+msgid "Click to switch between your colony, other players, and everybody. Default settings apply only to the viewed player."
+msgstr "点击在自己母星、其他玩家与所有玩家之间切换。默认优先级/禁食/就近设置仅对当前查看的玩家生效。"
+
 #. ONI_Together.STRINGS.UI.POD_MAIL.TITLE
 msgctxt "ONI_Together.STRINGS.UI.POD_MAIL.TITLE"
 msgid "Printing Pod Mail"

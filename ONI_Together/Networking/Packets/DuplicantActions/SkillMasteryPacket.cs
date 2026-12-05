@@ -1,5 +1,6 @@
 using ONI_Together.DebugTools;
 using ONI_Together.Networking.Packets.Architecture;
+using ONI_Together.SharedUniverse;
 using System.IO;
 using Shared.Profiling;
 using UnityEngine;
@@ -92,9 +93,12 @@ namespace ONI_Together.Networking.Packets.DuplicantActions
 
 				resume.MasterSkill(SkillId); // This deducts points and triggers effects.
 
-				SkillsScreen skillScreen = Object.FindFirstObjectByType< SkillsScreen >();
-				if( skillScreen != null )
-					skillScreen.RefreshAll();
+				if (TableOwnerUi.IsMinionVisible(identity.gameObject))
+				{
+					SkillsScreen skillScreen = Object.FindFirstObjectByType<SkillsScreen>();
+					if (skillScreen != null && skillScreen.gameObject.activeInHierarchy)
+						skillScreen.RefreshAll();
+				}
 
 				DebugConsole.Log($"[SkillMasteryPacket] Applied Skill {SkillId} to {identity.name}");
 			}

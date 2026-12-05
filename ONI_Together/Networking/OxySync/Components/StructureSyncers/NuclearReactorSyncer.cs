@@ -74,6 +74,10 @@ namespace ONI_Together.Networking.OxySync.Components
         [SyncVar(SendMode = (int) PacketSendMode.ReliableImmediate)]
         private byte[] _wasteStorageBlob;
 
+        private byte[] _lastAppliedSupplyBlob;
+        private byte[] _lastAppliedReactionBlob;
+        private byte[] _lastAppliedWasteBlob;
+
         protected override StateMachine.Instance GetStateMachineInstance() => _smi;
 
         public override void OnSpawn()
@@ -221,12 +225,21 @@ namespace ONI_Together.Networking.OxySync.Components
 
             var sm = _smi.sm;
 
-            if (_supplyStorageBlob != null)
+            if (_supplyStorageBlob != null && !ReferenceEquals(_supplyStorageBlob, _lastAppliedSupplyBlob))
+            {
                 BuildingUtils.RebuildStorageFromBytes(_supplyStorage, _supplyStorageBlob);
-            if (_reactionStorageBlob != null)
+                _lastAppliedSupplyBlob = _supplyStorageBlob;
+            }
+            if (_reactionStorageBlob != null && !ReferenceEquals(_reactionStorageBlob, _lastAppliedReactionBlob))
+            {
                 BuildingUtils.RebuildStorageFromBytes(_reactionStorage, _reactionStorageBlob);
-            if (_wasteStorageBlob != null)
+                _lastAppliedReactionBlob = _reactionStorageBlob;
+            }
+            if (_wasteStorageBlob != null && !ReferenceEquals(_wasteStorageBlob, _lastAppliedWasteBlob))
+            {
                 BuildingUtils.RebuildStorageFromBytes(_wasteStorage, _wasteStorageBlob);
+                _lastAppliedWasteBlob = _wasteStorageBlob;
+            }
 
             if (_reactionStorageBlob != null)
             {

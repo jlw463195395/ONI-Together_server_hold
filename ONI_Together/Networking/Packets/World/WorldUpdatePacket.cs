@@ -10,6 +10,12 @@ namespace ONI_Together.Networking.Packets.World
 	{
 		public List<CellUpdate> Updates = new List<CellUpdate>();
 
+		/// <summary>
+		/// Protocol 20: false for Unreliable mass/temperature deltas so an out-of-order unreliable packet
+		/// can never roll back a newer Reliable element change (e.g. Gas -> 700g Water on a Gas Vent).
+		/// </summary>
+		public bool AllowElementChange = true;
+
 		public struct CellUpdate
 		{
 			public int Cell;
@@ -41,6 +47,7 @@ namespace ONI_Together.Networking.Packets.World
 				}
 
 				byte[] compressedData = ms.ToArray();
+				w.Write(AllowElementChange);
 				w.Write(compressedData.Length); // Write compressed length
 				w.Write(compressedData);        // Write compressed payload
 			}
@@ -50,6 +57,7 @@ namespace ONI_Together.Networking.Packets.World
 		{
 			using var _ = Profiler.Scope();
 
+			AllowElementChange = r.ReadBoolean();
 			int compressedLength = r.ReadInt32();
 			byte[] compressedData = r.ReadBytes(compressedLength);
 
@@ -110,6 +118,13 @@ namespace ONI_Together.Networking.Packets.World
 
 				// Skip if mass is negative (corrupt data)
 				if (mass < 0f || float.IsNaN(mass) || float.IsInfinity(mass))
+				{
+					continue;
+				}
+
+				// Unreliable mass/temperature packets must never overwrite a cell whose element changed
+				// (prevents out-of-order UDP mass deltas from erasing a newer reliable liquid/solid update).
+				if (!AllowElementChange && Grid.ElementIdx[u.Cell] != u.ElementIdx)
 				{
 					continue;
 				}

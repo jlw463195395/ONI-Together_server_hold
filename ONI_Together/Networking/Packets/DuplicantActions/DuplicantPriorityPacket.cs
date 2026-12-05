@@ -1,6 +1,7 @@
 using ONI_Together.DebugTools;
 using ONI_Together.Networking.Components;
 using ONI_Together.Networking.Packets.Architecture;
+using ONI_Together.SharedUniverse;
 using System.IO;
 using HarmonyLib;
 using Shared.Profiling;
@@ -93,7 +94,8 @@ namespace ONI_Together.Networking.Packets.DuplicantActions
 				try
 				{
 					consumer.SetPersonalPriority(targetGroup, Priority);
-					ManagementMenu.Instance.jobsScreen.MarkRowsDirty();
+					if (ManagementMenu.Instance?.jobsScreen != null && TableOwnerUi.IsMinionVisible(identity.gameObject))
+						ManagementMenu.Instance.jobsScreen.MarkRowsDirty();
 					DebugConsole.Log($"[DuplicantPriorityPacket] Applied {ChoreGroupId} = {Priority} to {identity.name}");
 				}
 				finally

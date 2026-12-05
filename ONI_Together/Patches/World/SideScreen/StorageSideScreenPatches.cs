@@ -64,7 +64,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				NetId = identity.NetId,
 				Cell = Grid.PosToCell(__instance.targetLogicCounter.gameObject),
-				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("CounterAdvanced"),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("CounterAdvancedMode"),
 				Value = __instance.targetLogicCounter.advancedMode ? 1f : 0f,
 				ConfigType = BuildingConfigType.Boolean
 			};

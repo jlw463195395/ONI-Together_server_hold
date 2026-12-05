@@ -2,6 +2,7 @@ using HarmonyLib;
 using ONI_Together.Networking;
 using ONI_Together.Networking.Components;
 using ONI_Together.Networking.Packets.DuplicantActions;
+using ONI_Together.SharedUniverse;
 using Shared.Profiling;
 using UnityEngine;
 
@@ -14,13 +15,19 @@ namespace ONI_Together.Patches.DuplicantActions
         {
             using var _ = Profiler.Scope();
 
-            if (!MultiplayerSession.InActiveSession)
+            if (!MultiplayerSession.InActiveSession || ConsumablePermissionPacket.IsApplying)
                 return;
-
 
             TableRow                  widgetRow    = __instance.GetWidgetRow(widget_go);
             ConsumableInfoTableColumn widgetColumn = __instance.GetWidgetColumn(widget_go) as ConsumableInfoTableColumn;
             if (widgetRow == null || widgetColumn == null)
+                return;
+
+            // Default row is routed per-player through PlayerDefaultsState in shared-universe mode;
+            // Header row already cascades into Default + visible Minion rows.
+            if (widgetRow.rowType == TableRow.RowType.Header)
+                return;
+            if (widgetRow.rowType == TableRow.RowType.Default && PlayerDefaultsState.Active)
                 return;
 
             IConsumableUIItem consumableInfo = widgetColumn.consumable_info;

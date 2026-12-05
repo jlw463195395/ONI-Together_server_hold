@@ -1,9 +1,10 @@
 using HarmonyLib;
 using ONI_Together.Networking.Components;
+using System;
 using System.Collections;
+using System.Runtime.CompilerServices;
 using Shared.Profiling;
 using UnityEngine;
-using ONI_Together.DebugTools;
 
 namespace ONI_Together.Patches.World.SideScreen
 {
@@ -14,6 +15,9 @@ namespace ONI_Together.Patches.World.SideScreen
 	[HarmonyPatch(typeof(SingleSliderSideScreen), "SetTarget")]
 	public static class SingleSliderSideScreen_SetTarget_Patch
 	{
+		private static readonly ConditionalWeakTable<KSlider, System.Action> SliderHandlers = new();
+		private static readonly ConditionalWeakTable<KNumberInputField, System.Action> InputHandlers = new();
+
 		public static void Postfix(SingleSliderSideScreen __instance, GameObject new_target)
 		{
 			using var _ = Profiler.Scope();
@@ -35,13 +39,21 @@ namespace ONI_Together.Patches.World.SideScreen
 					int index = i;
 					if (slider != null)
 					{
-						slider.onReleaseHandle -= () => OnSliderReleased(new_target, slider, index);
-						slider.onReleaseHandle += () => OnSliderReleased(new_target, slider, index);
+						if (SliderHandlers.TryGetValue(slider, out var prevSliderHandler))
+							slider.onReleaseHandle -= prevSliderHandler;
+						System.Action handler = () => OnSliderReleased(new_target, slider, index);
+						SliderHandlers.Remove(slider);
+						SliderHandlers.Add(slider, handler);
+						slider.onReleaseHandle += handler;
 					}
 					if (numberInput != null)
 					{
-						numberInput.onEndEdit -= () => OnInputEndEdit(new_target, numberInput, index);
-						numberInput.onEndEdit += () => OnInputEndEdit(new_target, numberInput, index);
+						if (InputHandlers.TryGetValue(numberInput, out var prevInputHandler))
+							numberInput.onEndEdit -= prevInputHandler;
+						System.Action handler = () => OnInputEndEdit(new_target, numberInput, index);
+						InputHandlers.Remove(numberInput);
+						InputHandlers.Add(numberInput, handler);
+						numberInput.onEndEdit += handler;
 					}
 				}
 			}
@@ -51,6 +63,7 @@ namespace ONI_Together.Patches.World.SideScreen
 		{
 			using var _ = Profiler.Scope();
 
+			if (target == null || slider == null) return;
 			float value = slider.value;
 			// Rounding for generators that use integer percentages
 			if (ShouldRoundValue(target)) value = Mathf.Round(value);
@@ -61,6 +74,7 @@ namespace ONI_Together.Patches.World.SideScreen
 		{
 			using var _ = Profiler.Scope();
 
+			if (target == null || input == null) return;
 			float value = input.currentValue;
 			if (ShouldRoundValue(target)) value = Mathf.Round(value);
 			Send(target, value, index);
@@ -71,10 +85,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			using var _ = Profiler.Scope();
 
 			if (target == null)
-			{
-                DebugConsole.LogError("Target is null on SliderPatch->ShouldRoundValue defaulting to false");
 				return false;
-            }
 
 			// ManualGenerator, EnergyGenerator (Coal), WoodGasGenerator, SpaceHeater all need rounding
 			return target.GetComponent<ManualGenerator>() != null ||
@@ -97,6 +108,9 @@ namespace ONI_Together.Patches.World.SideScreen
 	[HarmonyPatch(typeof(IntSliderSideScreen), "SetTarget")]
 	public static class IntSliderSideScreen_SetTarget_Patch
 	{
+		private static readonly ConditionalWeakTable<KSlider, System.Action> SliderHandlers = new();
+		private static readonly ConditionalWeakTable<KNumberInputField, System.Action> InputHandlers = new();
+
 		public static void Postfix(IntSliderSideScreen __instance, GameObject new_target)
 		{
 			using var _ = Profiler.Scope();
@@ -118,13 +132,21 @@ namespace ONI_Together.Patches.World.SideScreen
 					int index = i;
 					if (slider != null)
 					{
-						slider.onReleaseHandle -= () => OnSliderReleased(new_target, slider, index);
-						slider.onReleaseHandle += () => OnSliderReleased(new_target, slider, index);
+						if (SliderHandlers.TryGetValue(slider, out var prevSliderHandler))
+							slider.onReleaseHandle -= prevSliderHandler;
+						System.Action handler = () => OnSliderReleased(new_target, slider, index);
+						SliderHandlers.Remove(slider);
+						SliderHandlers.Add(slider, handler);
+						slider.onReleaseHandle += handler;
 					}
 					if (numberInput != null)
 					{
-						numberInput.onEndEdit -= () => OnInputEndEdit(new_target, numberInput, index);
-						numberInput.onEndEdit += () => OnInputEndEdit(new_target, numberInput, index);
+						if (InputHandlers.TryGetValue(numberInput, out var prevInputHandler))
+							numberInput.onEndEdit -= prevInputHandler;
+						System.Action handler = () => OnInputEndEdit(new_target, numberInput, index);
+						InputHandlers.Remove(numberInput);
+						InputHandlers.Add(numberInput, handler);
+						numberInput.onEndEdit += handler;
 					}
 				}
 			}
@@ -134,6 +156,7 @@ namespace ONI_Together.Patches.World.SideScreen
 		{
 			using var _ = Profiler.Scope();
 
+			if (target == null || slider == null) return;
 			Send(target, Mathf.Round(slider.value), index);
 		}
 
@@ -141,6 +164,7 @@ namespace ONI_Together.Patches.World.SideScreen
 		{
 			using var _ = Profiler.Scope();
 
+			if (target == null || input == null) return;
 			Send(target, Mathf.Round(input.currentValue), index);
 		}
 
@@ -148,6 +172,7 @@ namespace ONI_Together.Patches.World.SideScreen
 		{
 			using var _ = Profiler.Scope();
 
+			if (target == null) return;
 			var comp = target.GetComponent<ISliderControl>() as Component;
 			if (comp == null) comp = target.GetComponent<ISingleSliderControl>() as Component;
 			if (comp != null) SideScreenSyncHelper.SyncSliderChange(comp, value, index);
@@ -157,6 +182,8 @@ namespace ONI_Together.Patches.World.SideScreen
 	[HarmonyPatch(typeof(SingleCheckboxSideScreen), nameof(SingleCheckboxSideScreen.SetTarget))]
 	public static class SingleCheckboxSideScreen_SetTarget_Patch
 	{
+		private static readonly ConditionalWeakTable<object, System.Action<bool>> CheckboxHandlers = new();
+
 		public static void Postfix(SingleCheckboxSideScreen __instance, GameObject target)
 		{
 			using var _ = Profiler.Scope();
@@ -169,8 +196,12 @@ namespace ONI_Together.Patches.World.SideScreen
 			var checkboxToggle = __instance.toggle;
 			if (checkboxToggle != null)
 			{
-				checkboxToggle.onValueChanged -= (action) => OnCheckboxClicked(target, action);
-				checkboxToggle.onValueChanged += (action) => OnCheckboxClicked(target, action);
+				if (CheckboxHandlers.TryGetValue(checkboxToggle, out var prevHandler))
+					checkboxToggle.onValueChanged -= prevHandler;
+				System.Action<bool> handler = value => OnCheckboxClicked(target, value);
+				CheckboxHandlers.Remove(checkboxToggle);
+				CheckboxHandlers.Add(checkboxToggle, handler);
+				checkboxToggle.onValueChanged += handler;
 			}
 		}
 
@@ -178,6 +209,7 @@ namespace ONI_Together.Patches.World.SideScreen
 		{
 			using var _ = Profiler.Scope();
 
+			if (target == null) return;
 			SideScreenSyncHelper.SyncCheckboxChange(target, value);
 		}
 	}

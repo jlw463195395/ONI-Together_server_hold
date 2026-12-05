@@ -33,8 +33,8 @@ namespace ONI_Together.Patches.World
 			if (MultiplayerSession.IsHost)
 			{
 				// Host: Allow, and Send Packet
-				// Only sync if significant mass?
-				if (base_mass > 0.1f)
+				// Sync liquid/solid droplets down to 5 g so micro bead locks & vent droplets replicate cleanly
+				if (base_mass > 0.005f)
 				{
 					var packet = new FallingObjectPacket
 					{

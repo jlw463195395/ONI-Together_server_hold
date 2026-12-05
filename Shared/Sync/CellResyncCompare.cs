@@ -48,7 +48,8 @@ namespace Shared.Sync
             var reasons = CellResyncReason.None;
             if (host.Cells != client.Cells) reasons |= CellResyncReason.Cells;
             if (host.SolidHash != client.SolidHash) reasons |= CellResyncReason.Solid;
-            if (t.Liquids && PresenceDiffers(host.LiquidStrong, host.LiquidWeak, client.LiquidStrong, client.LiquidWeak))
+            if (t.Liquids && (PresenceDiffers(host.LiquidStrong, host.LiquidWeak, client.LiquidStrong, client.LiquidWeak)
+                || host.LiquidCells != client.LiquidCells || host.LiquidHash != client.LiquidHash))
                 reasons |= CellResyncReason.Liquid;
             if (t.Gases && PresenceDiffers(host.GasStrong, host.GasWeak, client.GasStrong, client.GasWeak))
                 reasons |= CellResyncReason.Gas;

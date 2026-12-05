@@ -23,6 +23,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			if (target == null) return;
 
 			var identity = target.gameObject.AddOrGet<NetworkIdentity>();
+			identity.RegisterIdentity();
 
 			var packet = new BuildingConfigPacket
 			{
@@ -42,16 +43,12 @@ namespace ONI_Together.Patches.World.SideScreen
 		{
 			using var _ = Profiler.Scope();
 
-			DebugConsole.Log($"[SideScreenSyncHelper.SyncThresholdChange] Called for {target?.name ?? "null"}, value={value}");
-
-			if (BuildingConfigPacket.IsApplyingPacket)
-			{
-				DebugConsole.Log("[SideScreenSyncHelper.SyncThresholdChange] IsApplyingPacket=true, skipping");
-				return;
-			}
+			if (BuildingConfigPacket.IsApplyingPacket) return;
+			if (!MultiplayerSession.InActiveSession) return;
 			if (target == null) return;
 
 			var identity = target.AddOrGet<NetworkIdentity>();
+			identity.RegisterIdentity();
 
 			var packet = new BuildingConfigPacket
 			{
@@ -62,8 +59,6 @@ namespace ONI_Together.Patches.World.SideScreen
 				ConfigType = BuildingConfigType.Float
 			};
 
-			DebugConsole.Log($"[SideScreenSyncHelper.SyncThresholdChange] Sending packet: ConfigHash={packet.ConfigHash}, Value={value}");
-
 			if (MultiplayerSession.IsHost) PacketSender.SendToAllClients(packet);
 			else PacketSender.SendToHost(packet);
 		}
@@ -73,9 +68,11 @@ namespace ONI_Together.Patches.World.SideScreen
 			using var _ = Profiler.Scope();
 
 			if (BuildingConfigPacket.IsApplyingPacket) return;
+			if (!MultiplayerSession.InActiveSession) return;
 			if (target == null) return;
 
 			var identity = target.AddOrGet<NetworkIdentity>();
+			identity.RegisterIdentity();
 
 			var packet = new BuildingConfigPacket
 			{
@@ -95,9 +92,11 @@ namespace ONI_Together.Patches.World.SideScreen
 			using var _ = Profiler.Scope();
 
 			if (BuildingConfigPacket.IsApplyingPacket) return;
+			if (!MultiplayerSession.InActiveSession) return;
 			if (target == null) return;
 
 			var identity = target.AddOrGet<NetworkIdentity>();
+			identity.RegisterIdentity();
 
 			var packet = new BuildingConfigPacket
 			{
@@ -117,9 +116,11 @@ namespace ONI_Together.Patches.World.SideScreen
 			using var _ = Profiler.Scope();
 
 			if (BuildingConfigPacket.IsApplyingPacket) return;
+			if (!MultiplayerSession.InActiveSession) return;
 			if (target == null) return;
 
 			var identity = target.AddOrGet<NetworkIdentity>();
+			identity.RegisterIdentity();
 
 			var packet = new BuildingConfigPacket
 			{
@@ -139,6 +140,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			using var _ = Profiler.Scope();
 
 			if (BuildingConfigPacket.IsApplyingPacket) return;
+			if (!MultiplayerSession.InActiveSession) return;
 			if (target == null) return;
 
 			var identity = target.GetNetIdentity();
@@ -209,6 +211,7 @@ namespace ONI_Together.Patches.World.SideScreen
 	        using var _ = Profiler.Scope();
 
             if (BuildingConfigPacket.IsApplyingPacket) return;
+            if (!MultiplayerSession.InActiveSession) return;
             if (target == null) return;
 
             var identity = target.AddOrGet<NetworkIdentity>();
@@ -234,6 +237,7 @@ namespace ONI_Together.Patches.World.SideScreen
 	        using var _ = Profiler.Scope();
 
             if (BuildingConfigPacket.IsApplyingPacket) return;
+            if (!MultiplayerSession.InActiveSession) return;
             if (target == null) return;
 
             var identity = target.AddOrGet<NetworkIdentity>();

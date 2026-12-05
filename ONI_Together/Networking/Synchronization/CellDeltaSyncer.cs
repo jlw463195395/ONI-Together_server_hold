@@ -67,10 +67,17 @@ namespace ONI_Together.Networking.Synchronization
         private static int _mapWorlds = -1;
         private static float _mapFilledAt;
         private static float _nextTick;
-        private static ushort[] _baseElement;
-        private static float[] _baseMass;
-        private static float[] _baseTemperature;
-        private static float _baseAt = -1f;
+        private sealed class TransferBaseline
+        {
+            public ulong PlayerId;
+            public ushort[] Element;
+            public float[] Mass;
+            public float[] Temperature;
+            public float CapturedAt;
+        }
+
+        private const int MaxTransferBaselines = 4;
+        private static readonly List<TransferBaseline> Baselines = new List<TransferBaseline>(MaxTransferBaselines);
         private static long _errors;
         private static string _lastError = "";
 
@@ -98,37 +105,103 @@ namespace ONI_Together.Networking.Synchronization
         /// <summary>The legacy scan is active: drop the per-player shadows (a later switch back starts fresh).</summary>
         public static void Release()
         {
-            if (Clients.Count == 0 && _baseElement == null) return;
+            if (Clients.Count == 0 && Baselines.Count == 0) return;
             Clients.Clear();
-            _baseElement = null;
-            _baseMass = null;
-            _baseTemperature = null;
-            _baseAt = -1f;
+            Baselines.Clear();
         }
 
         /// <summary>SaveHelper.GetWorldSave: the save a joining or hard-synced player is going to load was just written.</summary>
-        public static void OnTransferSaveTaken()
+        public static void OnTransferSaveTaken(ulong playerId = 0)
         {
             try
             {
                 if (!Enabled || !MultiplayerSession.IsHost) return;
                 int count = Grid.CellCount;
                 if (count <= 0) return;
-                if (_baseElement == null || _baseElement.Length != count)
+                float now = Time.unscaledTime;
+                PruneBaselines(now, count);
+
+                TransferBaseline slot = null;
+                if (playerId != 0)
                 {
-                    _baseElement = new ushort[count];
-                    _baseMass = new float[count];
-                    _baseTemperature = new float[count];
+                    for (int i = 0; i < Baselines.Count; i++)
+                    {
+                        if (Baselines[i].PlayerId == playerId)
+                        {
+                            slot = Baselines[i];
+                            break;
+                        }
+                    }
                 }
-                CopyGrid(_baseElement, _baseMass, _baseTemperature);
-                _baseAt = Time.unscaledTime;
+                if (slot == null)
+                {
+                    if (Baselines.Count >= MaxTransferBaselines)
+                    {
+                        slot = Baselines[0];
+                        Baselines.RemoveAt(0);
+                    }
+                    else
+                    {
+                        slot = new TransferBaseline
+                        {
+                            Element = new ushort[count],
+                            Mass = new float[count],
+                            Temperature = new float[count],
+                        };
+                    }
+                    Baselines.Add(slot);
+                }
+                if (slot.Element == null || slot.Element.Length != count)
+                {
+                    slot.Element = new ushort[count];
+                    slot.Mass = new float[count];
+                    slot.Temperature = new float[count];
+                }
+                slot.PlayerId = playerId;
+                CopyGrid(slot.Element, slot.Mass, slot.Temperature);
+                slot.CapturedAt = now;
             }
             catch (Exception ex)
             {
                 _errors++;
                 _lastError = ex.Message;
-                _baseAt = -1f;
             }
+        }
+
+        private static void PruneBaselines(float now, int expectedCount)
+        {
+            for (int i = Baselines.Count - 1; i >= 0; i--)
+            {
+                var b = Baselines[i];
+                if (b.Element == null || b.Element.Length != expectedCount || now - b.CapturedAt > BaselineMaxAgeSeconds)
+                    Baselines.RemoveAt(i);
+            }
+        }
+
+        private static TransferBaseline TakeBaselineFor(ulong playerId, float now, int count)
+        {
+            PruneBaselines(now, count);
+            for (int i = Baselines.Count - 1; i >= 0; i--)
+            {
+                if (Baselines[i].PlayerId == playerId)
+                {
+                    var match = Baselines[i];
+                    Baselines.RemoveAt(i);
+                    return match;
+                }
+            }
+            // Fallback for transfers whose SaveHelper call did not bind a playerId: match oldest unassigned
+            // baseline (FIFO for concurrent joiners), or newest overall if all were tagged.
+            for (int i = 0; i < Baselines.Count; i++)
+            {
+                if (Baselines[i].PlayerId == 0)
+                {
+                    var match = Baselines[i];
+                    Baselines.RemoveAt(i);
+                    return match;
+                }
+            }
+            return Baselines.Count > 0 ? Baselines[Baselines.Count - 1] : null;
         }
 
         private static bool IsReady(MultiplayerPlayer player) =>
@@ -221,11 +294,12 @@ namespace ONI_Together.Networking.Synchronization
                 Mass = new float[count],
                 Temperature = new float[count],
             };
-            if (_baseElement != null && _baseElement.Length == count && _baseAt >= 0f && now - _baseAt <= BaselineMaxAgeSeconds)
+            var baseline = TakeBaselineFor(player.PlayerId, now, count);
+            if (baseline != null)
             {
-                Array.Copy(_baseElement, client.Element, count);
-                Array.Copy(_baseMass, client.Mass, count);
-                Array.Copy(_baseTemperature, client.Temperature, count);
+                Array.Copy(baseline.Element, client.Element, count);
+                Array.Copy(baseline.Mass, client.Mass, count);
+                Array.Copy(baseline.Temperature, client.Temperature, count);
                 client.FromBaseline = true;
             }
             else
@@ -235,7 +309,7 @@ namespace ONI_Together.Networking.Synchronization
             client.Scheduler = new CellChunkScheduler(_map, now);
             client.Budget = new ByteBudget(HighTickSettings.CellBudgetBytesPerSecond, BurstSeconds, now);
             DebugConsole.Log($"[CellDeltaSyncer] player {player.PlayerId} ready: shadow from "
-                + (client.FromBaseline ? $"the save baseline ({now - _baseAt:F0} s old)" : "the current grid"));
+                + (client.FromBaseline ? $"the save baseline ({now - baseline.CapturedAt:F0} s old)" : "the current grid"));
             return client;
         }
 
@@ -320,19 +394,19 @@ namespace ONI_Together.Networking.Synchronization
         /// <summary>Sends the queued updates in the legacy batcher's MTU-safe packet sizes.</summary>
         private static void Flush(Client client, bool lan)
         {
-            int overhead = SendBatches(client, client.Reliable, lan ? 32 : 128, PacketSendMode.Reliable)
-                + SendBatches(client, client.Unreliable, lan ? 32 : 60, PacketSendMode.Unreliable);
+            int overhead = SendBatches(client, client.Reliable, lan ? 32 : 128, PacketSendMode.Reliable, allowElementChange: true)
+                + SendBatches(client, client.Unreliable, lan ? 32 : 60, PacketSendMode.Unreliable, allowElementChange: false);
             client.Budget.Spend(overhead);
         }
 
-        private static int SendBatches(Client client, List<WorldUpdatePacket.CellUpdate> updates, int perPacket, PacketSendMode mode)
+        private static int SendBatches(Client client, List<WorldUpdatePacket.CellUpdate> updates, int perPacket, PacketSendMode mode, bool allowElementChange)
         {
             if (updates.Count == 0) return 0;
             int packets = 0;
             for (int i = 0; i < updates.Count; i += perPacket)
             {
                 int count = Math.Min(perPacket, updates.Count - i);
-                var packet = new WorldUpdatePacket();
+                var packet = new WorldUpdatePacket { AllowElementChange = allowElementChange };
                 for (int j = 0; j < count; j++)
                     packet.Updates.Add(updates[i + j]);
                 PacketSender.SendToPlayer(client.Player.PlayerId, packet, mode);
@@ -382,7 +456,7 @@ namespace ONI_Together.Networking.Synchronization
                 ["mode"] = Enabled ? "interest" : "legacy",
                 ["chunks"] = _map?.Count ?? 0,
                 ["clients"] = clients,
-                ["baselineAgeS"] = _baseAt >= 0f ? Math.Round(Time.unscaledTime - _baseAt, 1) : -1.0,
+                ["baselineAgeS"] = Baselines.Count > 0 ? Math.Round(Time.unscaledTime - Baselines[Baselines.Count - 1].CapturedAt, 1) : -1.0,
                 ["errors"] = _errors,
                 ["lastError"] = _lastError,
                 // SyncStats.Gas: the legacy scan's last run, or this syncer's last tick (all players)

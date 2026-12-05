@@ -45,6 +45,11 @@ namespace ONI_Together.SharedUniverse
 		private int _defaultOwnerFrame = -1;
 		private string _defaultOwnerCached = ResearchRouting.Unowned;
 		private string _hostDefaultOwner = ResearchRouting.Unowned;
+		private int _snapshotVersion;
+		private int _lastAppliedVersion;
+		private string _pendingLocalOwner;
+		private string _pendingLocalTarget;
+		private float _pendingLocalUntil;
 		private readonly Dictionary<string, string> _hostNames = new Dictionary<string, string>(System.StringComparer.Ordinal);
 		private readonly Dictionary<string, TechInstance> _activeCache = new Dictionary<string, TechInstance>(System.StringComparer.Ordinal);
 
@@ -265,7 +270,11 @@ namespace ONI_Together.SharedUniverse
 				SetTargetFor(owner, target);
 				return;
 			}
-			Model.SetTarget(owner, target); // until the host answers
+			string normalizedTarget = string.IsNullOrEmpty(target) ? null : target;
+			Model.SetTarget(owner, normalizedTarget); // optimistic until host replies
+			_pendingLocalOwner = owner;
+			_pendingLocalTarget = normalizedTarget;
+			_pendingLocalUntil = UnityEngine.Time.unscaledTime + 2.5f;
 			Invalidate();
 			NotifyResearchCenters();
 			if (MultiplayerSession.InActiveSession)
@@ -313,7 +322,7 @@ namespace ONI_Together.SharedUniverse
 		/// <summary>HOST: every owner's target and the points of every tech being researched.</summary>
 		public PlayerResearchSnapshot BuildSnapshot()
 		{
-			var s = new PlayerResearchSnapshot { Mode = Model.Mode, DefaultOwner = DefaultOwner() };
+			var s = new PlayerResearchSnapshot { Version = ++_snapshotVersion, Mode = Model.Mode, DefaultOwner = DefaultOwner() };
 			var techs = new HashSet<string>();
 			foreach (var e in Model.Entries())
 			{
@@ -344,6 +353,13 @@ namespace ONI_Together.SharedUniverse
 		/// <summary>CLIENT: copies the host's state and progress, then mirrors the local player's target.</summary>
 		public void ApplyHost(PlayerResearchSnapshot s)
 		{
+			if (s == null)
+				return;
+			if (s.Version > 0 && s.Version < _lastAppliedVersion)
+				return;
+			if (s.Version > 0)
+				_lastAppliedVersion = s.Version;
+
 			TryResolve();
 			_resolved = true;
 			_hostDefaultOwner = s.DefaultOwner ?? ResearchRouting.Unowned;
@@ -354,6 +370,22 @@ namespace ONI_Together.SharedUniverse
 			string before = Model.Mode + Model.Describe(null);
 			Model.Mode = s.Mode;
 			Model.ReplaceAll(s.Targets());
+
+			// Guard an in-flight local target click against an earlier unreliable periodic snapshot arriving before host's reliable reply.
+			if (!string.IsNullOrEmpty(_pendingLocalOwner))
+			{
+				string hostTarget = Model.TargetOf(_pendingLocalOwner);
+				if (hostTarget == _pendingLocalTarget || UnityEngine.Time.unscaledTime >= _pendingLocalUntil)
+				{
+					_pendingLocalOwner = null;
+					_pendingLocalTarget = null;
+					_pendingLocalUntil = 0f;
+				}
+				else
+				{
+					Model.SetTarget(_pendingLocalOwner, _pendingLocalTarget);
+				}
+			}
 			Invalidate();
 			var research = Research.Instance;
 			if (research != null)

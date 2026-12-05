@@ -64,13 +64,34 @@ namespace ONI_Together.Networking.Components
 		private float[] _shadowLiquidTemp;
 		private byte[] _shadowLiquidDirection;
 
-		// Fast-path state: per-cell time of last immediate emit (regardless of
-		// conduit type since gas/liquid pipes never coexist in the same cell),
-		// and an accumulator that LateUpdate flushes once per frame to coalesce
-		// bursts (e.g. a reservoir dumping into many cells in a single Sim200ms
-		// tick) into a single Reliable packet.
-		private float[] _lastImmediateEmit;
+		// Fast-path state: separate per-cell immediate emit timestamps for gas and liquid
+		// conduits (both conduit layers can coexist on the same cell), plus an accumulator
+		// that LateUpdate flushes once per frame to coalesce bursts into Reliable packets.
+		private float[] _lastImmediateEmitGas;
+		private float[] _lastImmediateEmitLiquid;
+		private int _forceRefreshCounter;
 		private readonly List<ConduitCellUpdate> _pendingImmediate = new List<ConduitCellUpdate>(64);
+
+		public static void ResetOnLevelLoad()
+		{
+			var inst = Instance;
+			if (inst == null) return;
+			inst._initialized = false;
+			inst._lastSyncTime = 0f;
+			inst._lastForceRefresh = 0f;
+			inst._forceRefreshCounter = 0;
+			inst._shadowGasElement = null;
+			inst._shadowGasMass = null;
+			inst._shadowGasTemp = null;
+			inst._shadowGasDirection = null;
+			inst._shadowLiquidElement = null;
+			inst._shadowLiquidMass = null;
+			inst._shadowLiquidTemp = null;
+			inst._shadowLiquidDirection = null;
+			inst._lastImmediateEmitGas = null;
+			inst._lastImmediateEmitLiquid = null;
+			inst._pendingImmediate.Clear();
+		}
 
 		// Reusable scratch HashSet so the per-cell visibility check does not
 		// allocate. GetClientsViewingCell clears it for us.
@@ -136,9 +157,8 @@ namespace ONI_Together.Networking.Components
 			var ws = WorldStateSyncer.Instance;
 			if (ws == null) return;
 
-			// Lazy-init shadow arrays. First pass primes the shadow and emits
-			// nothing — avoids broadcasting the whole map on session start.
-			if (_shadowGasElement == null)
+			// Lazy-init or re-allocate shadow arrays if Grid.CellCount changed after a save reload.
+			if (_shadowGasElement == null || _shadowGasElement.Length != Grid.CellCount)
 			{
 				_shadowGasElement = new int[Grid.CellCount];
 				_shadowGasMass = new float[Grid.CellCount];
@@ -148,7 +168,8 @@ namespace ONI_Together.Networking.Components
 				_shadowLiquidMass = new float[Grid.CellCount];
 				_shadowLiquidTemp = new float[Grid.CellCount];
 				_shadowLiquidDirection = new byte[Grid.CellCount];
-				_lastImmediateEmit = new float[Grid.CellCount];
+				_lastImmediateEmitGas = new float[Grid.CellCount];
+				_lastImmediateEmitLiquid = new float[Grid.CellCount];
 				PrimeShadow(gasFlow, (int)ObjectLayer.GasConduit, _shadowGasElement, _shadowGasMass, _shadowGasTemp, _shadowGasDirection);
 				PrimeShadow(liquidFlow, (int)ObjectLayer.LiquidConduit, _shadowLiquidElement, _shadowLiquidMass, _shadowLiquidTemp, _shadowLiquidDirection);
 				_lastForceRefresh = Time.unscaledTime;
@@ -156,7 +177,12 @@ namespace ONI_Together.Networking.Components
 			}
 
 			bool forceRefresh = (Time.unscaledTime - _lastForceRefresh) >= FORCE_REFRESH_INTERVAL;
-			if (forceRefresh) _lastForceRefresh = Time.unscaledTime;
+			bool includeEmptyOnForce = false;
+			if (forceRefresh)
+			{
+				_lastForceRefresh = Time.unscaledTime;
+				includeEmptyOnForce = (++_forceRefreshCounter % 3) == 0;
+			}
 
 			_viewportListScratch.Clear();
 			ws.GetActiveClientViewports(_viewportListScratch);
@@ -203,11 +229,11 @@ namespace ONI_Together.Networking.Components
 						if (hasGas)
 							MaybeQueueCell(gasFlow, cell, ConduitContentsPacket.CONDUIT_GAS,
 								_shadowGasElement, _shadowGasMass, _shadowGasTemp, _shadowGasDirection,
-								_cellUpdateScratch, forceRefresh);
+								_cellUpdateScratch, forceRefresh, includeEmptyOnForce);
 						if (hasLiquid)
 							MaybeQueueCell(liquidFlow, cell, ConduitContentsPacket.CONDUIT_LIQUID,
 								_shadowLiquidElement, _shadowLiquidMass, _shadowLiquidTemp, _shadowLiquidDirection,
-								_cellUpdateScratch, forceRefresh);
+								_cellUpdateScratch, forceRefresh, includeEmptyOnForce);
 
 						if (_cellUpdateScratch.Count == 0)
 							continue;
@@ -275,7 +301,7 @@ namespace ONI_Together.Networking.Components
 		// unconditionally during a force-refresh tick (catches packet drops).
 		private static void MaybeQueueCell(ConduitFlow flow, int cell, byte conduitType,
 			int[] shadowEl, float[] shadowMass, float[] shadowTemp, byte[] shadowDirection,
-			List<ConduitCellUpdate> updates, bool forceRefresh)
+			List<ConduitCellUpdate> updates, bool forceRefresh, bool includeEmptyOnForce)
 		{
 			var c = flow.GetContents(cell);
 			int el = (int)c.element;
@@ -294,10 +320,10 @@ namespace ONI_Together.Networking.Components
 					|| direction != shadowDirection[cell];
 				if (!changed) return;
 			}
-			else if (c.mass <= 0f && shadowEl[cell] == 0 && shadowMass[cell] <= 0f)
+			else if (!includeEmptyOnForce && c.mass <= 0f && shadowEl[cell] == 0 && shadowMass[cell] <= 0f)
 			{
-				// Force tick on a cell that has been empty and was last
-				// broadcast as empty — no point re-asserting "still empty".
+				// Skip re-asserting still-empty cells on ordinary force ticks, but sweep them every 3rd force tick
+				// (~13.5s) so a dropped non-empty -> empty packet cannot leave a ghost blob in a client's pipe forever.
 				return;
 			}
 
@@ -393,12 +419,14 @@ namespace ONI_Together.Networking.Components
 				if (!MultiplayerSession.IsHost) return;
 				if (MultiplayerSession.ConnectedPlayers.Count == 0) return;
 				if (!_initialized || Time.unscaledTime - _initializationTime < INITIAL_DELAY) return;
-				if (_lastImmediateEmit == null) return; // sweep hasn't lazy-init'd yet
-				if (!Grid.IsValidCell(cell)) return;
+				float[] emitTimes = conduitType == ConduitContentsPacket.CONDUIT_GAS
+					? _lastImmediateEmitGas
+					: _lastImmediateEmitLiquid;
+				if (emitTimes == null || !Grid.IsValidCell(cell) || cell >= emitTimes.Length) return;
 
 				float now = Time.unscaledTime;
-				if (now - _lastImmediateEmit[cell] < IMMEDIATE_RATE_LIMIT) return;
-				_lastImmediateEmit[cell] = now;
+				if (now - emitTimes[cell] < IMMEDIATE_RATE_LIMIT) return;
+				emitTimes[cell] = now;
 
 				// Keep the sweep's shadow in lockstep so the next 1.5 s tick
 				// doesn't re-broadcast the same state.

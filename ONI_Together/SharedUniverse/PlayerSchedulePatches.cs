@@ -15,21 +15,54 @@ namespace ONI_Together.SharedUniverse
 		[HarmonyPatch(typeof(ScheduleManager), "OnAddDupe")]
 		internal static class ScheduleManager_OnAddDupe_Patch
 		{
-			public static bool Prefix(MinionIdentity minion)
+			public static bool Prefix(MinionIdentity minion, out bool __state)
 			{
+				__state = false;
+				if (minion == null)
+					return true;
+
+				// On clients, spawning a replicated minion must NEVER bounce a ScheduleAssignmentPacket
+				// back to the host (which would pull newly claimed/printed dupes back into Schedule 0).
+				bool isClient = MultiplayerSession.IsClient && MultiplayerSession.InActiveSession;
+				if (isClient && !ScheduleAssignmentPacket.IsApplying)
+				{
+					ScheduleAssignmentPacket.IsApplying = true;
+					__state = true;
+				}
+
 				var state = PlayerScheduleState.Instance;
-				if (state == null || minion == null || !state.IsPerPlayer)
+				if (state == null || !state.IsPerPlayer)
 					return true;
 				var dupe = minion.GetComponent<Schedulable>();
 				if (dupe == null || dupe.GetSchedule() != null)
 					return true;
 				if (minion.model == GameTags.Minions.Models.Bionic)
 				{
-					// Vanilla creates a Bionic default schedule on the first bionic dupe; if a client does
-					// that locally before the host's ScheduleAddPacket arrives, both peers broadcast it and
-					// swap schedule indices. Keep the bionic dupe on schedules[0] locally until the host's
-					// ScheduleAddPacket + ScheduleAssignmentPacket arrive.
-					if (MultiplayerSession.IsClient && MultiplayerSession.InActiveSession)
+					// Vanilla creates a single global unowned Bionic schedule on the first bionic dupe.
+					// Keep clients on schedules[0] locally until the host's ScheduleAddPacket + ScheduleAssignmentPacket
+					// arrive; on the host, create/reuse an owner-tagged 72-block Bionic schedule per player.
+					if (isClient)
+					{
+						var schedules = ScheduleManager.Instance?.schedules;
+						if (schedules != null && schedules.Count > 0)
+							state.Move(dupe, schedules[0], broadcast: false);
+						return false;
+					}
+					if (state.IsAuthority)
+					{
+						var bionic = state.GetOrCreateBionicSchedule(PerPlayerOwnership.OwnerOf(minion.gameObject));
+						if (bionic != null)
+						{
+							state.Move(dupe, bionic, broadcast: true);
+							return false;
+						}
+					}
+					return true;
+				}
+				var home = state.HomeScheduleOf(PerPlayerOwnership.OwnerOf(minion.gameObject));
+				if (home == null)
+				{
+					if (isClient)
 					{
 						var schedules = ScheduleManager.Instance?.schedules;
 						if (schedules != null && schedules.Count > 0)
@@ -38,11 +71,14 @@ namespace ONI_Together.SharedUniverse
 					}
 					return true;
 				}
-				var home = state.HomeScheduleOf(PerPlayerOwnership.OwnerOf(minion.gameObject));
-				if (home == null)
-					return true;
 				state.Move(dupe, home, broadcast: state.IsAuthority);
 				return false;
+			}
+
+			public static void Finalizer(bool __state)
+			{
+				if (__state)
+					ScheduleAssignmentPacket.IsApplying = false;
 			}
 		}
 
@@ -72,7 +108,7 @@ namespace ONI_Together.SharedUniverse
 				{
 					var home = state.HomeScheduleOf(PerPlayerOwnership.OwnerOf(dupe.gameObject));
 					if (home != null)
-						state.Move(dupe, home, broadcast: false);
+						state.Move(dupe, home, broadcast: state.IsAuthority);
 				}
 				ScheduleUi.Refresh();
 			}

@@ -20,6 +20,7 @@ namespace ONI_Together.SharedUniverse
 				__instance.gameObject.AddOrGet<WorldImmigrationState>();
 				__instance.gameObject.AddOrGet<PlayerResearchState>();
 				__instance.gameObject.AddOrGet<PlayerScheduleState>();
+				__instance.gameObject.AddOrGet<PlayerDefaultsState>();
 				__instance.gameObject.AddOrGet<PodMailState>();
 			}
 		}

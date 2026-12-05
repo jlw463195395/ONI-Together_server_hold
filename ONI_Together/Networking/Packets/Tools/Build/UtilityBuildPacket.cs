@@ -1,3 +1,4 @@
+using HarmonyLib;
 using Newtonsoft.Json;
 using ONI_Together.DebugTools;
 using ONI_Together.Misc;
@@ -22,6 +23,7 @@ namespace ONI_Together.Networking.Packets.Tools.Build
 		/// Use in patches to prevent recursion when applying tool changes.
 		/// </summary>
 		public static bool ProcessingIncoming { get; private set; } = false;
+		public static PrioritySetting IncomingPriority { get; private set; }
 
 		public ulong[] PathChunks;
 		public List<string> MaterialTags = [];
@@ -152,14 +154,9 @@ namespace ONI_Together.Networking.Packets.Tools.Build
 			///mirrored from BuildMenu OnRecipeElementsFullySelected
 			BaseUtilityBuildTool tool = def.BuildingComplete.TryGetComponent<Wire>(out _) ? WireBuildTool.Instance : UtilityBuildTool.Instance;
 
-			if(PlanScreen.Instance?.ProductInfoScreen?.materialSelectionPanel?.PriorityScreen == null)
-			{
-				PlanScreen.Instance.CopyBuildingOrder(def,FacadeID);
-				PlanScreen.Instance.OnActiveToolChanged(SelectTool.Instance);
-			}
-
 			///caching existing stuff on the tool
 			var cachedDef = tool.def;
+			var cachedFacade = tool.facadeID;
 			List<BaseUtilityBuildTool.PathNode> cachedPath = tool.path != null ? [.. tool.path] : [];
 			IList<Tag> cachedMaterials = tool.selectedElements != null ? [.. tool.selectedElements] : [];
 			var cachedMgr = tool.conduitMgr;
@@ -167,10 +164,12 @@ namespace ONI_Together.Networking.Packets.Tools.Build
 			IHaveUtilityNetworkMgr conduitManagerHaver = def.BuildingComplete.GetComponent<IHaveUtilityNetworkMgr>();
 
 			tool.def = def;
+			tool.facadeID = string.IsNullOrEmpty(FacadeID) ? "DEFAULT_FACADE" : FacadeID;
 			tool.path = path;
 			tool.selectedElements = selected_elements;
 			tool.conduitMgr = conduitManagerHaver.GetNetworkManager();
 
+			IncomingPriority = Priority;
 			ProcessingIncoming = true;
 			bool cachedInstantBuildMode = DebugHandler.InstantBuildMode;
 			DebugHandler.InstantBuildMode = InstantBuild;
@@ -199,10 +198,35 @@ namespace ONI_Together.Networking.Packets.Tools.Build
 				DebugHandler.InstantBuildMode = cachedInstantBuildMode;
 				ProcessingIncoming = false;
 				tool.def = cachedDef;
+				tool.facadeID = cachedFacade;
 				tool.path = cachedPath;
 				tool.selectedElements = cachedMaterials;
 				tool.conduitMgr = cachedMgr;
 			}
+		}
+	}
+
+	/// <summary>
+	/// BaseUtilityBuildTool.BuildPath() calls PlanScreen.Instance.GetBuildingPriority() directly, which
+	/// throws NullReferenceException if the local player has never opened PlanScreen yet. Return the
+	/// incoming packet's priority during remote utility builds without hijacking PlanScreen or active tool.
+	/// </summary>
+	[HarmonyPatch(typeof(PlanScreen), nameof(PlanScreen.GetBuildingPriority))]
+	internal static class PlanScreen_GetBuildingPriority_UtilityPatch
+	{
+		public static bool Prefix(PlanScreen __instance, ref PrioritySetting __result)
+		{
+			if (UtilityBuildPacket.ProcessingIncoming)
+			{
+				__result = UtilityBuildPacket.IncomingPriority;
+				return false;
+			}
+			if (__instance?.ProductInfoScreen?.materialSelectionPanel?.PriorityScreen == null)
+			{
+				__result = new PrioritySetting(PriorityScreen.PriorityClass.basic, 5);
+				return false;
+			}
+			return true;
 		}
 	}
 }

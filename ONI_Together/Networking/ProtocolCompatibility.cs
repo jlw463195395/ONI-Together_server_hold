@@ -68,7 +68,12 @@ namespace ONI_Together.Networking
 		// adds full-world duplicant StatusItemsSyncer with per-world alert notifications, door cleanup/sealing/open-state sync, and gas-element resync.
 		// Version 19 replaces runtime-dependent string.GetHashCode() wire/config/OxySync/NetId hashes with cross-runtime deterministic FNV-1a (Shared.Helpers.DeterministicHash.Hash32)
 		// for full Mono <-> .NET CoreCLR (oni-moono) wire interoperability, plus zero-allocation packet/OxySync/reconciler hot-path optimizations and Blueprints integration.
-		public const int CurrentProtocolVersion = 19;
+		// Version 20 fixes thin-liquid/overpressure-vent cell sync (disables legacy SimMessagesPatch under CellDeltaSyncer, adds AllowElementChange to WorldUpdatePacket,
+		// lowers FallingWater droplet threshold to 5g, adds ExhaustClientPatch, adds per-chunk LiquidCells/LiquidHash with 5g/50g thresholds to CellResyncDigest),
+		// adds per-player colony defaults & policies (PlayerDefaultsStatePacket/RequestPacket: personal priorities, default forbidden consumables, Enable Proximity,
+		// Auto-Disinfect toggle/threshold, LogicAlarm pause/zoom scoping, Bionic per-owner schedules, management table owner filtering on Priorities/Consumables/Vitals/Skills),
+		// adds monotonic Version to PlayerResearchSnapshot (format v2), and fixes tool relay/slider leak/conduit/reactor/vitals/OxySync cleanup bugs.
+		public const int CurrentProtocolVersion = 20;
 
 		private static int? _packetFingerprint;
 		private static string _modVersion;

@@ -96,7 +96,10 @@ namespace ONI_Together.SharedUniverse
 
 		public static int StartWorldId()
 		{
-			var start = ClusterManager.Instance != null ? ClusterManager.Instance.GetStartWorld() : null;
+			var cm = ClusterManager.Instance;
+			if (cm == null || cm.WorldContainers == null || cm.WorldContainers.Count == 0)
+				return -1;
+			var start = cm.GetStartWorld();
 			return start != null ? start.id : -1;
 		}
 

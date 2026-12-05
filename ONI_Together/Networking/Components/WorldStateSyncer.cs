@@ -78,6 +78,18 @@ namespace ONI_Together.Networking.Components
 			Instance = this;
 		}
 
+		public static void ResetOnLevelLoad()
+		{
+			var inst = Instance;
+			if (inst == null) return;
+			inst._initialized = false;
+			inst._lastSyncTime = 0f;
+			inst._lastGasSyncTime = 0f;
+			inst._bgScanIndex = 0;
+			inst._shadowElements = null;
+			inst._shadowMass = null;
+		}
+
 		public void UpdateClientView(ulong userId, int minX, int minY, int maxX, int maxY)
 		{
 			using var _ = Profiler.Scope();
@@ -786,8 +798,8 @@ namespace ONI_Together.Networking.Components
 
 			if (Grid.WidthInCells == 0 || Grid.HeightInCells == 0) return;
 
-			// Initialize Shadow Grid if needed
-			if (_shadowElements == null)
+			// Initialize or re-allocate Shadow Grid if needed (e.g. after save reload to a differently sized map)
+			if (_shadowElements == null || _shadowElements.Length != Grid.CellCount)
 			{
 				_shadowElements = new ushort[Grid.CellCount];
 				_shadowMass = new float[Grid.CellCount];

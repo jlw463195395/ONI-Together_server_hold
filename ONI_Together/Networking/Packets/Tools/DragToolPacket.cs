@@ -44,16 +44,22 @@ namespace ONI_Together.Networking.Packets.Tools
 		public Vector3 downPos, upPos;
 		public int cell, distFromOrigin;
 		private PrioritySetting Priority;
+		private bool _captured;
 
 		public virtual void Serialize(BinaryWriter writer)
 		{
 			using var _ = Profiler.Scope();
 
-			if (ToolMenu.Instance?.PriorityScreen != null)
-				Priority = ToolMenu.Instance.PriorityScreen.GetLastSelectedPriority();
+			// Capture local UI state only once on the originating peer so host relay never clobbers sender's priority/filters.
+			if (!_captured)
+			{
+				if (ToolMenu.Instance?.PriorityScreen != null)
+					Priority = ToolMenu.Instance.PriorityScreen.GetLastSelectedPriority();
 
-			if(ToolInstance is FilteredDragTool filteredToolInstance)
-				StoreFilterData(filteredToolInstance);
+				if (ToolInstance is FilteredDragTool filteredToolInstance)
+					StoreFilterData(filteredToolInstance);
+				_captured = true;
+			}
 
 			if (ToolInstance is FilteredDragTool)
 			{
@@ -107,6 +113,7 @@ namespace ONI_Together.Networking.Packets.Tools
 			}
 
 			Priority = new PrioritySetting((PriorityScreen.PriorityClass)reader.ReadInt32(), reader.ReadInt32());
+			_captured = true;
 		}
 
 		public virtual void OnDispatched()
@@ -124,10 +131,10 @@ namespace ONI_Together.Networking.Packets.Tools
 			HashSet<string>  cachedFilters        = [];
 			if (isFilteredTool)
 			{
-				cachedFilters = cachedFilters = filteredToolInstance.currentFilters
+				cachedFilters = filteredToolInstance.currentFilters
 					.Where(t => t.state == ToolParameterMenu.ToggleState.On)
 					.Select(t => t.name)
-					.ToHashSet(); ;
+					.ToHashSet();
 				ApplyFilterData(filteredToolInstance, currentFilterTargets);
 			}
 
@@ -137,8 +144,7 @@ namespace ONI_Together.Networking.Packets.Tools
 			if (hasPriorityScreen)
 			{
 				prioritySetting = priorityScreen.lastSelectedPriority;
-				if (MultiplayerSession.IsHost)
-					priorityScreen.lastSelectedPriority = Priority;
+				priorityScreen.lastSelectedPriority = Priority;
 			}
 			else
 			{
@@ -179,7 +185,7 @@ namespace ONI_Together.Networking.Packets.Tools
 					if (n <= 5 || n % 100 == 0)
 						DebugConsole.LogWarning($"[DragTool] ProcessingIncoming restored after exception #{n}");
 				}
-				if (hasPriorityScreen && MultiplayerSession.IsHost)
+				if (hasPriorityScreen)
 					priorityScreen.lastSelectedPriority = prioritySetting;
 
 				if (isFilteredTool)
@@ -214,6 +220,7 @@ namespace ONI_Together.Networking.Packets.Tools
 		{
 			using var _ = Profiler.Scope();
 
+			currentFilterTargets.Clear();
 			foreach (var target in tool.currentFilters)
 			{
 				if (target.state == ToolParameterMenu.ToggleState.On)

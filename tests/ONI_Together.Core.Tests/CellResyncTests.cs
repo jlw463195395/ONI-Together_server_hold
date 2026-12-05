@@ -10,6 +10,7 @@ static class CellResyncTests
         ("resync digest: solid layout hash and wire round trip", DigestSolidAndWire),
         ("resync compare: tolerances absorb noise and flag drift", CompareTolerances),
         ("resync compare: cells, solid layout and element presence", CompareStructure),
+        ("resync compare: thin liquid overpressure vent, bead lock, and 50t neighbor", CompareThinLiquids),
         ("resync tracker: confirmation, cooldown doubling, reset after a held repair", TrackerCooldown),
         ("resync tracker: direct queueing dedupes and survives drops", TrackerQueue),
         ("resync planner: rechecks, viewport oldest first, then the world rotation", CellResyncPlannerTests.Order),
@@ -150,6 +151,56 @@ static class CellResyncTests
         Equal(CellResyncReason.Solid | CellResyncReason.Mass, CellResyncCompare.Classify(h, c, t, out _));
         Equal("solid+mass", CellResyncReasons.Format(CellResyncReason.Solid | CellResyncReason.Mass));
         Equal("none", CellResyncReasons.Format(CellResyncReason.None));
+    }
+
+    static void CompareThinLiquids()
+    {
+        var t = CellResyncTolerances.Default;
+
+        // 1. Standalone 700g overpressure vent water on host vs gas-only on client -> must flag Liquid.
+        var hostVent = new CellResyncDigestBuilder();
+        hostVent.Add(10, 5, CellPhase.Liquid, 0.7f, 295f);
+        hostVent.Add(11, 70, CellPhase.Gas, 2.0f, 295f);
+        var clientVent = new CellResyncDigestBuilder();
+        clientVent.Add(10, 70, CellPhase.Gas, 2.0f, 295f);
+        clientVent.Add(11, 70, CellPhase.Gas, 2.0f, 295f);
+        var hd = hostVent.Finish();
+        var cd = clientVent.Finish();
+        Equal((ushort)1, hd.LiquidCells);
+        Equal((ushort)0, cd.LiquidCells);
+        Equal(CellResyncReason.Liquid, CellResyncCompare.Classify(hd, cd, t, out _));
+
+        // 2. 700g vent water sitting in the same 16x16 chunk as a 50-ton water reservoir -> LiquidCells & LiquidHash catch it!
+        var hostPool = new CellResyncDigestBuilder();
+        var clientPool = new CellResyncDigestBuilder();
+        for (int i = 0; i < 50; i++)
+        {
+            hostPool.Add(100 + i, 5, CellPhase.Liquid, 1000f, 295f);
+            clientPool.Add(100 + i, 5, CellPhase.Liquid, 1000f, 295f);
+        }
+        hostPool.Add(10, 5, CellPhase.Liquid, 0.7f, 295f);
+        clientPool.Add(10, 70, CellPhase.Gas, 2.0f, 295f);
+        Equal(CellResyncReason.Liquid, CellResyncCompare.Classify(hostPool.Finish(), clientPool.Finish(), t, out _));
+
+        // 3. 30g micro bead liquid lock -> caught by LiquidCells/LiquidHash even when below 50g strong threshold.
+        var hostBead = new CellResyncDigestBuilder();
+        hostBead.Add(20, 6, CellPhase.Liquid, 0.03f, 295f);
+        var clientBead = new CellResyncDigestBuilder();
+        clientBead.Add(20, 0, CellPhase.Vacuum, 0f, 0f);
+        Equal(CellResyncReason.Liquid, CellResyncCompare.Classify(hostBead.Finish(), clientBead.Finish(), t, out _));
+
+        // 4. Same 700g water displaced by 1 cell -> LiquidHash catches the position drift.
+        var moved = new CellResyncDigestBuilder();
+        moved.Add(11, 5, CellPhase.Liquid, 0.7f, 295f);
+        moved.Add(10, 70, CellPhase.Gas, 2.0f, 295f);
+        Equal(CellResyncReason.Liquid, CellResyncCompare.Classify(hd, moved.Finish(), t, out _));
+
+        // 5. Sub-4g trace evaporation dust stays below thresholds (no false-positive churn).
+        var hostDust = new CellResyncDigestBuilder();
+        hostDust.Add(10, 5, CellPhase.Liquid, 0.004f, 295f);
+        var clientDust = new CellResyncDigestBuilder();
+        clientDust.Add(10, 0, CellPhase.Vacuum, 0f, 0f);
+        Equal(CellResyncReason.None, CellResyncCompare.Classify(hostDust.Finish(), clientDust.Finish(), t, out _));
     }
 
     static void TrackerCooldown()
