@@ -90,20 +90,36 @@ namespace ONI_Together.Networking.Packets.Events
 				type = NotificationType.Bad;
 			}
 
+			// Plain Notification instances cannot satisfy MessageNotification casts on click or Custom prefab lookups.
+			if (type == NotificationType.Messages || type == NotificationType.Custom)
+				type = NotificationType.Neutral;
+
 			Transform clickFocus = null;
+			string notifierLabel = null;
 			if (EntityNetId != 0 && NetworkIdentityRegistry.TryGet(EntityNetId, out var entityId) && entityId != null)
+			{
 				clickFocus = entityId.transform;
+				notifierLabel = entityId.gameObject.GetProperName();
+				if (string.IsNullOrEmpty(notifierLabel))
+					notifierLabel = entityId.gameObject.name;
+			}
 
 			Notification.ClickCallback customClick = null;
 			if (clickFocus == null && WorldId >= 0)
 			{
 				int targetWorld = WorldId;
+				var world = ClusterManager.Instance != null ? ClusterManager.Instance.GetWorld(targetWorld) : null;
+				if (string.IsNullOrEmpty(notifierLabel) && world != null)
+					notifierLabel = world.GetComponent<ClusterGridEntity>()?.Name;
 				customClick = _ =>
 				{
 					if (ClusterManager.Instance != null && ClusterManager.Instance.GetWorld(targetWorld) != null)
 						ClusterManager.Instance.SetActiveWorld(targetWorld);
 				};
 			}
+
+			if (string.IsNullOrEmpty(notifierLabel))
+				notifierLabel = Title ?? string.Empty;
 
 			string tooltipText = string.IsNullOrEmpty(Text) ? (Title ?? string.Empty) : Text;
 			var notification = new Notification(
@@ -120,15 +136,22 @@ namespace ONI_Together.Networking.Packets.Events
 				clear_on_click: false,
 				show_dismiss_button: true);
 
-			// Critical: NotificationScreen.AddNotification bypasses Notifier.Add, so Time must be
-			// stamped explicitly or NotificationScreen.Update deletes the notification on the very next frame!
+			// Critical: NotifierName MUST be non-null because NotificationExtensions.ReduceMessages
+			// indexes a Dictionary by notification.NotifierName when notifications share a titleText.
+			notification.NotifierName = "• " + notifierLabel;
+
+			// Stamp Time/GameTime explicitly so NotificationScreen.Update does not expire it on the next frame.
 			notification.Time = KTime.Instance != null ? KTime.Instance.UnscaledGameTime : 0f;
 			notification.GameTime = UnityEngine.Time.time;
 
 			IsApplying = true;
 			try
 			{
-				NotificationScreen.Instance?.AddNotification(notification);
+				// Route through NotificationManager when available so clicking the dismiss (X) button removes it cleanly.
+				if (NotificationManager.Instance != null)
+					NotificationManager.Instance.AddNotification(notification);
+				else
+					NotificationScreen.Instance?.AddNotification(notification);
 			}
 			finally
 			{

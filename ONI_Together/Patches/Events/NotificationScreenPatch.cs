@@ -19,6 +19,7 @@ namespace ONI_Together.Patches.Events
 
 			if (!MultiplayerSession.IsHostInSession || NotificationPacket.IsApplying) return;
 			if (notification == null) return;
+			if (notification.Type == NotificationType.Tutorial || notification.Type == NotificationType.Custom) return;
 
 			// StatusItem-backed notifications on synced entities (e.g. Suffocating, Starving, Scalding,
 			// Entombed, Overheated) are driven directly on clients by StatusItemsSyncer with live add/remove
@@ -90,6 +91,22 @@ namespace ONI_Together.Patches.Events
 		{
 			if (MultiplayerSession.IsClient)
 				NotificationPacket.FlushPending();
+		}
+	}
+
+	[HarmonyPatch(typeof(NotificationExtensions), nameof(NotificationExtensions.ReduceMessages))]
+	public static class NotificationExtensions_ReduceMessages_Patch
+	{
+		public static void Prefix(List<Notification> notifications)
+		{
+			if (notifications == null)
+				return;
+			for (int i = 0; i < notifications.Count; i++)
+			{
+				var n = notifications[i];
+				if (n != null && n.NotifierName == null)
+					n.NotifierName = "• " + (n.titleText ?? string.Empty);
+			}
 		}
 	}
 }
