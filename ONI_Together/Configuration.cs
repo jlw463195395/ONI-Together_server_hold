@@ -485,10 +485,10 @@ namespace ONI_Together
         [JsonProperty] public int CellResyncBatchSize { get; set; } = 12;
         [JsonProperty] public int CellResyncRecheckMs { get; set; } = 5000;
         [JsonProperty] public float CellResyncMassTolerance { get; set; } = 0.05f;
-        [JsonProperty] public float CellResyncGasMassTolerance { get; set; } = 0.25f;
+        [JsonProperty] public float CellResyncGasMassTolerance { get; set; } = 0.15f;
         [JsonProperty] public float CellResyncTemperatureToleranceK { get; set; } = 3f;
         [JsonProperty] public bool CellResyncLiquidElements { get; set; } = true;
-        [JsonProperty] public bool CellResyncGasElements { get; set; } = false;
+        [JsonProperty] public bool CellResyncGasElements { get; set; } = true;
         [JsonProperty] public int CellResyncConfirmRounds { get; set; } = 2;
         [JsonProperty] public int CellResyncCooldownMs { get; set; } = 15000;
         [JsonProperty] public float CellResyncBudgetShare { get; set; } = 0.25f;

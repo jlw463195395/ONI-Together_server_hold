@@ -62,5 +62,76 @@ namespace ONI_Together.Patches.InterfacePatches
 				LinkInChatButton.GetComponent<KButton>().isInteractable = text != "";
 			}
 		}
+
+		internal static bool IsEditingTabTitle(DetailsScreen instance)
+		{
+			if (instance == null || !instance.gameObject.activeInHierarchy)
+				return false;
+			var title = instance.TabTitle;
+			return title != null && title.inputField != null && title.inputField.gameObject.activeInHierarchy;
+		}
+
+		[HarmonyPatch(typeof(DetailsScreen), nameof(DetailsScreen.Refresh))]
+		public class DetailsScreen_Refresh_GuardEditing_Patch
+		{
+			public static bool Prefix(DetailsScreen __instance, GameObject go)
+			{
+				// Do not rebuild side screens or title bar for the same target while the player is renaming it.
+				if (go != null && go == __instance.target && IsEditingTabTitle(__instance))
+					return false;
+				return true;
+			}
+		}
+
+		[HarmonyPatch(typeof(DetailsScreen), nameof(DetailsScreen.UpdateTitle))]
+		public class DetailsScreen_UpdateTitle_GuardEditing_Patch
+		{
+			public static bool Prefix(DetailsScreen __instance)
+			{
+				if (__instance.target != null && IsEditingTabTitle(__instance))
+					return false;
+				return true;
+			}
+		}
+
+		[HarmonyPatch(typeof(DetailsScreen), nameof(DetailsScreen.RefreshTitle))]
+		public class DetailsScreen_RefreshTitle_GuardEditing_Patch
+		{
+			public static bool Prefix(DetailsScreen __instance)
+			{
+				if (IsEditingTabTitle(__instance))
+					return false;
+				return true;
+			}
+		}
+
+		[HarmonyPatch(typeof(EditableTitleBar), "OnEndEdit")]
+		public class EditableTitleBar_OnEndEdit_DiagPatch
+		{
+			public static void Prefix(EditableTitleBar __instance, string finalStr)
+			{
+				if (!MultiplayerSession.InActiveSession || Game.Instance == null || __instance == null)
+					return;
+
+				bool userCommitOrCancel =
+					Input.GetKeyDown(KeyCode.Return) || Input.GetKey(KeyCode.Return)
+					|| Input.GetKeyDown(KeyCode.KeypadEnter) || Input.GetKey(KeyCode.KeypadEnter)
+					|| Input.GetKeyDown(KeyCode.Escape) || Input.GetKey(KeyCode.Escape)
+					|| Input.GetMouseButtonDown(0) || Input.GetMouseButton(0)
+					|| Input.GetMouseButtonDown(1) || Input.GetMouseButton(1)
+					|| Input.GetMouseButtonDown(2) || Input.GetMouseButton(2);
+				if (userCommitOrCancel)
+					return;
+
+				var es = UnityEngine.EventSystems.EventSystem.current;
+				string selectedName = es != null && es.currentSelectedGameObject != null ? es.currentSelectedGameObject.name : "null";
+				int compLen = Input.compositionString != null ? Input.compositionString.Length : 0;
+				string stack = new System.Diagnostics.StackTrace(1, false).ToString();
+				if (stack.Length > 400)
+					stack = stack.Substring(0, 400);
+				ONI_Together.DebugTools.DebugConsole.Log(
+					$"[RenameDiag] Unexpected EditableTitleBar.OnEndEdit on '{__instance.name}' text='{finalStr}' compLen={compLen} selected='{selectedName}' stack={stack.Replace('\n', ' ').Replace('\r', ' ')}");
+			}
+		}
 	}
 }

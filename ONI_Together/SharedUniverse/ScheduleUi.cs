@@ -101,17 +101,23 @@ namespace ONI_Together.SharedUniverse
 					return;
 				bool perPlayer = PlayerScheduleState.Active;
 				EnsureButton(screen, perPlayer);
+				bool renamingAny = PlayerSchedulePatches.ScheduleScreen_OnSchedulesChanged_Patch.HasActiveRenameInput(screen);
 				if (_button != null)
 				{
 					_button.SetActive(perPlayer);
 					var text = _button.GetComponentInChildren<LocText>();
 					if (perPlayer && text != null)
 						text.SetText(ViewLabel());
-					_button.transform.SetAsFirstSibling();
+					if (!renamingAny)
+						_button.transform.SetAsFirstSibling();
 				}
 				foreach (var entry in screen.scheduleEntries)
 					if (entry != null)
-						entry.gameObject.SetActive(!perPlayer || IsVisible(entry.schedule));
+					{
+						var inputGo = entry.GetNameInputField();
+						bool entryRenaming = inputGo != null && inputGo.activeInHierarchy;
+						entry.gameObject.SetActive(entryRenaming || !perPlayer || IsVisible(entry.schedule));
+					}
 			}
 			catch (System.Exception ex)
 			{

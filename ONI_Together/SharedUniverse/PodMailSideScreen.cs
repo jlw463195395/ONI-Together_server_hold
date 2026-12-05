@@ -72,6 +72,8 @@ namespace ONI_Together.SharedUniverse
 		/// <summary>Redraws the open screen (PodMailState calls it twice a second, and when a host snapshot arrives).</summary>
 		public static void RefreshOpen()
 		{
+			if (ONI_Together.Misc.Utils.IsAnyTextInputFocused())
+				return;
 			var live = _live;
 			if (live != null && live._target != null && live.gameObject.activeInHierarchy)
 				live.Refresh();

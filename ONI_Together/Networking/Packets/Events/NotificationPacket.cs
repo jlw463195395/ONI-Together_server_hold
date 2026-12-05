@@ -1,25 +1,27 @@
 using ONI_Together.DebugTools;
 using ONI_Together.Networking.Packets.Architecture;
+using ONI_Together.SharedUniverse;
 using System;
 using System.Collections.Generic;
 using System.IO;
 using Shared.Profiling;
+using UnityEngine;
 
 namespace ONI_Together.Networking.Packets.Events
 {
-	// Host -> Client: Syncs notifications like "Research Complete", "Starvation", etc.
+	// Host -> Client: Syncs non-StatusItem notifications like "Duplicant Died", "Research Complete", etc.
+	// Protocol 18 appends WorldId (-1 = global) and EntityNetId (0 = none) for per-world filtering and click-to-focus.
 	public class NotificationPacket : IPacket
 	{
 		private const int MaxPendingNotifications = 100;
 		private static readonly Queue<NotificationPacket> PendingNotifications = new Queue<NotificationPacket>();
+		internal static bool IsApplying;
 
 		public string Title;
 		public string Text;
-		// We can't easily sync the "Type" enum because it might rely on game assembly enums not visible or complex.
-		// We'll send it as a string or try to cast if NotificationType is available.
-		// NotificationType is an enum in specific namespace. Let's use string for now or map common ones.
-		// On second thought, sending the exact enum int is better if we assume both have same code.
 		public string TypeName;
+		public int WorldId = -1;
+		public int EntityNetId = 0;
 
 		public void Serialize(BinaryWriter writer)
 		{
@@ -28,6 +30,8 @@ namespace ONI_Together.Networking.Packets.Events
 			writer.Write(Title ?? string.Empty);
 			writer.Write(Text ?? string.Empty);
 			writer.Write(TypeName ?? "Bad");
+			writer.Write(WorldId);
+			writer.Write(EntityNetId);
 		}
 
 		public void Deserialize(BinaryReader reader)
@@ -37,6 +41,8 @@ namespace ONI_Together.Networking.Packets.Events
 			Title = reader.ReadString();
 			Text = reader.ReadString();
 			TypeName = reader.ReadString();
+			WorldId = reader.ReadInt32();
+			EntityNetId = reader.ReadInt32();
 		}
 
 		public void OnDispatched()
@@ -69,8 +75,9 @@ namespace ONI_Together.Networking.Packets.Events
 		{
 			using var _ = Profiler.Scope();
 
-			// Create a local notification
-			// Notification(string title, NotificationType type, HashedString? tooltip = null, object tooltip_data = null, bool expires = true, float delay = 0f, Notification.ClickCallback custom_click_callback = null, object custom_click_data = null, Transform click_focus = null, bool volume_attenuation = true)
+			// Filter world-scoped notifications to the player's claimed home world + currently viewed world.
+			if (WorldId >= 0 && !WorldImmigration.NotifiesLocalPlayer(WorldId))
+				return;
 
 			NotificationType type = NotificationType.Bad;
 			try
@@ -79,15 +86,54 @@ namespace ONI_Together.Networking.Packets.Events
 			}
 			catch (Exception ex)
 			{
-				DebugConsole.LogError($"[NotificationPacket] Error parsing notification type: {ex}");
+				DebugConsole.LogWarning($"[NotificationPacket] Error parsing notification type '{TypeName}': {ex.Message}");
 				type = NotificationType.Bad;
 			}
 
-			var notification = new Notification(Title, type, (List<Notification> n, object d) => Text, null, true, 0f, null, null, null, true, false, false);
+			Transform clickFocus = null;
+			if (EntityNetId != 0 && NetworkIdentityRegistry.TryGet(EntityNetId, out var entityId) && entityId != null)
+				clickFocus = entityId.transform;
 
-			// Add to screen
-			// ManagementScreen.Instance might have it? Or NotificationScreen.Instance.
-			NotificationScreen.Instance?.AddNotification(notification);
+			Notification.ClickCallback customClick = null;
+			if (clickFocus == null && WorldId >= 0)
+			{
+				int targetWorld = WorldId;
+				customClick = _ =>
+				{
+					if (ClusterManager.Instance != null && ClusterManager.Instance.GetWorld(targetWorld) != null)
+						ClusterManager.Instance.SetActiveWorld(targetWorld);
+				};
+			}
+
+			string tooltipText = string.IsNullOrEmpty(Text) ? (Title ?? string.Empty) : Text;
+			var notification = new Notification(
+				Title ?? string.Empty,
+				type,
+				(List<Notification> n, object d) => tooltipText,
+				null,
+				expires: true,
+				delay: 0f,
+				custom_click_callback: customClick,
+				custom_click_data: null,
+				click_focus: clickFocus,
+				volume_attenuation: true,
+				clear_on_click: false,
+				show_dismiss_button: true);
+
+			// Critical: NotificationScreen.AddNotification bypasses Notifier.Add, so Time must be
+			// stamped explicitly or NotificationScreen.Update deletes the notification on the very next frame!
+			notification.Time = KTime.Instance != null ? KTime.Instance.UnscaledGameTime : 0f;
+			notification.GameTime = UnityEngine.Time.time;
+
+			IsApplying = true;
+			try
+			{
+				NotificationScreen.Instance?.AddNotification(notification);
+			}
+			finally
+			{
+				IsApplying = false;
+			}
 		}
 	}
 }

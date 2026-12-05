@@ -1,7 +1,11 @@
 using HarmonyLib;
+using ONI_Together.DebugTools;
 using ONI_Together.Networking;
 using ONI_Together.Networking.Packets.World;
 using Shared.Profiling;
+using System.Collections.Generic;
+using System.Reflection;
+using System.Reflection.Emit;
 
 namespace ONI_Together.Patches.World.SideScreen
 {
@@ -96,22 +100,134 @@ namespace ONI_Together.Patches.World.SideScreen
 	}
 
 	/// <summary>
-	/// Prevents Door.OnCleanUp from firing on clients as a safety net.
-	/// When a door is destroyed on a client (from any cause), this prevents
-	/// the ReplaceAndDisplaceElement calls in OnCleanUp that spawn ore debris.
-	/// The host is authoritative for sim state changes.
+	/// Syncs dynamic door open/closed transitions (duplicant passage, automation signal, initial seal)
+	/// from host to clients so ManualPressureDoor / PressureDoor sim cells and waterproof flags match.
 	/// </summary>
-	public static class Door_OnCleanUp_Patch
+	public static class Door_SetWorldState_Patch
 	{
-		public static bool Prefix(object __instance)
+		private static readonly Dictionary<int, bool> LastSentOpenByNetId = new Dictionary<int, bool>();
+
+		public static void ForgetNetId(int netId)
+		{
+			if (netId != 0)
+				LastSentOpenByNetId.Remove(netId);
+		}
+
+		public static void ClearCache() => LastSentOpenByNetId.Clear();
+
+		public static void Postfix(Door __instance, bool updateSim)
 		{
 			using var _ = Profiler.Scope();
 
+			if (!updateSim || !MultiplayerSession.IsHostInSession)
+				return;
+			if (__instance == null || __instance.IsNullOrDestroyed())
+				return;
+
+			int netId = __instance.GetNetId();
+			if (netId == 0)
+				return;
+
+			bool isOpen = __instance.IsOpen();
+			if (LastSentOpenByNetId.TryGetValue(netId, out bool prev) && prev == isOpen)
+				return;
+
+			LastSentOpenByNetId[netId] = isOpen;
+			SideScreenSyncHelper.SyncDoorOpenState(__instance.gameObject, isOpen);
+		}
+
+		public static void ExecutePatch()
+		{
+			using var _ = Profiler.Scope();
+
+			var m_TargetMethod = AccessTools.Method("Door, Assembly-CSharp:SetWorldState", new[] { typeof(bool) });
+			var m_Postfix = AccessTools.Method(typeof(Door_SetWorldState_Patch), nameof(Postfix));
+			if (m_TargetMethod != null && m_Postfix != null)
+				MultiplayerMod.Harmony.Patch(m_TargetMethod, null, new HarmonyMethod(m_Postfix));
+		}
+	}
+
+	/// <summary>
+	/// Keeps full Door.OnCleanUp running on clients (clearing Grid.HasDoor, Grid.Foundation,
+	/// Grid.FakeFloor, Sim cell properties, navgrid, and base.OnCleanUp) while replacing only
+	/// SimMessages.ReplaceAndDisplaceElement with a debris-free Vacuum ModifyCell on clients.
+	/// Also refreshes RoomProber AFTER Grid.HasDoor and Grid.Foundation are cleared so room
+	/// cavities release immediately when a door is deconstructed.
+	/// </summary>
+	public static class Door_OnCleanUp_Patch
+	{
+		public static void ClientSafeReplaceDoorCell(
+			int gameCell,
+			SimHashes new_element,
+			CellElementEvent cell_event,
+			float mass,
+			float temperature,
+			byte disease_idx,
+			int disease_count,
+			int callbackIdx)
+		{
 			if (!MultiplayerSession.IsHost && MultiplayerSession.InActiveSession)
 			{
-				return false;
+				if (Grid.IsValidCell(gameCell))
+				{
+					ushort vacuumIdx = ElementLoader.GetElementIndex(SimHashes.Vacuum);
+					SimMessages.ModifyCell(gameCell, vacuumIdx, 0f, 0f, byte.MaxValue, 0, SimMessages.ReplaceType.Replace);
+				}
+				return;
 			}
-			return true;
+
+			SimMessages.ReplaceAndDisplaceElement(gameCell, new_element, cell_event, mass, temperature, disease_idx, disease_count, callbackIdx);
+		}
+
+		public static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
+		{
+			var replacement = AccessTools.Method(typeof(Door_OnCleanUp_Patch), nameof(ClientSafeReplaceDoorCell));
+			bool patched = false;
+			foreach (var instruction in instructions)
+			{
+				if ((instruction.opcode == OpCodes.Call || instruction.opcode == OpCodes.Callvirt)
+					&& instruction.operand is MethodInfo mi
+					&& mi.DeclaringType == typeof(SimMessages)
+					&& mi.Name == nameof(SimMessages.ReplaceAndDisplaceElement)
+					&& mi.GetParameters().Length == 8
+					&& replacement != null)
+				{
+					patched = true;
+					yield return new CodeInstruction(OpCodes.Call, replacement);
+					continue;
+				}
+				yield return instruction;
+			}
+			if (!patched)
+				DebugConsole.LogWarning("[Door_OnCleanUp_Patch] Could not find SimMessages.ReplaceAndDisplaceElement call in Door.OnCleanUp");
+		}
+
+		public static void Postfix(Door __instance)
+		{
+			using var _ = Profiler.Scope();
+
+			if (__instance == null)
+				return;
+
+			var identity = __instance.gameObject != null ? __instance.gameObject.GetExistingNetIdentity() : null;
+			if (identity != null)
+				Door_SetWorldState_Patch.ForgetNetId(identity.NetId);
+
+			// BuildingComplete.OnCleanUp often runs before Door.OnCleanUp, when Grid.HasDoor and
+			// Grid.Foundation were still true. Notify RoomProber now that Door.OnCleanUp cleared them.
+			if (__instance.building == null || Game.Instance?.roomProber == null)
+				return;
+
+			var cells = __instance.building.PlacementCells;
+			if (cells == null)
+				return;
+
+			for (int i = 0; i < cells.Length; i++)
+			{
+				int cell = cells[i];
+				if (Grid.IsValidCell(cell))
+					Game.Instance.roomProber.SolidChangedEvent(cell, ignoreDoors: false);
+			}
 		}
 
 		public static void ExecutePatch()
@@ -119,8 +235,10 @@ namespace ONI_Together.Patches.World.SideScreen
 			using var _ = Profiler.Scope();
 
 			var m_Target = AccessTools.Method("Door, Assembly-CSharp:OnCleanUp");
-			var m_Prefix = AccessTools.Method(typeof(Door_OnCleanUp_Patch), "Prefix");
-			MultiplayerMod.Harmony.Patch(m_Target, new HarmonyMethod(m_Prefix));
+			var m_Transpiler = AccessTools.Method(typeof(Door_OnCleanUp_Patch), nameof(Transpiler));
+			var m_Postfix = AccessTools.Method(typeof(Door_OnCleanUp_Patch), nameof(Postfix));
+			if (m_Target != null)
+				MultiplayerMod.Harmony.Patch(m_Target, postfix: new HarmonyMethod(m_Postfix), transpiler: new HarmonyMethod(m_Transpiler));
 		}
 	}
 }

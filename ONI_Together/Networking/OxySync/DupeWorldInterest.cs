@@ -150,7 +150,8 @@ namespace ONI_Together.Networking.OxySync
             if (Tracks.TryGetValue(behaviour, out var track)) return track;
             if (NotDupes.Contains(behaviour)) return null;
             var go = behaviour.GameObject;
-            if (go == null || !go.TryGetComponent<MinionIdentity>(out _))
+            if (go == null || !go.TryGetComponent<MinionIdentity>(out _)
+                || (behaviour is NativeSyncBehaviour ns && ns.Native is Components.StatusItemsSyncer))
             {
                 NotDupes.Add(behaviour);
                 return null;

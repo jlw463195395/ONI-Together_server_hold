@@ -257,11 +257,12 @@ namespace ONI_Together.Networking.OxySync.Components
 
             if (behaviour.InterestGroup == -1 && !_explicitGroupTypes.Contains(behaviourType))
             {
-                bool isMinionTransform = behaviour.GameObject != null
-                    && behaviour is NativeSyncBehaviour nat && nat.Native is NetworkTransform
-                    && behaviour.GameObject.TryGetComponent<MinionIdentity>(out _);
+                bool isMinionBroadcast = behaviour.GameObject != null
+                    && behaviour.GameObject.TryGetComponent<MinionIdentity>(out _)
+                    && behaviour is NativeSyncBehaviour nat
+                    && (nat.Native is NetworkTransform || nat.Native is StatusItemsSyncer);
 
-                if (!isMinionTransform)
+                if (!isMinionBroadcast)
                 {
                     int worldId = behaviour.GetMyWorldId();
                     if (worldId >= 0 && behaviour.GameObject != null)

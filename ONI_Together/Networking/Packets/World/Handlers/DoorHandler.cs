@@ -1,3 +1,4 @@
+using HarmonyLib;
 using UnityEngine;
 using ONI_Together.DebugTools;
 using Shared.Profiling;
@@ -9,10 +10,18 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 	/// </summary>
 	public class DoorHandler : IBuildingConfigHandler
 	{
+		private static readonly int DoorStateHash = "DoorState".GetHashCode();
+		private static readonly int DoorStateCompleteHash = "DoorStateComplete".GetHashCode();
+		private static readonly int DoorOpenStateHash = "DoorOpenState".GetHashCode();
+
+		private static readonly AccessTools.FieldRef<Door, Door.Controller.Instance> ControllerRef =
+			AccessTools.FieldRefAccess<Door, Door.Controller.Instance>("controller");
+
 		private static readonly int[] _hashes = new int[]
 		{
-			"DoorState".GetHashCode(),
-			"DoorStateComplete".GetHashCode(),
+			DoorStateHash,
+			DoorStateCompleteHash,
+			DoorOpenStateHash,
 		};
 
 		public int[] SupportedConfigHashes => _hashes;
@@ -21,12 +30,33 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 		{
 			using var _ = Profiler.Scope();
 
-			bool isStateChange = packet.ConfigHash == "DoorState".GetHashCode();
-			bool isStateComplete = packet.ConfigHash == "DoorStateComplete".GetHashCode();
-			if (!isStateChange && !isStateComplete) return false;
+			bool isStateChange = packet.ConfigHash == DoorStateHash;
+			bool isStateComplete = packet.ConfigHash == DoorStateCompleteHash;
+			bool isOpenState = packet.ConfigHash == DoorOpenStateHash;
+			if (!isStateChange && !isStateComplete && !isOpenState) return false;
 
 			var door = go.GetComponent<Door>();
 			if (door == null) return false;
+
+			if (isOpenState)
+			{
+				bool shouldBeOpen = packet.Value > 0.5f;
+				var smi = ControllerRef(door);
+				if (smi != null)
+				{
+					smi.sm.isOpen.Set(shouldBeOpen, smi);
+					if (door.IsOpen() != shouldBeOpen)
+					{
+						if (shouldBeOpen)
+							smi.GoTo(smi.sm.open);
+						else if (door.CurrentState == Door.ControlState.Locked)
+							smi.GoTo(smi.sm.locked);
+						else
+							smi.GoTo(smi.sm.closed);
+					}
+				}
+				return true;
+			}
 
 			Door.ControlState state = (Door.ControlState)(int)packet.Value;
 

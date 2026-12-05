@@ -53,10 +53,10 @@ namespace ONI_Together.Networking.Synchronization
         public static CellResyncTolerances CellResyncTolerances => new CellResyncTolerances
         {
             MassRelative = Mathf.Clamp(Server?.CellResyncMassTolerance ?? 0.05f, 0f, 10f),
-            GasMassRelative = Mathf.Clamp(Server?.CellResyncGasMassTolerance ?? 0.25f, 0f, 10f),
+            GasMassRelative = Mathf.Clamp(Server?.CellResyncGasMassTolerance ?? 0.15f, 0f, 10f),
             TemperatureK = Mathf.Max(0f, Server?.CellResyncTemperatureToleranceK ?? 3f),
             Liquids = Server?.CellResyncLiquidElements ?? true,
-            Gases = Server?.CellResyncGasElements ?? false,
+            Gases = Server?.CellResyncGasElements ?? true,
         };
 
         public static int CellResyncConfirmRounds => Mathf.Clamp(Server?.CellResyncConfirmRounds ?? 2, 1, 10);

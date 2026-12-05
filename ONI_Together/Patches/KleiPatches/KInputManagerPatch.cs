@@ -9,8 +9,8 @@ public static class KInputManagerPatch
 	{
 		using var _ = Profiler.Scope();
 
-		// Suppress input processing while typing in chat
-		if (UnityChatBoxUI.IsFocused())
+		// Suppress ONI hotkey/controller processing while typing in chat or any rename/text input (including Chinese IME).
+		if (UnityChatBoxUI.IsFocused() || ONI_Together.Misc.Utils.IsAnyTextInputFocused())
 		{
 			return false; // Skip Update() entirely
 		}

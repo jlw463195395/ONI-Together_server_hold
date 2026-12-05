@@ -64,7 +64,9 @@ namespace ONI_Together.Networking
 		// Version 15 is integration/20261130b (11) with hotfix/friends-1 (14: duplicant death sync) merged in.
 		// Version 16 is integration (15) + CritterRemovedPacket + m6/per-player (12) + m6/pod-mail (13).
 		// Version 17 adds HostReloadingPacket for multiplayer Quick SL checkpoint rollback, plus default manual-resume and disconnect auto-pause.
-		public const int CurrentProtocolVersion = 17;
+		// Version 18 appends source world & entity NetId to NotificationPacket and TargetNetId to DiagnosticPacket,
+		// adds full-world duplicant StatusItemsSyncer with per-world alert notifications, door cleanup/sealing/open-state sync, and gas-element resync.
+		public const int CurrentProtocolVersion = 18;
 
 		private static int? _packetFingerprint;
 		private static string _modVersion;

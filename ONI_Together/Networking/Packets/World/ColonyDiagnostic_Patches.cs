@@ -29,6 +29,7 @@ namespace ONI_Together.Networking.Packets.World
 		{
 			public DiagnosticResult.Opinion Opinion;
 			public string Message;
+			public int TargetNetId;
 			public float Time;
 		}
 
@@ -101,11 +102,14 @@ namespace ONI_Together.Networking.Packets.World
 				var key = (__instance.worldID, __instance.id);
 				float now = Time.unscaledTime;
 				string message = result.Message ?? string.Empty;
+				var targetGo = result.clickThroughTarget?.second;
+				var targetIdentity = targetGo != null ? targetGo.GetExistingNetIdentity() : null;
+				int targetNetId = targetIdentity != null ? targetIdentity.NetId : 0;
 				if (LastSent.TryGetValue(key, out var last) && last.Opinion == result.opinion
-					&& last.Message == message && now - last.Time < RefreshSeconds)
+					&& last.Message == message && last.TargetNetId == targetNetId && now - last.Time < RefreshSeconds)
 					return;
 
-				LastSent[key] = new Sent { Opinion = result.opinion, Message = message, Time = now };
+				LastSent[key] = new Sent { Opinion = result.opinion, Message = message, TargetNetId = targetNetId, Time = now };
 				PacketSender.SendToAllClients(new DiagnosticPacket(__instance.worldID, __instance.id, result));
 			}
 		}

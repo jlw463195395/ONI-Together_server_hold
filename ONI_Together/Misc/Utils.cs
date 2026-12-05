@@ -207,17 +207,54 @@ namespace ONI_Together.Misc
 		}
 		public static bool IsAnyTextInputFocused(GameObject ignoreRoot = null)
 		{
+			// Active DetailsScreen title rename box (covers 1-frame open & Chinese IME composition).
+			var details = DetailsScreen.Instance;
+			if (details != null && details.gameObject.activeInHierarchy)
+			{
+				var tabTitle = details.TabTitle;
+				if (tabTitle != null && tabTitle.inputField != null && tabTitle.inputField.gameObject.activeInHierarchy)
+				{
+					if (ignoreRoot == null || !tabTitle.transform.IsChildOf(ignoreRoot.transform))
+						return true;
+				}
+			}
+
+			// Active ScheduleScreen schedule rename box.
+			var scheduleScreen = ScheduleScreen.Instance;
+			if (scheduleScreen != null && scheduleScreen.gameObject.activeInHierarchy && scheduleScreen.scheduleEntries != null)
+			{
+				for (int i = 0; i < scheduleScreen.scheduleEntries.Count; i++)
+				{
+					var entry = scheduleScreen.scheduleEntries[i];
+					var inputGo = entry != null ? entry.GetNameInputField() : null;
+					if (inputGo != null && inputGo.activeInHierarchy)
+					{
+						if (ignoreRoot == null || !inputGo.transform.IsChildOf(ignoreRoot.transform))
+							return true;
+					}
+				}
+			}
+
 			var es = UnityEngine.EventSystems.EventSystem.current;
 			var selected = es != null ? es.currentSelectedGameObject : null;
-			if (selected == null)
+			bool selectedInIgnored = selected != null && ignoreRoot != null
+				&& (selected == ignoreRoot || selected.transform.IsChildOf(ignoreRoot.transform));
+
+			// Active IME composition (e.g. Chinese Pinyin before selecting a candidate with Space / 1-9).
+			if (!selectedInIgnored && !string.IsNullOrEmpty(UnityEngine.Input.compositionString))
+				return true;
+
+			if (selected == null || selectedInIgnored)
 				return false;
-			if (ignoreRoot != null && (selected == ignoreRoot || selected.transform.IsChildOf(ignoreRoot.transform)))
-				return false;
+
 			var tmp = selected.GetComponentInParent<TMP_InputField>();
 			if (tmp != null && tmp.isFocused)
 				return true;
 			var legacy = selected.GetComponentInParent<UnityEngine.UI.InputField>();
 			if (legacy != null && legacy.isFocused)
+				return true;
+			var editableTitle = selected.GetComponentInParent<EditableTitleBar>();
+			if (editableTitle != null && editableTitle.inputField != null && editableTitle.inputField.gameObject.activeInHierarchy)
 				return true;
 			var screen = selected.GetComponentInParent<KScreen>();
 			if (screen != null && screen.isEditing)

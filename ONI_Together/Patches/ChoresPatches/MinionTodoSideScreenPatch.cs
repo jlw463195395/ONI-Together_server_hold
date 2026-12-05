@@ -65,6 +65,9 @@ namespace ONI_Together.Patches.Chores
 				if (MultiplayerSession.IsHost) return true;
 				RescheduleRefresh(__instance);
 
+				if (ONI_Together.Misc.Utils.IsAnyTextInputFocused())
+					return false;
+
 				var target = DetailsScreen.Instance.target;
 				if (target == null) return false;
 

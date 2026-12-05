@@ -318,7 +318,9 @@ namespace ONI_Together.UI
 		}
 		public override float GetSortKey()
 		{
-			return mouseOver || (MsgInput != null && MsgInput.isEditing) ? 100 : base.GetSortKey();
+			if (MsgInput != null && MsgInput.isEditing)
+				return 100f;
+			return mouseOver ? 10f : base.GetSortKey();
 		}
 
 		private void Update()

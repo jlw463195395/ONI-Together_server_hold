@@ -23,6 +23,7 @@ namespace ONI_Together.Patches
                 Door_QueueStateChange_Patch.ExecutePatch();
                 Door_OnCompleteWork_Patch.ExecutePatch();
                 Door_Sim200ms_Patch.ExecutePatch();
+                Door_SetWorldState_Patch.ExecutePatch();
                 Door_OnCleanUp_Patch.ExecutePatch();
                 FixRoomConstrains();
             }

@@ -2,6 +2,7 @@ using Database;
 using Klei.AI;
 using KSerialization;
 using ONI_Together.Networking.Packets.World;
+using ONI_Together.SharedUniverse;
 using Shared.OxySync;
 using Shared.OxySync.Attributes;
 using Shared.Profiling;
@@ -15,6 +16,9 @@ namespace ONI_Together.Networking.OxySync.Components
     [SkipSaveFileSerialization]
     public class StatusItemsSyncer : NetworkBehaviour
     {
+        private const string SyncedPrefix = "ONIT_Sync_";
+        private const string PrintablesStatusId = "NewDuplicantsAvailable";
+
         public enum StatusRecieverType
         {
             DUPLICANT,
@@ -22,6 +26,16 @@ namespace ONI_Together.Networking.OxySync.Components
             MISC,
             BUILDING,
             ROBOT
+        }
+
+        private sealed class SyncedSlot
+        {
+            public Guid Guid;
+            public StatusItem Item;
+            public string DisplayName;
+            public string Tooltip;
+            public string CategoryId;
+            public bool NotifyEnabled;
         }
 
         public StatusRecieverType recieverType = StatusRecieverType.MISC;
@@ -33,11 +47,38 @@ namespace ONI_Together.Networking.OxySync.Components
         private byte[] _statusBlob;
 
         private float _syncTimer;
+        private readonly Dictionary<string, SyncedSlot> _activeSlots = new Dictionary<string, SyncedSlot>();
+        private List<StatusItemEntry> _lastAppliedEntries;
+        private int _lastNotifyState = -1;
+
+        public override void OnSpawn()
+        {
+            // Duplicant alerts (Suffocating, Starving, Scalding, Entombed, etc.) must sync even when
+            // the duplicant is off-screen so clients receive live notifications for their planet.
+            if (recieverType == StatusRecieverType.DUPLICANT || TryGetComponent<MinionIdentity>(out _))
+            {
+                recieverType = StatusRecieverType.DUPLICANT;
+                InterestGroup = -1;
+            }
+            base.OnSpawn();
+        }
 
         private void Update()
         {
-            if (!isServer || !inSession)
+            if (!inSession)
                 return;
+
+            if (!isServer)
+            {
+                // Re-evaluate per-world notification visibility when the client switches worlds or claims a home.
+                if (_lastAppliedEntries != null && _selectable != null && !_selectable.IsNullOrDestroyed())
+                {
+                    int notifyState = ShouldNotifyLocally() ? 1 : 0;
+                    if (_lastNotifyState != -1 && notifyState != _lastNotifyState)
+                        Apply(_lastAppliedEntries);
+                }
+                return;
+            }
 
             _syncTimer += UnityEngine.Time.unscaledDeltaTime;
             if (_syncTimer < 0.5f)
@@ -49,6 +90,7 @@ namespace ONI_Together.Networking.OxySync.Components
 
             // Off-screen chunk entities receive a reliable full snapshot when a
             // player subscribes, so do not continually rebuild status strings.
+            // Duplicants keep InterestGroup == -1 and broadcast on change across all worlds.
             if (InterestGroup != -1 && !InterestGroupManager.HasPlayersInGroup(InterestGroup))
                 return;
 
@@ -57,12 +99,20 @@ namespace ONI_Together.Networking.OxySync.Components
                 _statusBlob = next;
         }
 
+        private bool ShouldNotifyLocally()
+        {
+            int worldId = gameObject != null ? gameObject.GetMyWorldId() : -1;
+            return WorldImmigration.NotifiesLocalPlayer(worldId);
+        }
+
         private void OnStatusItemsChanged(byte[] oldValue, byte[] newValue)
         {
 			if (_selectable == null || _selectable.IsNullOrDestroyed() || newValue == null)
                 return;
 
-            Apply(Decode(newValue));
+            var decoded = Decode(newValue);
+            _lastAppliedEntries = decoded;
+            Apply(decoded);
         }
 
         internal static byte[] Encode(StatusItemGroup group)
@@ -76,6 +126,9 @@ namespace ONI_Together.Networking.OxySync.Components
                 foreach (var entry in group)
                 {
                     if (entry.item == null)
+                        continue;
+                    // Per-world printing pod availability is driven locally by WorldImmigrationPatches.
+                    if (entry.item.Id == PrintablesStatusId)
                         continue;
                     entries.Add(entry);
                     if (entries.Count >= StatusItemsPacket.MaxEntries)
@@ -133,32 +186,113 @@ namespace ONI_Together.Networking.OxySync.Components
             if (group == null)
                 return;
 
-            var toRemove = new List<Guid>();
-            foreach (var entry in group)
-                toRemove.Add(entry.id);
-            foreach (var guid in toRemove)
-                group.RemoveStatusItem(guid, immediate: true);
+            bool allowNotify = ShouldNotifyLocally();
+            _lastNotifyState = allowNotify ? 1 : 0;
 
-            foreach (var entry in entries)
+            // 1. Remove any non-synced local status items (except per-world printing pod availability)
+            // so host-authoritative status items never duplicate local state machine alerts.
+            var staleLocal = new List<Guid>();
+            foreach (var existing in group)
             {
-                var syncedItem = BuildSyncedItem(entry);
+                string id = existing.item?.Id;
+                if (id == PrintablesStatusId)
+                    continue;
+                if (string.IsNullOrEmpty(id) || !id.StartsWith(SyncedPrefix, StringComparison.Ordinal))
+                    staleLocal.Add(existing.id);
+            }
+            for (int i = 0; i < staleLocal.Count; i++)
+                group.RemoveStatusItem(staleLocal[i], immediate: true);
+
+            // 2. Build desired map keyed by ItemId (disambiguating rare duplicate ids).
+            var desired = new Dictionary<string, StatusItemEntry>(entries.Count);
+            var dupCounts = new Dictionary<string, int>();
+            for (int i = 0; i < entries.Count; i++)
+            {
+                var entry = entries[i];
+                if (string.IsNullOrEmpty(entry.ItemId) || entry.ItemId == PrintablesStatusId)
+                    continue;
+                dupCounts.TryGetValue(entry.ItemId, out int n);
+                dupCounts[entry.ItemId] = n + 1;
+                string key = n == 0 ? entry.ItemId : $"{entry.ItemId}#{n}";
+                desired[key] = entry;
+            }
+
+            // 3. Remove synced slots no longer present on the host (clears notifications cleanly).
+            var removedKeys = new List<string>();
+            foreach (var kv in _activeSlots)
+            {
+                if (!desired.ContainsKey(kv.Key))
+                    removedKeys.Add(kv.Key);
+            }
+            for (int i = 0; i < removedKeys.Count; i++)
+            {
+                string key = removedKeys[i];
+                var slot = _activeSlots[key];
+                group.RemoveStatusItem(slot.Guid, immediate: true);
+                _activeSlots.Remove(key);
+            }
+
+            // 4. Add new items or update existing items in-place without tearing down DetailsScreen UI
+            // or re-firing notification sounds every 0.5s.
+            foreach (var kv in desired)
+            {
+                string key = kv.Key;
+                var entry = kv.Value;
+                StatusItem original = ResolveOriginal(entry.ItemId);
+                bool wantNotify = allowNotify && original != null && original.shouldNotify;
+                string displayName = entry.DisplayName ?? original?.Name ?? string.Empty;
+                string tooltip = entry.Tooltip ?? original?.tooltipText ?? string.Empty;
+                string categoryId = entry.CategoryId ?? string.Empty;
+
+                if (_activeSlots.TryGetValue(key, out var slot) && slot.Item != null && group.HasStatusItem(slot.Item))
+                {
+                    if (slot.CategoryId == categoryId && slot.NotifyEnabled == wantNotify)
+                    {
+                        if (slot.DisplayName != displayName || slot.Tooltip != tooltip)
+                        {
+                            slot.Item.Name = displayName;
+                            slot.Item.tooltipText = tooltip;
+                            if (wantNotify)
+                                slot.Item.notificationTooltipText = !string.IsNullOrEmpty(tooltip) ? tooltip : slot.Item.notificationTooltipText;
+                            slot.DisplayName = displayName;
+                            slot.Tooltip = tooltip;
+                        }
+                        continue;
+                    }
+
+                    group.RemoveStatusItem(slot.Guid, immediate: true);
+                    _activeSlots.Remove(key);
+                }
+
+                var syncedItem = BuildSyncedItem(entry, original, wantNotify);
                 if (syncedItem == null)
                     continue;
 
-                group.AddStatusItem(syncedItem, null, ResolveCategory(entry.CategoryId));
+                Guid guid = group.AddStatusItem(syncedItem, null, ResolveCategory(categoryId));
+                if (guid != Guid.Empty)
+                {
+                    _activeSlots[key] = new SyncedSlot
+                    {
+                        Guid = guid,
+                        Item = syncedItem,
+                        DisplayName = displayName,
+                        Tooltip = tooltip,
+                        CategoryId = categoryId,
+                        NotifyEnabled = wantNotify,
+                    };
+                }
             }
         }
 
-        private StatusItem BuildSyncedItem(StatusItemEntry entry)
+        private StatusItem BuildSyncedItem(StatusItemEntry entry, StatusItem original, bool enableNotify)
         {
             if (string.IsNullOrEmpty(entry.ItemId))
                 return null;
 
-            StatusItem original = ResolveOriginal(entry.ItemId);
             if (original != null)
             {
                 var item = new StatusItem(
-                    "ONIT_Sync_" + entry.ItemId,
+                    SyncedPrefix + entry.ItemId,
                     entry.DisplayName ?? original.Name,
                     entry.Tooltip ?? original.tooltipText,
                     original.iconName,
@@ -167,10 +301,23 @@ namespace ONI_Together.Networking.OxySync.Components
                     original.allowMultiples,
                     original.render_overlay,
                     original.status_overlays,
-                    original.showShowWorldIcon
+                    original.ShouldShowIcon()
                 );
                 item.sprite = original.sprite;
                 item.showInHoverCardOnly = original.showInHoverCardOnly;
+                item.soundPath = original.soundPath;
+                item.unique = original.unique;
+                if (enableNotify)
+                {
+                    item.shouldNotify = true;
+                    item.notificationText = !string.IsNullOrEmpty(original.notificationText)
+                        ? original.notificationText
+                        : (entry.DisplayName ?? original.Name);
+                    item.notificationTooltipText = !string.IsNullOrEmpty(entry.Tooltip)
+                        ? entry.Tooltip
+                        : (original.notificationTooltipText ?? original.tooltipText);
+                    item.notificationClickCallback = original.notificationClickCallback;
+                }
                 return item;
             }
 

@@ -52,6 +52,7 @@ namespace ONI_Together.Networking
 
 			identities.Remove(netId);
 			PlayAnimPacket.ForgetNetId(netId);
+			ONI_Together.Patches.World.SideScreen.Door_SetWorldState_Patch.ForgetNetId(netId);
 			Overlay.NetIdActivityTracker.Instance?.Forget(netId);
 		}
 
@@ -248,6 +249,7 @@ namespace ONI_Together.Networking
 
 			PlayAnimPacket.ClearState();
 			ColonyDiagnostic_Patches.ClearState();
+			ONI_Together.Patches.World.SideScreen.Door_SetWorldState_Patch.ClearCache();
 		}
 
 		public static IEnumerable<NetworkIdentity> AllIdentities => identities.Values;

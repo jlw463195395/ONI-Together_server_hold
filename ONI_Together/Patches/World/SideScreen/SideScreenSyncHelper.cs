@@ -181,6 +181,29 @@ namespace ONI_Together.Patches.World.SideScreen
 			PacketSender.SendToAllClients(packet);
 		}
 
+		public static void SyncDoorOpenState(GameObject target, bool isOpen)
+		{
+			using var _ = Profiler.Scope();
+
+			if (!MultiplayerSession.IsHostInSession) return;
+			if (target == null) return;
+
+			var identity = target.GetExistingNetIdentity();
+			if (identity == null || identity.NetId == 0)
+				return;
+
+			var packet = new BuildingConfigPacket
+			{
+				NetId = identity.NetId,
+				Cell = Grid.PosToCell(target),
+				ConfigHash = "DoorOpenState".GetHashCode(),
+				Value = isOpen ? 1f : 0f,
+				ConfigType = BuildingConfigType.Boolean
+			};
+
+			PacketSender.SendToAllClients(packet);
+		}
+
         public static void SyncQueueToggleable(GameObject target, bool expectedQueue)
         {
 	        using var _ = Profiler.Scope();

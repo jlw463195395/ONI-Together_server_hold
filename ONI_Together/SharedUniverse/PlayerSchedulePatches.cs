@@ -1,7 +1,9 @@
+using System.Collections;
 using System.Collections.Generic;
 using HarmonyLib;
 using ONI_Together.Networking;
 using ONI_Together.Networking.Packets.Social;
+using UnityEngine;
 
 namespace ONI_Together.SharedUniverse
 {
@@ -99,6 +101,47 @@ namespace ONI_Together.SharedUniverse
 		[HarmonyPatch(typeof(ScheduleScreen), "OnSchedulesChanged")]
 		internal static class ScheduleScreen_OnSchedulesChanged_Patch
 		{
+			private static bool _pendingRebuild;
+			private static Coroutine _rebuildCoroutine;
+
+			internal static bool HasActiveRenameInput(ScheduleScreen screen)
+			{
+				if (screen == null || !screen.gameObject.activeInHierarchy || screen.scheduleEntries == null)
+					return false;
+				for (int i = 0; i < screen.scheduleEntries.Count; i++)
+				{
+					var entry = screen.scheduleEntries[i];
+					var inputGo = entry != null ? entry.GetNameInputField() : null;
+					if (inputGo != null && inputGo.activeInHierarchy)
+						return true;
+				}
+				return false;
+			}
+
+			public static bool Prefix(ScheduleScreen __instance)
+			{
+				if (!HasActiveRenameInput(__instance))
+					return true;
+
+				_pendingRebuild = true;
+				if (_rebuildCoroutine == null && __instance.gameObject.activeInHierarchy)
+					_rebuildCoroutine = __instance.StartCoroutine(DeferredRebuild(__instance));
+				return false;
+			}
+
+			private static IEnumerator DeferredRebuild(ScheduleScreen screen)
+			{
+				while (screen != null && screen.gameObject.activeInHierarchy && HasActiveRenameInput(screen))
+					yield return null;
+
+				_rebuildCoroutine = null;
+				if (_pendingRebuild && screen != null && screen.gameObject.activeInHierarchy && ScheduleManager.Instance != null)
+				{
+					_pendingRebuild = false;
+					screen.OnSchedulesChanged(ScheduleManager.Instance.schedules);
+				}
+			}
+
 			public static void Postfix() => ScheduleUi.Refresh();
 		}
 

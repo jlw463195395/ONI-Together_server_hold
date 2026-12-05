@@ -128,7 +128,10 @@ namespace ONI_Together.Networking.Packets.World
 				if (occupier != null && occupier.doReplaceElement)
 					continue;
 
-				bool hasSolidTileBuilding = Grid.Foundation[u.Cell] || occupier != null;
+				// Doors also set Grid.Foundation[cell] = true, but closed ManualPressureDoor / PressureDoor
+				// write a solid metal element into their cells to seal gas. Never drop solid updates on doors.
+				bool isDoorCell = Grid.HasDoor[u.Cell];
+				bool hasSolidTileBuilding = (Grid.Foundation[u.Cell] && !isDoorCell) || occupier != null;
 
 				if (hasSolidTileBuilding &&
 					u.ElementIdx < ElementLoader.elements.Count &&
@@ -143,6 +146,11 @@ namespace ONI_Together.Networking.Packets.World
 						u.DiseaseIdx, u.DiseaseCount,
 						SimMessages.ReplaceType.Replace
 				);
+
+				if (isDoorCell && u.ElementIdx < ElementLoader.elements.Count && ElementLoader.elements[u.ElementIdx].IsSolid)
+				{
+					SimMessages.SetCellProperties(u.Cell, 4); // SolidImpermeable: keep closed airlocks gas-tight
+				}
 			}
 		}
 	}
