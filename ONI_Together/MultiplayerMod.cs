@@ -55,6 +55,7 @@ namespace ONI_Together
 			try
 			{
 				DebugConsole.Init(); // Init console first to catch logs
+				Configuration.Instance?.EnsureDefaultsMigrated();
 				PacketTracker.Init();
 				DebugConsole.Log("[ONI_Together] Loaded Oxygen Not Included Together Multiplayer Mod.");
 

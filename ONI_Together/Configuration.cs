@@ -338,6 +338,27 @@ namespace ONI_Together
             prop.SetValue(obj, value);
         }
 
+        public const int CurrentPausePolicyVersion = 1;
+
+        /// <summary>
+        /// One-time migration for pre-Protocol-17 config.json files that persisted the old defaults
+        /// (ResumeWhenAllReady=true, PauseSimOnPlayerDisconnect=false). Future user changes in Mod Options
+        /// are preserved once PausePolicyVersion reaches CurrentPausePolicyVersion.
+        /// </summary>
+        public void EnsureDefaultsMigrated()
+        {
+            Host ??= new HostSettings();
+            Host.Server ??= new ServerSettings();
+            if (Host.Server.PausePolicyVersion < CurrentPausePolicyVersion)
+            {
+                Host.Server.ResumeWhenAllReady = false;
+                Host.Server.PauseSimOnPlayerDisconnect = true;
+                Host.Server.PausePolicyVersion = CurrentPausePolicyVersion;
+                Save();
+                DebugTools.DebugConsole.Log("[Configuration] Migrated default pause policy: ResumeWhenAllReady=false, PauseSimOnPlayerDisconnect=true.");
+            }
+        }
+
         public void Save()
         {
             POptions.WriteSettings(this);
@@ -350,6 +371,8 @@ namespace ONI_Together
 
         public void OnOptionsChanged()
         {
+            if (Host?.Server != null && Host.Server.PausePolicyVersion < CurrentPausePolicyVersion)
+                Host.Server.PausePolicyVersion = CurrentPausePolicyVersion;
             Instance = this;
         }
     }
@@ -413,6 +436,8 @@ namespace ONI_Together
         // Legacy setting from before the interval option. Only read to migrate old configs.
         [JsonProperty("HardSyncAtCycleStart")] public bool LegacyHardSyncAtCycleStart { get; set; } = false;
         [JsonProperty] public int HardSyncCycleInterval { get; set; } = 0;
+        // Tracks one-time default migrations for configs upgraded from pre-Protocol-17 installs.
+        [JsonProperty] public int PausePolicyVersion { get; set; } = 0;
         [JsonProperty] public bool PauseSimOnPlayerDisconnect { get; set; } = true;
         [JsonProperty] public ServerTickRate TickRate { get; set; } = ServerTickRate.TPS_60;
         // Give back the mod's own pause (server start, join, hard sync) once every player is ready;
