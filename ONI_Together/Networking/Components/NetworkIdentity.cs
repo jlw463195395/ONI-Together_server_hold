@@ -96,14 +96,16 @@ namespace ONI_Together.Networking.Components
 		{
 			using var _ = Profiler.Scope();
 
-			// Unregister old NetId
-			NetworkIdentityRegistry.Unregister(NetId);
+			// Unregister old NetId only if this component still owns that registry slot
+			if (NetId != 0 && NetId != netIdOverride)
+				NetworkIdentityRegistry.Unregister(NetId, this);
 
 			// Override internal value
 			NetId = netIdOverride;
 
 			// Re-register with new NetId
 			NetworkIdentityRegistry.RegisterOverride(this, netIdOverride);
+			IsRegistered = true;
 
 			//DebugConsole.Log($"[NetworkIdentity] Overridden NetId. New NetId = {NetId} for {gameObject.name}");
 		}
@@ -125,9 +127,16 @@ namespace ONI_Together.Networking.Components
 			}
 
 			RemoteProgressRegistry.Clear(NetId);
-			NetworkIdentityRegistry.Unregister(NetId);
+			NetworkIdentityRegistry.Unregister(NetId, this);
 			//DebugConsole.Log($"[NetworkIdentity] Unregistered NetId {NetId} for {gameObject.name}");
 			base.OnCleanUp();
+		}
+
+		public override void OnForcedCleanUp()
+		{
+			RemoteProgressRegistry.Clear(NetId);
+			NetworkIdentityRegistry.Unregister(NetId, this);
+			base.OnForcedCleanUp();
 		}
 	}
 }

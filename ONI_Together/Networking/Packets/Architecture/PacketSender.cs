@@ -26,6 +26,8 @@ namespace ONI_Together.Networking
 		{
 			private readonly float _updateIntervalS;
 			private readonly Dictionary<object, float> _lastDispatchTime = [];
+			private readonly List<object> _staleConns = [];
+			private float _nextSweepTime;
 
 			public PacketUpdateRunner(int packetId, uint updateInterval)
 			{
@@ -46,7 +48,19 @@ namespace ONI_Together.Networking
 			{
 				using var _ = Profiler.Scope();
 
-				_lastDispatchTime[connection] = Time.unscaledTime;
+				float now = Time.unscaledTime;
+				_lastDispatchTime[connection] = now;
+				if (_lastDispatchTime.Count > 16 && now >= _nextSweepTime)
+				{
+					_nextSweepTime = now + 60f;
+					_staleConns.Clear();
+					foreach (var kv in _lastDispatchTime)
+						if (now - kv.Value > 120f)
+							_staleConns.Add(kv.Key);
+					for (int i = 0; i < _staleConns.Count; i++)
+						_lastDispatchTime.Remove(_staleConns[i]);
+					_staleConns.Clear();
+				}
 			}
 		}
 
@@ -54,6 +68,8 @@ namespace ONI_Together.Networking
         public static float MAX_PACKET_SIZE_LAN = 0.5f; // 512 bytes (is multipled by 1024)
         public static int MAX_PACKET_SIZE_RELIABLE = 512;
 		public static int MAX_PACKET_SIZE_UNRELIABLE = 1024;
+
+		private static readonly System.Text.UTF8Encoding Utf8NoBom = new System.Text.UTF8Encoding(false, false);
 
 		[ThreadStatic]
 		private static System.IO.MemoryStream _tlsSendStream;
@@ -77,7 +93,7 @@ namespace ONI_Together.Networking
 					if (ms == null)
 					{
 						ms = new System.IO.MemoryStream(256);
-						writer = new System.IO.BinaryWriter(ms, System.Text.Encoding.UTF8, leaveOpen: true);
+						writer = new System.IO.BinaryWriter(ms, Utf8NoBom, leaveOpen: true);
 						_tlsSendStream = ms;
 						_tlsSendWriter = writer;
 					}
@@ -105,7 +121,7 @@ namespace ONI_Together.Networking
 			}
 
 			using (var fallbackMs = new System.IO.MemoryStream(256))
-			using (var fallbackWriter = new System.IO.BinaryWriter(fallbackMs))
+			using (var fallbackWriter = new System.IO.BinaryWriter(fallbackMs, Utf8NoBom))
 			{
 				fallbackWriter.Write(packet_type);
 				packet.Serialize(fallbackWriter);
@@ -120,28 +136,37 @@ namespace ONI_Together.Networking
 		// Packet ids that belong to DragToolPacket subclasses — tagged lazily on first append
 		// so the bulk flush site can record SyncStats.DragTool without needing the typed instance.
 		static HashSet<int> DragToolBulkPacketIds = new HashSet<int>();
+		static readonly List<object> _emptyBulkConnectionsScratch = new List<object>();
+		static readonly List<int> _bulkPacketIdsScratch = new List<int>();
 		public static void DispatchPendingBulkPackets()
 		{
 			using var _ = Profiler.Scope();
 
-			var emptyConnections = new List<object>();
+			if (WaitingBulkPacketsPerReceiver.Count == 0)
+				return;
+
+			_emptyBulkConnectionsScratch.Clear();
 			foreach (var kvp in WaitingBulkPacketsPerReceiver)
 			{
 				var conn = kvp.Key;
-				foreach (var packetId in kvp.Value.Keys.ToList())
-				{
-					DispatchPendingBulkPacketOfType(conn, packetId, true);
-				}
+				_bulkPacketIdsScratch.Clear();
+				foreach (int pid in kvp.Value.Keys)
+					_bulkPacketIdsScratch.Add(pid);
+				for (int i = 0; i < _bulkPacketIdsScratch.Count; i++)
+					DispatchPendingBulkPacketOfType(conn, _bulkPacketIdsScratch[i], true);
 
 				if (kvp.Value.Count == 0)
-					emptyConnections.Add(conn);
+					_emptyBulkConnectionsScratch.Add(conn);
 			}
 
-			foreach (var conn in emptyConnections)
+			for (int i = 0; i < _emptyBulkConnectionsScratch.Count; i++)
 			{
+				var conn = _emptyBulkConnectionsScratch[i];
 				WaitingBulkPacketsPerReceiver.Remove(conn);
 				WaitingBulkPacketBytes.Remove(conn);
 			}
+			_emptyBulkConnectionsScratch.Clear();
+			_bulkPacketIdsScratch.Clear();
 		}
 
 		static void DispatchPendingBulkPacketOfType(object conn, int packetId, bool intervalRun = false)
@@ -150,7 +175,7 @@ namespace ONI_Together.Networking
 
 			if (!WaitingBulkPacketsPerReceiver.TryGetValue(conn, out var allPendingPackets)
 				|| !allPendingPackets.TryGetValue(packetId, out var pendingPackets)
-				|| !pendingPackets.Any())
+				|| pendingPackets.Count == 0)
 			{
 				return;
 			}
@@ -162,20 +187,20 @@ namespace ONI_Together.Networking
 			WaitingBulkPacketBytes.TryGetValue(conn, out var byteTotals);
 			if (byteTotals != null && byteTotals.TryGetValue(packetId, out var bt))
 				flushBytes = bt;
-			var swFlush = System.Diagnostics.Stopwatch.StartNew();
-			SendToConnection(conn, new BulkSenderPacket(packetId, pendingPackets), PacketSendMode.ReliableImmediate);
-			swFlush.Stop();
-			pendingPackets.Clear();
+
+			// Detach pendingPackets ownership BEFORE sending so EnablePacketQueue never sees a cleared list.
 			allPendingPackets.Remove(packetId);
 			if (byteTotals != null)
-			{
-				byteTotals[packetId] = 0;
 				byteTotals.Remove(packetId);
-			}
+
+			long startTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+			SendToConnection(conn, new BulkSenderPacket(packetId, pendingPackets), PacketSendMode.ReliableImmediate);
+			float elapsedMs = (float)((System.Diagnostics.Stopwatch.GetTimestamp() - startTicks) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
+
 			if (UpdateRunners.TryGetValue(packetId, out var runner))
 				runner.RecordDispatch(conn);
 			if (DragToolBulkPacketIds.Contains(packetId))
-				SyncStats.RecordSync(SyncStats.DragTool, flushCount, flushBytes, (float)swFlush.Elapsed.TotalMilliseconds);
+				SyncStats.RecordSync(SyncStats.DragTool, flushCount, flushBytes, elapsedMs);
 		}
 		public static void AppendPendingBulkPacket(object conn, IPacket packet, IBulkablePacket bp)
 		{
@@ -243,10 +268,45 @@ namespace ONI_Together.Networking
 		{
 			using var _ = Profiler.Scope();
 
-			using var ms = new System.IO.MemoryStream();
-			using var writer = new System.IO.BinaryWriter(ms);
-			packet.Serialize(writer);
-			return ms.ToArray();
+			if (!_tlsSendBusy)
+			{
+				_tlsSendBusy = true;
+				try
+				{
+					var ms = _tlsSendStream;
+					var writer = _tlsSendWriter;
+					if (ms == null)
+					{
+						ms = new System.IO.MemoryStream(256);
+						writer = new System.IO.BinaryWriter(ms, Utf8NoBom, leaveOpen: true);
+						_tlsSendStream = ms;
+						_tlsSendWriter = writer;
+					}
+					else
+					{
+						ms.Position = 0;
+						ms.SetLength(0);
+					}
+					packet.Serialize(writer);
+					writer.Flush();
+					byte[] result = ms.ToArray();
+					if (ms.Capacity > 65536)
+					{
+						_tlsSendStream = null;
+						_tlsSendWriter = null;
+					}
+					return result;
+				}
+				finally
+				{
+					_tlsSendBusy = false;
+				}
+			}
+
+			using var fallbackMs = new System.IO.MemoryStream(256);
+			using var fallbackWriter = new System.IO.BinaryWriter(fallbackMs, Utf8NoBom);
+			packet.Serialize(fallbackWriter);
+			return fallbackMs.ToArray();
 		}
 
 		/// <summary>
@@ -403,7 +463,7 @@ namespace ONI_Together.Networking
             }
 
             byte[] cachedBytes = null;
-            foreach (var playerId in InterestGroupManager.GetGroupMemberIds(groupId))
+            foreach (var playerId in InterestGroupManager.GetGroupMembersDirect(groupId))
             {
                 if (playerId == MultiplayerSession.HostUserID) continue;
                 if (!MultiplayerSession.ConnectedPlayers.TryGetValue(playerId, out var player)) continue;

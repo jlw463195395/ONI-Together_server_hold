@@ -328,6 +328,7 @@ namespace ONI_Together.SharedUniverse
 				else
 				{
 					state.Model.Players.Remember(decision.Key, c.Name);
+					PlayerDefaultsState.EnsureOwnerEntry(decision.Key);
 					if (decision.SpawnCrew && SpawnOrRollBack(c, decision.Key, claims, result))
 						state.Model.MarkFounded(c.WorldId);
 					if (ClaimOutcomes.IsAccepted(result.Outcome))

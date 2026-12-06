@@ -31,8 +31,17 @@ namespace ONI_Together.SharedUniverse
 
 		private PlayerDefaultsSaveData _saved;
 		private bool _resolved;
+		private bool _shared;
 		private int _cachedOwnershipVersion = -1;
 		private int _cachedModelVersion = -1;
+		private int _cachedUniformOwnershipVersion = -1;
+		private int _cachedUniformModelVersion = -1;
+		private int _cachedUniformWorldCount = -1;
+		private bool _uniformAdv;
+		private bool _uniformAdvValue;
+		private bool _uniformAutoDisinfect;
+		private bool _uniformAutoEnabled;
+		private int _uniformAutoMinGerms;
 
 		// O(1) hot-path caches indexed by worldId (0..255), rebuilt only on ownership or model version change.
 		private readonly bool[] _worldAdvancedCache = new bool[256];
@@ -48,7 +57,7 @@ namespace ONI_Together.SharedUniverse
 
 		public static event System.Action OnChanged;
 
-		public bool IsPerPlayer => (_resolved || TryResolve()) && SharedUniverseState.Instance != null && SharedUniverseState.Instance.IsSharedUniverse;
+		public bool IsPerPlayer => (_resolved || TryResolve()) && _shared;
 
 		public static bool Active => Instance != null && Instance.IsPerPlayer;
 
@@ -100,6 +109,8 @@ namespace ONI_Together.SharedUniverse
 		{
 			if (!_resolved && !TryResolve())
 				return;
+			if (IsAuthority && _shared)
+				MirrorStartOwnerToVanilla();
 			var data = Model.Capture();
 			dataVersion = data.Version;
 			ownerKeys = data.OwnerKeys;
@@ -111,6 +122,37 @@ namespace ONI_Together.SharedUniverse
 			priorityValues = data.PriorityValues;
 			forbiddenOwnerKeys = data.ForbiddenOwnerKeys;
 			forbiddenTags = data.ForbiddenTags;
+		}
+
+		private void MirrorStartOwnerToVanilla()
+		{
+			string owner = ResolvePolicyOwnerForWorld(PerPlayerOwnership.StartWorldId());
+			if (string.IsNullOrEmpty(owner) || !Model.TryGet(owner, out var entry))
+				return;
+			if (Game.Instance != null)
+				Game.Instance.advancedPersonalPriorities = entry.AdvancedPersonalPriorities;
+			if (SaveGame.Instance != null)
+			{
+				SaveGame.Instance.enableAutoDisinfect = entry.EnableAutoDisinfect;
+				SaveGame.Instance.minGermCountForDisinfect = entry.MinGermCountForDisinfect;
+			}
+			if (Immigration.Instance?.defaultPersonalPriorities != null && Db.Get()?.ChoreGroups?.resources != null)
+			{
+				foreach (var group in Db.Get().ChoreGroups.resources)
+				{
+					if (group != null && group.userPrioritizable && entry.PersonalPriorities.TryGetValue(group.Id, out int val))
+						Immigration.Instance.defaultPersonalPriorities[group.IdHash] = val;
+				}
+			}
+			if (ConsumerManager.instance?.DefaultForbiddenTagsList != null)
+			{
+				ConsumerManager.instance.DefaultForbiddenTagsList.Clear();
+				foreach (string tagName in entry.ForbiddenConsumables)
+				{
+					if (!string.IsNullOrEmpty(tagName))
+						ConsumerManager.instance.DefaultForbiddenTagsList.Add(tagName.ToTag());
+				}
+			}
 		}
 
 		private bool TryResolve()
@@ -126,10 +168,11 @@ namespace ONI_Together.SharedUniverse
 				return false;
 			IsAuthority = !WorldImmigrationState.IsClientRoleNow();
 			Model.Restore(_saved);
+			_shared = universe.IsSharedUniverse;
 
 			// Migrate legacy saves (no saved per-player defaults yet) BEFORE setting _resolved = true
 			// so reading vanilla Immigration defaults cannot recurse into our Harmony prefix.
-			if (IsAuthority && universe.IsSharedUniverse && (_saved == null || !_saved.HasData))
+			if (IsAuthority && _shared && (_saved == null || !_saved.HasData))
 			{
 				string seedOwner = PerPlayerOwnership.StartWorldOwner();
 				if (string.IsNullOrEmpty(seedOwner) && !SharedUniverseSettings.IsDedicatedServer)
@@ -198,7 +241,73 @@ namespace ONI_Together.SharedUniverse
 		{
 			_cachedOwnershipVersion = -1;
 			_cachedModelVersion = -1;
+			_cachedUniformOwnershipVersion = -1;
+			_cachedUniformModelVersion = -1;
+			_cachedUniformWorldCount = -1;
 			Array.Clear(_worldCachePopulated, 0, _worldCachePopulated.Length);
+		}
+
+		private void EnsureUniformCache()
+		{
+			var worlds = ClusterManager.Instance?.WorldContainers;
+			int worldCount = worlds != null ? worlds.Count : 0;
+			int ov = PerPlayerOwnership.OwnershipVersion;
+			int mv = Model.Version;
+			if (_cachedUniformOwnershipVersion == ov && _cachedUniformModelVersion == mv && _cachedUniformWorldCount == worldCount)
+				return;
+
+			_cachedUniformOwnershipVersion = ov;
+			_cachedUniformModelVersion = mv;
+			_cachedUniformWorldCount = worldCount;
+
+			bool first = true;
+			bool advAllSame = true, advRef = false;
+			bool autoAllSame = true, autoEnRef = true;
+			int autoGermsRef = PlayerDefaultsEntry.DefaultMinGermCount;
+
+			if (worlds != null)
+			{
+				for (int i = 0; i < worlds.Count; i++)
+				{
+					var w = worlds[i];
+					if (w == null) continue;
+					bool adv = GetAdvancedPrioritiesForWorld(w.id);
+					GetAutoDisinfectForWorld(w.id, out bool en, out int germs);
+					if (first)
+					{
+						advRef = adv;
+						autoEnRef = en;
+						autoGermsRef = germs;
+						first = false;
+					}
+					else
+					{
+						if (adv != advRef) advAllSame = false;
+						if (en != autoEnRef || germs != autoGermsRef) autoAllSame = false;
+					}
+				}
+			}
+
+			_uniformAdv = !first && advAllSame;
+			_uniformAdvValue = advRef;
+			_uniformAutoDisinfect = !first && autoAllSame;
+			_uniformAutoEnabled = autoEnRef;
+			_uniformAutoMinGerms = autoGermsRef;
+		}
+
+		public bool TryGetUniformAdvanced(out bool adv)
+		{
+			EnsureUniformCache();
+			adv = _uniformAdvValue;
+			return _uniformAdv;
+		}
+
+		public bool TryGetUniformAutoDisinfect(out bool enabled, out int minGerms)
+		{
+			EnsureUniformCache();
+			enabled = _uniformAutoEnabled;
+			minGerms = _uniformAutoMinGerms;
+			return _uniformAutoDisinfect;
 		}
 
 		private void EnsureWorldCacheSlot(int worldId)
@@ -378,13 +487,16 @@ namespace ONI_Together.SharedUniverse
 			switch (req.Action)
 			{
 				case PlayerDefaultsAction.SetPersonalPriority:
-					changed = Model.SetPersonalPriority(key, req.Key, req.IntValue);
+					var cg = !string.IsNullOrEmpty(req.Key) ? Db.Get()?.ChoreGroups?.TryGet(req.Key) : null;
+					if (cg != null && cg.userPrioritizable)
+						changed = Model.SetPersonalPriority(key, cg.Id, req.IntValue);
 					break;
 				case PlayerDefaultsAction.ResetPersonalPriorities:
 					changed = Model.ResetPersonalPriorities(key, BuildDefaultPriorityList(Model.GetAdvancedPersonalPriorities(key, req.BoolValue)));
 					break;
 				case PlayerDefaultsAction.SetConsumablePermitted:
-					changed = Model.SetConsumablePermitted(key, req.Key, req.BoolValue);
+					if (!string.IsNullOrEmpty(req.Key) && req.Key.Length <= 128)
+						changed = Model.SetConsumablePermitted(key, req.Key, req.BoolValue);
 					break;
 				case PlayerDefaultsAction.SetAdvancedPersonalPriorities:
 					changed = Model.SetAdvancedPersonalPriorities(key, req.BoolValue);
@@ -421,6 +533,20 @@ namespace ONI_Together.SharedUniverse
 			PacketSender.SendToPlayer(connectionId, new PlayerDefaultsStatePacket { Snapshot = state.Model.BuildSnapshot() }, PacketSendMode.Reliable);
 		}
 
+		public static void EnsureOwnerEntry(string key)
+		{
+			var state = Instance;
+			if (state == null || !state.IsPerPlayer || !state.IsAuthority)
+				return;
+			if (!state.Model.TryGet(key, out _))
+			{
+				if (state.Model.GetOrCreate(key) == null)
+					DebugConsole.LogWarning($"[PerPlayer] PlayerDefaults table full ({PlayerDefaultsModel.MaxOwners}); could not create entry for {PlayerKey.Abbreviate(key)}.");
+				else
+					state.NotifyAndBroadcast();
+			}
+		}
+
 		public static void OnHomeClaimed(int worldId, string key, ClaimOutcome outcome)
 		{
 			var state = Instance;
@@ -429,8 +555,8 @@ namespace ONI_Together.SharedUniverse
 			// Ensure each newly claimed player has a clean vanilla-defaults entry (not inheriting host's edits).
 			if (!state.Model.TryGet(key, out _))
 			{
-				state.Model.GetOrCreate(key);
-				state.NotifyAndBroadcast();
+				if (state.Model.GetOrCreate(key) != null)
+					state.NotifyAndBroadcast();
 			}
 			else
 			{

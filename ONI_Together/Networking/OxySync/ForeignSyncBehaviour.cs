@@ -210,6 +210,7 @@ namespace ONI_Together.Networking.OxySync
         }
 
         public int SyncVarCount => _syncVars.Count;
+        public bool HasCustomFieldGroups => true;
 
         public SyncVarDescriptor GetSyncVar(int index)
         {

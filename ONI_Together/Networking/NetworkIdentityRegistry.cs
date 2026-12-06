@@ -56,6 +56,19 @@ namespace ONI_Together.Networking
 			Overlay.NetIdActivityTracker.Instance?.Forget(netId);
 		}
 
+		public static void Unregister(int netId, NetworkIdentity owner)
+		{
+			using var _ = Profiler.Scope();
+
+			if (identities.TryGetValue(netId, out var existing) && !ReferenceEquals(existing, owner))
+				return;
+
+			identities.Remove(netId);
+			PlayAnimPacket.ForgetNetId(netId);
+			ONI_Together.Patches.World.SideScreen.Door_SetWorldState_Patch.ForgetNetId(netId);
+			Overlay.NetIdActivityTracker.Instance?.Forget(netId);
+		}
+
 
 		public static void RegisterExisting(NetworkIdentity entity, int netId)
 		{
@@ -76,15 +89,19 @@ namespace ONI_Together.Networking
 		{
 			using var _ = Profiler.Scope();
 
-			if (identities.ContainsKey(netId))
+			if (identities.TryGetValue(netId, out var existing))
 			{
-				DebugConsole.LogWarning($"[NetEntityRegistry] Overwriting existing entity for NetId {netId}");
-				identities[netId] = entity;
+				if (!ReferenceEquals(existing, entity))
+				{
+					DebugConsole.LogWarning($"[NetEntityRegistry] Overwriting existing entity for NetId {netId}");
+					if (existing != null && existing.NetId == netId)
+						existing.NetId = 0;
+					identities[netId] = entity;
+				}
 			}
 			else
 			{
 				identities.Add(netId, entity);
-				DebugConsole.Log($"[NetEntityRegistry] Registered overridden NetId {netId} for {entity.name}");
 			}
 		}
 		public static bool Exists(int netId) => identities.ContainsKey(netId);

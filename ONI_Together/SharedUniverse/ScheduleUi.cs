@@ -47,8 +47,11 @@ namespace ONI_Together.SharedUniverse
 		public static void Reset()
 		{
 			_view = null;
+			if (_button != null)
+				Object.Destroy(_button);
 			_button = null;
 			_buttonScreen = null;
+			PlayerSchedulePatches.ScheduleScreen_OnSchedulesChanged_Patch.Reset();
 		}
 
 		public static void BeginScreenCreate(string sourceOwner)
@@ -137,6 +140,12 @@ namespace ONI_Together.SharedUniverse
 			_buttonScreen = screen;
 			if (!perPlayer || screen.scheduleEntryContainer == null)
 				return;
+			var existing = screen.scheduleEntryContainer.transform.Find(ButtonName);
+			if (existing != null)
+			{
+				_button = existing.gameObject;
+				return;
+			}
 			var button = new PButton(ButtonName)
 			{
 				Text = ViewLabel(),

@@ -12,44 +12,12 @@ namespace ONI_Together.Patches.GamePatches
     {
         private static int _subscribedNetId;
 
-        [HarmonyPatch(typeof(DetailsScreen), nameof(DetailsScreen.Refresh))]
+        // StatusItemsSyncer (OxySync) replaced the legacy StatusBroadcaster component;
+        // StatusItemsSubscribePacket is retained in PacketRegistry for wire compatibility only.
         public static class DetailsScreen_Refresh_Patch
         {
             public static void Postfix(GameObject go)
             {
-                using var _ = Profiler.Scope();
-                if (!MultiplayerSession.IsClient) return;
-
-                if (go == null)
-                {
-                    UnsubscribeCurrent();
-                    return;
-                }
-
-                if (!go.TryGetNetIdentity(out var identity))
-                    return;
-
-                if (identity.NetId == _subscribedNetId)
-                    return;
-
-                UnsubscribeCurrent();
-                _subscribedNetId = identity.NetId;
-                PacketSender.SendToHost(new StatusItemsSubscribePacket
-                {
-                    NetId = _subscribedNetId,
-                    Subscribe = true
-                });
-            }
-
-            private static void UnsubscribeCurrent()
-            {
-                if (_subscribedNetId == 0) return;
-                PacketSender.SendToHost(new StatusItemsSubscribePacket
-                {
-                    NetId = _subscribedNetId,
-                    Subscribe = false
-                });
-                _subscribedNetId = 0;
             }
         }
     }

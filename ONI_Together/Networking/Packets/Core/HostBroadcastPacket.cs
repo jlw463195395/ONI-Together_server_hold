@@ -10,15 +10,18 @@ namespace ONI_Together.Networking.Packets.Core
 	/// </summary>
 	internal class HostBroadcastPacket : IPacket, IAllowedWithoutWorldPacket
 	{
+		private static readonly System.Text.UTF8Encoding SafeUtf8 = new System.Text.UTF8Encoding(false, false);
+
 		public HostBroadcastPacket() { }
 		public HostBroadcastPacket(IPacket innerPacket, ulong sender)
 		{
 			using var _ = Profiler.Scope();
 
-			InnerPacketId = API_Helper.GetHashCode(innerPacket.GetType());
+			InnerPacketId = PacketRegistry.GetPacketId(innerPacket);
 			using var ms = new MemoryStream();
-			using var writer = new BinaryWriter(ms);
+			using var writer = new BinaryWriter(ms, SafeUtf8, true);
 			innerPacket.Serialize(writer);
+			writer.Flush();
 			InnerPacketData = ms.ToArray();
 			SenderId = sender;
 		}
@@ -64,10 +67,10 @@ namespace ONI_Together.Networking.Packets.Core
 			//this packet should only be sent by clients to the host
 			if (MultiplayerSession.IsHost)
 			{
-				//trigger it on the host
-				innerPacket.OnDispatched();
-				//send it to all other clients except the sender
+				// Relay to other clients BEFORE executing locally so primary packets (e.g. ScheduleDelete)
+				// arrive before any secondary follow-up packets emitted by OnDispatched().
 				PacketSender.SendToAllExcluding(innerPacket, [MultiplayerSession.HostUserID, SenderId]);
+				innerPacket.OnDispatched();
 			}
 		}
 

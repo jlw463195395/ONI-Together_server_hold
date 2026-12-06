@@ -7,6 +7,8 @@ namespace ONI_Together.Networking.OxySync
     public static class InterestGroupManager
     {
         private static readonly Dictionary<ulong, HashSet<int>> _playerGroups = new();
+        private static readonly Dictionary<int, HashSet<ulong>> _groupMembers = new();
+        private static readonly HashSet<ulong> EmptyMembers = new();
 
         public static void AddPlayerToGroup(ulong playerId, int groupId)
         {
@@ -15,14 +17,27 @@ namespace ONI_Together.Networking.OxySync
                 groups = new HashSet<int>();
                 _playerGroups[playerId] = groups;
             }
-            groups.Add(groupId);
+            if (groups.Add(groupId))
+            {
+                if (!_groupMembers.TryGetValue(groupId, out var members))
+                {
+                    members = new HashSet<ulong>();
+                    _groupMembers[groupId] = members;
+                }
+                members.Add(playerId);
+            }
         }
 
         public static void RemovePlayerFromGroup(ulong playerId, int groupId)
         {
             if (_playerGroups.TryGetValue(playerId, out var groups))
             {
-                groups.Remove(groupId);
+                if (groups.Remove(groupId) && _groupMembers.TryGetValue(groupId, out var members))
+                {
+                    members.Remove(playerId);
+                    if (members.Count == 0)
+                        _groupMembers.Remove(groupId);
+                }
                 if (groups.Count == 0)
                     _playerGroups.Remove(playerId);
             }
@@ -30,26 +45,34 @@ namespace ONI_Together.Networking.OxySync
 
         public static void ClearPlayer(ulong playerId)
         {
-            _playerGroups.Remove(playerId);
+            if (_playerGroups.TryGetValue(playerId, out var groups))
+            {
+                foreach (int groupId in groups)
+                {
+                    if (_groupMembers.TryGetValue(groupId, out var members))
+                    {
+                        members.Remove(playerId);
+                        if (members.Count == 0)
+                            _groupMembers.Remove(groupId);
+                    }
+                }
+                _playerGroups.Remove(playerId);
+            }
         }
 
         public static void Clear()
         {
             _playerGroups.Clear();
+            _groupMembers.Clear();
         }
 
-        /// <summary>Allocation-free equivalent of <c>GetPlayersInGroup(groupId).Count &gt; 0</c> for per-tick checks.</summary>
+        /// <summary>O(1) allocation-free subscriber check for per-tick host sync loops.</summary>
         public static bool HasPlayersInGroup(int groupId)
         {
             if (groupId == -1)
                 return MultiplayerSession.ConnectedPlayers.Count > 0;
 
-            foreach (var groups in _playerGroups.Values)
-            {
-                if (groups.Contains(groupId))
-                    return true;
-            }
-            return false;
+            return _groupMembers.TryGetValue(groupId, out var members) && members.Count > 0;
         }
 
         public static bool IsPlayerInGroup(ulong playerId, int groupId)
@@ -58,20 +81,18 @@ namespace ONI_Together.Networking.OxySync
             return _playerGroups.TryGetValue(playerId, out var groups) && groups.Contains(groupId);
         }
 
+        /// <summary>Zero-allocation direct view of group member ids (do not mutate).</summary>
+        public static HashSet<ulong> GetGroupMembersDirect(int groupId)
+        {
+            return _groupMembers.TryGetValue(groupId, out var members) ? members : EmptyMembers;
+        }
+
         public static IEnumerable<ulong> GetGroupMemberIds(int groupId)
         {
             if (groupId == -1)
-            {
-                foreach (var id in MultiplayerSession.ConnectedPlayers.Keys)
-                    yield return id;
-                yield break;
-            }
+                return MultiplayerSession.ConnectedPlayers.Keys;
 
-            foreach (var kvp in _playerGroups)
-            {
-                if (kvp.Value.Contains(groupId))
-                    yield return kvp.Key;
-            }
+            return _groupMembers.TryGetValue(groupId, out var members) ? members : EmptyMembers;
         }
 
         public static List<ulong> GetPlayersInGroup(int groupId)

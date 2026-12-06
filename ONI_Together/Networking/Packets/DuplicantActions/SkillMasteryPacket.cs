@@ -95,7 +95,7 @@ namespace ONI_Together.Networking.Packets.DuplicantActions
 
 				if (TableOwnerUi.IsMinionVisible(identity.gameObject))
 				{
-					SkillsScreen skillScreen = Object.FindFirstObjectByType<SkillsScreen>();
+					SkillsScreen skillScreen = ManagementMenu.Instance?.skillsScreen;
 					if (skillScreen != null && skillScreen.gameObject.activeInHierarchy)
 						skillScreen.RefreshAll();
 				}

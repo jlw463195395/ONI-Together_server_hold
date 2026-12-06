@@ -8,6 +8,16 @@ namespace ONI_Together.Networking.Packets.World
 {
 	public class WorldUpdatePacket : IPacket
 	{
+		private const int MaxUpdatesPerPacket = 65536;
+		private const int MaxCompressedBytes = 4 * 1024 * 1024;
+		private const float ReliableElemGuardSeconds = 2.0f;
+		private static float[] _lastReliableElemChange;
+
+		public static void ResetOnLevelLoad()
+		{
+			_lastReliableElemChange = null;
+		}
+
 		public List<CellUpdate> Updates = new List<CellUpdate>();
 
 		/// <summary>
@@ -59,13 +69,28 @@ namespace ONI_Together.Networking.Packets.World
 
 			AllowElementChange = r.ReadBoolean();
 			int compressedLength = r.ReadInt32();
+			if (compressedLength < 0 || compressedLength > MaxCompressedBytes)
+			{
+				Updates = new List<CellUpdate>(0);
+				return;
+			}
 			byte[] compressedData = r.ReadBytes(compressedLength);
+			if (compressedData.Length < compressedLength)
+			{
+				Updates = new List<CellUpdate>(0);
+				return;
+			}
 
 			using (var ms = new MemoryStream(compressedData))
 			using (var deflate = new DeflateStream(ms, CompressionMode.Decompress))
 			using (var reader = new BinaryReader(deflate))
 			{
 				int count = reader.ReadInt32();
+				if (count < 0 || count > MaxUpdatesPerPacket)
+				{
+					Updates = new List<CellUpdate>(0);
+					return;
+				}
 				Updates = new List<CellUpdate>(count);
 				for (int i = 0; i < count; i++)
 				{
@@ -90,6 +115,8 @@ namespace ONI_Together.Networking.Packets.World
 
 			// Minimum simulation temperature - cells with mass must have temperature above this
 			const float SIM_MIN_TEMPERATURE = 1f; // 1 Kelvin
+			float now = UnityEngine.Time.unscaledTime;
+			float stamp = now > 0f ? now : 0.001f;
 
 			foreach (var u in Updates)
 			{
@@ -122,11 +149,20 @@ namespace ONI_Together.Networking.Packets.World
 					continue;
 				}
 
-				// Unreliable mass/temperature packets must never overwrite a cell whose element changed
-				// (prevents out-of-order UDP mass deltas from erasing a newer reliable liquid/solid update).
-				if (!AllowElementChange && Grid.ElementIdx[u.Cell] != u.ElementIdx)
+				// Unreliable mass/temperature packets must never overwrite a cell that just received
+				// a newer reliable element change (prevents out-of-order UDP mass deltas from erasing
+				// a 700g liquid/solid update), while still allowing genuine client drift to self-heal
+				// once the guard window expires.
+				bool elementDiffers = Grid.ElementIdx[u.Cell] != u.ElementIdx;
+				if (!AllowElementChange && elementDiffers)
 				{
-					continue;
+					if (_lastReliableElemChange != null
+						&& u.Cell < _lastReliableElemChange.Length
+						&& _lastReliableElemChange[u.Cell] > 0f
+						&& (now - _lastReliableElemChange[u.Cell]) < ReliableElemGuardSeconds)
+					{
+						continue;
+					}
 				}
 
 				// Do not overwrite constructed tiles / joint plates with solid natural elements via Replace;
@@ -153,6 +189,13 @@ namespace ONI_Together.Networking.Packets.World
 					ElementLoader.elements[u.ElementIdx].IsSolid)
 				{
 					continue;
+				}
+
+				if (AllowElementChange && elementDiffers)
+				{
+					if (_lastReliableElemChange == null || _lastReliableElemChange.Length != Grid.CellCount)
+						_lastReliableElemChange = new float[Grid.CellCount];
+					_lastReliableElemChange[u.Cell] = stamp;
 				}
 
 				SimMessages.ModifyCell(

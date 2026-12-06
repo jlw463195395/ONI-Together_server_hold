@@ -43,10 +43,11 @@ namespace ONI_Together.Networking.OxySync.Components
         [MyCmpGet]
         private KSelectable _selectable;
 
-        [SyncVar(Hook = nameof(OnStatusItemsChanged), SendMode = (int)PacketSendMode.ReliableImmediate)]
+        [SyncVar(Hook = nameof(OnStatusItemsChanged), SendMode = (int)PacketSendMode.Reliable)]
         private byte[] _statusBlob;
 
         private static readonly HashSet<StatusItemsSyncer> _activeInstances = new HashSet<StatusItemsSyncer>();
+        private static readonly HashSet<StatusItemsSyncer> _duplicantInstances = new HashSet<StatusItemsSyncer>();
         private static readonly List<StatusItemsSyncer> _ownershipSnapshot = new List<StatusItemsSyncer>();
 
         static StatusItemsSyncer()
@@ -63,6 +64,10 @@ namespace ONI_Together.Networking.OxySync.Components
         private int _lastNotifyState = -1;
         private int _lastOwnershipVersion = -1;
         private int _lastWorldId = -1;
+        private int _lastSigCount = -1;
+        private int _lastSigHash;
+        private float _lastFullEncodeTime = -10f;
+        private const float TooltipRefreshInterval = 2.0f;
 
         public override void OnSpawn()
         {
@@ -72,6 +77,7 @@ namespace ONI_Together.Networking.OxySync.Components
             {
                 recieverType = StatusRecieverType.DUPLICANT;
                 InterestGroup = -1;
+                _duplicantInstances.Add(this);
             }
             _activeInstances.Add(this);
             base.OnSpawn();
@@ -80,12 +86,14 @@ namespace ONI_Together.Networking.OxySync.Components
         public override void OnCleanUp()
         {
             _activeInstances.Remove(this);
+            _duplicantInstances.Remove(this);
             base.OnCleanUp();
         }
 
         public override void OnForcedCleanUp()
         {
             _activeInstances.Remove(this);
+            _duplicantInstances.Remove(this);
             base.OnForcedCleanUp();
         }
 
@@ -145,11 +153,11 @@ namespace ONI_Together.Networking.OxySync.Components
         /// <summary>CLIENT: re-evaluates alert visibility when a duplicant travels between worlds/rockets.</summary>
         internal static void CheckDuplicantWorldMoves()
         {
-            if (_activeInstances.Count == 0 || MultiplayerSession.IsHost)
+            if (_duplicantInstances.Count == 0 || MultiplayerSession.IsHost)
                 return;
 
             _ownershipSnapshot.Clear();
-            foreach (var syncer in _activeInstances)
+            foreach (var syncer in _duplicantInstances)
                 _ownershipSnapshot.Add(syncer);
 
             for (int i = 0; i < _ownershipSnapshot.Count; i++)
@@ -158,9 +166,10 @@ namespace ONI_Together.Networking.OxySync.Components
                 if (syncer == null || syncer.IsNullOrDestroyed())
                 {
                     _activeInstances.Remove(syncer);
+                    _duplicantInstances.Remove(syncer);
                     continue;
                 }
-                if (!syncer.inSession || syncer.isServer || syncer.recieverType != StatusRecieverType.DUPLICANT)
+                if (!syncer.inSession || syncer.isServer)
                     continue;
                 if (syncer._lastAppliedEntries == null || syncer._selectable == null || syncer._selectable.IsNullOrDestroyed())
                     continue;
@@ -203,10 +212,35 @@ namespace ONI_Together.Networking.OxySync.Components
 
             if (entries.Count == 0)
             {
+                _lastSigCount = 0;
+                _lastSigHash = 0;
                 if (_statusBlob == null || _statusBlob.Length != 1 || _statusBlob[0] != 0)
                     _statusBlob = EmptyStatusBlob;
                 return;
             }
+
+            // Fast zero-alloc signature check: if item IDs, categories and data objects are unchanged,
+            // throttle expensive GetName()/GetTooltip() string formatting to TooltipRefreshInterval (2s).
+            int sig = entries.Count;
+            unchecked
+            {
+                for (int i = 0; i < entries.Count; i++)
+                {
+                    var e = entries[i];
+                    sig = (sig * 397) ^ (e.item.Id != null ? e.item.Id.GetHashCode() : 0);
+                    sig = (sig * 397) ^ (e.category?.Id != null ? e.category.Id.GetHashCode() : 0);
+                    sig = (sig * 397) ^ System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(e.data);
+                }
+            }
+            float now = UnityEngine.Time.unscaledTime;
+            if (sig == _lastSigHash && entries.Count == _lastSigCount && _statusBlob != null
+                && (now - _lastFullEncodeTime) < TooltipRefreshInterval)
+            {
+                return;
+            }
+            _lastSigHash = sig;
+            _lastSigCount = entries.Count;
+            _lastFullEncodeTime = now;
 
             var stream = _encodeStream;
             var writer = _encodeWriter;
@@ -266,39 +300,6 @@ namespace ONI_Together.Networking.OxySync.Components
             var decoded = Decode(newValue);
             _lastAppliedEntries = decoded;
             Apply(decoded);
-        }
-
-        internal static byte[] Encode(StatusItemGroup group)
-        {
-            using var stream = new MemoryStream();
-            using var writer = new BinaryWriter(stream, Encoding.UTF8, true);
-
-            var entries = new List<StatusItemGroup.Entry>();
-            if (group != null)
-            {
-                foreach (var entry in group)
-                {
-                    if (entry.item == null)
-                        continue;
-                    // Per-world printing pod availability is driven locally by WorldImmigrationPatches.
-                    if (entry.item.Id == PrintablesStatusId)
-                        continue;
-                    entries.Add(entry);
-                    if (entries.Count >= StatusItemsPacket.MaxEntries)
-                        break;
-                }
-            }
-
-            writer.Write((byte)entries.Count);
-            foreach (var entry in entries)
-            {
-                writer.Write(entry.item.Id ?? string.Empty);
-                writer.Write(entry.category?.Id ?? string.Empty);
-                writer.Write(entry.GetName() ?? string.Empty);
-                writer.Write(entry.item.GetTooltip(entry.data) ?? string.Empty);
-            }
-
-            return stream.ToArray();
         }
 
         internal static List<StatusItemEntry> Decode(byte[] blob)
@@ -528,15 +529,6 @@ namespace ONI_Together.Networking.OxySync.Components
         private static StatusItemCategory ResolveCategory(string id)
         {
             return string.IsNullOrEmpty(id) ? null : Db.Get().StatusItemCategories.TryGet(id);
-        }
-
-        private static bool ByteArraysEqual(byte[] left, byte[] right)
-        {
-            if (ReferenceEquals(left, right)) return true;
-            if (left == null || right == null || left.Length != right.Length) return false;
-            for (int i = 0; i < left.Length; i++)
-                if (left[i] != right[i]) return false;
-            return true;
         }
     }
 }

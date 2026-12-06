@@ -54,6 +54,7 @@ namespace ONI_Together.Networking.Synchronization
             public float NextRequestAt;
             public int LastWorld = int.MinValue;
             public readonly Dictionary<int, CellResyncErrors> Errors = new Dictionary<int, CellResyncErrors>();
+            public readonly Dictionary<int, uint> LastHostLiquidHash = new Dictionary<int, uint>();
             public readonly LatencyHistogram RttMs = new LatencyHistogram(2.0, 2500);
             public readonly LatencyHistogram MassScore = new LatencyHistogram(0.05, 400);
             public readonly LatencyHistogram TemperatureScore = new LatencyHistogram(0.05, 400);
@@ -196,8 +197,18 @@ namespace ONI_Together.Networking.Synchronization
                 {
                     int chunk = reply.Chunks[i];
                     if (chunk < 0 || chunk >= _map.Count || !s.RequestChunks.Contains(chunk)) { s.Stale++; continue; }
+                    var clientDigest = reply.Digests[i];
                     var host = CellResyncGrid.Digest(reply.WorldId, chunk, HostBuilder);
-                    var reasons = CellResyncCompare.Classify(host, reply.Digests[i], tolerances, out var errors);
+                    bool hostLiquidSettled = s.LastHostLiquidHash.TryGetValue(chunk, out uint prevLiquidHash) && prevLiquidHash == host.LiquidHash;
+                    s.LastHostLiquidHash[chunk] = host.LiquidHash;
+                    var reasons = CellResyncCompare.Classify(host, clientDigest, tolerances, out var errors);
+                    if ((reasons & CellResyncReason.Liquid) != 0
+                        && !hostLiquidSettled
+                        && !CellResyncCompare.PresenceDiffers(host.LiquidStrong, host.LiquidWeak, clientDigest.LiquidStrong, clientDigest.LiquidWeak))
+                    {
+                        // Host liquid is actively moving (waterfall/dripping): skip cell-level hash repair until settled.
+                        reasons &= ~CellResyncReason.Liquid;
+                    }
                     s.Compared++;
                     s.MassScore.Record(errors.MassScore);
                     s.TemperatureScore.Record(errors.TemperatureScore);

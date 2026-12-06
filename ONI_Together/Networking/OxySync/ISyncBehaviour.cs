@@ -122,6 +122,7 @@ namespace ONI_Together.Networking.OxySync
         System.Reflection.Assembly SourceAssembly { get; }
 
         int SyncVarCount { get; }
+        bool HasCustomFieldGroups { get; }
         SyncVarDescriptor GetSyncVar(int index);
 
         /// <summary>

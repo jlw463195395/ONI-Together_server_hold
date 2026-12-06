@@ -90,6 +90,8 @@ namespace ONI_Together.Networking.Components
 			inst._shadowLiquidDirection = null;
 			inst._lastImmediateEmitGas = null;
 			inst._lastImmediateEmitLiquid = null;
+			inst._visitStamp = null;
+			inst._visitGen = 0;
 			inst._pendingImmediate.Clear();
 		}
 
@@ -170,6 +172,8 @@ namespace ONI_Together.Networking.Components
 				_shadowLiquidDirection = new byte[Grid.CellCount];
 				_lastImmediateEmitGas = new float[Grid.CellCount];
 				_lastImmediateEmitLiquid = new float[Grid.CellCount];
+				_visitStamp = new int[Grid.CellCount];
+				_visitGen = 0;
 				PrimeShadow(gasFlow, (int)ObjectLayer.GasConduit, _shadowGasElement, _shadowGasMass, _shadowGasTemp, _shadowGasDirection);
 				PrimeShadow(liquidFlow, (int)ObjectLayer.LiquidConduit, _shadowLiquidElement, _shadowLiquidMass, _shadowLiquidTemp, _shadowLiquidDirection);
 				_lastForceRefresh = Time.unscaledTime;
@@ -189,7 +193,19 @@ namespace ONI_Together.Networking.Components
 			if (_viewportListScratch.Count == 0)
 				return;
 
-			_visitedCellsScratch.Clear();
+			bool dedup = _viewportListScratch.Count > 1;
+			int gen = 0;
+			if (dedup)
+			{
+				if (_visitStamp == null || _visitStamp.Length != Grid.CellCount)
+					_visitStamp = new int[Grid.CellCount];
+				gen = ++_visitGen;
+				if (gen == 0)
+				{
+					Array.Clear(_visitStamp, 0, _visitStamp.Length);
+					gen = _visitGen = 1;
+				}
+			}
 			int totalSent = 0;
 			int pipeCellsScanned = 0;
 			int pipeCellsVisible = 0;
@@ -213,8 +229,12 @@ namespace ONI_Together.Networking.Components
 					for (int x = minX; x <= maxX; x++)
 					{
 						int cell = rowBase + x;
-						if (!_visitedCellsScratch.Add(cell))
-							continue;
+						if (dedup)
+						{
+							if (_visitStamp[cell] == gen)
+								continue;
+							_visitStamp[cell] = gen;
+						}
 
 						bool hasGas = gasFlow != null && Grid.Objects[cell, gasLayer] != null;
 						bool hasLiquid = liquidFlow != null && Grid.Objects[cell, liquidLayer] != null;
@@ -277,7 +297,8 @@ namespace ONI_Together.Networking.Components
 		}
 
 		private readonly List<(ulong PlayerId, RectInt Rect)> _viewportListScratch = new List<(ulong, RectInt)>();
-		private readonly HashSet<int> _visitedCellsScratch = new HashSet<int>();
+		private int[] _visitStamp;
+		private int _visitGen;
 		private readonly List<ConduitCellUpdate> _cellUpdateScratch = new List<ConduitCellUpdate>(2);
 		private readonly Dictionary<ulong, ConduitContentsPacket> _perClientPackets = new Dictionary<ulong, ConduitContentsPacket>();
 

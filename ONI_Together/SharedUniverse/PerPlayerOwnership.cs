@@ -16,6 +16,7 @@ namespace ONI_Together.SharedUniverse
 	{
 		private static string _cachedRawLocalKey;
 		private static string _cachedNormalizedLocalKey = string.Empty;
+		private static int _localKeyFrame = -1;
 
 		/// <summary>Monotonically incremented whenever home claims or universe info change.</summary>
 		public static int OwnershipVersion { get; private set; }
@@ -24,6 +25,7 @@ namespace ONI_Together.SharedUniverse
 
 		internal static void NotifyOwnershipChanged()
 		{
+			_localKeyFrame = -1;
 			OwnershipVersion++;
 			OnOwnershipChanged?.Invoke();
 		}
@@ -32,6 +34,10 @@ namespace ONI_Together.SharedUniverse
 		{
 			get
 			{
+				int frame = Time.frameCount;
+				if (_localKeyFrame == frame && _cachedRawLocalKey != null)
+					return _cachedNormalizedLocalKey;
+				_localKeyFrame = frame;
 				string raw = LocalPlayerKey.Get();
 				if (!string.Equals(raw, _cachedRawLocalKey, System.StringComparison.Ordinal))
 				{

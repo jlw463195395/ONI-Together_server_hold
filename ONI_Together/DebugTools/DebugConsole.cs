@@ -126,9 +126,7 @@ namespace ONI_Together.DebugTools
 
         private static void EnsureInstance()
         {
-            using var _ = Profiler.Scope();
-
-            _instance = new DebugConsole();
+            _instance ??= new DebugConsole();
         }
 
         private void AddLog(string message, string stack, LogType type)

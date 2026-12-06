@@ -63,23 +63,28 @@ namespace ONI_Together.Networking.Packets.World
 			try
 			{
 				string name = SaveHelper.WorldName;
-				byte[] data = SaveHelper.GetWorldSave();
+				byte[] data = SaveHelper.GetWorldSave(requester);
 				string fileName = name + ".sav";
 
-				// The active transport decides whether it offers a direct TCP save
-				// path by returning a valid GetFileTransferPort(). Otherwise the save
-				// uses the normal chunked packet path.
-				if (TrySendViaTcp(requester, fileName, data))
-				{
-					return;
-				}
-
-				CoroutineRunner.RunOne(StreamChunks(data, fileName, requester));
+				SendSaveDataToPlayer(requester, fileName, data);
 			}
 			catch (Exception ex)
 			{
 				DebugConsole.LogError($"[SaveFileRequest] Failed to send save file: {ex}");
 			}
+		}
+
+		private static void SendSaveDataToPlayer(ulong requester, string fileName, byte[] data)
+		{
+			// The active transport decides whether it offers a direct TCP save
+			// path by returning a valid GetFileTransferPort(). Otherwise the save
+			// uses the normal chunked packet path.
+			if (TrySendViaTcp(requester, fileName, data))
+			{
+				return;
+			}
+
+			CoroutineRunner.RunOne(StreamChunks(data, fileName, requester));
 		}
 
 		public static void SendSaveFileViaUdp(ulong requester)
@@ -92,7 +97,7 @@ namespace ONI_Together.Networking.Packets.World
 			try
 			{
 				string name = SaveHelper.WorldName;
-				byte[] data = SaveHelper.GetWorldSave();
+				byte[] data = SaveHelper.GetWorldSave(requester);
 				string fileName = name + ".sav";
 
 				DebugConsole.Log($"[SaveFileRequest] Starting UDP fallback transfer for '{fileName}' to {requester}");
@@ -104,18 +109,46 @@ namespace ONI_Together.Networking.Packets.World
 			}
 		}
 
-        public static void SendSaveFileToAll()
+        public static int SendSaveFileToAll()
         {
 	        using var _ = Profiler.Scope();
 
             if (!MultiplayerSession.IsHost)
-                return;
+                return 0;
 
-            foreach(var player in MultiplayerSession.ConnectedPlayers)
-			{
-				if (player.Key != MultiplayerSession.HostUserID) {
-                    SendSaveFile(player.Key);
+            bool hasRemoteClients = false;
+            foreach (var player in MultiplayerSession.ConnectedPlayers)
+            {
+                if (player.Key != MultiplayerSession.HostUserID)
+                {
+                    hasRemoteClients = true;
+                    break;
                 }
+            }
+            if (!hasRemoteClients)
+                return 0;
+
+            try
+            {
+                string fileName = SaveHelper.WorldName + ".sav";
+                byte[] data = SaveHelper.GetWorldSave(0);
+
+                foreach (var player in MultiplayerSession.ConnectedPlayers)
+                {
+                    if (player.Key == MultiplayerSession.HostUserID)
+                        continue;
+
+                    ReadyManager.SetPlayerReadyState(player.Value, Networking.States.ClientReadyState.Loading);
+                    NetworkConfig.TransportServer?.MarkClientLoading(player.Key, player.Value.PlayerName);
+                    SendSaveDataToPlayer(player.Key, fileName, data);
+                }
+
+                return data.Length;
+            }
+            catch (Exception ex)
+            {
+                DebugConsole.LogError($"[SaveFileRequest] Failed to broadcast save file: {ex}");
+                return 0;
             }
         }
 

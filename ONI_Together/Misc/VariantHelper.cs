@@ -2,12 +2,86 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq.Expressions;
+using LinqExpr = System.Linq.Expressions.Expression;
+using System.Reflection;
 using UnityEngine;
 
 namespace ONI_Together.Misc
 {
     public static class VariantHelper
     {
+        private static readonly Dictionary<FieldInfo, Func<object, Variant>> _variantGetterCache = new();
+        private static readonly MethodInfo _objectToVariantMethod = typeof(VariantHelper).GetMethod(nameof(ObjectToVariant), new[] { typeof(object) });
+        private static readonly ConstantExpression _nullVariantConst = LinqExpr.Constant(new Variant { Type = Variant.TypeCode.Null }, typeof(Variant));
+
+        /// <summary>
+        /// Compiles a zero-boxing getter reading a SyncVar field directly into a <see cref="Variant"/>
+        /// for all primitive/struct/enum/standard-array types; falls back to <see cref="ObjectToVariant"/> for collections.
+        /// </summary>
+        public static Func<object, Variant> GetOrCompileVariantGetter(FieldInfo field)
+        {
+            if (field == null)
+                return _ => new Variant { Type = Variant.TypeCode.Null };
+            if (_variantGetterCache.TryGetValue(field, out var cached))
+                return cached;
+
+            Func<object, Variant> compiled;
+            try
+            {
+                var instParam = LinqExpr.Parameter(typeof(object), "inst");
+                var castInst = LinqExpr.Convert(instParam, field.DeclaringType);
+                var fieldAccess = LinqExpr.Field(castInst, field);
+                var fieldType = field.FieldType;
+                LinqExpr body;
+
+                if (fieldType.IsEnum)
+                {
+                    Type underlying = Enum.GetUnderlyingType(fieldType);
+                    bool unsigned = underlying == typeof(byte) || underlying == typeof(ushort)
+                        || underlying == typeof(uint) || underlying == typeof(ulong);
+                    Type targetNum = unsigned ? typeof(ulong) : typeof(long);
+                    var op = typeof(Variant).GetMethod("op_Implicit", new[] { targetNum });
+                    body = LinqExpr.Call(op, LinqExpr.Convert(fieldAccess, targetNum));
+                }
+                else
+                {
+                    var op = typeof(Variant).GetMethod("op_Implicit", new[] { fieldType });
+                    if (op != null)
+                    {
+                        if (fieldType.IsValueType)
+                        {
+                            body = LinqExpr.Call(op, fieldAccess);
+                        }
+                        else
+                        {
+                            var local = LinqExpr.Variable(fieldType, "v");
+                            body = LinqExpr.Block(
+                                new[] { local },
+                                LinqExpr.Assign(local, fieldAccess),
+                                LinqExpr.Condition(
+                                    LinqExpr.ReferenceEqual(local, LinqExpr.Constant(null, fieldType)),
+                                    _nullVariantConst,
+                                    LinqExpr.Call(op, local)));
+                        }
+                    }
+                    else
+                    {
+                        body = LinqExpr.Call(_objectToVariantMethod, LinqExpr.Convert(fieldAccess, typeof(object)));
+                    }
+                }
+
+                compiled = LinqExpr.Lambda<Func<object, Variant>>(body, instParam).Compile();
+            }
+            catch
+            {
+                compiled = obj => ObjectToVariant(field.GetValue(obj));
+            }
+
+            _variantGetterCache[field] = compiled;
+            return compiled;
+        }
+
         public static Variant ObjectToVariant(object? value)
         {
             if (value == null) return new Variant { Type = Variant.TypeCode.Null };
@@ -215,7 +289,7 @@ namespace ONI_Together.Misc
             return v.String ?? string.Empty;
         }
 
-        public static bool ValuesDiffer(Variant a, Variant b, float epsilon)
+        public static bool ValuesDiffer(in Variant a, in Variant b, float epsilon)
         {
             if (a.Type != b.Type) return true;
             return a.Type switch
@@ -256,7 +330,7 @@ namespace ONI_Together.Misc
             if (a == null || b == null) return true;
             if (a.Length != b.Length) return true;
             for (int i = 0; i < a.Length; i++)
-                if (ValuesDiffer(a[i], b[i], epsilon))
+                if (ValuesDiffer(in a[i], in b[i], epsilon))
                     return true;
             return false;
         }

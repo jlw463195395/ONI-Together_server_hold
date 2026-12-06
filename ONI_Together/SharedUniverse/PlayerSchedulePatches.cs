@@ -1,6 +1,7 @@
 using System.Collections;
 using System.Collections.Generic;
 using HarmonyLib;
+using ONI_Together.Misc;
 using ONI_Together.Networking;
 using ONI_Together.Networking.Packets.Social;
 using UnityEngine;
@@ -86,31 +87,80 @@ namespace ONI_Together.SharedUniverse
 		[HarmonyPatch(typeof(ScheduleManager), nameof(ScheduleManager.DeleteSchedule))]
 		internal static class ScheduleManager_DeleteSchedule_Patch
 		{
-			public static void Prefix(Schedule schedule, out List<Schedulable> __state)
+			public struct DeleteState
 			{
-				__state = null;
-				if (schedule == null || !PlayerScheduleState.Active)
-					return;
-				__state = new List<Schedulable>();
-				foreach (var r in schedule.GetAssigned())
-					if (r?.Get() != null)
-						__state.Add(r.Get());
+				public List<Schedulable> Dupes;
+				public bool PrevApplying;
+				public bool Suppressed;
 			}
 
-			public static void Postfix(Schedule schedule, List<Schedulable> __state)
+			public static void Prefix(Schedule schedule, out DeleteState __state)
+			{
+				__state = default;
+				if (schedule == null)
+					return;
+				// Suppress vanilla's intermediate schedules[0].Assign(dupe) broadcasts on EVERY peer so clients
+				// never bounce ScheduleAssignmentPacket(0) back to the host and override the final home schedule.
+				__state.PrevApplying = ScheduleAssignmentPacket.IsApplying;
+				ScheduleAssignmentPacket.IsApplying = true;
+				__state.Suppressed = true;
+				if (!PlayerScheduleState.Active)
+					return;
+				__state.Dupes = new List<Schedulable>();
+				foreach (var r in schedule.GetAssigned())
+					if (r?.Get() != null)
+						__state.Dupes.Add(r.Get());
+			}
+
+			public static void Postfix(Schedule schedule, DeleteState __state)
 			{
 				var state = PlayerScheduleState.Instance;
 				var manager = ScheduleManager.Instance;
-				if (__state == null || state == null || manager == null || manager.schedules.Contains(schedule))
+				if (__state.Dupes == null || state == null || manager == null || manager.schedules.Contains(schedule))
 					return;
 				state.SetOwnerLocal(schedule, null, refresh: false);
-				foreach (var dupe in __state)
+				Schedule fallback = manager.schedules.Count > 0 ? manager.schedules[0] : null;
+				foreach (var dupe in __state.Dupes)
 				{
-					var home = state.HomeScheduleOf(PerPlayerOwnership.OwnerOf(dupe.gameObject));
-					if (home != null)
-						state.Move(dupe, home, broadcast: state.IsAuthority);
+					if (dupe == null) continue;
+					var home = state.HomeScheduleOf(PerPlayerOwnership.OwnerOf(dupe.gameObject)) ?? fallback;
+					if (home == null) continue;
+					if (state.IsAuthority && MultiplayerSession.InActiveSession)
+					{
+						// Temporarily lift suppression to broadcast ONLY the final authoritative target.
+						bool saved = ScheduleAssignmentPacket.IsApplying;
+						ScheduleAssignmentPacket.IsApplying = false;
+						try
+						{
+							if (dupe.GetSchedule() != home)
+							{
+								state.Move(dupe, home, broadcast: true);
+							}
+							else
+							{
+								int netId = dupe.GetNetId();
+								int idx = home.GetScheduleIndex();
+								if (netId != 0 && idx != -1)
+									PacketSender.SendToAllOtherPeers(new ScheduleAssignmentPacket { NetId = netId, ScheduleIndex = idx });
+							}
+						}
+						finally
+						{
+							ScheduleAssignmentPacket.IsApplying = saved;
+						}
+					}
+					else
+					{
+						state.Move(dupe, home, broadcast: false);
+					}
 				}
 				ScheduleUi.Refresh();
+			}
+
+			public static void Finalizer(DeleteState __state)
+			{
+				if (__state.Suppressed)
+					ScheduleAssignmentPacket.IsApplying = __state.PrevApplying;
 			}
 		}
 
@@ -139,6 +189,26 @@ namespace ONI_Together.SharedUniverse
 		{
 			private static bool _pendingRebuild;
 			private static Coroutine _rebuildCoroutine;
+			private static ScheduleScreen _rebuildOwner;
+
+			internal static void Reset()
+			{
+				_pendingRebuild = false;
+				_rebuildCoroutine = null;
+				_rebuildOwner = null;
+			}
+
+			internal static void FlushIfPending(ScheduleScreen screen)
+			{
+				if (!_pendingRebuild || screen == null || !screen.gameObject.activeInHierarchy || ScheduleManager.Instance == null)
+					return;
+				if (HasActiveRenameInput(screen))
+					return;
+				_pendingRebuild = false;
+				_rebuildCoroutine = null;
+				_rebuildOwner = null;
+				screen.OnSchedulesChanged(ScheduleManager.Instance.schedules);
+			}
 
 			internal static bool HasActiveRenameInput(ScheduleScreen screen)
 			{
@@ -160,8 +230,13 @@ namespace ONI_Together.SharedUniverse
 					return true;
 
 				_pendingRebuild = true;
+				if (_rebuildOwner != __instance || _rebuildOwner == null || !_rebuildOwner.gameObject.activeInHierarchy)
+					_rebuildCoroutine = null;
 				if (_rebuildCoroutine == null && __instance.gameObject.activeInHierarchy)
+				{
+					_rebuildOwner = __instance;
 					_rebuildCoroutine = __instance.StartCoroutine(DeferredRebuild(__instance));
+				}
 				return false;
 			}
 
@@ -171,6 +246,7 @@ namespace ONI_Together.SharedUniverse
 					yield return null;
 
 				_rebuildCoroutine = null;
+				_rebuildOwner = null;
 				if (_pendingRebuild && screen != null && screen.gameObject.activeInHierarchy && ScheduleManager.Instance != null)
 				{
 					_pendingRebuild = false;
@@ -184,10 +260,13 @@ namespace ONI_Together.SharedUniverse
 		[HarmonyPatch(typeof(ScheduleScreen), "OnShow")]
 		internal static class ScheduleScreen_OnShow_Patch
 		{
-			public static void Postfix(bool show)
+			public static void Postfix(ScheduleScreen __instance, bool show)
 			{
 				if (show)
+				{
+					ScheduleScreen_OnSchedulesChanged_Patch.FlushIfPending(__instance);
 					ScheduleUi.Refresh();
+				}
 			}
 		}
 

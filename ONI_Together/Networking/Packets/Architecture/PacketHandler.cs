@@ -40,6 +40,69 @@ namespace ONI_Together.Networking.Packets.Architecture
 			}
 		}
 
+		private const int MaxPooledDepth = 4;
+		private const int MaxPooledBytes = 8192;
+		private static readonly System.Text.UTF8Encoding Utf8NoBom = new System.Text.UTF8Encoding(false, false);
+
+		[ThreadStatic]
+		private static MemoryStream[] _tlsReadStreams;
+		[ThreadStatic]
+		private static BinaryReader[] _tlsReaders;
+		[ThreadStatic]
+		private static int _tlsReadDepth;
+
+		private static bool TryDeserializePacket(byte[] data, out int type, out IPacket packet)
+		{
+			if (data.Length <= MaxPooledBytes && _tlsReadDepth < MaxPooledDepth)
+			{
+				int slot = _tlsReadDepth++;
+				try
+				{
+					_tlsReadStreams ??= new MemoryStream[MaxPooledDepth];
+					_tlsReaders ??= new BinaryReader[MaxPooledDepth];
+					var ms = _tlsReadStreams[slot];
+					var reader = _tlsReaders[slot];
+					if (ms == null)
+					{
+						ms = new MemoryStream(512);
+						reader = new BinaryReader(ms, Utf8NoBom, leaveOpen: true);
+						_tlsReadStreams[slot] = ms;
+						_tlsReaders[slot] = reader;
+					}
+					else
+					{
+						ms.Position = 0;
+						ms.SetLength(0);
+					}
+					ms.Write(data, 0, data.Length);
+					ms.Position = 0;
+					return ReadPacketFromReader(reader, out type, out packet);
+				}
+				finally
+				{
+					_tlsReadDepth--;
+				}
+			}
+
+			using var fallbackMs = new MemoryStream(data, false);
+			using var fallbackReader = new BinaryReader(fallbackMs, Utf8NoBom);
+			return ReadPacketFromReader(fallbackReader, out type, out packet);
+		}
+
+		private static bool ReadPacketFromReader(BinaryReader reader, out int type, out IPacket packet)
+		{
+			type = reader.ReadInt32();
+			if (!PacketRegistry.HasRegisteredPacket(type))
+			{
+				DebugConsole.LogError($"Invalid PacketType received: {type}", false);
+				packet = null;
+				return false;
+			}
+			packet = PacketRegistry.Create(type);
+			packet.Deserialize(reader);
+			return true;
+		}
+
 		public static void HandleIncoming(byte[] data)
 		{
 			using var _ = Profiler.Scope();
@@ -59,44 +122,31 @@ namespace ONI_Together.Networking.Packets.Architecture
 				}
 			}
 
-			using (var ms = new MemoryStream(data))
+			using var scope = Profiler.Scope();
+
+			if (!TryDeserializePacket(data, out int type, out var packet))
+				return;
+
+			if (!ShouldDispatchWithoutWorld(packet))
+				return;
+
+			string packetName = PacketRegistry.GetPacketName(type, packet);
+			Dispatch(packet, packetName);
+
+			scope.End(packetName, data.Length);
+
+			PacketTracker.TrackIncoming(new PacketTracker.PacketTrackData
 			{
-				using (var reader = new BinaryReader(ms))
-				{
-					int type = (int)reader.ReadInt32();
-                    if (!PacketRegistry.HasRegisteredPacket(type))
-                    {
-                        DebugConsole.LogError($"Invalid PacketType received: {type}", false);
-                        return;
-                    }
+				packet = packet,
+				size = data.Length
+			});
 
-                    using var scope = Profiler.Scope();
-
-                    var packet = PacketRegistry.Create(type);
-					packet.Deserialize(reader);
-
-					if (!ShouldDispatchWithoutWorld(packet))
-						return;
-
-					string packetName = PacketRegistry.GetPacketName(type, packet);
-					Dispatch(packet, packetName);
-
-                    scope.End(packetName, data.Length);
-
-                    PacketTracker.TrackIncoming(new PacketTracker.PacketTrackData
-                    {
-						packet = packet,
-						size = data.Length
-                    });
-
-					var tracker = NetIdActivityTracker.Instance;
-					if (tracker != null)
-					{
-						int netId = NetIdActivityTracker.GetNetIdFromPacket(packet);
-						if (netId > 0)
-							tracker.RecordActivity(netId, data.Length);
-					}
-                }
+			var tracker = NetIdActivityTracker.Instance;
+			if (tracker != null)
+			{
+				int netId = NetIdActivityTracker.GetNetIdFromPacket(packet);
+				if (netId > 0)
+					tracker.RecordActivity(netId, data.Length);
 			}
 		}
 

@@ -41,11 +41,31 @@ namespace ONI_Together.Patches.KleiPatches
 		///Play() has internal calls to "Queue", prevent duplicate entries
 		static bool LockAnimSending = false;
 		static void Unlock() => LockAnimSending = false;
+		static void SendSingleAnimPacketToClients(KAnimControllerBase __instance, bool queueing, HashedString anim, KAnim.PlayMode mode = KAnim.PlayMode.Once, float speed = 1f, float time_offset = 0f)
+		{
+			if (!MultiplayerSession.InActiveSession || MultiplayerSession.IsClient || LockAnimSending)
+				return;
+			if (__instance.gameObject.IsNullOrDestroyed() || !__instance.gameObject.TryGetComponent<KPrefabID>(out var id))
+				return;
+			if (!id.HasTag(GameTags.BaseMinion) && !id.HasTag(GameTags.Creature))
+				return;
+
+			int netId = __instance.GetNetId();
+			if (netId == 0)
+			{
+				DebugConsole.LogWarning("no netId found on " + __instance.GetProperName());
+				return;
+			}
+
+			LockAnimSending = true;
+			PacketSender.SendToAllClients(new PlayAnimPacket(netId, [anim], queueing, mode, speed, time_offset));
+		}
+
 		static void SendAnimPacketToClients(KAnimControllerBase __instance, bool queueing, HashedString[] anims, KAnim.PlayMode mode = KAnim.PlayMode.Once, float speed = 1f, float time_offset = 0f)
 		{
 			using var _ = Profiler.Scope();
 
-			if (!MultiplayerSession.InActiveSession || MultiplayerSession.IsClient)
+			if (!MultiplayerSession.InActiveSession || MultiplayerSession.IsClient || LockAnimSending)
 				return;
 			if (__instance.gameObject.IsNullOrDestroyed() || !__instance.gameObject.TryGetComponent<KPrefabID>(out var id))
 				return;
@@ -59,9 +79,6 @@ namespace ONI_Together.Patches.KleiPatches
 				DebugConsole.LogWarning("no netId found on " + __instance.GetProperName());
 				return;
 			}
-
-			if (LockAnimSending)
-				return;
 
 			LockAnimSending = true;
 			PacketSender.SendToAllClients(new PlayAnimPacket(netId, anims, queueing,mode,speed,time_offset));
@@ -81,7 +98,7 @@ namespace ONI_Together.Patches.KleiPatches
 					if (__instance.IsNullOrDestroyed() || !__instance.enabled) return CanPlayAnims;
 
 					if(MultiplayerSession.IsHost)
-						SendAnimPacketToClients(__instance, false, [anim_name],mode,speed,time_offset);
+						SendSingleAnimPacketToClients(__instance, false, anim_name, mode, speed, time_offset);
 					return CanPlayForInstance(__instance);
 				}
 				catch (Exception ex)
@@ -133,7 +150,7 @@ namespace ONI_Together.Patches.KleiPatches
 						return true;
 					if (__instance.IsNullOrDestroyed() || !__instance.enabled) return CanPlayAnims;
 					if (MultiplayerSession.IsHost)
-						SendAnimPacketToClients(__instance, true, [anim_name], mode, speed, time_offset);
+						SendSingleAnimPacketToClients(__instance, true, anim_name, mode, speed, time_offset);
 					return CanPlayForInstance(__instance);
 				}
 				catch (Exception ex)

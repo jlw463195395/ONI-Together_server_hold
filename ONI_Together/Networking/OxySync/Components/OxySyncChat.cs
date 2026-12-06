@@ -24,6 +24,7 @@ namespace ONI_Together.Networking.OxySync.Components;
 public class OxySyncChat : NetworkBehaviour
 {
     public const int MAX_MESSAGE_LENGTH = 256;
+    private const int MAX_CHAT_HISTORY = 200;
 
     public struct PendingMessage
     {
@@ -43,10 +44,10 @@ public class OxySyncChat : NetworkBehaviour
 
     public override void OnSpawn()
     {
-        base.OnSpawn();
-        Instance = this;
         NetId = Shared.Helpers.DeterministicHash.Hash32(nameof(OxySyncChat));
         InterestGroup = -1;
+        base.OnSpawn();
+        Instance = this;
         
         if (Game.Instance != null)
         {
@@ -109,7 +110,7 @@ public class OxySyncChat : NetworkBehaviour
         string colorHex = ColorUtility.ToHtmlStringRGB(playerColor);
         string formatted = $"{playerName}: {message}";
 
-        // Add it to the server chat history
+        // Add it to the server chat history (bounded for long sessions)
         _chatHistory.Add(new PendingMessage
         {
             sender = playerName,
@@ -117,6 +118,8 @@ public class OxySyncChat : NetworkBehaviour
             message = formatted,
             color = playerColor            
         });
+        if (_chatHistory.Count > MAX_CHAT_HISTORY)
+            _chatHistory.RemoveAt(0);
         
         CallClientRpc(RpcBroadcastMessage, playerId, playerName, playerColor, message, timestamp);
     }
@@ -187,6 +190,8 @@ public class OxySyncChat : NetworkBehaviour
             string timestampString = DateTimeOffset.FromUnixTimeMilliseconds(timestamp).DateTime.ToString("HH:mm", CultureInfo.InvariantCulture);
             UnityChatBoxUI.Instance.SendNewChatMessage(sender, timestampString, message, color);
             _timestampCache.Add(timestamp);
+            if (_timestampCache.Count > MAX_CHAT_HISTORY)
+                _timestampCache.RemoveAt(0);
         }
     }
 

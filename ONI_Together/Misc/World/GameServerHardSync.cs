@@ -150,10 +150,9 @@ namespace ONI_Together.Networking
 			hardSyncInProgress = true;
 
             ReadyManager.MarkAllAsUnready();
-            SaveFileRequestPacket.SendSaveFileToAll();
+            int fileSize = SaveFileRequestPacket.SendSaveFileToAll();
             ReadyManager.RefreshScreen(); // Bring up ready screen for host
 
-            int fileSize = SaveHelper.GetWorldSave().Length;
 			int chunkSize = SaveHelper.SAVEFILE_CHUNKSIZE_KB * 1024;
 			int chunkCount = Mathf.CeilToInt(fileSize / (float)chunkSize);
 			float estimatedTransferDuration = chunkCount * SaveFileRequestPacket.SAVE_DATA_SEND_DELAY;

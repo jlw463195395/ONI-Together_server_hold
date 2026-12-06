@@ -164,8 +164,16 @@ namespace ONI_Together.SharedUniverse
 			for (int i = 0; i < list.Count; i++)
 			{
 				var s = list[i];
-				if (s != null && OwnerOf(s) == cleanOwner && (s.isDefaultForBionics || s.GetBlocks().Count >= 72))
+				if (s != null && OwnerOf(s) == cleanOwner && s.isDefaultForBionics)
 					return s;
+			}
+
+			// Ensure the owner has an organic 24-block home schedule at a LOWER index first so
+			// HomeScheduleOf(owner) never picks this 72-block Bionic schedule for organic duplicants!
+			if (HomeScheduleOf(cleanOwner) == null)
+			{
+				var defaultBlocks = Schedule.GetScheduleBlocksFromGroupDefaults(Db.Get().ScheduleGroups.allGroups);
+				CreateSchedule(string.Format(PER_PLAYER.SCHEDULE_NAME_FORMAT, PerPlayerOwnership.NameOf(cleanOwner)), defaultBlocks, alarm: true, owner: cleanOwner);
 			}
 
 			var groups = Db.Get().ScheduleGroups;
@@ -278,12 +286,14 @@ namespace ONI_Together.SharedUniverse
 			var usage = new Dictionary<Schedule, int>();
 			foreach (var minion in global::Components.LiveMinionIdentities.GetWorldItems(worldId))
 			{
-				var dupe = minion != null ? minion.GetComponent<Schedulable>() : null;
+				if (minion == null || minion.model == GameTags.Minions.Models.Bionic)
+					continue;
+				var dupe = minion.GetComponent<Schedulable>();
 				if (dupe == null)
 					continue;
 				residents.Add(dupe);
 				var current = dupe.GetSchedule();
-				if (current != null)
+				if (current != null && !current.isDefaultForBionics)
 					usage[current] = usage.TryGetValue(current, out int n) ? n + 1 : 1;
 			}
 			var home = state.HomeScheduleOf(key);
@@ -430,17 +440,19 @@ namespace ONI_Together.SharedUniverse
 			if (s.Full && !IsAuthority)
 				foreach (var schedule in list)
 					_owners.Remove(schedule);
+			int callMismatches = 0;
 			foreach (var e in s.Entries)
 			{
-				if (e.Index >= list.Count || (e.Name.Length > 0 && UniverseInfo.Clip(list[e.Index]?.name) != e.Name))
+				if (e.Index < 0 || e.Index >= list.Count || (e.Name.Length > 0 && UniverseInfo.Clip(list[e.Index]?.name) != e.Name))
 				{
 					MismatchedEntries++;
+					callMismatches++;
 					continue;
 				}
 				SetOwnerLocal(list[e.Index], e.OwnerKey, refresh: false);
 			}
-			if (MismatchedEntries > 0)
-				DebugConsole.LogWarning($"[PerPlayer] Schedule owners: {MismatchedEntries} entries did not match a local schedule so far ({s.Describe()}).");
+			if (callMismatches > 0)
+				DebugConsole.LogWarning($"[PerPlayer] Schedule owners: {callMismatches} entries did not match a local schedule (total={MismatchedEntries}, {s.Describe()}).");
 			ScheduleUi.Refresh();
 		}
 

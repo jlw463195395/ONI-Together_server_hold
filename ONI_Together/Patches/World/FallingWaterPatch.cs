@@ -1,6 +1,8 @@
+using System;
 using HarmonyLib;
 using ONI_Together.Networking;
 using ONI_Together.Networking.Packets.World;
+using ONI_Together.Networking.Synchronization;
 using Shared.Profiling;
 
 namespace ONI_Together.Patches.World
@@ -8,10 +10,6 @@ namespace ONI_Together.Patches.World
 	[HarmonyPatch(typeof(FallingWater), "AddParticle", new System.Type[] { typeof(int), typeof(ushort), typeof(float), typeof(float), typeof(byte), typeof(int), typeof(bool), typeof(bool), typeof(bool), typeof(bool) })]
 	public static class FallingWaterPatch
 	{
-		// Intercept creation of falling particles
-		// Signature: (int cell, ushort elementIdx, float mass, float temperature, byte diseaseIdx, int diseaseCount, bool skip_sound, bool skip_decorate, bool debug_track, bool is_canister)
-		// We might need to match arguments precisely.
-
 		public static bool Prefix(
 				int cell,
 				ushort elementIdx,
@@ -32,32 +30,72 @@ namespace ONI_Together.Patches.World
 
 			if (MultiplayerSession.IsHost)
 			{
-				// Host: Allow, and Send Packet
-				// Sync liquid/solid droplets down to 5 g so micro bead locks & vent droplets replicate cleanly
-				if (base_mass > 0.005f)
+				// Host: Allow, and send visual droplet only to clients currently viewing this world.
+				// Sync liquid/solid droplets down to 5 g so micro bead locks & vent droplets replicate cleanly.
+				if (base_mass > 0.005f && Grid.IsValidCell(cell) && elementIdx < ElementLoader.elements.Count)
 				{
-					var packet = new FallingObjectPacket
+					int worldId = Grid.WorldIdx[cell];
+					FallingObjectPacket packet = null;
+					var mode = CellDeltaSyncer.Enabled ? PacketSendMode.Unreliable : PacketSendMode.Reliable;
+					foreach (var player in MultiplayerSession.ConnectedPlayers.Values)
 					{
-						Cell = cell,
-						ElementIndex = elementIdx,
-						Mass = base_mass,
-						Temperature = temperature,
-						DiseaseIndex = disease_idx,
-						DiseaseCount = base_disease_count,
-						IsLiquid = ElementLoader.elements[elementIdx].IsLiquid
-					};
-					PacketSender.SendToAllClients(packet);
+						if (player == null || player.PlayerId == MultiplayerSession.HostUserID || !player.ProtocolVerified)
+							continue;
+						int activeWorld = WorldViewRegistry.GetActiveWorld(player.PlayerId);
+						if (worldId != byte.MaxValue && activeWorld >= 0 && activeWorld != worldId)
+							continue;
+						packet ??= new FallingObjectPacket
+						{
+							Cell = cell,
+							ElementIndex = elementIdx,
+							Mass = base_mass,
+							Temperature = temperature,
+							DiseaseIndex = disease_idx,
+							DiseaseCount = base_disease_count,
+							IsLiquid = ElementLoader.elements[elementIdx].IsLiquid
+						};
+						PacketSender.SendToPlayer(player.PlayerId, packet, mode);
+					}
 				}
 				return true;
 			}
 			else
 			{
 				// Client: Suppress local creation to avoid desync/duplication
-				// Unless it's confirmed that Client Sim doesn't trigger this?
-				// If we suppress, we rely 100% on packet.
-				// This essentially disables client-side falling physics initiation.
 				return false;
 			}
+		}
+	}
+
+	[HarmonyPatch(typeof(FallingWater), "AddToSim")]
+	internal static class FallingWater_AddToSim_Patch
+	{
+		private delegate void RemoveParticleDelegate(FallingWater instance, int particleIdx, ref int num_particles);
+		private static readonly RemoveParticleDelegate RemoveParticleFn = CreateRemoveParticleDelegate();
+
+		private static RemoveParticleDelegate CreateRemoveParticleDelegate()
+		{
+			var method = AccessTools.Method(typeof(FallingWater), "RemoveParticle", new[] { typeof(int), typeof(int).MakeByRefType() });
+			return method != null
+				? (RemoveParticleDelegate)Delegate.CreateDelegate(typeof(RemoveParticleDelegate), method)
+				: null;
+		}
+
+		private static bool Prefix(FallingWater __instance, int cell, int particleIdx, ref int num_particles)
+		{
+			if (!MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient || !CellDeltaSyncer.Enabled)
+				return true;
+
+			// Under CellDeltaSyncer, falling droplets on clients are visual only:
+			// the host owns cell mass, so calling SimMessages.AddRemoveSubstance locally
+			// would double-deposit mass or displace thin liquids (e.g. 700g vent water).
+			if (RemoveParticleFn != null)
+			{
+				RemoveParticleFn(__instance, particleIdx, ref num_particles);
+				return false;
+			}
+
+			return true;
 		}
 	}
 }

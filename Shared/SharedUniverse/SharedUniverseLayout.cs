@@ -65,20 +65,6 @@ namespace Shared.SharedUniverse
 
         public static string ClusterIdFor(int homes) => "clusters/" + ClusterFileNameFor(homes);
 
-        /// <summary>Home count of a shared-universe cluster id (any variant or preset), or 0 for other clusters.</summary>
-        public static int HomeCountOf(string? clusterId)
-        {
-            if (clusterId == null)
-                return 0;
-            string id = Normalize(clusterId);
-            foreach (int homes in SupportedHomeCounts)
-                if (string.Equals(id, ClusterIdFor(homes), StringComparison.OrdinalIgnoreCase))
-                    return homes;
-            if (TryParsePreset(id, out var scale, out _))
-                return HomeCountFor(scale);
-            return 0;
-        }
-
         // ---- Scale (Standard 16 / Large 32) x Start Style (Moonlet / Classic) presets --------------
 
         public const int LargeHomeCount = 12;
@@ -94,6 +80,29 @@ namespace Shared.SharedUniverse
             (UniverseScale.Large, UniverseStartStyle.Classic),
             (UniverseScale.Large, UniverseStartStyle.Mixed),
         };
+
+        private static readonly Dictionary<string, int> _homeCountsByClusterId = BuildHomeCountsLookup();
+
+        private static Dictionary<string, int> BuildHomeCountsLookup()
+        {
+            var map = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            foreach (int homes in SupportedHomeCounts)
+                map[ClusterIdFor(homes)] = homes;
+            foreach (var preset in AllPresets)
+                map[ClusterIdFor(preset.Scale, preset.Style)] = HomeCountFor(preset.Scale);
+            return map;
+        }
+
+        /// <summary>Home count of a shared-universe cluster id (any variant or preset), or 0 for other clusters.</summary>
+        public static int HomeCountOf(string? clusterId)
+        {
+            if (string.IsNullOrEmpty(clusterId))
+                return 0;
+            if (_homeCountsByClusterId.TryGetValue(clusterId!, out int direct))
+                return direct;
+            string id = Normalize(clusterId!);
+            return _homeCountsByClusterId.TryGetValue(id, out int normalized) ? normalized : 0;
+        }
 
         public static int HomeCountFor(UniverseScale scale) => scale == UniverseScale.Large ? LargeHomeCount : DefaultHomeCount;
         public static int SharedWorldCountFor(UniverseScale scale) => scale == UniverseScale.Large ? LargeSharedWorldCount : SharedWorldCount;

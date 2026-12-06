@@ -1,3 +1,4 @@
+using ONI_Together.DebugTools;
 using ONI_Together.Networking.Components;
 using ONI_Together.Networking.Packets.Architecture;
 using Shared.Profiling;
@@ -28,16 +29,7 @@ namespace ONI_Together.Networking.Packets.Chores
 		{
 			using var _ = Profiler.Scope();
 			if (!MultiplayerSession.IsHost) return;
-			if (Subscribe)
-			{
-				DuplicantChoreBroadcaster.SubscribedNetIds.Add(DupeNetId);
-				DuplicantChoreBroadcaster.PendingImmediate.Add(DupeNetId);
-			}
-			else
-			{
-				DuplicantChoreBroadcaster.SubscribedNetIds.Remove(DupeNetId);
-				DuplicantChoreBroadcaster.PendingImmediate.Remove(DupeNetId);
-			}
+			DuplicantChoreBroadcaster.SetSubscription(DupeNetId, NetStats.CurrentRxPeer, Subscribe);
 		}
 	}
 }

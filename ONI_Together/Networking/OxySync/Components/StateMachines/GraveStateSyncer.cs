@@ -15,10 +15,10 @@ namespace ONI_Together.Networking.OxySync.StateMachines
         [SyncVar(SendMode = (int)PacketSendMode.ReliableImmediate)]
         private string _graveAnim;
 
-        [SyncVar]
+        [SyncVar(SendMode = (int)PacketSendMode.Reliable)]
         private int _epitaphIdx;
 
-        [SyncVar]
+        [SyncVar(SendMode = (int)PacketSendMode.Reliable)]
         private float _burialTime;
 
         protected override StateMachine.Instance GetStateMachineInstance() => _smi;

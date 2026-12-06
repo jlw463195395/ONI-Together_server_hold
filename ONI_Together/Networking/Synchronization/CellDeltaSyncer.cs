@@ -37,6 +37,7 @@ namespace ONI_Together.Networking.Synchronization
         private const int BytesPerUpdate = 14;
         private const int BytesPerPacket = 16;
         private const float BaselineMaxAgeSeconds = 600f;
+        private const float SharedBaselineMaxAgeSeconds = 180f;
         private const int ViewportMargin = 2;
 
         private sealed class Client
@@ -80,6 +81,11 @@ namespace ONI_Together.Networking.Synchronization
         private static readonly List<TransferBaseline> Baselines = new List<TransferBaseline>(MaxTransferBaselines);
         private static long _errors;
         private static string _lastError = "";
+        private static Client _scanClient;
+        private static CellDeltaThresholds _scanThresholds;
+        private static readonly Func<int, int> ScanChunkCallback = ScanActiveChunk;
+
+        private static int ScanActiveChunk(int chunk) => ScanChunk(_scanClient, chunk, _scanThresholds);
 
         public static bool Enabled => HighTickSettings.CellInterestSync;
 
@@ -110,6 +116,15 @@ namespace ONI_Together.Networking.Synchronization
             Baselines.Clear();
         }
 
+        public static void ResetOnLevelLoad()
+        {
+            Release();
+            _map = null;
+            _mapWorlds = -1;
+            _mapFilledAt = 0f;
+            _nextTick = 0f;
+        }
+
         /// <summary>SaveHelper.GetWorldSave: the save a joining or hard-synced player is going to load was just written.</summary>
         public static void OnTransferSaveTaken(ulong playerId = 0)
         {
@@ -122,15 +137,12 @@ namespace ONI_Together.Networking.Synchronization
                 PruneBaselines(now, count);
 
                 TransferBaseline slot = null;
-                if (playerId != 0)
+                for (int i = 0; i < Baselines.Count; i++)
                 {
-                    for (int i = 0; i < Baselines.Count; i++)
+                    if (Baselines[i].PlayerId == playerId)
                     {
-                        if (Baselines[i].PlayerId == playerId)
-                        {
-                            slot = Baselines[i];
-                            break;
-                        }
+                        slot = Baselines[i];
+                        break;
                     }
                 }
                 if (slot == null)
@@ -173,7 +185,8 @@ namespace ONI_Together.Networking.Synchronization
             for (int i = Baselines.Count - 1; i >= 0; i--)
             {
                 var b = Baselines[i];
-                if (b.Element == null || b.Element.Length != expectedCount || now - b.CapturedAt > BaselineMaxAgeSeconds)
+                float maxAge = b.PlayerId == 0 ? SharedBaselineMaxAgeSeconds : BaselineMaxAgeSeconds;
+                if (b.Element == null || b.Element.Length != expectedCount || now - b.CapturedAt > maxAge)
                     Baselines.RemoveAt(i);
             }
         }
@@ -190,18 +203,14 @@ namespace ONI_Together.Networking.Synchronization
                     return match;
                 }
             }
-            // Fallback for transfers whose SaveHelper call did not bind a playerId: match oldest unassigned
-            // baseline (FIFO for concurrent joiners), or newest overall if all were tagged.
-            for (int i = 0; i < Baselines.Count; i++)
+            // Fallback for shared HardSync saves (PlayerId == 0): keep it so every reloaded client
+            // can copy the same baseline, and never steal another player's tagged baseline.
+            for (int i = Baselines.Count - 1; i >= 0; i--)
             {
                 if (Baselines[i].PlayerId == 0)
-                {
-                    var match = Baselines[i];
-                    Baselines.RemoveAt(i);
-                    return match;
-                }
+                    return Baselines[i];
             }
-            return Baselines.Count > 0 ? Baselines[Baselines.Count - 1] : null;
+            return null;
         }
 
         private static bool IsReady(MultiplayerPlayer player) =>
@@ -245,10 +254,10 @@ namespace ONI_Together.Networking.Synchronization
                     Clients[player.PlayerId] = CreateClient(player, now);
             if (Clients.Count == 0) return;
 
-            var watch = System.Diagnostics.Stopwatch.StartNew();
+            long startTicks = System.Diagnostics.Stopwatch.GetTimestamp();
             int tickChunks = 0, tickBytes = 0;
             HighTickSettings.CellIntervals(Intervals);
-            var thresholds = HighTickSettings.CellThresholds;
+            _scanThresholds = HighTickSettings.CellThresholds;
             int budget = HighTickSettings.CellBudgetBytesPerSecond;
             bool lan = NetworkConfig.IsLanConfig();
             foreach (var client in Clients.Values)
@@ -257,8 +266,9 @@ namespace ONI_Together.Networking.Synchronization
                     client.Budget.SetRate(budget, BurstSeconds);
                 UpdateView(client, now);
                 ResyncTick(client, now);
-                var c = client;
-                var result = client.Scheduler.Run(now, Intervals, client.Budget, MaxChunksPerTick, chunk => ScanChunk(c, chunk, thresholds));
+                _scanClient = client;
+                var result = client.Scheduler.Run(now, Intervals, client.Budget, MaxChunksPerTick, ScanChunkCallback);
+                _scanClient = null;
                 client.Ticks++;
                 client.Chunks0 += result.Tier0;
                 client.Chunks1 += result.Tier1;
@@ -269,7 +279,10 @@ namespace ONI_Together.Networking.Synchronization
                 Flush(client, lan);
             }
             if (tickChunks > 0) // the dev menu's Gas/Liquid row: cells scanned and estimated bytes of this tick
-                SyncStats.RecordSync(SyncStats.Gas, tickChunks * EntityDigest.ChunkSize * EntityDigest.ChunkSize, tickBytes, (float)watch.Elapsed.TotalMilliseconds);
+            {
+                float elapsedMs = (float)((System.Diagnostics.Stopwatch.GetTimestamp() - startTicks) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
+                SyncStats.RecordSync(SyncStats.Gas, tickChunks * EntityDigest.ChunkSize * EntityDigest.ChunkSize, tickBytes, elapsedMs);
+            }
         }
 
         private static void FillMap(int worlds, float now)

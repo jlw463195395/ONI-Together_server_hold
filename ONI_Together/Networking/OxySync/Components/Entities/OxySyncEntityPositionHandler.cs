@@ -18,12 +18,12 @@ namespace ONI_Together.Networking.OxySync.Components
         [MyCmpGet]
         private Facing facing;
 
-        [SyncVar]
+        [SyncVar(SendMode = (int)PacketSendMode.Reliable)]
         private bool _netFlipX;
-        [SyncVar]
+        [SyncVar(SendMode = (int)PacketSendMode.Reliable)]
         private bool _netFlipY;
 
-        [SyncVar(Hook = nameof(OnNavTypeChanged))]
+        [SyncVar(Hook = nameof(OnNavTypeChanged), SendMode = (int)PacketSendMode.Reliable)]
         private NavType _netNavType;
 
         private const int VIEWPORT_MARGIN = 2;
@@ -205,14 +205,16 @@ namespace ONI_Together.Networking.OxySync.Components
             base.ClientUpdate();
             FlushVisuals(all: false);
 
-            if (facing != null)
+            if (facing != null && facing.GetFacing() != _shownFlipX)
             {
                 facing.SetFacing(_shownFlipX);
             }
             if (kbac != null)
             {
-                kbac.FlipX = _shownFlipX;
-                kbac.FlipY = _shownFlipY;
+                if (kbac.FlipX != _shownFlipX)
+                    kbac.FlipX = _shownFlipX;
+                if (kbac.FlipY != _shownFlipY)
+                    kbac.FlipY = _shownFlipY;
             }
         }
 

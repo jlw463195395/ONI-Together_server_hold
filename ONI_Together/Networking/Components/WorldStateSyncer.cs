@@ -41,6 +41,14 @@ namespace ONI_Together.Networking.Components
 
 		private ushort[] _shadowElements;
 		private float[] _shadowMass;
+		private long _syncErrorCount;
+
+		private readonly HashSet<int> _localDigsScratch = new HashSet<int>();
+		private readonly HashSet<int> _remoteDigsScratch = new HashSet<int>();
+		private readonly List<Diggable> _digsToRemoveScratch = new List<Diggable>();
+		private readonly HashSet<int> _localMopsScratch = new HashSet<int>();
+		private readonly HashSet<int> _remoteMopsScratch = new HashSet<int>();
+		private readonly List<GameObject> _mopsToRemoveScratch = new List<GameObject>();
 
 		// Rotating background scan - covers off-screen areas
 		private const int BG_SCAN_CHUNK_SIZE = 32;
@@ -83,6 +91,7 @@ namespace ONI_Together.Networking.Components
 			var inst = Instance;
 			if (inst == null) return;
 			inst._initialized = false;
+			inst._sandboxInitialized = false;
 			inst._lastSyncTime = 0f;
 			inst._lastGasSyncTime = 0f;
 			inst._bgScanIndex = 0;
@@ -243,15 +252,27 @@ namespace ONI_Together.Networking.Components
 		}
 
 		private bool _lastSandboxEnabled = false;
+		private bool _sandboxInitialized = false;
 
 		public void NotifySandboxModeApplied(bool enabled)
 		{
 			_lastSandboxEnabled = enabled;
+			_sandboxInitialized = true;
 		}
 
 		private void SyncSandboxMode()
 		{
-			if (SaveGame.Instance == null || SaveGame.Instance.sandboxEnabled == _lastSandboxEnabled)
+			if (SaveGame.Instance == null)
+				return;
+
+			if (!_sandboxInitialized)
+			{
+				_lastSandboxEnabled = SaveGame.Instance.sandboxEnabled;
+				_sandboxInitialized = true;
+				return;
+			}
+
+			if (SaveGame.Instance.sandboxEnabled == _lastSandboxEnabled)
 				return;
 
 			_lastSandboxEnabled = SaveGame.Instance.sandboxEnabled;
@@ -342,19 +363,21 @@ namespace ONI_Together.Networking.Components
 					}
 				}
 			}
-			catch (System.Exception)
+			catch (System.Exception ex)
 			{
-				// Silently ignore - sync may fail on freshly loaded world
+				long n = ++_syncErrorCount;
+				if (n <= 5 || n % 100 == 0)
+					DebugConsole.LogWarning($"[WorldStateSyncer] Update tick failed (#{n}): {ex.Message}");
 			}
 		}
 
 		// --- Digging Logic ---
 
-			private void SyncDigging()
+		private void SyncDigging()
 		{
 			using var _ = Profiler.Scope();
 
-			var sw = System.Diagnostics.Stopwatch.StartNew();
+			long startTicks = System.Diagnostics.Stopwatch.GetTimestamp();
 			var digPacket = new DiggingStatePacket();
 
 			try
@@ -369,10 +392,10 @@ namespace ONI_Together.Networking.Components
 					}
 				}
 
-				PacketSender.SendToAllClients(digPacket, PacketSendMode.Unreliable);
+				PacketSender.SendToAllClients(digPacket, PacketSendMode.Reliable);
 
-				sw.Stop();
-				SyncStats.RecordSync(SyncStats.Digging, digPacket.DigCells.Count, digPacket.DigCells.Count * 4, sw.ElapsedMilliseconds);
+				float elapsedMs = (float)((System.Diagnostics.Stopwatch.GetTimestamp() - startTicks) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
+				SyncStats.RecordSync(SyncStats.Digging, digPacket.DigCells.Count, digPacket.DigCells.Count * 4, elapsedMs);
 			}
 			catch (System.Exception ex)
 			{
@@ -384,54 +407,50 @@ namespace ONI_Together.Networking.Components
 		{
 			using var _ = Profiler.Scope();
 
-			// Reconcile
-			// 1. Get all local diggables
-			// 2. Remove extra
-			// 3. Add missing
-
 			try
 			{
-				var localDigs = new HashSet<int>();
-				var toRemove = new List<Diggable>();
+				_localDigsScratch.Clear();
+				_remoteDigsScratch.Clear();
+				_digsToRemoveScratch.Clear();
 				double now = Time.unscaledTime;
 				RecentLocalDigs.Prune(now);
 
+				for (int i = 0; i < packet.DigCells.Count; i++)
+					_remoteDigsScratch.Add(packet.DigCells[i]);
+
 				foreach (var diggable in global::Components.Diggables.Items)
 				{
+					if (diggable == null) continue;
 					int cell = Grid.PosToCell(diggable);
-					localDigs.Add(cell);
-					if (!packet.DigCells.Contains(cell) && !RecentLocalDigs.IsRecent(cell, now))
+					_localDigsScratch.Add(cell);
+					if (!_remoteDigsScratch.Contains(cell) && !RecentLocalDigs.IsRecent(cell, now))
 					{
-						toRemove.Add(diggable);
+						_digsToRemoveScratch.Add(diggable);
 					}
 				}
 
 				// Remove Phantoms
-				foreach (var d in toRemove)
+				for (int i = 0; i < _digsToRemoveScratch.Count; i++)
 				{
-					//DebugConsole.Log($"[WorldStateSyncer] Removing phantom dig at {Grid.PosToCell(d)}");
-					d.gameObject.DeleteObject();
+					_digsToRemoveScratch[i].gameObject.DeleteObject();
 				}
 
 				// Add Missing
-				foreach (var cell in packet.DigCells)
+				for (int i = 0; i < packet.DigCells.Count; i++)
 				{
-					if (!localDigs.Contains(cell))
+					int cell = packet.DigCells[i];
+					if (!_localDigsScratch.Contains(cell)
+						&& Grid.IsValidCell(cell)
+						&& Grid.Solid[cell]
+						&& Grid.Objects[cell, (int)ObjectLayer.DigPlacer] == null)
 					{
-						//DebugConsole.Log($"[WorldStateSyncer] Adding missing dig at {cell}");
-						// Use DigTool logic without sending a packet back!
-						// We can manually instantiate the DigPlacer.
-						if (Grid.IsValidCell(cell) && Grid.Solid[cell])
+						GameObject prefab = Assets.GetPrefab("DigPlacer");
+						if (prefab != null)
 						{
-							// DigTool.PlaceDig might trigger patches.
-							// We should instantiate the prefab directly to avoid triggering client->host packets.
-							GameObject prefab = Assets.GetPrefab("DigPlacer");
-							if (prefab != null)
-							{
-								Vector3 pos = Grid.CellToPosCBC(cell, Grid.SceneLayer.Move);
-								GameObject go = Util.KInstantiate(prefab, pos);
-								go.SetActive(true);
-							}
+							Vector3 pos = Grid.CellToPosCBC(cell, Grid.SceneLayer.Move);
+							GameObject go = Util.KInstantiate(prefab, pos);
+							Grid.Objects[cell, (int)ObjectLayer.DigPlacer] = go;
+							go.SetActive(true);
 						}
 					}
 				}
@@ -448,7 +467,7 @@ namespace ONI_Together.Networking.Components
 		{
 			using var _ = Profiler.Scope();
 
-			var sw = System.Diagnostics.Stopwatch.StartNew();
+			long startTicks = System.Diagnostics.Stopwatch.GetTimestamp();
 			var chorePacket = new ChoreStatePacket();
 
 			try
@@ -464,10 +483,10 @@ namespace ONI_Together.Networking.Components
 					}
 				}
 
-				PacketSender.SendToAllClients(chorePacket, PacketSendMode.Unreliable);
+				PacketSender.SendToAllClients(chorePacket, PacketSendMode.Reliable);
 
-				sw.Stop();
-				SyncStats.RecordSync(SyncStats.Chores, chorePacket.Chores.Count, chorePacket.Chores.Count * 5, sw.ElapsedMilliseconds);
+				float elapsedMs = (float)((System.Diagnostics.Stopwatch.GetTimestamp() - startTicks) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
+				SyncStats.RecordSync(SyncStats.Chores, chorePacket.Chores.Count, chorePacket.Chores.Count * 5, elapsedMs);
 			}
 			catch (System.Exception ex)
 			{
@@ -481,65 +500,59 @@ namespace ONI_Together.Networking.Components
 
 			try
 			{
-				// Reconcile Mops
-				var localMops = new HashSet<int>();
-				var toRemove = new List<GameObject>();
+				// Reconcile Mops (O(N+M) via reusable HashSet)
+				_localMopsScratch.Clear();
+				_remoteMopsScratch.Clear();
+				_mopsToRemoveScratch.Clear();
 				double now = Time.unscaledTime;
 				RecentLocalMops.Prune(now);
 
+				for (int i = 0; i < packet.Chores.Count; i++)
+				{
+					var c = packet.Chores[i];
+					if (c.Type == SyncedChoreType.Mop)
+						_remoteMopsScratch.Add(c.Cell);
+				}
+
 				lock (MopTracker.MopPlacers)
 				{
-					// Identification Phase
 					foreach (var go in MopTracker.MopPlacers)
 					{
 						if (go == null) continue;
 						int cell = Grid.PosToCell(go);
-						localMops.Add(cell);
+						_localMopsScratch.Add(cell);
 
-						// Check if phantom
-						bool existsRemote = false;
-						foreach (var c in packet.Chores)
+						if (!_remoteMopsScratch.Contains(cell) && !RecentLocalMops.IsRecent(cell, now))
 						{
-							if (c.Cell == cell && c.Type == SyncedChoreType.Mop)
-							{
-								existsRemote = true;
-								break;
-							}
-						}
-
-						if (!existsRemote && !RecentLocalMops.IsRecent(cell, now))
-						{
-							toRemove.Add(go);
+							_mopsToRemoveScratch.Add(go);
 						}
 					}
 				}
 
 				// Removal Phase
-				foreach (var go in toRemove)
+				for (int i = 0; i < _mopsToRemoveScratch.Count; i++)
 				{
-					go.DeleteObject();
-					// MopTracker will update via OnCleanUp patch automatically
+					_mopsToRemoveScratch[i].DeleteObject();
 				}
 
 				// Addition Phase
-				foreach (var c in packet.Chores)
+				foreach (int cell in _remoteMopsScratch)
 				{
-					if (c.Type == SyncedChoreType.Mop && !localMops.Contains(c.Cell))
+					if (!_localMopsScratch.Contains(cell)
+						&& Grid.IsValidCell(cell)
+						&& Grid.Objects[cell, (int)ObjectLayer.MopPlacer] == null)
 					{
-						// Spawn Mop Placer
-						if (Grid.IsValidCell(c.Cell))
+						var mopPrefab = Assets.GetPrefab(new Tag("MopPlacer"));
+						if (mopPrefab != null)
 						{
-							var mopPrefab = Assets.GetPrefab(new Tag("MopPlacer"));
-							if (mopPrefab != null)
-							{
-								GameObject placer = Util.KInstantiate(mopPrefab);
-								Vector3 position = Grid.CellToPosCBC(c.Cell, MopTool.Instance.visualizerLayer);
-								position.z -= 0.15f;
-								placer.transform.SetPosition(position);
-								placer.SetActive(true);
-								// Keep the prefab's default priority. Copying the local tool priority here
-								// went back to the host through PrioritizablePatch and overwrote the original.
-							}
+							GameObject placer = Util.KInstantiate(mopPrefab);
+							Vector3 position = Grid.CellToPosCBC(cell, MopTool.Instance.visualizerLayer);
+							position.z -= 0.15f;
+							placer.transform.SetPosition(position);
+							Grid.Objects[cell, (int)ObjectLayer.MopPlacer] = placer;
+							placer.SetActive(true);
+							// Keep the prefab's default priority. Copying the local tool priority here
+							// went back to the host through PrioritizablePatch and overwrote the original.
 						}
 					}
 				}
@@ -860,11 +873,12 @@ namespace ONI_Together.Networking.Components
 			// Rotating background scan - covers entire map over ~30 seconds
 			if (_shadowElements != null)
 			{
-				int totalCells = Grid.CellCount;
-				int totalChunks = Mathf.CeilToInt((float)totalCells / (BG_SCAN_CHUNK_SIZE * BG_SCAN_CHUNK_SIZE));
+				int chunksX = Mathf.Max(1, Mathf.CeilToInt((float)Grid.WidthInCells / BG_SCAN_CHUNK_SIZE));
+				int chunksY = Mathf.Max(1, Mathf.CeilToInt((float)Grid.HeightInCells / BG_SCAN_CHUNK_SIZE));
+				int totalChunks = chunksX * chunksY;
 
-				int chunkX = (_bgScanIndex % Mathf.CeilToInt((float)Grid.WidthInCells / BG_SCAN_CHUNK_SIZE)) * BG_SCAN_CHUNK_SIZE;
-				int chunkY = (_bgScanIndex / Mathf.CeilToInt((float)Grid.WidthInCells / BG_SCAN_CHUNK_SIZE)) * BG_SCAN_CHUNK_SIZE;
+				int chunkX = (_bgScanIndex % chunksX) * BG_SCAN_CHUNK_SIZE;
+				int chunkY = (_bgScanIndex / chunksX) * BG_SCAN_CHUNK_SIZE;
 
 				int bgX2 = Mathf.Min(chunkX + BG_SCAN_CHUNK_SIZE, Grid.WidthInCells);
 				int bgY2 = Mathf.Min(chunkY + BG_SCAN_CHUNK_SIZE, Grid.HeightInCells);
@@ -872,7 +886,7 @@ namespace ONI_Together.Networking.Components
 				cellsScanned += (bgX2 - chunkX) * (bgY2 - chunkY);
 				ScanArea(chunkX, chunkY, bgX2, bgY2);
 
-				_bgScanIndex = (_bgScanIndex + 1) % Mathf.Max(1, totalChunks);
+				_bgScanIndex = (_bgScanIndex + 1) % totalChunks;
 			}
 
 			// Flush the batcher

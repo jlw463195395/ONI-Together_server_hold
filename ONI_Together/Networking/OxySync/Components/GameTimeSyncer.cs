@@ -11,7 +11,7 @@ namespace ONI_Together.Networking.OxySync.Components
     {
         public static GameTimeSyncer? Instance { get; private set; }
 
-        [SyncVar(Hook = nameof(OnCycleChanged))]
+        [SyncVar(Hook = nameof(OnCycleChanged), SendMode = (int)PacketSendMode.Reliable)]
         private int _cycle;
 
         [SyncVar(Hook = nameof(OnCycleTimeChanged))]

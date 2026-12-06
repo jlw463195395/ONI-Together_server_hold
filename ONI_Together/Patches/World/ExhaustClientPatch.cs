@@ -50,7 +50,8 @@ namespace ONI_Together.Patches.World
 
 				pe.KeepZeroMassObject = true;
 				pe.Mass = 0f;
-				pe.ModifyDiseaseCount(int.MinValue, "Exhaust.ClientMirror");
+				if (pe.DiseaseCount > 0)
+					pe.ModifyDiseaseCount(-pe.DiseaseCount, "Exhaust.ClientMirror");
 				if (__instance.lastElementEmmited != pe.ElementID)
 				{
 					__instance.lastElementEmmited = pe.ElementID;

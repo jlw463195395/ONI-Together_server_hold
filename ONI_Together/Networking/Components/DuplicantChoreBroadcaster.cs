@@ -11,10 +11,60 @@ namespace ONI_Together.Networking.Components
 {
 	public class DuplicantChoreBroadcaster : KMonoBehaviour, IRender200ms
 	{
-		public static readonly HashSet<int> SubscribedNetIds = new();
+		private static readonly Dictionary<int, HashSet<ulong>> SubscribedPeers = new();
+		private static readonly List<int> _emptyKeysScratch = new();
+		private static readonly List<ulong> _stalePeersScratch = new();
 		public static readonly HashSet<int> PendingImmediate = new();
 
 		private const float BroadcastIntervalSeconds = 0.5f;
+
+		public static void SetSubscription(int dupeNetId, ulong peerId, bool subscribe)
+		{
+			if (subscribe)
+			{
+				if (!SubscribedPeers.TryGetValue(dupeNetId, out var peers))
+				{
+					peers = new HashSet<ulong>();
+					SubscribedPeers[dupeNetId] = peers;
+				}
+				peers.Add(peerId);
+				PendingImmediate.Add(dupeNetId);
+			}
+			else if (SubscribedPeers.TryGetValue(dupeNetId, out var peers))
+			{
+				peers.Remove(peerId);
+				if (peers.Count == 0)
+				{
+					SubscribedPeers.Remove(dupeNetId);
+					PendingImmediate.Remove(dupeNetId);
+				}
+			}
+		}
+
+		public static void ForgetPlayer(ulong peerId)
+		{
+			if (SubscribedPeers.Count == 0) return;
+			_emptyKeysScratch.Clear();
+			foreach (var kv in SubscribedPeers)
+			{
+				kv.Value.Remove(peerId);
+				if (kv.Value.Count == 0)
+					_emptyKeysScratch.Add(kv.Key);
+			}
+			for (int i = 0; i < _emptyKeysScratch.Count; i++)
+			{
+				int id = _emptyKeysScratch[i];
+				SubscribedPeers.Remove(id);
+				PendingImmediate.Remove(id);
+			}
+			_emptyKeysScratch.Clear();
+		}
+
+		public static void Clear()
+		{
+			SubscribedPeers.Clear();
+			PendingImmediate.Clear();
+		}
 
 		[MyCmpGet] private NetworkIdentity identity;
 		[MyCmpGet] private ChoreConsumer consumer;
@@ -35,7 +85,7 @@ namespace ONI_Together.Networking.Components
 			using var _ = Profiler.Scope();
 			if (!MultiplayerSession.IsHostInSession) return;
 			if (identity == null || consumer == null || selectable == null) return;
-			if (!SubscribedNetIds.Contains(identity.NetId)) return;
+			if (!SubscribedPeers.TryGetValue(identity.NetId, out var peers) || peers.Count == 0) return;
 
 			timeSinceLastBroadcast += dt;
 			bool immediate = PendingImmediate.Remove(identity.NetId);
@@ -44,7 +94,7 @@ namespace ONI_Together.Networking.Components
 
             try
             {
-                BroadcastSnapshot();
+                BroadcastSnapshot(peers);
             }
             catch (Exception ex)
             {
@@ -52,7 +102,7 @@ namespace ONI_Together.Networking.Components
             }
         }
 
-		private void BroadcastSnapshot()
+		private void BroadcastSnapshot(HashSet<ulong> peers)
 		{
 			using var _ = Profiler.Scope();
 
@@ -88,7 +138,27 @@ namespace ONI_Together.Networking.Components
 			AppendEntriesMerged(packet, _scratchSnapshot.succeededContexts, ref lastContext, ref hasLastContext, ref listIndex);
 			AppendEntriesMerged(packet, _scratchSnapshot.failedContexts, ref lastContext, ref hasLastContext, ref listIndex);
 
-			PacketSender.SendToAllClients(packet, PacketSendMode.Unreliable);
+			if (peers.Contains(0))
+			{
+				PacketSender.SendToAllClients(packet, PacketSendMode.Unreliable);
+				return;
+			}
+
+			_stalePeersScratch.Clear();
+			foreach (ulong peerId in peers)
+			{
+				if (peerId == MultiplayerSession.HostUserID || !MultiplayerSession.ConnectedPlayers.ContainsKey(peerId))
+				{
+					_stalePeersScratch.Add(peerId);
+					continue;
+				}
+				PacketSender.SendToPlayer(peerId, packet, PacketSendMode.Unreliable);
+			}
+			for (int i = 0; i < _stalePeersScratch.Count; i++)
+				peers.Remove(_stalePeersScratch[i]);
+			_stalePeersScratch.Clear();
+			if (peers.Count == 0)
+				SubscribedPeers.Remove(identity.NetId);
 		}
 
 		private void AppendCurrentChore(ChoreErrandsPacket packet, ref int listIndex)

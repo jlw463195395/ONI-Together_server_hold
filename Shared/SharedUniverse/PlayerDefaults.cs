@@ -154,15 +154,30 @@ namespace Shared.SharedUniverse
             var entry = GetOrCreate(rawOwner);
             if (entry == null)
                 return false;
-            entry.PersonalPriorities.Clear();
+            var next = new Dictionary<string, int>(StringComparer.Ordinal);
             if (defaults != null)
             {
                 foreach (var kv in defaults)
                 {
-                    if (!string.IsNullOrEmpty(kv.Key) && entry.PersonalPriorities.Count < MaxPrioritiesPerOwner)
-                        entry.PersonalPriorities[kv.Key] = ClampPriority(kv.Value);
+                    if (!string.IsNullOrEmpty(kv.Key) && next.Count < MaxPrioritiesPerOwner)
+                        next[kv.Key] = ClampPriority(kv.Value);
                 }
             }
+            bool changed = entry.PersonalPriorities.Count != next.Count;
+            if (!changed)
+            {
+                foreach (var kv in next)
+                {
+                    if (!entry.PersonalPriorities.TryGetValue(kv.Key, out int existing) || existing != kv.Value)
+                    {
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+            if (!changed)
+                return false;
+            entry.PersonalPriorities = next;
             if (bumpVersion)
                 Version++;
             return true;

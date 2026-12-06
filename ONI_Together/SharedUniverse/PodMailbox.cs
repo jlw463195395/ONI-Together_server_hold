@@ -102,6 +102,7 @@ namespace ONI_Together.SharedUniverse
 			if (_filterable != null)
 				_filterable.OnFilterChanged -= OnFilterChanged;
 			Boxes.Remove(this);
+			_filtered?.CleanUp();
 			base.OnForcedCleanUp();
 		}
 

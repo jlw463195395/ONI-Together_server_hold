@@ -22,6 +22,35 @@ namespace ONI_Together.SharedUniverse
 	internal static class PlayerDefaultsPatches
 	{
 		private static bool _updatingDisinfectUi;
+		private static DisinfectThresholdDiagram _activeDisinfectDiagram;
+
+		[System.ThreadStatic]
+		private static int _deliverDepth;
+
+		// Per-frame consumer worldId cache for Chore.Precondition.Context.SetPriority hot path.
+		private static ChoreConsumerState _lastChoreConsumer;
+		private static int _lastChoreConsumerFrame = -1;
+		private static int _lastChoreConsumerWorld = -1;
+
+		static PlayerDefaultsPatches()
+		{
+			PlayerDefaultsState.OnChanged += () =>
+			{
+				if (_activeDisinfectDiagram != null && _activeDisinfectDiagram.gameObject.activeInHierarchy)
+					SyncDisinfectDiagramFromState(_activeDisinfectDiagram);
+			};
+		}
+
+		[HarmonyPatch(typeof(MinionStartingStats), nameof(MinionStartingStats.Deliver))]
+		internal static class MinionStartingStats_Deliver_ScopePatch
+		{
+			public static void Prefix() => _deliverDepth++;
+			public static void Finalizer()
+			{
+				if (_deliverDepth > 0)
+					_deliverDepth--;
+			}
+		}
 
 		// ---- 1. Immigration default personal priorities + new-minion default consumables ----
 
@@ -93,7 +122,9 @@ namespace ONI_Together.SharedUniverse
 
 			public static void Postfix(GameObject minion, string __state)
 			{
-				if (string.IsNullOrEmpty(__state) || minion == null)
+				// Only initialize new-minion default consumables during MinionStartingStats.Deliver;
+				// JobsTableScreen Reset also calls ApplyDefaultPersonalPriorities and must NOT wipe food permissions!
+				if (_deliverDepth <= 0 || minion == null)
 					return;
 				var state = PlayerDefaultsState.Instance;
 				if (state == null || !state.IsPerPlayer)
@@ -101,10 +132,13 @@ namespace ONI_Together.SharedUniverse
 
 				// MinionStartingStats.Deliver positioned the minion before calling ApplyDefaultPersonalPriorities,
 				// whereas ConsumableConsumer.OnPrefabInit ran at (0,0,0) and copied the host's global forbidden list.
-				// Replace forbiddenTagSet here with THIS world owner's per-player forbidden consumables.
+				// Both host and client clear the inherited global list first; only host fills the world owner's
+				// forbidden consumables and replicates them so clients never inherit the host's list on a newly claimed world.
 				if (minion.TryGetComponent<ConsumableConsumer>(out var consumer) && consumer != null)
 				{
 					consumer.forbiddenTagSet.Clear();
+					if (!state.IsAuthority || string.IsNullOrEmpty(__state))
+						return;
 					if (state.Model.TryGet(__state, out var entry) && entry.ForbiddenConsumables.Count > 0)
 					{
 						foreach (string tagName in entry.ForbiddenConsumables)
@@ -148,18 +182,70 @@ namespace ONI_Together.SharedUniverse
 				if (state == null || !state.IsPerPlayer || __instance == null || widget_go == null)
 					return true;
 				TableRow row = __instance.GetWidgetRow(widget_go);
-				if (row == null || row.rowType != TableRow.RowType.Default)
+				if (row == null)
 					return true;
 				var col = __instance.GetWidgetColumn(widget_go) as ConsumableInfoTableColumn;
 				if (col?.consumable_info == null)
 					return true;
-				string owner = TableOwnerUi.ViewedOwnerOrLocal();
-				if (string.IsNullOrEmpty(owner))
-					return true;
-				__result = state.IsConsumableForbidden(owner, col.consumable_info.ConsumableId)
-					? TableScreen.ResultValues.False
-					: TableScreen.ResultValues.True;
-				return false;
+
+				if (row.rowType == TableRow.RowType.Default)
+				{
+					string owner = TableOwnerUi.ViewedOwnerOrLocal();
+					if (string.IsNullOrEmpty(owner))
+						return true;
+					__result = state.IsConsumableForbidden(owner, col.consumable_info.ConsumableId)
+						? TableScreen.ResultValues.False
+						: TableScreen.ResultValues.True;
+					return false;
+				}
+
+				if (row.rowType == TableRow.RowType.Header)
+				{
+					bool allFalse = true;
+					bool allTrue = true;
+					bool anyPartial = false;
+					bool anyMixed = false;
+					foreach (var item in col.widgets_by_row)
+					{
+						var r = item.Key;
+						var w = item.Value;
+						if (r == null || w == null || w == widget_go)
+							continue;
+						if ((r.rowType == TableRow.RowType.Minion || r.rowType == TableRow.RowType.StoredMinon) && !r.gameObject.activeSelf)
+							continue;
+						switch (col.get_value_action(r.GetIdentity(), w))
+						{
+							case TableScreen.ResultValues.False:
+								allTrue = false;
+								if (!allFalse) anyMixed = true;
+								break;
+							case TableScreen.ResultValues.Partial:
+								anyPartial = true;
+								anyMixed = true;
+								break;
+							case TableScreen.ResultValues.True:
+								allFalse = false;
+								if (!allTrue) anyMixed = true;
+								break;
+							case TableScreen.ResultValues.ConditionalGroup:
+								allFalse = false;
+								allTrue = false;
+								anyMixed = true;
+								break;
+						}
+						if (anyMixed)
+							break;
+					}
+					if (anyMixed || anyPartial)
+						__result = TableScreen.ResultValues.Partial;
+					else if (allTrue)
+						__result = TableScreen.ResultValues.True;
+					else
+						__result = TableScreen.ResultValues.False;
+					return false;
+				}
+
+				return true;
 			}
 		}
 
@@ -230,10 +316,35 @@ namespace ONI_Together.SharedUniverse
 				var state = PlayerDefaultsState.Instance;
 				if (state == null || !state.IsPerPlayer || chore == null)
 					return;
-				var go = __instance.consumerState?.gameObject;
-				if (go == null)
-					return;
-				bool adv = state.GetAdvancedPrioritiesForWorld(go.GetMyWorldId());
+				bool adv;
+				if (state.TryGetUniformAdvanced(out adv))
+				{
+					if (Game.Instance != null && adv == Game.Instance.advancedPersonalPriorities)
+						return;
+				}
+				else
+				{
+					var consumerState = __instance.consumerState;
+					if (consumerState == null)
+						return;
+					int frame = Time.frameCount;
+					int worldId;
+					if (ReferenceEquals(consumerState, _lastChoreConsumer) && _lastChoreConsumerFrame == frame)
+					{
+						worldId = _lastChoreConsumerWorld;
+					}
+					else
+					{
+						var go = consumerState.gameObject;
+						if (go == null)
+							return;
+						worldId = go.GetMyWorldId();
+						_lastChoreConsumer = consumerState;
+						_lastChoreConsumerFrame = frame;
+						_lastChoreConsumerWorld = worldId;
+					}
+					adv = state.GetAdvancedPrioritiesForWorld(worldId);
+				}
 				__instance.priority = adv ? chore.choreType.explicitPriority : chore.choreType.priority;
 			}
 		}
@@ -352,17 +463,25 @@ namespace ONI_Together.SharedUniverse
 			{
 				__state = default;
 				var state = PlayerDefaultsState.Instance;
-				if (state == null || !state.IsPerPlayer || __instance == null || SaveGame.Instance == null)
+				if (state == null || !state.IsPerPlayer || __instance == null)
 					return;
-				state.GetAutoDisinfectForWorld(__instance.gameObject.GetMyWorldId(), out bool enabled, out int minGerms);
+				var sg = SaveGame.Instance;
+				if (sg == null)
+					return;
+				bool enabled;
+				int minGerms;
+				if (!state.TryGetUniformAutoDisinfect(out enabled, out minGerms))
+					state.GetAutoDisinfectForWorld(__instance.gameObject.GetMyWorldId(), out enabled, out minGerms);
+				if (enabled == sg.enableAutoDisinfect && minGerms == sg.minGermCountForDisinfect)
+					return;
 				__state = new SavedAutoDisinfect
 				{
 					Swapped = true,
-					OldEnabled = SaveGame.Instance.enableAutoDisinfect,
-					OldMinGerms = SaveGame.Instance.minGermCountForDisinfect,
+					OldEnabled = sg.enableAutoDisinfect,
+					OldMinGerms = sg.minGermCountForDisinfect,
 				};
-				SaveGame.Instance.enableAutoDisinfect = enabled;
-				SaveGame.Instance.minGermCountForDisinfect = minGerms;
+				sg.enableAutoDisinfect = enabled;
+				sg.minGermCountForDisinfect = minGerms;
 			}
 
 			public static void Finalizer(SavedAutoDisinfect __state)
@@ -393,11 +512,6 @@ namespace ONI_Together.SharedUniverse
 			_updatingDisinfectUi = true;
 			try
 			{
-				if (SaveGame.Instance != null)
-				{
-					SaveGame.Instance.enableAutoDisinfect = enabled;
-					SaveGame.Instance.minGermCountForDisinfect = minGerms;
-				}
 				if (diagram.inputField != null)
 				{
 					diagram.inputField.currentValue = minGerms;
@@ -419,7 +533,11 @@ namespace ONI_Together.SharedUniverse
 		[HarmonyPatch(typeof(DisinfectThresholdDiagram), "Start")]
 		internal static class DisinfectThresholdDiagram_Start_Patch
 		{
-			public static void Postfix(DisinfectThresholdDiagram __instance) => SyncDisinfectDiagramFromState(__instance);
+			public static void Postfix(DisinfectThresholdDiagram __instance)
+			{
+				_activeDisinfectDiagram = __instance;
+				SyncDisinfectDiagramFromState(__instance);
+			}
 		}
 
 		[HarmonyPatch(typeof(DisinfectThresholdDiagram), "OnReleaseHandle")]
@@ -428,12 +546,13 @@ namespace ONI_Together.SharedUniverse
 			public static void Postfix(DisinfectThresholdDiagram __instance)
 			{
 				var state = PlayerDefaultsState.Instance;
-				if (_updatingDisinfectUi || state == null || !state.IsPerPlayer || SaveGame.Instance == null)
+				if (_updatingDisinfectUi || state == null || !state.IsPerPlayer || __instance?.slider == null)
 					return;
 				string owner = ActiveWorldAutoDisinfectOwner();
 				if (string.IsNullOrEmpty(owner)) return;
+				int newGerms = Mathf.RoundToInt(__instance.slider.value) * 1000;
 				state.GetAutoDisinfect(owner, out bool enabled, out _);
-				state.SetAutoDisinfect(owner, enabled, SaveGame.Instance.minGermCountForDisinfect);
+				state.SetAutoDisinfect(owner, enabled, newGerms);
 			}
 		}
 
@@ -474,9 +593,8 @@ namespace ONI_Together.SharedUniverse
 			{
 				if (!PlayerDefaultsState.Active)
 					return;
-				var diagram = Object.FindFirstObjectByType<DisinfectThresholdDiagram>();
-				if (diagram != null && diagram.gameObject.activeInHierarchy)
-					SyncDisinfectDiagramFromState(diagram);
+				if (_activeDisinfectDiagram != null && _activeDisinfectDiagram.gameObject.activeInHierarchy)
+					SyncDisinfectDiagramFromState(_activeDisinfectDiagram);
 			}
 		}
 

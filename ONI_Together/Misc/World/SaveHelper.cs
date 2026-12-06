@@ -442,13 +442,13 @@ public static class SaveHelper
 		}
 	}
 
-	public static byte[] GetWorldSave()
+	public static byte[] GetWorldSave(ulong forPlayer = 0)
 	{
 		using var _ = Profiler.Scope();
 
 		var path = SaveLoader.GetActiveSaveFilePath();
 		SaveLoader.Instance.Save(path); // Saves current state to that file
-		ONI_Together.Networking.Synchronization.CellDeltaSyncer.OnTransferSaveTaken(); // M5: the joiner's cell baseline
+		ONI_Together.Networking.Synchronization.CellDeltaSyncer.OnTransferSaveTaken(forPlayer); // M5: the joiner's cell baseline
 		return File.ReadAllBytes(path);
 	}
 

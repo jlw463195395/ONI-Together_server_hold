@@ -82,6 +82,13 @@ namespace ONI_Together.SharedUniverse
 			base.OnCleanUp();
 		}
 
+		public override void OnForcedCleanUp()
+		{
+			if (Instance == this)
+				Instance = null;
+			base.OnForcedCleanUp();
+		}
+
 		/// <summary>
 		/// First time a shared-universe save has its worlds, record which world ids are claimable homes.
 		/// Lazy because the world containers may not exist yet when SaveGame spawns.

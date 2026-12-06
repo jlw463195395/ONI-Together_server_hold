@@ -63,20 +63,22 @@ namespace ONI_Together.Networking.Packets.World
 		{
 			using var _ = Profiler.Scope();
 
+			if (!Grid.IsValidCell(Cell))
+				return;
+			if (ElementLoader.elements == null || ElementIndex >= ElementLoader.elements.Count)
+				return;
+			if (Mass <= 0f || float.IsNaN(Mass) || float.IsInfinity(Mass))
+				return;
+			float temperature = Temperature;
+			if (temperature <= 1f || float.IsNaN(temperature) || float.IsInfinity(temperature))
+				temperature = 293.15f;
+
 			IsApplying = true;
 			try
 			{
-				Vector3 pos = Grid.CellToPosCCC(Cell, Grid.SceneLayer.Ore);
-
-				// FallingWater.AddParticle(int cell, ushort elementIdx, float mass, float temperature, byte diseaseIdx, int diseaseCount, bool skip_sound)
-				// Need to verify signature or find the method.
-				// Assuming standard Create/AddParticle method exists.
-				// Based on standard ONI Modding: FallingWater.instance.AddParticle(...)
-
 				if (FallingWater.instance != null)
 				{
-					FallingWater.instance.AddParticle(Cell, ElementIndex, Mass, Temperature, DiseaseIndex, DiseaseCount, true, false, false, false);
-					// DebugConsole.Log($"[FallingObject] Spawned at {Cell} ({Mass}kg)");
+					FallingWater.instance.AddParticle(Cell, ElementIndex, Mass, temperature, DiseaseIndex, DiseaseCount, true, false, false, false);
 				}
 			}
 			finally

@@ -358,6 +358,19 @@ static class PerPlayerTests
         int vBefore = model.Version;
         True(model.SetPersonalPriority(KeyB, "Cook", 4, bumpVersion: false), "optimistic update");
         Equal(vBefore, model.Version);
+
+        // ResetPersonalPriorities bumps version ONLY when at least one priority actually changes.
+        var defaultMap = new Dictionary<string, int> { ["Dig"] = 3, ["Build"] = 3 };
+        int vResetBefore = model.Version;
+        True(model.ResetPersonalPriorities(KeyA, defaultMap), "A resets non-default priorities");
+        Equal(vResetBefore + 1, model.Version);
+        Equal(3, model.GetPersonalPriority(KeyA, "Dig"));
+        False(model.ResetPersonalPriorities(KeyA, defaultMap));
+        Equal(vResetBefore + 1, model.Version); // No-op reset must NOT bump version
+        True(model.ResetPersonalPriorities(KeyHost, defaultMap), "Host initializes defaults");
+        Equal(vResetBefore + 2, model.Version);
+        False(model.ResetPersonalPriorities(KeyHost, defaultMap));
+        Equal(vResetBefore + 2, model.Version);
     }
 
     static void PlayerDefaultsRoundTripAndVersion()

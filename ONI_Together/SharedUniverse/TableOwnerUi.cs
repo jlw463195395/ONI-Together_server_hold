@@ -66,6 +66,9 @@ namespace ONI_Together.SharedUniverse
 		public static void Reset()
 		{
 			_view = null;
+			foreach (var btn in _buttons.Values)
+				if (btn != null)
+					Object.Destroy(btn);
 			_buttons.Clear();
 		}
 
@@ -222,13 +225,16 @@ namespace ONI_Together.SharedUniverse
 
 				if (_buttons.TryGetValue(screen, out var btn) && btn != null)
 				{
-					btn.SetActive(perPlayer);
+					if (btn.activeSelf != perPlayer)
+						btn.SetActive(perPlayer);
 					if (perPlayer)
 					{
 						var text = btn.GetComponentInChildren<LocText>();
-						if (text != null)
-							text.SetText(ViewLabel());
-						btn.transform.SetAsFirstSibling();
+						string label = ViewLabel();
+						if (text != null && text.text != label)
+							text.SetText(label);
+						if (btn.transform.GetSiblingIndex() != 0)
+							btn.transform.SetAsFirstSibling();
 					}
 				}
 			}
@@ -293,13 +299,16 @@ namespace ONI_Together.SharedUniverse
 
 				if (_buttons.TryGetValue(screen, out var btn) && btn != null)
 				{
-					btn.SetActive(perPlayer);
+					if (btn.activeSelf != perPlayer)
+						btn.SetActive(perPlayer);
 					if (perPlayer)
 					{
 						var text = btn.GetComponentInChildren<LocText>();
-						if (text != null)
-							text.SetText(ViewLabel());
-						btn.transform.SetAsFirstSibling();
+						string label = ViewLabel();
+						if (text != null && text.text != label)
+							text.SetText(label);
+						if (btn.transform.GetSiblingIndex() != 0)
+							btn.transform.SetAsFirstSibling();
 					}
 				}
 
@@ -325,6 +334,13 @@ namespace ONI_Together.SharedUniverse
 			_buttons.Remove(screen);
 			if (!perPlayer || parent == null)
 				return;
+
+			var found = parent.transform.Find(ButtonName);
+			if (found != null)
+			{
+				_buttons[screen] = found.gameObject;
+				return;
+			}
 
 			var button = new PButton(ButtonName)
 			{

@@ -61,6 +61,9 @@ namespace ONI_Together.DebugTools
 
         private static double Now => Clock.Elapsed.TotalSeconds;
 
+        /// <summary>Peer id of the packet currently being dispatched on the main thread.</summary>
+        public static ulong CurrentRxPeer => _rxPeer;
+
         /// <summary>Transports, right before PacketHandler.HandleIncoming: who sent the next packet and how.</summary>
         public static void SetReceiveContext(ulong peer, bool reliable)
         {

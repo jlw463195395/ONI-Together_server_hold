@@ -19,7 +19,7 @@ namespace ONI_Together.Patches.Social
 			using var _ = Profiler.Scope();
 
 			if (!MultiplayerSession.InActiveSession) return;
-			if (ScheduleAssignmentPacket.IsApplying) return;
+			if (ScheduleAssignmentPacket.IsApplying || ScheduleDeletePacket.IsApplying) return;
 
 			int netId = schedulable.GetNetId();
 			if (netId != 0)

@@ -57,6 +57,12 @@ namespace ONI_Together.Networking.Packets.DuplicantActions
 			TargetDiseaseIdx = reader.ReadByte();
 			TargetDiseaseCount = reader.ReadInt32();
 			int amountsCount = reader.ReadInt32();
+			if (amountsCount < 0 || amountsCount > 64)
+			{
+				DebugConsole.LogWarning($"[VitalStatsPacket] Invalid amounts count: {amountsCount}");
+				VitalAmounts = new Dictionary<string, float>();
+				return;
+			}
 			VitalAmounts = new Dictionary<string, float>(amountsCount);
 			for (int i = 0; i < amountsCount; i++)
 			{
@@ -100,13 +106,23 @@ namespace ONI_Together.Networking.Packets.DuplicantActions
 			if (identity.TryGetComponent<PrimaryElement>(out var element))
 			{
 				int currentDiseaseCount = element.DiseaseCount;
-				int currentDiseaseIdx = element.DiseaseIdx;
-				if (currentDiseaseIdx != TargetDiseaseIdx)
+				byte currentDiseaseIdx = element.DiseaseIdx;
+				bool clean = TargetDiseaseIdx == byte.MaxValue || TargetDiseaseCount <= 0;
+				if (clean)
 				{
+					if (currentDiseaseCount > 0)
+						element.ModifyDiseaseCount(-currentDiseaseCount, "MP-Mod.SyncedDisease");
+				}
+				else if (currentDiseaseIdx != TargetDiseaseIdx)
+				{
+					if (currentDiseaseCount > 0)
+						element.ModifyDiseaseCount(-currentDiseaseCount, "MP-Mod.SyncedDisease");
 					element.AddDisease(TargetDiseaseIdx, TargetDiseaseCount, "MP-Mod.SyncedDisease");
 				}
-				else if (!Mathf.Approximately(currentDiseaseCount, TargetDiseaseCount))
+				else if (currentDiseaseCount != TargetDiseaseCount)
+				{
 					element.ModifyDiseaseCount(TargetDiseaseCount - currentDiseaseCount, "MP-Mod.SyncedDisease");
+				}
 			}
 		}
 	}

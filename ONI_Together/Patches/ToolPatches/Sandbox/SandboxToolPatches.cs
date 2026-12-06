@@ -49,11 +49,7 @@ namespace ONI_Together.Patches.ToolPatches.Sandbox
         private static void Postfix(int cell) => SandboxToolSync.Send(SandboxToolAction.Flood, cell);
     }
 
-    [HarmonyPatch(typeof(SandboxSampleTool), nameof(SandboxSampleTool.Sample))]
-    internal static class SandboxSampleToolPatch
-    {
-        private static void Postfix(int cell) => SandboxToolSync.Send(SandboxToolAction.Sample, cell);
-    }
+    // SandboxSampleTool is pure client-local eyedropper UI; no network broadcast needed.
 
     [HarmonyPatch(typeof(SandboxHeatTool), nameof(SandboxHeatTool.OnPaintCell))]
     internal static class SandboxHeatToolPatch
@@ -82,9 +78,10 @@ namespace ONI_Together.Patches.ToolPatches.Sandbox
             if (!MultiplayerSession.InActiveSession || !Grid.IsValidCell(cell))
                 return true;
 
-            if (MultiplayerSession.IsClient && !SandboxToolPacket.ProcessingIncoming)
+            if (MultiplayerSession.IsClient)
             {
-                SandboxToolSync.Send(SandboxToolAction.Spawn, cell);
+                if (!SandboxToolPacket.ProcessingIncoming)
+                    SandboxToolSync.Send(SandboxToolAction.Spawn, cell);
                 return false;
             }
 

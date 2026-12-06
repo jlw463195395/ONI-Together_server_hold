@@ -9,10 +9,10 @@ namespace ONI_Together.Networking.OxySync.StateMachines
     {
         private Edible _edible;
 
-        [SyncVar(Hook = nameof(OnConsumptionChanged))]
+        [SyncVar(Hook = nameof(OnConsumptionChanged), SendMode = (int)PacketSendMode.Reliable)]
         private bool _isBeingConsumed;
 
-        [SyncVar(Epsilon = 0.01f, Hook = nameof(OnUnitsChanged))]
+        [SyncVar(Epsilon = 0.01f, Hook = nameof(OnUnitsChanged), SendMode = (int)PacketSendMode.Reliable)]
         private float _units;
 
         public override void OnSpawn()
@@ -35,7 +35,7 @@ namespace ONI_Together.Networking.OxySync.StateMachines
                 _edible.Units = value;
         }
 
-        private void Update()
+        public override void RefreshHostSyncVars()
         {
             if (!isServer || !inSession || _edible == null)
                 return;

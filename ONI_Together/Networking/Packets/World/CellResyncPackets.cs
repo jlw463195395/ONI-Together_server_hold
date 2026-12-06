@@ -50,7 +50,7 @@ namespace ONI_Together.Networking.Packets.World
     /// <summary>
     /// Client to host (M5 chunk resync, reliable): the digests of a <see cref="CellDigestRequestPacket"/>, computed when
     /// it arrived. Wire format: ulong PlayerId, ushort RequestId, int WorldId, int GridWidth, ushort Count, then per chunk
-    /// int Chunk + <see cref="CellResyncDigest"/> (62 bytes): 66 bytes a chunk, 12 chunks stay under one 1000-byte packet.
+    /// int Chunk + <see cref="CellResyncDigest"/> (68 bytes): 72 bytes a chunk, 12 chunks stay under one 1000-byte packet.
     /// </summary>
     public class CellDigestReplyPacket : IPacket
     {

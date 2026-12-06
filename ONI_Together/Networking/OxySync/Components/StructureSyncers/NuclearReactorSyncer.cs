@@ -26,16 +26,16 @@ namespace ONI_Together.Networking.OxySync.Components
         [SyncVar]
         private float _fuelTemp;
 
-        [SyncVar]
+        [SyncVar(SendMode = (int)PacketSendMode.Reliable)]
         private bool _reactionUnderway;
 
-        [SyncVar]
+        [SyncVar(SendMode = (int)PacketSendMode.Reliable)]
         private bool _meltingDown;
 
-        [SyncVar]
+        [SyncVar(SendMode = (int)PacketSendMode.Reliable)]
         private bool _melted;
 
-        [SyncVar]
+        [SyncVar(SendMode = (int)PacketSendMode.Reliable)]
         private bool _canVent;
 
         [SyncVar]
@@ -47,10 +47,10 @@ namespace ONI_Together.Networking.OxySync.Components
         [SyncVar]
         private float _spentFuel;
 
-        [SyncVar]
+        [SyncVar(SendMode = (int)PacketSendMode.Reliable)]
         private int _numCyclesRunning;
 
-        [SyncVar]
+        [SyncVar(SendMode = (int)PacketSendMode.Reliable)]
         private bool _fuelDeliveryEnabled;
 
         [SyncVar]

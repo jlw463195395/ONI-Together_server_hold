@@ -22,7 +22,7 @@ namespace ONI_Together.Networking.OxySync.Components
         [SyncVar(Hook = nameof(OnStorageChanged), SendMode = (int) PacketSendMode.ReliableImmediate)]
         private byte[] _storageBlob;
 
-        [SyncVar]
+        [SyncVar(SendMode = (int)PacketSendMode.Reliable)]
         private int _flushesUsed;
 
         [SyncVar]
@@ -35,7 +35,7 @@ namespace ONI_Together.Networking.OxySync.Components
         private float _gunkPct;
 
         private Operational _operational;
-        [SyncVar(Hook = nameof(OnOperationalChanged))] 
+        [SyncVar(Hook = nameof(OnOperationalChanged), SendMode = (int)PacketSendMode.Reliable)]
         private bool _isOperational;
 
         public override void OnSpawn()
@@ -98,6 +98,9 @@ namespace ONI_Together.Networking.OxySync.Components
 
         private void UpdateServer()
         {
+            if (_operational != null)
+                _isOperational = _operational.IsOperational;
+
             if (_isFlushToilet)
             {
                 if (!_storageDirty || _storage == null) return;
@@ -131,8 +134,6 @@ namespace ONI_Together.Networking.OxySync.Components
             {
                 _flushesUsed = _outhouseToilet != null ? _outhouseToilet.FlushesUsed : 0;
             }
-
-            _isOperational = _operational.IsOperational;
         }
 
         private void OnStorageChanged(byte[] oldValue, byte[] newValue)
