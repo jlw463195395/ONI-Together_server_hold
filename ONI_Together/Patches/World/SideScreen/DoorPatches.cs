@@ -241,4 +241,31 @@ namespace ONI_Together.Patches.World.SideScreen
 				MultiplayerMod.Harmony.Patch(m_Target, postfix: new HarmonyMethod(m_Postfix), transpiler: new HarmonyMethod(m_Transpiler));
 		}
 	}
+
+	/// <summary>
+	/// Syncs SealedDoorSideScreen ("Unseal Door" / Door.OrderUnseal) across peers.
+	/// Patched via AccessTools in Db_Patches to avoid static-init ordering issues on typeof(Door).
+	/// </summary>
+	public static class Door_OrderUnseal_Patch
+	{
+		public static void Postfix(Door __instance)
+		{
+			using var _ = Profiler.Scope();
+
+			if (BuildingConfigPacket.IsApplyingPacket || !MultiplayerSession.InActiveSession || __instance == null)
+				return;
+
+			SideScreenSyncHelper.SendConfig(__instance.gameObject, "DoorOrderUnseal", 1f, BuildingConfigType.Float);
+		}
+
+		public static void ExecutePatch()
+		{
+			using var _ = Profiler.Scope();
+
+			var m_Target = AccessTools.Method("Door, Assembly-CSharp:OrderUnseal");
+			var m_Postfix = AccessTools.Method(typeof(Door_OrderUnseal_Patch), nameof(Postfix));
+			if (m_Target != null && m_Postfix != null)
+				MultiplayerMod.Harmony.Patch(m_Target, postfix: new HarmonyMethod(m_Postfix));
+		}
+	}
 }

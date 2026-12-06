@@ -569,57 +569,9 @@ namespace ONI_Together.Misc
 	        ONI_Together.ServerMode.MultiplayerPauseHold.OnPlayerDisconnected(playerName);
         }
 
-        public static string CompressString(string text)
-        {
-	        if (string.IsNullOrEmpty(text)) return string.Empty;
-	        
-	        byte[] buffer = Encoding.UTF8.GetBytes(text);
-	        var memoryStream = new MemoryStream();
-	        using (var gZipStream = new GZipStream(memoryStream, CompressionMode.Compress, true))
-	        {
-		        gZipStream.Write(buffer, 0, buffer.Length);
-	        }
+        public static string CompressString(string text) => Shared.Helpers.GZipStringCodec.CompressString(text);
 
-	        memoryStream.Position = 0;
-
-	        var compressedData = new byte[memoryStream.Length];
-	        memoryStream.Read(compressedData, 0, compressedData.Length);
-
-	        var gZipBuffer = new byte[compressedData.Length + 4];
-	        Buffer.BlockCopy(compressedData, 0, gZipBuffer, 4, compressedData.Length);
-	        Buffer.BlockCopy(BitConverter.GetBytes(buffer.Length), 0, gZipBuffer, 0, 4);
-	        return Convert.ToBase64String(gZipBuffer);
-        }
-    
-        public static string DecompressString(string compressedText)
-        {
-	        if(string.IsNullOrEmpty(compressedText)) return string.Empty;
-	        
-	        try
-	        {
-		        //return compressedText.Trim('`');
-		        byte[] gZipBuffer = Convert.FromBase64String(compressedText);
-		        using (var memoryStream = new MemoryStream())
-		        {
-			        int dataLength = BitConverter.ToInt32(gZipBuffer, 0);
-			        memoryStream.Write(gZipBuffer, 4, gZipBuffer.Length - 4);
-
-			        var buffer = new byte[dataLength];
-
-			        memoryStream.Position = 0;
-			        using (var gZipStream = new GZipStream(memoryStream, CompressionMode.Decompress))
-			        {
-				        gZipStream.Read(buffer, 0, buffer.Length);
-			        }
-
-			        return Encoding.UTF8.GetString(buffer);
-		        }
-	        }
-	        catch (Exception ex) 
-	        {
-		        return string.Empty;
-	        }
-        }
+        public static string DecompressString(string compressedText) => Shared.Helpers.GZipStringCodec.DecompressString(compressedText);
         
         #region SaveLoadRoot Extensions
         private static readonly FieldInfo optionalComponentListField =
@@ -697,9 +649,9 @@ namespace ONI_Together.Misc
         {
 	        using var _ = Profiler.Scope();
 
-            writer.WriteSingleFast(c.R);
-            writer.WriteSingleFast(c.G);
-            writer.WriteSingleFast(c.B);
+            writer.Write(c.R);
+            writer.Write(c.G);
+            writer.Write(c.B);
         }
 
         public static Color ReadColor(this BinaryReader reader)

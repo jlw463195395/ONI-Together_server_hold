@@ -34,8 +34,7 @@ namespace ONI_Together.Patches.World
 			if (identity.NetId == 0) return;
 
 			var pe = go.GetComponent<PrimaryElement>();
-			bool substance = pe != null && pe.Element != null && pe.Mass > 0f && go.GetComponent<SubstanceChunk>() != null
-				&& pe.ElementID != SimHashes.Creature && pe.ElementID != SimHashes.Void;
+			bool substance = PickupablePatches.IsElementResource(go, pe);
 			SpawnPrefabPacket packet;
 			if (substance)
 			{
@@ -47,6 +46,8 @@ namespace ONI_Together.Patches.World
 				packet = new SpawnPrefabPacket(identity.NetId, kpid.PrefabTag.GetHashCode(), go.transform.position, kpid.PrefabTag.Name) { IsActive = go.activeSelf };
 				packet.SetPrimaryData(pe);
 			}
+			identity.AnnouncedToClients = true;
+			identity.RemovalBroadcastSent = false;
 			PacketSender.SendToAllClients(packet);
 			ONI_Together.Networking.Synchronization.EntityReconciler.MarkChanged(Grid.PosToCell(go));
 		}
@@ -60,6 +61,7 @@ namespace ONI_Together.Patches.World
 			// dropped there (deconstruction, emptying, a fabricator's output).
 			if (pickupable.storage != null)
 			{
+				if (ONI_Together.Networking.Synchronization.DeferredDrops.Replaying) return;
 				if (pickupable.storage.GetComponent<MinionIdentity>() != null) return;
 				pickupable.storage.Drop(go, do_disease_transfer: false);
 				if (pickupable.storage != null) return;

@@ -30,7 +30,10 @@ namespace ONI_Together.SharedUniverse
 				return MailObjectKind.Other;
 			if (go.GetComponent<MinionIdentity>() != null)
 				return MailObjectKind.Duplicant;
-			if (go.GetComponent<CreatureBrain>() != null || go.GetComponent<Health>() != null)
+			if (go.GetComponent<CreatureBrain>() != null
+				|| go.GetComponent<Health>() != null
+				|| go.HasTag(GameTags.Egg)
+				|| go.GetDef<IncubationMonitor.Def>() != null)
 				return MailObjectKind.Critter;
 			return MailObjectKind.Item;
 		}

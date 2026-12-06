@@ -366,6 +366,8 @@ namespace ONI_Together.Networking.Transport.Lan
                 _peersByClientId.Remove(clientId);
                 _clientIdByPeerId.Remove(peer.Id);
                 ClientList.Remove(clientId);
+                _tcpTransfer?.CancelTransfer(clientId);
+                PacketSender.ForgetConnection(peer);
 
                 string disconnectedName = null;
                 bool wasLoading = false;
@@ -457,12 +459,20 @@ namespace ONI_Together.Networking.Transport.Lan
             UpdateMetrics();
         }
 
+        private const int MaxMessagesPerFrame = 512;
+        private const double MaxDrainMsPerFrame = 6.0;
+
         public override void OnMessageRecieved()
         {
             using var _ = Profiler.Scope();
 
-            while (_incomingPackets.TryDequeue(out var packet))
+            int processed = 0;
+            long startTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+            double maxTicks = MaxDrainMsPerFrame * System.Diagnostics.Stopwatch.Frequency / 1000.0;
+
+            while (processed < MaxMessagesPerFrame && _incomingPackets.TryDequeue(out var packet))
             {
+                processed++;
                 try
                 {
                     NetStats.SetReceiveContext(packet.clientId, packet.reliable);
@@ -472,6 +482,8 @@ namespace ONI_Together.Networking.Transport.Lan
                 {
                     DebugConsole.LogError("[LiteNetLibServer] Exception while handling packet from " + packet.clientId + ": " + ex);
                 }
+                if (processed >= 16 && (System.Diagnostics.Stopwatch.GetTimestamp() - startTicks) >= maxTicks)
+                    break;
             }
         }
 
@@ -485,6 +497,8 @@ namespace ONI_Together.Networking.Transport.Lan
                 _peersByClientId.Remove(clientId);
                 _clientIdByPeerId.Remove(peer.Id);
                 ClientList.Remove(clientId);
+                _tcpTransfer?.CancelTransfer(clientId);
+                PacketSender.ForgetConnection(peer);
                 MultiplayerSession.RemoveConnectedPlayer(clientId);
                 DebugConsole.Log("[LiteNetLibServer] Kicked client: " + clientId);
             }

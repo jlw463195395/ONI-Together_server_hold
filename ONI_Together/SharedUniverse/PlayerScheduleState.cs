@@ -189,8 +189,7 @@ namespace ONI_Together.SharedUniverse
 
 			string baseName = global::STRINGS.UI.SCHEDULESCREEN.SCHEDULE_NAME_DEFAULT_BIONIC.ToString();
 			string name = string.Format(PER_PLAYER.SCHEDULE_COPY_FORMAT, PerPlayerOwnership.NameOf(cleanOwner), baseName);
-			var created = CreateSchedule(name, blocks, alarm: true, owner: cleanOwner);
-			created.isDefaultForBionics = true;
+			var created = CreateSchedule(name, blocks, alarm: true, owner: cleanOwner, isDefaultForBionics: true);
 			BroadcastFull();
 			return created;
 		}
@@ -283,14 +282,20 @@ namespace ONI_Together.SharedUniverse
 			if (!ClaimOutcomes.IsAccepted(outcome) || state == null || !state.IsPerPlayer || !state.IsAuthority || ScheduleRules.Clean(key) == null)
 				return;
 			var residents = new List<Schedulable>();
+			var bionicResidents = new List<Schedulable>();
 			var usage = new Dictionary<Schedule, int>();
 			foreach (var minion in global::Components.LiveMinionIdentities.GetWorldItems(worldId))
 			{
-				if (minion == null || minion.model == GameTags.Minions.Models.Bionic)
+				if (minion == null)
 					continue;
 				var dupe = minion.GetComponent<Schedulable>();
 				if (dupe == null)
 					continue;
+				if (minion.model == GameTags.Minions.Models.Bionic)
+				{
+					bionicResidents.Add(dupe);
+					continue;
+				}
 				residents.Add(dupe);
 				var current = dupe.GetSchedule();
 				if (current != null && !current.isDefaultForBionics)
@@ -322,6 +327,16 @@ namespace ONI_Together.SharedUniverse
 			foreach (var dupe in residents)
 				if (state.Move(dupe, home, broadcast: true))
 					moved++;
+			if (bionicResidents.Count > 0)
+			{
+				var bionicSchedule = state.GetOrCreateBionicSchedule(key);
+				if (bionicSchedule != null)
+				{
+					foreach (var bDupe in bionicResidents)
+						if (state.Move(bDupe, bionicSchedule, broadcast: true))
+							moved++;
+				}
+			}
 			state.BroadcastFull();
 			DebugConsole.Log($"[PerPlayer] Home w{worldId} of {PlayerKey.Abbreviate(key)}: schedule '{home.name}' {how}, {moved} duplicants moved in.");
 		}
@@ -339,17 +354,28 @@ namespace ONI_Together.SharedUniverse
 		}
 
 		/// <summary>Adds a schedule with these blocks and owner here and on every other peer.</summary>
-		public Schedule CreateSchedule(string name, List<ScheduleBlock> blocks, bool alarm, string owner)
+		public Schedule CreateSchedule(string name, List<ScheduleBlock> blocks, bool alarm, string owner, bool isDefaultForBionics = false)
 		{
 			var copy = new List<ScheduleBlock>();
 			foreach (var b in blocks)
 				copy.Add(new ScheduleBlock(b.name, b.GroupId));
 			var schedule = new Schedule(name, copy, alarm);
+			schedule.isDefaultForBionics = isDefaultForBionics;
 			ScheduleManager.Instance.schedules.Add(schedule);
 			SetOwnerLocal(schedule, owner, refresh: false);
 			RaiseSchedulesChanged();
 			if (MultiplayerSession.InActiveSession)
-				PacketSender.SendToAllOtherPeers(new ScheduleAddPacket { Name = name, Blocks = copy, AlarmActivated = alarm, Duplicated = true, OwnerKey = ScheduleRules.Clean(owner) ?? string.Empty });
+			{
+				PacketSender.SendToAllOtherPeers(new ScheduleAddPacket
+				{
+					Name = name,
+					Blocks = copy,
+					AlarmActivated = alarm,
+					Duplicated = true,
+					OwnerKey = ScheduleRules.Clean(owner) ?? string.Empty,
+					IsDefaultForBionics = isDefaultForBionics
+				});
+			}
 			return schedule;
 		}
 

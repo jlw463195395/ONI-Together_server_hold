@@ -13,13 +13,47 @@ namespace ONI_Together.Scripts.Buildings
 {
 	internal class ClientReceiver_Operational : KMonoBehaviour
 	{
+		private static readonly Dictionary<Operational, ClientReceiver_Operational> ByOperational = new Dictionary<Operational, ClientReceiver_Operational>();
+		private static readonly Dictionary<EnergyConsumerSelfSustaining, ClientReceiver_Operational> ByEnergyConsumer = new Dictionary<EnergyConsumerSelfSustaining, ClientReceiver_Operational>();
+
 		[MyCmpGet] NetworkIdentity o;
+		private Operational _cachedOperational;
+		private EnergyConsumerSelfSustaining _cachedEnergyConsumer;
+
+		public static bool TryGet(Operational op, out ClientReceiver_Operational receiver)
+		{
+			if (op != null && ByOperational.TryGetValue(op, out receiver) && receiver != null)
+				return true;
+			receiver = null;
+			return false;
+		}
+
+		public static bool TryGet(EnergyConsumerSelfSustaining ec, out ClientReceiver_Operational receiver)
+		{
+			if (ec != null && ByEnergyConsumer.TryGetValue(ec, out receiver) && receiver != null)
+				return true;
+			receiver = null;
+			return false;
+		}
+
+		public static void ResetOnLevelLoad()
+		{
+			ByOperational.Clear();
+			ByEnergyConsumer.Clear();
+		}
 
 		public override void OnSpawn()
 		{
 			using var _ = Profiler.Scope();
 
 			base.OnSpawn();
+			_cachedOperational = GetComponent<Operational>();
+			if (_cachedOperational != null)
+				ByOperational[_cachedOperational] = this;
+			_cachedEnergyConsumer = GetComponent<EnergyConsumerSelfSustaining>();
+			if (_cachedEnergyConsumer != null)
+				ByEnergyConsumer[_cachedEnergyConsumer] = this;
+
 			if (MultiplayerSession.IsHost)
 				return;
 
@@ -29,6 +63,32 @@ namespace ONI_Together.Scripts.Buildings
 				PacketSender.SendToHost(new RequestOperationalStatePacket(this));
 			else
 				RequestOperationalStatePacket.RequestAllWhenInGame();
+		}
+
+		private void UnregisterCache()
+		{
+			if (!ReferenceEquals(_cachedOperational, null))
+			{
+				ByOperational.Remove(_cachedOperational);
+				_cachedOperational = null;
+			}
+			if (!ReferenceEquals(_cachedEnergyConsumer, null))
+			{
+				ByEnergyConsumer.Remove(_cachedEnergyConsumer);
+				_cachedEnergyConsumer = null;
+			}
+		}
+
+		public override void OnCleanUp()
+		{
+			UnregisterCache();
+			base.OnCleanUp();
+		}
+
+		public override void OnForcedCleanUp()
+		{
+			UnregisterCache();
+			base.OnForcedCleanUp();
 		}
 
 		public bool IsFunctional { get; set; }

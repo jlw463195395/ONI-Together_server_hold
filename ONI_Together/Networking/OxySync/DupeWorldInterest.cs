@@ -41,7 +41,11 @@ namespace ONI_Together.Networking.OxySync
         public static bool Enabled => HighTickSettings.DupeWorldInterest && MultiplayerSession.IsHost;
 
         private static bool IsRecipient(MultiplayerPlayer player) =>
-            player != null && player.PlayerId != MultiplayerSession.HostUserID && player.Connection != null && player.ProtocolVerified;
+            player != null
+            && player.PlayerId != MultiplayerSession.HostUserID
+            && player.Connection != null
+            && player.ProtocolVerified
+            && player.readyState == ONI_Together.Networking.States.ClientReadyState.Ready;
 
         /// <summary>
         /// OxySyncManager: a change set of a group -1 behaviour. Returns true when this sent it (to the players
@@ -55,12 +59,13 @@ namespace ONI_Together.Networking.OxySync
             int world = behaviour.GetMyWorldId();
             if (world < 0) return false;
             bool skipped = false;
+            byte[] cachedBytes = null;
             foreach (var player in MultiplayerSession.ConnectedPlayers.Values)
             {
                 if (!IsRecipient(player)) continue;
                 if (ViewerTier.FullRate(WorldViewRegistry.GetActiveWorld(player.PlayerId), world))
                 {
-                    PacketSender.SendToPlayer(player.PlayerId, packet, mode);
+                    PacketSender.SendPreSerializedToPlayer(player, packet, ref cachedBytes, mode);
                     FullRateSends++;
                 }
                 else
@@ -77,6 +82,22 @@ namespace ONI_Together.Networking.OxySync
         public static void OnViewerWorldChanged(ulong playerId, int world)
         {
             if (world >= 0) SwitchedTo[playerId] = world;
+        }
+
+        public static void ForgetPlayer(ulong playerId)
+        {
+            SwitchedTo.Remove(playerId);
+        }
+
+        public static void ResetOnLevelLoad()
+        {
+            Tracks.Clear();
+            TrackList.Clear();
+            NotDupes.Clear();
+            Schedule.Clear();
+            SwitchedTo.Clear();
+            Recipients.Clear();
+            _nextCleanup = 0;
         }
 
         /// <summary>OxySyncManager, every server tick after the change sets: the low-rate snapshots.</summary>
@@ -125,6 +146,7 @@ namespace ONI_Together.Networking.OxySync
                 if (!due && SwitchedTo.Count == 0) continue;
 
                 IPacket snapshot = null;
+                byte[] cachedSnapshotBytes = null;
                 foreach (var player in Recipients)
                 {
                     bool offWorld = !ViewerTier.FullRate(WorldViewRegistry.GetActiveWorld(player.PlayerId), world);
@@ -136,7 +158,9 @@ namespace ONI_Together.Networking.OxySync
                         if (snapshot == null) break;
                         SnapshotsBuilt++;
                     }
-                    PacketSender.SendToPlayer(player.PlayerId, snapshot, PacketSendMode.Unreliable);
+                    // Use Reliable for world-switch catch-up so a dropped UDP packet cannot leave vitals stale for 5 s.
+                    var sendMode = switched ? PacketSendMode.Reliable : PacketSendMode.Unreliable;
+                    PacketSender.SendPreSerializedToPlayer(player, snapshot, ref cachedSnapshotBytes, sendMode);
                     SnapshotSends++;
                     if (switched) SwitchSends++;
                 }
@@ -159,7 +183,7 @@ namespace ONI_Together.Networking.OxySync
             track = new Track
             {
                 Behaviour = behaviour,
-                Key = ((long)behaviour.NetId << 16) ^ (uint)behaviour.BehaviourId,
+                Key = ((long)(uint)behaviour.NetId << 32) | (uint)behaviour.BehaviourId,
                 IsTransform = behaviour is NativeSyncBehaviour native && native.Native is NetworkTransform,
             };
             Tracks[behaviour] = track;
@@ -174,12 +198,16 @@ namespace ONI_Together.Networking.OxySync
             int count = behaviour.SyncVarCount;
             if (count == 0) return null;
             var updates = new List<(int Hash, Variant Value)>(count);
+            var native = behaviour as NativeSyncBehaviour;
             for (int i = 0; i < count; i++)
             {
                 var field = behaviour.GetSyncVar(i);
                 int group = field.InterestGroup == -1 ? behaviour.InterestGroup : field.InterestGroup;
                 if (group != -1) continue;
-                updates.Add((field.Hash, VariantHelper.ObjectToVariant(field.GetValue())));
+                var val = native != null
+                    ? native.ReadVariantAt(i)
+                    : VariantHelper.ObjectToVariant(field.GetValue());
+                updates.Add((field.Hash, val));
             }
             if (updates.Count == 0) return null;
             long timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();

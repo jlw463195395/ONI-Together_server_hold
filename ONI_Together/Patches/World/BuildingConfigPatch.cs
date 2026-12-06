@@ -121,6 +121,7 @@ namespace ONI_Together.Patches.World
 				var packet = new BuildingConfigPacket
 				{
 					NetId = netId,
+					Cell = Grid.PosToCell(component.gameObject),
 					ConfigHash = Shared.Helpers.DeterministicHash.Hash32(configId),
 					Value = value
 				};

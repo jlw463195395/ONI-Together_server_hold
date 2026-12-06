@@ -103,6 +103,10 @@ namespace ONI_Together.Networking
 			RemoteProgressRegistry.ClearAll();
 			ONI_Together.Networking.Packets.Core.ChunkedPacket.Clear();
 			ONI_Together.Networking.Components.DuplicantChoreBroadcaster.Clear();
+			PacketSender.ClearBulkQueues();
+			ONI_Together.Misc.World.SaveChunkAssembler.Clear();
+			ONI_Together.Networking.OxySync.DupeWorldInterest.ResetOnLevelLoad();
+			ONI_Together.Commands.CommandHost.ResetOnLevelLoad();
 
 			IsQuitting = false;
 
@@ -135,11 +139,17 @@ namespace ONI_Together.Networking
 		/// </summary>
 		public static bool RemoveConnectedPlayer(ulong id)
 		{
+			if (ConnectedPlayers.TryGetValue(id, out var existing) && existing?.Connection != null)
+				PacketSender.ForgetConnection(existing.Connection);
 			InterestGroupManager.ClearPlayer(id);
 			ONI_Together.SharedUniverse.PlayerIdentityService.OnConnectionClosed(id);
 			ONI_Together.Networking.Synchronization.WorldViewRegistry.Forget(id);
+			ONI_Together.Networking.OxySync.DupeWorldInterest.ForgetPlayer(id);
+			ONI_Together.Networking.Components.WorldStateSyncer.Instance?.ForgetPlayer(id);
+			ONI_Together.Commands.CommandHost.ForgetPlayer(id);
 			ONI_Together.Networking.Packets.Core.ChunkedPacket.ForgetPlayer(id);
 			ONI_Together.Networking.Components.DuplicantChoreBroadcaster.ForgetPlayer(id);
+			ONI_Together.Networking.Synchronization.CellDeltaSyncer.ForgetPlayer(id);
 			return ConnectedPlayers.Remove(id);
 		}
 

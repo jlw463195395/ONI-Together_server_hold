@@ -44,8 +44,8 @@ namespace Shared.SharedUniverse
         public const float MaxCapacityKg = 20000f;
         public const int NoDestination = -1;
 
-        /// <summary>Storage categories an outbox never offers: live critters (duplicants are no storage category at all).</summary>
-        public static readonly string[] ExcludedCategories = { "BagableCreature", "SwimmingCreature" };
+        /// <summary>Storage categories an outbox never offers: live critters and eggs (eggs incubate/crack inside sealed Transit storage).</summary>
+        public static readonly string[] ExcludedCategories = { "BagableCreature", "SwimmingCreature", "Egg" };
 
         /// <summary>Host setting in cycles: NaN or negative = the default, 0 = instant, at most <see cref="MaxTransitCycles"/>.</summary>
         public static float ClampTransitCycles(float cycles)

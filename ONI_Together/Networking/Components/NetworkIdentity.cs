@@ -21,6 +21,22 @@ namespace ONI_Together.Networking.Components
 		[SkipSaveFileSerialization]
 		private bool IsRegistered = false;
 
+		/// <summary>
+		/// Host-only runtime flag: true when this entity existed at world load (so clients loaded it from save)
+		/// or has been explicitly announced to clients via spawn/storage sync. Prevents bogus removal broadcasts
+		/// for internal/unannounced storage splits.
+		/// </summary>
+		[SkipSaveFileSerialization]
+		public bool AnnouncedToClients = false;
+
+		/// <summary>Host-only runtime flag: suppresses a redundant Pickupable.OnSpawn broadcast right after an explicit spawn packet.</summary>
+		[SkipSaveFileSerialization]
+		public bool SuppressNextOnSpawnBroadcast = false;
+
+		/// <summary>Host-only runtime flag: prevents emitting both PickupItemPacket and GroundItemPickedUpPacket for the same removal.</summary>
+		[SkipSaveFileSerialization]
+		public bool RemovalBroadcastSent = false;
+
 		public override void OnSpawn()
 		{
 			using var _ = Profiler.Scope();
@@ -95,6 +111,8 @@ namespace ONI_Together.Networking.Components
 				// DebugConsole.Log($"[NetworkIdentity] Registered Existing NetId {NetId} for {gameObject.name}");
 			}
 			IsRegistered = true;
+			if (Game.Instance == null || !Game.Instance.isSpawned)
+				AnnouncedToClients = true;
 
 			if (NetId != 0 && NetId != oldNetId)
 				OnNetIdChanged?.Invoke(this, oldNetId, NetId);

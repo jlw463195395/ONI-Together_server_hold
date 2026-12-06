@@ -21,20 +21,43 @@ namespace ONI_Together.Patches.Social
 			if (!MultiplayerSession.InActiveSession) return;
 			if (ScheduleAssignmentPacket.IsApplying || ScheduleDeletePacket.IsApplying) return;
 
-			int netId = schedulable.GetNetId();
-			if (netId != 0)
+			var identity = schedulable != null ? schedulable.GetComponent<NetworkIdentity>() : null;
+			int netId = identity != null ? identity.NetId : 0;
+			if (netId == 0)
 			{
-				int index = __instance.GetScheduleIndex();
-				if (index != -1)
+				// Newly spawned duplicants (especially Bionics via MinionStartingStats.Deliver / HomeClaimService)
+				// trigger Schedule.Assign before NetworkIdentity.OnSpawn registers them. Defer until NetId != 0.
+				if (MultiplayerSession.IsHost && identity != null)
 				{
-					var packet = new ScheduleAssignmentPacket
+					var targetDupe = schedulable;
+					ONI_Together.Patches.Duplicant.SendWhenRegistered.Schedule(identity, "schedule:assign", () =>
 					{
-						NetId = netId,
-						ScheduleIndex = index
-					};
-
-					PacketSender.SendToAllOtherPeers(packet);
+						if (targetDupe == null) return;
+						var currentSchedule = targetDupe.GetSchedule();
+						int currentIndex = currentSchedule != null ? currentSchedule.GetScheduleIndex() : -1;
+						if (currentIndex != -1 && identity.NetId != 0)
+						{
+							PacketSender.SendToAllClients(new ScheduleAssignmentPacket
+							{
+								NetId = identity.NetId,
+								ScheduleIndex = currentIndex
+							});
+						}
+					});
 				}
+				return;
+			}
+
+			int index = __instance.GetScheduleIndex();
+			if (index != -1)
+			{
+				var packet = new ScheduleAssignmentPacket
+				{
+					NetId = netId,
+					ScheduleIndex = index
+				};
+
+				PacketSender.SendToAllOtherPeers(packet);
 			}
 		}
 	}

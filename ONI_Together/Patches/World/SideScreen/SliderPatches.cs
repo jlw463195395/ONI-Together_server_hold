@@ -99,9 +99,13 @@ namespace ONI_Together.Patches.World.SideScreen
 
 			if (target == null) return;
 
-			var comp = target.GetComponent<ISliderControl>() as Component;
-			if (comp == null) comp = target.GetComponent<ISingleSliderControl>() as Component;
-			if (comp != null) SideScreenSyncHelper.SyncSliderChange(comp, value, index);
+			if (target.GetComponent<ISliderControl>() != null
+				|| target.GetComponent<ISingleSliderControl>() != null
+				|| target.GetSMI<ISliderControl>() != null
+				|| target.GetSMI<ISingleSliderControl>() != null)
+			{
+				SideScreenSyncHelper.SyncSliderChange(target, value, index);
+			}
 		}
 	}
 
@@ -173,9 +177,13 @@ namespace ONI_Together.Patches.World.SideScreen
 			using var _ = Profiler.Scope();
 
 			if (target == null) return;
-			var comp = target.GetComponent<ISliderControl>() as Component;
-			if (comp == null) comp = target.GetComponent<ISingleSliderControl>() as Component;
-			if (comp != null) SideScreenSyncHelper.SyncSliderChange(comp, value, index);
+			if (target.GetComponent<ISliderControl>() != null
+				|| target.GetComponent<ISingleSliderControl>() != null
+				|| target.GetSMI<ISliderControl>() != null
+				|| target.GetSMI<ISingleSliderControl>() != null)
+			{
+				SideScreenSyncHelper.SyncSliderChange(target, value, index);
+			}
 		}
 	}
 

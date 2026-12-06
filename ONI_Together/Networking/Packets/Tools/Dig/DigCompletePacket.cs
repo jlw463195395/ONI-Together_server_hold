@@ -57,11 +57,16 @@ public class DigCompletePacket : IPacket
 			}
 		}
 
-		// Spawn ore + FX from the dig
-		//WorldDamage.Instance.OnDigComplete(Cell, Mass, Temperature, ElementIdx, DiseaseIdx, DiseaseCount);
-		// Destroy cell via sim
-		WorldDamage.Instance.DestroyCell(Cell);
-		// Trigger on solid state changed
-		WorldDamage.Instance.OnSolidStateChanged(Cell);
+		// Bump the reliable element-change guard so an out-of-order unreliable mass delta
+		// cannot restore the just-destroyed solid tile back onto the client grid.
+		ONI_Together.Networking.Packets.World.WorldUpdatePacket.MarkReliableElementChange(Cell);
+
+		// Destroy cell via sim (idempotent if already opened)
+		if (Grid.Solid[Cell])
+		{
+			WorldDamage.Instance.DestroyCell(Cell);
+			// Trigger on solid state changed
+			WorldDamage.Instance.OnSolidStateChanged(Cell);
+		}
 	}
 }

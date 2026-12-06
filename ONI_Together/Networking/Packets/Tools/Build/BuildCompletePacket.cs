@@ -197,6 +197,13 @@ namespace ONI_Together.Networking.Packets.Tools.Build
                     GameClock.Instance != null ? GameClock.Instance.GetTime() : 0f
                 );
 
+                // Register NetworkIdentity immediately so same-frame AssignmentPacket / BuildingConfigPacket
+                // / PrioritizeStatePacket arrivals never miss the registry while OnSpawn is deferred.
+                if (builtObj != null)
+                {
+                    builtObj.AddOrGet<ONI_Together.Networking.Components.NetworkIdentity>().RegisterIdentity();
+                }
+
                 // A rocket module joins its site's craft the way FinishConstruction makes it (NewConstruction).
                 ONI_Together.Rockets.RocketAssemblySync.AfterClientBuild(builtObj, rocketSite);
 
@@ -217,7 +224,8 @@ namespace ONI_Together.Networking.Packets.Tools.Build
                 DebugConsole.LogError($"[BuildCompletePacket] Failed to build {PrefabID} at cell {Cell}: {ex}");
             }
 
-            DebugConsole.Log($"[BuildCompletePacket] Finalized {PrefabID} at cell {Cell}");
+            if (DebugConsole.VerboseEnabled)
+                DebugConsole.LogVerbose($"[BuildCompletePacket] Finalized {PrefabID} at cell {Cell}");
         }
 
         /// <summary>The construction site of this building at this cell, when the layer lookup did not find it.</summary>

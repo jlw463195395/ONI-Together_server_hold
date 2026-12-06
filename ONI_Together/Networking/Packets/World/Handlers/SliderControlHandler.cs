@@ -23,16 +23,29 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 
 			int hash = packet.ConfigHash;
 
-			// Handle single slider control
+			// Handle single slider control (Component or StateMachine.Instance such as HEPBattery+Instance)
 			if (hash == Shared.Helpers.DeterministicHash.Hash32("Slider"))
 			{
-				var singleSlider = go.GetComponent<ISingleSliderControl>();
+				var singleSlider = go.GetComponent<ISingleSliderControl>() ?? go.GetSMI<ISingleSliderControl>();
 				if (singleSlider != null)
 				{
 					try
 					{
 						singleSlider.SetSliderValue(packet.Value, -1);
-						//DebugConsole.Log($"[SliderControlHandler] Set SingleSlider value={packet.Value} on {go.name}");
+					}
+					catch (System.Exception e)
+					{
+						DebugConsole.Log($"[SliderControlHandler] Warning: SetSliderValue triggered exception on {go.name}: {e.Message}");
+					}
+					return true;
+				}
+
+				var multiSlider = go.GetComponent<ISliderControl>() ?? go.GetSMI<ISliderControl>();
+				if (multiSlider != null)
+				{
+					try
+					{
+						multiSlider.SetSliderValue(packet.Value, packet.SliderIndex);
 					}
 					catch (System.Exception e)
 					{
@@ -45,7 +58,7 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 			// Handle indexed slider control
 			if (hash == Shared.Helpers.DeterministicHash.Hash32("SliderIndex") && packet.ConfigType == BuildingConfigType.SliderIndex)
 			{
-				var sliderControl = go.GetComponent<ISliderControl>();
+				var sliderControl = go.GetComponent<ISliderControl>() ?? go.GetSMI<ISliderControl>();
 				if (sliderControl != null)
 				{
 					try
@@ -53,7 +66,6 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 						int sliderIndex = (int)(packet.Value / 1000000f);
 						float actualValue = packet.Value - (sliderIndex * 1000000f);
 						sliderControl.SetSliderValue(actualValue, sliderIndex);
-						//DebugConsole.Log($"[SliderControlHandler] Set Slider[{sliderIndex}]={actualValue} on {go.name}");
 					}
 					catch (System.Exception e)
 					{

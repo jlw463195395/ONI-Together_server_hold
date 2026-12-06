@@ -1,51 +1,217 @@
 using HarmonyLib;
+using ONI_Together.DebugTools;
 using ONI_Together.Networking;
 using ONI_Together.Networking.Components;
 using ONI_Together.Networking.Packets.World;
+using ONI_Together.Patches.World.SideScreen;
 using Shared.Profiling;
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using UnityEngine;
 
 namespace ONI_Together.Patches.World
 {
 	/// <summary>
-	/// Patches for ISidescreenButtonControl button presses.
-	/// Note: Most button controls require patching specific implementations.
-	/// Add patches as needed when specific button methods are identified.
+	/// Generic interface-level patches for:
+	/// 1. All gameplay ISidescreenButtonControl implementations (ButtonMenuSideScreen: Studyable, SetLocker,
+	///    GravitasLocker, POITechItemUnlocks, CryoTank, TemporalTearOpener, BuildingInternalConstructor,
+	///    KnockKnock, Activatable, FossilBits, ExcavateButton, MorbRoverMaker, GeothermalController,
+	///    MinnowImperativePOIStates, ClusterMapMeteorShower; excludes pure UI camera pan SidescreenViewObjectButton).
+	/// 2. All FewOptionSideScreen.IFewOptionSideScreen implementations (excluding IceMachine which has its own patch).
+	/// 3. All IHighEnergyParticleDirection implementations (Radbolt Generator / Reflector 8-way direction).
 	/// </summary>
-
-	// TODO: Add specific button patches as needed
-	// Common examples that need investigation:
-	// - Door state control (Open/Close/Auto)
-	// - Toilet flush button
-	// - Limit valve settings
-	// - Access Control permissions
-
-	// Placeholder class with helper method
 	public static class SidescreenButtonPatches
 	{
-		// Helper method for sending button press changes
+		internal static GameObject ResolveTargetGameObject(object target)
+		{
+			GameObject go = null;
+			if (target is Component comp)
+				go = comp != null ? comp.gameObject : null;
+			else if (target is StateMachine.Instance smi)
+				go = smi != null ? smi.gameObject : null;
+			return go != null && !go.IsNullOrDestroyed() ? go : null;
+		}
+
+		internal static IEnumerable<MethodBase> FindInterfaceImplementations(Type interfaceType, string interfaceMethodName, Func<Type, bool> excludeType = null)
+		{
+			var seen = new HashSet<MethodBase>();
+			Type[] allTypes;
+			try
+			{
+				allTypes = interfaceType.Assembly.GetTypes();
+			}
+			catch (ReflectionTypeLoadException ex)
+			{
+				allTypes = ex.Types;
+			}
+
+			if (allTypes == null)
+				yield break;
+
+			for (int i = 0; i < allTypes.Length; i++)
+			{
+				var t = allTypes[i];
+				if (t == null || t.IsInterface || t.IsAbstract || t.IsGenericTypeDefinition)
+					continue;
+				if (!interfaceType.IsAssignableFrom(t))
+					continue;
+				if (excludeType != null && excludeType(t))
+					continue;
+
+				InterfaceMapping map;
+				try
+				{
+					map = t.GetInterfaceMap(interfaceType);
+				}
+				catch
+				{
+					continue;
+				}
+
+				for (int m = 0; m < map.InterfaceMethods.Length; m++)
+				{
+					if (map.InterfaceMethods[m].Name != interfaceMethodName)
+						continue;
+					var impl = map.TargetMethods[m];
+					if (impl != null && !impl.IsAbstract && !impl.IsGenericMethodDefinition && seen.Add(impl))
+						yield return impl;
+				}
+			}
+		}
+
 		public static void SyncButtonPress(UnityEngine.Component component, string configId, float value)
 		{
-			using var _ = Profiler.Scope();
-
-			if (BuildingConfigPacket.IsApplyingPacket) return;
-			if (!MultiplayerSession.InActiveSession) return;
 			if (component == null) return;
+			SideScreenSyncHelper.SendConfig(component.gameObject, configId, value, BuildingConfigType.Float);
+		}
 
-			var identity = component.GetComponent<NetworkIdentity>();
-			if (identity == null) return;
-
-			var packet = new BuildingConfigPacket
+		[HarmonyPatch]
+		public static class AllSidescreenButtons_OnPressed_Patch
+		{
+			public static IEnumerable<MethodBase> TargetMethods()
 			{
-				NetId = identity.NetId,
-				ConfigHash = Shared.Helpers.DeterministicHash.Hash32(configId),
-				Value = value,
-				ConfigType = BuildingConfigType.Float
-			};
+				return FindInterfaceImplementations(
+					typeof(ISidescreenButtonControl),
+					nameof(ISidescreenButtonControl.OnSidescreenButtonPressed),
+					t => t == typeof(SidescreenViewObjectButton)
+						|| t == typeof(TemporalTearOpener.Instance)
+						|| t == typeof(ClusterMapMeteorShower.Instance));
+			}
 
-			if (MultiplayerSession.IsHost)
-				PacketSender.SendToAllClients(packet);
-			else
-				PacketSender.SendToHost(packet);
+			public static bool Prefix(object __instance)
+			{
+				using var _ = Profiler.Scope();
+
+				if (BuildingConfigPacket.IsApplyingPacket || !MultiplayerSession.InActiveSession || __instance == null)
+					return true;
+
+				if (!MultiplayerSession.IsClient)
+					return true;
+
+				var go = ResolveTargetGameObject(__instance);
+				if (go == null)
+					return true;
+
+				// Client requests authoritative execution from host instead of mutating local state
+				// (prevents local DropAll/cutscene/chore side effects and toggle double-flips).
+				SideScreenSyncHelper.SendConfig(
+					go,
+					"SidescreenButton",
+					1f,
+					BuildingConfigType.String,
+					__instance.GetType().FullName ?? string.Empty);
+				return false;
+			}
+
+			public static void Postfix(object __instance)
+			{
+				using var _ = Profiler.Scope();
+
+				if (BuildingConfigPacket.IsApplyingPacket || !MultiplayerSession.InActiveSession || !MultiplayerSession.IsHost || __instance == null)
+					return;
+
+				var go = ResolveTargetGameObject(__instance);
+				if (go == null)
+					return;
+
+				SideScreenSyncHelper.SendConfig(
+					go,
+					"SidescreenButton",
+					1f,
+					BuildingConfigType.String,
+					__instance.GetType().FullName ?? string.Empty);
+			}
+		}
+
+		[HarmonyPatch]
+		public static class AllFewOptions_OnOptionSelected_Patch
+		{
+			public static IEnumerable<MethodBase> TargetMethods()
+			{
+				return FindInterfaceImplementations(
+					typeof(FewOptionSideScreen.IFewOptionSideScreen),
+					nameof(FewOptionSideScreen.IFewOptionSideScreen.OnOptionSelected),
+					t => t == typeof(IceMachine));
+			}
+
+			public static void Postfix(object __instance, FewOptionSideScreen.IFewOptionSideScreen.Option option)
+			{
+				using var _ = Profiler.Scope();
+
+				if (BuildingConfigPacket.IsApplyingPacket || !MultiplayerSession.InActiveSession || __instance == null)
+					return;
+
+				var go = ResolveTargetGameObject(__instance);
+				if (go == null)
+					return;
+
+				SideScreenSyncHelper.SendConfig(
+					go,
+					"FewOptionSelect",
+					0f,
+					BuildingConfigType.String,
+					option.tag.Name);
+			}
+		}
+
+		[HarmonyPatch]
+		public static class AllHepDirection_SetDirection_Patch
+		{
+			public static IEnumerable<MethodBase> TargetMethods()
+			{
+				return FindInterfaceImplementations(
+					typeof(IHighEnergyParticleDirection),
+					"set_Direction",
+					t => t == typeof(HEPBridgeTileVisualizer));
+			}
+
+			public static void Prefix(object __instance, EightDirection value, out bool __state)
+			{
+				__state = false;
+				if (BuildingConfigPacket.IsApplyingPacket || !MultiplayerSession.InActiveSession || __instance == null)
+					return;
+				if (__instance is IHighEnergyParticleDirection dir)
+					__state = dir.Direction != value;
+			}
+
+			public static void Postfix(object __instance, EightDirection value, bool __state)
+			{
+				using var _ = Profiler.Scope();
+
+				if (!__state || BuildingConfigPacket.IsApplyingPacket || !MultiplayerSession.InActiveSession || __instance == null)
+					return;
+
+				var go = ResolveTargetGameObject(__instance);
+				if (go == null)
+					return;
+
+				SideScreenSyncHelper.SendConfig(
+					go,
+					"HEPDirection",
+					(int)value,
+					BuildingConfigType.Float);
+			}
 		}
 	}
 }

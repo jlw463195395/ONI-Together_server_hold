@@ -62,6 +62,18 @@ namespace ONI_Together.Networking
 					_staleConns.Clear();
 				}
 			}
+
+			public void ForgetConnection(object connection)
+			{
+				if (connection != null)
+					_lastDispatchTime.Remove(connection);
+			}
+
+			public void Clear()
+			{
+				_lastDispatchTime.Clear();
+				_staleConns.Clear();
+			}
 		}
 
 		// Kilobytes
@@ -138,6 +150,26 @@ namespace ONI_Together.Networking
 		static HashSet<int> DragToolBulkPacketIds = new HashSet<int>();
 		static readonly List<object> _emptyBulkConnectionsScratch = new List<object>();
 		static readonly List<int> _bulkPacketIdsScratch = new List<int>();
+		public static void ForgetConnection(object conn)
+		{
+			if (conn == null)
+				return;
+			WaitingBulkPacketsPerReceiver.Remove(conn);
+			WaitingBulkPacketBytes.Remove(conn);
+			foreach (var runner in UpdateRunners.Values)
+				runner.ForgetConnection(conn);
+			NetworkConfig.TransportPacketSender?.ForgetConnection(conn);
+		}
+
+		public static void ClearBulkQueues()
+		{
+			WaitingBulkPacketsPerReceiver.Clear();
+			WaitingBulkPacketBytes.Clear();
+			foreach (var runner in UpdateRunners.Values)
+				runner.Clear();
+			NetworkConfig.TransportPacketSender?.ClearQueues();
+		}
+
 		public static void DispatchPendingBulkPackets()
 		{
 			using var _ = Profiler.Scope();
@@ -153,7 +185,18 @@ namespace ONI_Together.Networking
 				foreach (int pid in kvp.Value.Keys)
 					_bulkPacketIdsScratch.Add(pid);
 				for (int i = 0; i < _bulkPacketIdsScratch.Count; i++)
-					DispatchPendingBulkPacketOfType(conn, _bulkPacketIdsScratch[i], true);
+				{
+					try
+					{
+						DispatchPendingBulkPacketOfType(conn, _bulkPacketIdsScratch[i], true);
+					}
+					catch (Exception ex)
+					{
+						long n = ++_sendErrorCount;
+						if (n <= 5 || n % 100 == 0)
+							DebugConsole.LogError($"[PacketSender] Bulk flush failed for packetId={_bulkPacketIdsScratch[i]} (#{n}): {ex.Message}");
+					}
+				}
 
 				if (kvp.Value.Count == 0)
 					_emptyBulkConnectionsScratch.Add(conn);
@@ -204,6 +247,12 @@ namespace ONI_Together.Networking
 		}
 		public static void AppendPendingBulkPacket(object conn, IPacket packet, IBulkablePacket bp)
 		{
+			byte[] serialized = null;
+			AppendPendingBulkPacket(conn, packet, bp, ref serialized);
+		}
+
+		private static void AppendPendingBulkPacket(object conn, IPacket packet, IBulkablePacket bp, ref byte[] cachedSerialized)
+		{
 			using var _ = Profiler.Scope();
 
 			int packetId = PacketRegistry.GetPacketId(packet);
@@ -227,7 +276,7 @@ namespace ONI_Together.Networking
 				bulkPacketWaitingData[packetId] = new List<byte[]>(maxPacketNumberPerPacket);
 				pendingPackets = bulkPacketWaitingData[packetId];
 			}
-			var serialized = packet.SerializeToByteArray();
+			var serialized = cachedSerialized ??= packet.SerializeToByteArray();
 
 			var tracker = NetIdActivityTracker.Instance;
 			if (tracker != null)
@@ -331,7 +380,7 @@ namespace ONI_Together.Networking
 		{
 			if (packet is IBulkablePacket bp)
 			{
-				AppendPendingBulkPacket(conn, packet, bp);
+				AppendPendingBulkPacket(conn, packet, bp, ref cachedBytes);
 				return true;
 			}
 			var transport = NetworkConfig.TransportPacketSender;
@@ -339,6 +388,15 @@ namespace ONI_Together.Networking
 				return transport.SendToConnection(conn, packet, sendType);
 			cachedBytes ??= SerializePacketForSending(packet);
 			return transport.SendSerializedPacket(conn, packet, cachedBytes, sendType);
+		}
+
+		internal static bool SendPreSerializedToPlayer(MultiplayerPlayer player, IPacket packet, ref byte[] cachedBytes, PacketSendMode sendType = PacketSendMode.ReliableImmediate)
+		{
+			if (player == null || player.Connection == null)
+				return false;
+			if (MultiplayerSession.IsHost && player.PlayerId == MultiplayerSession.HostUserID)
+				return false;
+			return SendPreSerializedToConnection(player.Connection, packet, ref cachedBytes, sendType);
 		}
 
 		/// <summary>

@@ -12,13 +12,10 @@ namespace ONI_Together.Patches.Navigation
 		{
 			using var _ = Profiler.Scope();
 
-			if (!MultiplayerSession.InActiveSession)
+			if (!MultiplayerSession.InActiveSession || MultiplayerSession.IsHost)
 				return true;
 
 			if (!__instance.TryGetComponent<NetworkIdentity>(out var ni))
-				return true;
-
-			if (MultiplayerSession.IsHost)
 				return true;
 
 			return false;
@@ -34,13 +31,10 @@ namespace ONI_Together.Patches.Navigation
 		{
 			using var _ = Profiler.Scope();
 
-			if (!MultiplayerSession.InActiveSession)
+			if (!MultiplayerSession.InActiveSession || MultiplayerSession.IsHost)
 				return true;
 
-			if (__instance.TryGetComponent<NetworkIdentity>(out var netIdentity))
-				return MultiplayerSession.IsHost;
-
-			return true;
+			return !__instance.TryGetComponent<NetworkIdentity>(out var ni);
 		}
 	}
 

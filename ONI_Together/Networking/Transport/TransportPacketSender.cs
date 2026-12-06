@@ -43,6 +43,17 @@ namespace ONI_Together.Networking.Transport
 				&& (sendType & PacketSendMode.NoDelay) != 0;
 		}
 
+        public virtual void ForgetConnection(object conn)
+        {
+            if (conn != null)
+                _pendingQueues.Remove(conn);
+        }
+
+        public virtual void ClearQueues()
+        {
+            _pendingQueues.Clear();
+        }
+
         public virtual void Flush()
         {
             if (!Configuration.Instance.EnablePacketQueue)

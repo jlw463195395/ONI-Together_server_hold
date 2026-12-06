@@ -88,8 +88,9 @@ static class PodMailTests
 
     static void Eligibility()
     {
+        // Protocol 22: Egg is excluded alongside BagableCreature/SwimmingCreature so eggs never hatch/crack in sealed Transit storage.
         var categories = PodMailRules.OutboxCategories(new string?[] { "Metal", "Edible", "BagableCreature", "Metal", "", null, "Liquid", "SwimmingCreature", "Egg", "Breathable" });
-        Sequence(new[] { "Metal", "Edible", "Liquid", "Egg", "Breathable" }, categories);
+        Sequence(new[] { "Metal", "Edible", "Liquid", "Breathable" }, categories);
         Equal(0, PodMailRules.OutboxCategories(null).Count);
         True(PodMailRules.IsMailable(MailObjectKind.Item), "items");
         False(PodMailRules.IsMailable(MailObjectKind.Duplicant));

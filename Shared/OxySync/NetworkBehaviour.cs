@@ -557,11 +557,18 @@ namespace Shared.OxySync
             if (!_syncVarHashToIndex.TryGetValue(fieldHash, out int i)) return;
 
             ref var field = ref _syncVarFields[i];
+            if (field.Hook == null)
+            {
+                field.WriteValue(this, value);
+                field.LastSentValue = value;
+                return;
+            }
+
             var oldValue = field.ReadValue(this);
             field.WriteValue(this, value);
             field.LastSentValue = value;
 
-            if (field.Hook != null && !Equals(oldValue, value))
+            if (!Equals(oldValue, value))
             {
                 if (field.HookInvoker != null)
                     field.HookInvoker(this, oldValue, value);

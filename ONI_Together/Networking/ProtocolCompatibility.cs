@@ -76,7 +76,11 @@ namespace ONI_Together.Networking
 		// Version 21 adds CritterOrderPacket for NetId-based attack (FactionAlignment.SetPlayerTargeted) and capture (Capturable.MarkForCapture)
 		// syncing across side-panel buttons, drag tools, and cancellations, and fixes OxySyncManager NetId==0 BehaviourId drift & NetId re-indexing
 		// alongside NetworkIdentity component ordering for critters, food, and structures.
-		public const int CurrentProtocolVersion = 21;
+		// Version 22 extends StorageItemPacket with StorageIndex + element/temperature/disease metadata for zero-loss multi-storage & in-storage
+		// creation sync, removes localized GetProperName() and IEEE-754 float Mass/Temperature bits from NetIdHelper deterministic entity IDs,
+		// appends IsDefaultForBionics to ScheduleAddPacket, preserves CongenitalTrait + reroll generation guards on PrintingPod options,
+		// and ships comprehensive CoreCLR .NET 10, side-screen/UserMenu/DLC1-5, viewport/sim, rocket/Quick-SL, hot-path CPU/GC, and memory-leak fixes.
+		public const int CurrentProtocolVersion = 22;
 
 		private static int? _packetFingerprint;
 		private static string _modVersion;

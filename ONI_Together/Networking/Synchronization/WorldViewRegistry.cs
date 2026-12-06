@@ -29,7 +29,10 @@ namespace ONI_Together.Networking.Synchronization
             bool changed = !Reported.TryGetValue(playerId, out int old) || old != world;
             Reported[playerId] = world;
             if (changed)
+            {
                 DupeWorldInterest.OnViewerWorldChanged(playerId, world);
+                ONI_Together.Patches.KleiPatches.KAnimControllerBase_Patches.SendCurrentWorldAnimsToPlayer(playerId, world);
+            }
         }
 
         public static bool IsReported(ulong playerId) => Reported.ContainsKey(playerId);

@@ -19,13 +19,21 @@ namespace ONI_Together.Patches.World.Buildings
 		[HarmonyPatch(typeof(Operational), nameof(Operational.IsOperational), MethodType.Setter)]
 		public class Operational_IsOperational_Setter_Patch
 		{
-			public static void Postfix(Operational __instance)
+			public static void Prefix(Operational __instance, out bool __state)
+			{
+				__state = __instance != null && __instance.IsOperational;
+			}
+
+			public static void Postfix(Operational __instance, bool __state)
 			{
 				using var _ = Profiler.Scope();
 
 				if (!MultiplayerSession.InActiveSession || !MultiplayerSession.IsHost)
 					return;
-				if (__instance.IsNullOrDestroyed() || __instance.GetNetId() == 0)
+				if (__instance.IsNullOrDestroyed() || __instance.IsOperational == __state)
+					return;
+				var ni = __instance.GetExistingNetIdentity();
+				if (ni == null || ni.NetId == 0)
 					return;
 				PacketSender.SendToAllClients(new OperationalStatePacket(__instance));
 			}
@@ -33,13 +41,21 @@ namespace ONI_Together.Patches.World.Buildings
 		[HarmonyPatch(typeof(Operational), nameof(Operational.IsActive), MethodType.Setter)]
 		public class Operational_IsOperational_IsActive_Patch
 		{
-			public static void Postfix(Operational __instance)
+			public static void Prefix(Operational __instance, out bool __state)
+			{
+				__state = __instance != null && __instance.IsActive;
+			}
+
+			public static void Postfix(Operational __instance, bool __state)
 			{
 				using var _ = Profiler.Scope();
 
 				if (!MultiplayerSession.InActiveSession || !MultiplayerSession.IsHost)
 					return;
-				if (__instance.IsNullOrDestroyed() || __instance.GetNetId() == 0)
+				if (__instance.IsNullOrDestroyed() || __instance.IsActive == __state)
+					return;
+				var ni = __instance.GetExistingNetIdentity();
+				if (ni == null || ni.NetId == 0)
 					return;
 				PacketSender.SendToAllClients(new OperationalStatePacket(__instance));
 			}
@@ -47,13 +63,21 @@ namespace ONI_Together.Patches.World.Buildings
 		[HarmonyPatch(typeof(Operational), nameof(Operational.IsFunctional), MethodType.Setter)]
 		public class Operational_IsOperational_IsFunctional_Patch
 		{
-			public static void Postfix(Operational __instance)
+			public static void Prefix(Operational __instance, out bool __state)
+			{
+				__state = __instance != null && __instance.IsFunctional;
+			}
+
+			public static void Postfix(Operational __instance, bool __state)
 			{
 				using var _ = Profiler.Scope();
 
 				if (!MultiplayerSession.InActiveSession || !MultiplayerSession.IsHost)
 					return;
-				if (__instance.IsNullOrDestroyed() || __instance.GetNetId() == 0)
+				if (__instance.IsNullOrDestroyed() || __instance.IsFunctional == __state)
+					return;
+				var ni = __instance.GetExistingNetIdentity();
+				if (ni == null || ni.NetId == 0)
 					return;
 				PacketSender.SendToAllClients(new OperationalStatePacket(__instance));
 			}
@@ -82,7 +106,7 @@ namespace ONI_Together.Patches.World.Buildings
                 if (!MultiplayerSession.IsClient || !__instance.isSpawned)
                     return true;
 
-                if(__instance.TryGetComponent<ClientReceiver_Operational>(out var wrap))
+                if (ClientReceiver_Operational.TryGet(__instance, out var wrap))
                 {
                     __result = wrap.IsOperational;
 					return false;
@@ -108,7 +132,7 @@ namespace ONI_Together.Patches.World.Buildings
 				if (!MultiplayerSession.IsClient || !__instance.isSpawned)
 					return true;
 
-				if (__instance.TryGetComponent<ClientReceiver_Operational>(out var wrap))
+				if (ClientReceiver_Operational.TryGet(__instance, out var wrap))
 				{
 					__result = wrap.IsActive;
 					return false;
@@ -132,7 +156,7 @@ namespace ONI_Together.Patches.World.Buildings
 				if (!MultiplayerSession.IsClient || !__instance.isSpawned)
 					return true;
 
-				if (__instance.TryGetComponent<ClientReceiver_Operational>(out var wrap))
+				if (ClientReceiver_Operational.TryGet(__instance, out var wrap))
 				{
 					__result = wrap.IsFunctional;
 					return false;

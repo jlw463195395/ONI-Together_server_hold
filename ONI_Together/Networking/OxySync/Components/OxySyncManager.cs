@@ -407,7 +407,9 @@ namespace ONI_Together.Networking.OxySync.Components
                 else
                     RemoveFromWheel(behaviour);
             }
-            if (behaviour is NativeSyncBehaviour native && native.Native != null)
+            // Use ReferenceEquals because UnityEngine.Object overrides != null to return false on destroyed
+            // instances, which bypassed removal and leaked every destroyed NetworkBehaviour in _nativeToAdapter.
+            if (behaviour is NativeSyncBehaviour native && !ReferenceEquals(native.Native, null))
                 _nativeToAdapter.Remove(native.Native);
 
             _behaviourLookup.Remove(behaviour);

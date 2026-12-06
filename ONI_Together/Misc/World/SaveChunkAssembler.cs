@@ -85,11 +85,27 @@ namespace ONI_Together.Misc.World
 			}
 		}
 
+		private const int MaxSaveFileBytes = 256 * 1024 * 1024;
+		private const double StaleTransferAbandonSeconds = 180.0;
 		private static readonly Dictionary<string, InProgressSave> InProgress = new Dictionary<string, InProgressSave>();
+
+		public static void Clear()
+		{
+			InProgress.Clear();
+			isDownloading = false;
+		}
 
 		public static void ReceiveChunk(SaveFileChunkPacket chunk)
 		{
 			using var _ = Profiler.Scope();
+
+			if (chunk == null || string.IsNullOrEmpty(chunk.FileName) || chunk.Chunk == null || chunk.Chunk.Length == 0)
+				return;
+			if (chunk.TotalSize <= 0 || chunk.TotalSize > MaxSaveFileBytes)
+			{
+				DebugConsole.LogError($"[ChunkAssembler] Invalid TotalSize {chunk.TotalSize} for '{chunk.FileName}'");
+				return;
+			}
 
 			if (!InProgress.TryGetValue(chunk.FileName, out var save))
 			{
@@ -111,6 +127,12 @@ namespace ONI_Together.Misc.World
 
 			isDownloading = true;
 
+			if (chunk.Offset < 0 || (long)chunk.Offset + chunk.Chunk.Length > save.TotalSize)
+			{
+				DebugConsole.LogError($"[ChunkAssembler] Out-of-bounds chunk offset {chunk.Offset} (len {chunk.Chunk.Length}, total {save.TotalSize}) for '{chunk.FileName}'");
+				return;
+			}
+
 			// Calculate which chunk based on offset (SEQUENCE-BASED APPROACH)
 			int chunkIndex = chunk.Offset / save.ChunkSize;
 
@@ -129,11 +151,13 @@ namespace ONI_Together.Misc.World
 
 			if (wasNewChunk)
 			{
-				DebugConsole.Log($"[ChunkAssembler] Received chunk {chunkIndex + 1}/{save.TotalChunks} for '{chunk.FileName}'");
+				if (DebugConsole.VerboseEnabled)
+					DebugConsole.LogVerbose($"[ChunkAssembler] Received chunk {chunkIndex + 1}/{save.TotalChunks} for '{chunk.FileName}'");
 			}
 			else
 			{
-				DebugConsole.LogWarning($"[ChunkAssembler] Received DUPLICATE chunk {chunkIndex + 1} for '{chunk.FileName}' - overwriting");
+				if (DebugConsole.VerboseEnabled)
+					DebugConsole.LogVerbose($"[ChunkAssembler] Received DUPLICATE chunk {chunkIndex + 1} for '{chunk.FileName}' - overwriting");
 			}
 
 			// SMART APPROACH: Calculate progress based on LIST of received chunks
@@ -260,6 +284,15 @@ namespace ONI_Together.Misc.World
 
 				// Check if should check missing chunks based on inactivity time
 				double timeSinceLastChunk = (System.DateTime.Now - save.LastChunkReceived).TotalSeconds;
+
+				if (timeSinceLastChunk > StaleTransferAbandonSeconds)
+				{
+					DebugConsole.LogWarning($"[ChunkAssembler] Evicting abandoned save transfer '{fileName}' after {timeSinceLastChunk:F0}s inactivity");
+					InProgress.Remove(fileName);
+					if (InProgress.Count == 0)
+						isDownloading = false;
+					continue;
+				}
 
 				// Only check if enough time passed since last chunk received
 				if (timeSinceLastChunk > 10.0) // 10 seconds of inactivity

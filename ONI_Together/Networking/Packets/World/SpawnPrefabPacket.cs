@@ -123,8 +123,9 @@ public class SpawnPrefabPacket : IPacket
         ProcessingIncoming = true;
         try
         {
-            // If already registered with this NetId on client, do not spawn a duplicate
-            if (NetId != 0 && NetworkIdentityRegistry.TryGet(NetId, out var existing) && existing != null)
+            // If already registered with this NetId on client, do not spawn a duplicate.
+            // Check Exists() first so brand-new spawns do not record false Registry lookup failures.
+            if (NetId != 0 && NetworkIdentityRegistry.Exists(NetId) && NetworkIdentityRegistry.TryGet(NetId, out var existing) && existing != null)
             {
                 // A drop is announced when the host spawns it and again from Pickupable.OnSpawn,
                 // the game sets its mass and temperature in between
@@ -152,7 +153,12 @@ public class SpawnPrefabPacket : IPacket
 
                 if (element != null && element.substance != null)
                 {
-                    go = element.substance.SpawnResource(Position, Mass, Temperature, DiseaseIndex, DiseaseCount);
+                    if (element.IsLiquid)
+                        go = LiquidSourceManager.Instance.CreateChunk(element.id, Mass, Temperature, DiseaseIndex, DiseaseCount, Position)?.gameObject;
+                    else if (element.IsGas)
+                        go = GasSourceManager.Instance.CreateChunk(element.id, Mass, Temperature, DiseaseIndex, DiseaseCount, Position)?.gameObject;
+                    else
+                        go = element.substance.SpawnResource(Position, Mass, Temperature, DiseaseIndex, DiseaseCount, prevent_merge: true);
                 }
             }
             
@@ -246,7 +252,6 @@ public class SpawnPrefabPacket : IPacket
                         }
 
                         var netIdComp = go.AddOrGet<NetworkIdentity>();
-                        netIdComp.NetId = NetId;
                         netIdComp.OverrideNetId(NetId);
                     }
                     else
@@ -280,14 +285,16 @@ public class SpawnPrefabPacket : IPacket
                     go.AddOrGet<CreatureMultiplayerInitializer>();
                 }
 
-                DebugConsole.Log($"[SpawnPrefabPacket] Spawned entity '{go.name}' (NetId: {NetId}) at {Position}");
+                if (DebugConsole.VerboseEnabled)
+                    DebugConsole.LogVerbose($"[SpawnPrefabPacket] Spawned entity '{go.name}' (NetId: {NetId}) at {Position}");
                 
                 // Race condition guard: ONLY for loose substance/ore ground resources, NEVER destroy living creatures / plants / minions / buildings!
-                if (HasElementData || go.GetComponent<SubstanceChunk>() != null)
+                if (HasElementData || go.GetComponent<ElementChunk>() != null || go.GetComponent<SubstanceChunk>() != null)
                 {
                     if (GroundItemPickedUpPacket.TryConsumePending(NetId) || StorageItemPacket.TryConsumePending(NetId))
                     {
-                        DebugConsole.Log($"[SpawnPrefabPacket] Consumed pending pickup for resource NetId {NetId}");
+                        if (DebugConsole.VerboseEnabled)
+                            DebugConsole.LogVerbose($"[SpawnPrefabPacket] Consumed pending pickup for resource NetId {NetId}");
                         Util.KDestroyGameObject(go);
                     }
                 }

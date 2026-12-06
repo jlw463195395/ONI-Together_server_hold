@@ -10,6 +10,27 @@ namespace ONI_Together.Patches.World
 {
 	public static class PickupablePatches
 	{
+        /// <summary>
+        /// Depth counter for host-side outer spawn patches that broadcast their own spawn packet,
+        /// suppressing redundant inner PickupableOnSpawn / ScenarioSpawnPrefab broadcasts.
+        /// </summary>
+        public static int SuppressSpawnBroadcastDepth;
+
+        /// <summary>
+        /// True when <paramref name="go"/> is a raw element resource chunk — either solid ore (<see cref="ElementChunk"/>)
+        /// or a bottled liquid/gas (<see cref="SubstanceChunk"/>). Both are sibling KMonoBehaviours in ONI.
+        /// </summary>
+        public static bool IsElementResource(GameObject go, PrimaryElement pe)
+        {
+            return go != null
+                && pe != null
+                && pe.Element != null
+                && pe.Mass > 0f
+                && pe.ElementID != SimHashes.Creature
+                && pe.ElementID != SimHashes.Void
+                && (go.GetComponent<ElementChunk>() != null || go.GetComponent<SubstanceChunk>() != null);
+        }
+
         [HarmonyPatch(typeof(Pickupable), nameof(Pickupable.OnSpawn))]
         public static class PickupableOnSpawnPatch
         {
@@ -28,6 +49,11 @@ namespace ONI_Together.Patches.World
                         __instance.name.Contains("TargetLocator"))
                         return;
 
+                    // Skip if already in container/storage BEFORE attaching/registering a NetworkIdentity
+                    // (StorageStorePatch handles real-time stored item replication with StorageIndex).
+                    if (__instance.storage != null)
+                        return;
+
                     var identity = __instance.gameObject.GetNetIdentity();
 
                     if (!MultiplayerSession.IsHost || !MultiplayerSession.InActiveSession)
@@ -37,16 +63,18 @@ namespace ONI_Together.Patches.World
                     if (Game.Instance == null || !Game.Instance.isSpawned || GameServerHardSync.IsHardSyncInProgress)
                         return;
 
-                    // Skip if triggered by packet dispatch
-                    if (SpawnPrefabPacket.ProcessingIncoming || WorldDamageSpawnResourcePacket.ProcessingIncoming)
-                        return;
-
-                    // Skip if already in container/storage
-                    if (__instance.storage != null)
+                    // Skip if triggered by packet dispatch or suppressed by an outer explicit broadcaster
+                    if (SpawnPrefabPacket.ProcessingIncoming || WorldDamageSpawnResourcePacket.ProcessingIncoming || SuppressSpawnBroadcastDepth > 0)
                         return;
 
                     if (identity == null)
                         return;
+
+                    if (identity.SuppressNextOnSpawnBroadcast)
+                    {
+                        identity.SuppressNextOnSpawnBroadcast = false;
+                        return;
+                    }
 
                     if (identity.NetId == 0)
                         identity.RegisterIdentity();
@@ -54,12 +82,9 @@ namespace ONI_Together.Patches.World
                     if (identity.NetId == 0)
                         return;
 
-                    // Check if it is a substance resource (ore, dirt, liquid, gas chunk)
+                    // Check if it is a substance resource (solid ElementChunk ore or liquid/gas SubstanceChunk)
                     var pe = __instance.GetComponent<PrimaryElement>();
-                    bool isSubstance = pe != null && pe.Element != null && pe.Mass > 0f && 
-                                       pe.ElementID != SimHashes.Creature && 
-                                       pe.ElementID != SimHashes.Void &&
-                                       __instance.GetComponent<SubstanceChunk>() != null;
+                    bool isSubstance = IsElementResource(__instance.gameObject, pe);
 
                     if (isSubstance)
                     {
@@ -73,6 +98,7 @@ namespace ONI_Together.Patches.World
                             pe.DiseaseCount,
                             pe.Element.id.ToString()
                         );
+                        identity.AnnouncedToClients = true;
                         PacketSender.SendToAllClients(packet);
                     }
                     else
@@ -88,6 +114,7 @@ namespace ONI_Together.Patches.World
                             IsActive = __instance.gameObject.activeSelf
                         };
                         packet.SetPrimaryData(pe);
+                        identity.AnnouncedToClients = true;
                         PacketSender.SendToAllClients(packet);
                     }
                 }
@@ -117,9 +144,10 @@ namespace ONI_Together.Patches.World
                         __instance.GetComponent<MinionIdentity>() != null)
                         return;
 
-                    var identity = __instance.GetNetIdentity();
-                    if (identity == null || identity.NetId == 0)
+                    var identity = __instance.GetExistingNetIdentity();
+                    if (identity == null || identity.NetId == 0 || !identity.AnnouncedToClients || identity.RemovalBroadcastSent)
                         return;
+                    identity.RemovalBroadcastSent = true;
                     PacketSender.SendToAllClients(new PickupItemPacket { NetId = identity.NetId });
                 }
                 catch (System.Exception ex)
@@ -148,9 +176,10 @@ namespace ONI_Together.Patches.World
                         __instance.GetComponent<MinionIdentity>() != null)
                         return;
 
-                    var identity = __instance.GetNetIdentity();
-                    if (identity == null || identity.NetId == 0)
+                    var identity = __instance.GetExistingNetIdentity();
+                    if (identity == null || identity.NetId == 0 || !identity.AnnouncedToClients || identity.RemovalBroadcastSent)
                         return;
+                    identity.RemovalBroadcastSent = true;
                     PacketSender.SendToAllClients(new PickupItemPacket { NetId = identity.NetId });
                 }
                 catch (System.Exception ex)
@@ -188,15 +217,17 @@ namespace ONI_Together.Patches.World
                     if (identity == null || identity.NetId == 0)
                     {
                         _skipCount++;
+                        if (DebugConsole.VerboseEnabled && _skipCount % 100 == 0)
+                        {
+                            DebugConsole.LogVerbose($"[PickupablePatches] Skipped {_skipCount} cleanup sync events for unnetworked pickups");
+                        }
                         return;
                     }
 
-                    // Bug-D: log every 100 skips so we don't spam the console but still detect persistent unnetworked pickups
-                    if (_skipCount > 0 && _skipCount % 100 == 0)
-                    {
-                        DebugConsole.LogWarning($"[PickupablePatches] Skipped {_skipCount} cleanup sync events for unnetworked pickups (harmless unless items desync)");
-                    }
+                    if (!identity.AnnouncedToClients || identity.RemovalBroadcastSent)
+                        return;
 
+                    identity.RemovalBroadcastSent = true;
                     PacketSender.SendToAllClients(new GroundItemPickedUpPacket { NetId = identity.NetId });
                 }
                 catch (System.Exception ex)

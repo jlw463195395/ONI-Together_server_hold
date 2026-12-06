@@ -64,10 +64,14 @@ namespace ONI_Together.Networking.Synchronization
 		private static readonly ResyncPlanner Planner = new ResyncPlanner(ResyncCooldownSeconds, ChunksPerRequest);
 		private static readonly CorrectionBudget Budget = new CorrectionBudget(HeavyStepsPerFrame);
 		private static readonly Queue<Pending> Queue = new Queue<Pending>();
+		private static readonly Dictionary<int, int> UnresolvedChunkFails = new Dictionary<int, int>();
+		private static readonly Dictionary<int, float> UnresolvedChunkBackoffUntil = new Dictionary<int, float>();
+		private const float UnresolvedChunkBackoffSeconds = 60f;
 		private static float _lastDigestAt = -1000f;
 
 		private sealed class Pending
 		{
+			public int Chunk;
 			public StorageChunkStatePacket.StorageEntry Entry;
 			public Dictionary<int, long> Claimed;
 		}
@@ -202,7 +206,7 @@ namespace ONI_Together.Networking.Synchronization
 					{
 						NetId = identity.NetId,
 						PrefabHash = kpid.PrefabTag.GetHashCode(),
-						IsElement = go.GetComponent<ElementChunk>() != null && pe.Element != null,
+						IsElement = ONI_Together.Patches.World.PickupablePatches.IsElementResource(go, pe),
 						Mass = pe.Mass, Temperature = pe.Temperature, DiseaseIdx = pe.DiseaseIdx, DiseaseCount = pe.DiseaseCount,
 					});
 				}
@@ -218,12 +222,24 @@ namespace ONI_Together.Networking.Synchronization
 			if (MultiplayerSession.IsHost || packet.GridWidth != Grid.WidthInCells || !Utils.IsInGame()) return;
 			_lastDigestAt = Time.unscaledTime;
 			var local = Compute(packet.Chunks, packet.GridWidth);
+			float now = Time.unscaledTime;
 			for (int i = 0; i < packet.Chunks.Count; i++)
 			{
-				var d = local[packet.Chunks[i]];
+				int chunk = packet.Chunks[i];
+				var d = local[chunk];
 				bool match = d.Hash == packet.Hashes[i] && d.Count == packet.Counts[i];
-				if (!match) Mismatches++;
-				Planner.Observe(packet.Chunks[i], match);
+				if (match)
+				{
+					UnresolvedChunkFails.Remove(chunk);
+					UnresolvedChunkBackoffUntil.Remove(chunk);
+				}
+				else
+				{
+					Mismatches++;
+					if (UnresolvedChunkBackoffUntil.TryGetValue(chunk, out float until) && now < until)
+						continue;
+				}
+				Planner.Observe(chunk, match);
 			}
 			DigestsChecked++;
 			var request = Planner.Take(Time.unscaledTime);
@@ -242,7 +258,7 @@ namespace ONI_Together.Networking.Synchronization
 				foreach (var item in s.Items)
 					if (item.NetId != 0) claimed[item.NetId] = StorageKey(s.HolderNetId, s.Index);
 			foreach (var s in state.Storages)
-				Queue.Enqueue(new Pending { Entry = s, Claimed = claimed });
+				Queue.Enqueue(new Pending { Chunk = state.Chunk, Entry = s, Claimed = claimed });
 			// Right away while the frame budget lasts: a store or removal packet right behind this state must land on top of
 			// it, not be undone by it a frame later.
 			Drain();
@@ -268,6 +284,14 @@ namespace ONI_Together.Networking.Synchronization
 				{
 					Queue.Dequeue();
 					Skipped++;
+					int fails = UnresolvedChunkFails.TryGetValue(pending.Chunk, out int prev) ? prev + 1 : 1;
+					UnresolvedChunkFails[pending.Chunk] = fails;
+					if (fails >= 3)
+					{
+						UnresolvedChunkBackoffUntil[pending.Chunk] = Time.unscaledTime + UnresolvedChunkBackoffSeconds;
+						if (fails == 3)
+							DebugConsole.LogWarning($"[StorageReconciler] Backing off chunk {pending.Chunk} for {UnresolvedChunkBackoffSeconds:F0}s: unresolved holder NetId={pending.Entry.HolderNetId}:{pending.Entry.Index}");
+					}
 					continue;
 				}
 				long key = StorageKey(pending.Entry.HolderNetId, pending.Entry.Index);
@@ -393,15 +417,15 @@ namespace ONI_Together.Networking.Synchronization
 				Applying--;
 			}
 			Spawned += spawned; Removed += removed; Moved += moved; Adopted += adopted;
-			if (spawned + removed + moved + adopted > 0)
-				DebugConsole.Log($"[StorageReconciler] {EntityDump.PrefabOf(storage.gameObject)} {storage.gameObject.GetExistingNetIdentity()?.NetId}: spawned {spawned}, removed {removed}, moved {moved}, adopted {adopted} (host {host.Count}, local {localItems.Count})");
+			if (spawned + removed + moved + adopted > 0 && DebugConsole.VerboseEnabled)
+				DebugConsole.LogVerbose($"[StorageReconciler] {EntityDump.PrefabOf(storage.gameObject)} {storage.gameObject.GetExistingNetIdentity()?.NetId}: spawned {spawned}, removed {removed}, moved {moved}, adopted {adopted} (host {host.Count}, local {localItems.Count})");
 			return true;
 		}
 
 		/// <summary>The loose or otherwise stored item this client has under <paramref name="netId"/>, outside <paramref name="storage"/>.</summary>
 		private static GameObject ElsewhereItem(int netId, Storage storage)
 		{
-			if (netId == 0 || !NetworkIdentityRegistry.TryGetGameObject(netId, out var go) || go == null) return null;
+			if (netId == 0 || !NetworkIdentityRegistry.Exists(netId) || !NetworkIdentityRegistry.TryGetGameObject(netId, out var go) || go == null) return null;
 			if (!go.TryGetComponent<Pickupable>(out var pickupable) || pickupable.storage == storage) return null;
 			if (go.GetComponent<CreatureBrain>() != null || go.GetComponent<MinionIdentity>() != null || go.GetComponent<Health>() != null) return null;
 			if (pickupable.storage != null && pickupable.storage.GetComponent<MinionIdentity>() != null) return null;
@@ -425,7 +449,7 @@ namespace ONI_Together.Networking.Synchronization
 		}
 
 		/// <summary>The host's item, created in <paramref name="storage"/> under the host's NetId (as Storage.AddLiquid / AddGasChunk / AddOre would).</summary>
-		private static GameObject Create(Storage storage, StorageChunkStatePacket.ItemEntry item)
+		private static GameObject Create(Storage storage, StorageChunkStatePacket.ItemEntry item, bool consumePendingRemoval = true)
 		{
 			if (!StorageDigest.Counts(item.Mass)) return null;
 			if (item.NetId != 0 && NetworkIdentityRegistry.Exists(item.NetId)) return null; // held by something that is not an item
@@ -467,27 +491,62 @@ namespace ONI_Together.Networking.Synchronization
 			if (item.NetId != 0)
 			{
 				var identity = go.AddOrGet<NetworkIdentity>();
-				identity.NetId = item.NetId;
 				identity.OverrideNetId(item.NetId);
 				// A store or a removal of this NetId may have arrived before the client had it; the host's state is newer.
 				StorageItemPacket.TryConsumePending(item.NetId);
-				GroundItemPickedUpPacket.TryConsumePending(item.NetId);
+				if (consumePendingRemoval)
+					GroundItemPickedUpPacket.TryConsumePending(item.NetId);
 			}
 			storage.Store(go, hide_popups: true, block_events: false, do_disease_transfer: false);
 			return go;
 		}
 
 		/// <summary>
-		/// Client: building logic (conduit consumers, element consumers and converters, toilets, plants) would create a
-		/// new stored chunk here under a NetId of its own. It does not: the host's chunk arrives with the host's NetId, and
-		/// later local flow only changes its mass. Mass that merges into a chunk the client already has is not blocked.
+		/// Client: creates an item directly inside <paramref name="storage"/> when a real-time
+		/// <see cref="StorageItemPacket"/> arrives for a split/in-storage chunk the client never saw loose.
+		/// </summary>
+		internal static GameObject CreateFromStorePacket(Storage storage, int netId, int prefabHash, bool isElement, float mass, float temperature, byte diseaseIdx, int diseaseCount)
+		{
+			if (storage == null || MultiplayerSession.IsHost) return null;
+			// If a removal already arrived for this NetId, do not resurrect a destroyed item into storage.
+			if (netId != 0 && GroundItemPickedUpPacket.TryConsumePending(netId))
+				return null;
+			var entry = new StorageChunkStatePacket.ItemEntry
+			{
+				NetId = netId,
+				PrefabHash = prefabHash,
+				IsElement = isElement,
+				Mass = mass,
+				Temperature = temperature,
+				DiseaseIdx = diseaseIdx,
+				DiseaseCount = diseaseCount,
+			};
+			Applying++;
+			try
+			{
+				return Create(storage, entry, consumePendingRemoval: false);
+			}
+			finally
+			{
+				Applying--;
+			}
+		}
+
+		/// <summary>
+		/// Client: building logic (conduit consumers, element consumers and converters, toilets, plants, geysers)
+		/// would create a new stored chunk here under a NetId of its own. It does not: the host's chunk arrives
+		/// with the host's NetId, and later local flow only changes its mass.
 		/// </summary>
 		internal static bool ShouldBlockLocalCreate(Storage storage, SimHashes element)
 		{
 			if (!BlockLocalCreation || Applying > 0 || storage == null || !MultiplayerSession.IsClient || !MultiplayerSession.InActiveSession) return false;
 			if (Time.unscaledTime - _lastDigestAt > DigestsAliveSeconds || !Utils.IsInGame()) return false;
 			var go = storage.gameObject;
-			if (go.GetComponent<BuildingComplete>() == null && !go.HasTag(GameTags.Plant)) return false;
+			if (go.GetComponent<BuildingComplete>() == null
+				&& !go.HasTag(GameTags.Plant)
+				&& !go.HasTag(GameTags.GeyserFeature)
+				&& go.GetComponent<ElementConsumer>() == null)
+				return false;
 			if (storage.FindPrimaryElement(element) != null || !Counts(storage, out _, out _)) return false;
 			LocalCreatesBlocked++;
 			return true;
@@ -497,7 +556,16 @@ namespace ONI_Together.Networking.Synchronization
 		{
 			Queue.Clear();
 			Planner.Clear();
+			UnresolvedChunkFails.Clear();
+			UnresolvedChunkBackoffUntil.Clear();
 			_lastDigestAt = -1000f;
+		}
+
+		internal static void ResetOnLevelLoad()
+		{
+			Reset();
+			All.Clear();
+			Dead.Clear();
 		}
 	}
 }

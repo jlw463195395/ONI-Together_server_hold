@@ -37,7 +37,7 @@ namespace ONI_Together.SharedUniverse
 		/// <returns>The number of homes opened now.</returns>
 		internal static int OpenHomes(WorldGenSpawner spawner)
 		{
-			if (spawner == null || MultiplayerSession.IsClient)
+			if (spawner == null || WorldImmigrationState.IsClientRoleNow())
 				return 0;
 			if (!SharedUniverseLayout.IsSharedUniverseCluster(SharedUniverseState.CurrentClusterId()))
 				return 0;

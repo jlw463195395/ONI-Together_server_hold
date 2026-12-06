@@ -249,7 +249,8 @@ namespace ONI_Together.Networking.OxySync
             var getters = _typeCache.VariantGetters;
             for (int i = 0; i < _lastSentVariants.Length; i++)
                 _lastSentVariants[i] = getters[i](_behaviour);
-            _behaviour.SyncLastSentValues();
+            // Protocol 22 perf fix: CollectChangesFast reads _lastSentVariants only; calling
+            // _behaviour.SyncLastSentValues() boxed every value-type SyncVar at 30 Hz (~10,800 boxes/s).
         }
         public ulong SyncVarDirtyBits => _behaviour.SyncVarDirtyBits;
 

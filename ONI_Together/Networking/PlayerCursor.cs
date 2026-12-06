@@ -41,6 +41,8 @@ namespace ONI_Together.Networking
 		public int InterestGroup = -1;
 		public int ViewMinX, ViewMinY, ViewMaxX, ViewMaxY;
 		public HashSet<int> SubscribedChunks = new HashSet<int>();
+		public HashSet<int> NextSubscribedChunks = new HashSet<int>();
+		public Coroutine InterpCoroutine;
 		
         private readonly Dictionary<CursorState, float> cursorActionThresholds = new Dictionary<CursorState, float>()
 				{

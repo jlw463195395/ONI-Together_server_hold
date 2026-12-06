@@ -191,6 +191,16 @@ namespace ONI_Together.Networking.Synchronization
             }
         }
 
+        internal static void ForgetPlayer(ulong playerId)
+        {
+            Clients.Remove(playerId);
+            for (int i = Baselines.Count - 1; i >= 0; i--)
+            {
+                if (Baselines[i].PlayerId == playerId)
+                    Baselines.RemoveAt(i);
+            }
+        }
+
         private static TransferBaseline TakeBaselineFor(ulong playerId, float now, int count)
         {
             PruneBaselines(now, count);
@@ -300,24 +310,38 @@ namespace ONI_Together.Networking.Synchronization
         private static Client CreateClient(MultiplayerPlayer player, float now)
         {
             int count = Grid.CellCount;
+            var baseline = TakeBaselineFor(player.PlayerId, now, count);
             var client = new Client
             {
                 Player = player,
-                Element = new ushort[count],
-                Mass = new float[count],
-                Temperature = new float[count],
             };
-            var baseline = TakeBaselineFor(player.PlayerId, now, count);
-            if (baseline != null)
+            if (baseline != null && baseline.PlayerId != 0
+                && baseline.Element != null && baseline.Element.Length == count
+                && baseline.Mass != null && baseline.Mass.Length == count
+                && baseline.Temperature != null && baseline.Temperature.Length == count)
             {
-                Array.Copy(baseline.Element, client.Element, count);
-                Array.Copy(baseline.Mass, client.Mass, count);
-                Array.Copy(baseline.Temperature, client.Temperature, count);
+                // Player-tagged baseline was removed from Baselines: adopt its 5.2 MB LOH arrays zero-copy.
+                client.Element = baseline.Element;
+                client.Mass = baseline.Mass;
+                client.Temperature = baseline.Temperature;
                 client.FromBaseline = true;
             }
             else
             {
-                CopyGrid(client.Element, client.Mass, client.Temperature);
+                client.Element = new ushort[count];
+                client.Mass = new float[count];
+                client.Temperature = new float[count];
+                if (baseline != null)
+                {
+                    Array.Copy(baseline.Element, client.Element, count);
+                    Array.Copy(baseline.Mass, client.Mass, count);
+                    Array.Copy(baseline.Temperature, client.Temperature, count);
+                    client.FromBaseline = true;
+                }
+                else
+                {
+                    CopyGrid(client.Element, client.Mass, client.Temperature);
+                }
             }
             client.Scheduler = new CellChunkScheduler(_map, now);
             client.Budget = new ByteBudget(HighTickSettings.CellBudgetBytesPerSecond, BurstSeconds, now);

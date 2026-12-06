@@ -16,23 +16,56 @@ namespace ONI_Together.Patches.World.SideScreen
 	{
 		public static void SyncSliderChange(Component target, float value, int sliderIndex = 0)
 		{
+			if (target == null) return;
+			SyncSliderChange(target.gameObject, value, sliderIndex);
+		}
+
+		public static void SyncSliderChange(GameObject target, float value, int sliderIndex = 0)
+		{
 			using var _ = Profiler.Scope();
 
 			if (BuildingConfigPacket.IsApplyingPacket) return;
 			if (!MultiplayerSession.InActiveSession) return;
 			if (target == null) return;
 
-			var identity = target.gameObject.AddOrGet<NetworkIdentity>();
+			var identity = target.AddOrGet<NetworkIdentity>();
 			identity.RegisterIdentity();
 
 			var packet = new BuildingConfigPacket
 			{
 				NetId = identity.NetId,
-				Cell = Grid.PosToCell(target.gameObject),
+				Cell = Grid.PosToCell(target),
 				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("Slider"),
 				Value = value,
 				ConfigType = BuildingConfigType.SliderIndex,
 				SliderIndex = sliderIndex
+			};
+
+			if (MultiplayerSession.IsHost) PacketSender.SendToAllClients(packet);
+			else PacketSender.SendToHost(packet);
+		}
+
+		public static void SendConfig(GameObject target, string configKey, float value = 0f, BuildingConfigType configType = BuildingConfigType.Float, string stringValue = "", int sliderIndex = 0)
+		{
+			using var _ = Profiler.Scope();
+
+			if (BuildingConfigPacket.IsApplyingPacket) return;
+			if (!MultiplayerSession.InActiveSession) return;
+			if (target == null) return;
+
+			var identity = target.AddOrGet<NetworkIdentity>();
+			if (identity.NetId == 0)
+				identity.RegisterIdentity();
+
+			var packet = new BuildingConfigPacket
+			{
+				NetId = identity.NetId,
+				Cell = Grid.PosToCell(target),
+				ConfigHash = Shared.Helpers.DeterministicHash.Hash32(configKey),
+				Value = value,
+				ConfigType = configType,
+				SliderIndex = sliderIndex,
+				StringValue = stringValue ?? string.Empty
 			};
 
 			if (MultiplayerSession.IsHost) PacketSender.SendToAllClients(packet);

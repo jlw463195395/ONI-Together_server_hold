@@ -38,6 +38,18 @@ namespace ONI_Together.Networking.Components
             public Dictionary<string, Variant> lastOptional;
         }
 
+        public static void ResetOnLevelLoad()
+        {
+            var inst = Instance;
+            if (inst == null) return;
+            inst._tracked.Clear();
+            inst._lastPacketTime.Clear();
+            inst._viewportScratch.Clear();
+            inst._initialized = false;
+            inst._timer = 0f;
+            inst._clientRequestTimer = 0f;
+        }
+
         public override void OnSpawn()
         {
             base.OnSpawn();

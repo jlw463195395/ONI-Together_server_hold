@@ -32,6 +32,8 @@ namespace ONI_Together.Networking.Packets.Social
 		public List<string> TraitIds;
 		public string StressTraitId;
 		public string JoyTraitId;
+		/// <summary>Protocol 22: preserves MinionStartingStats.congenitaltrait across peers (DGSM2 / Bionic / special traits).</summary>
+		public string CongenitalTraitId;
 
 		// Other stats
 		public int VoiceIdx;
@@ -72,6 +74,7 @@ namespace ONI_Together.Networking.Packets.Social
 				// Special traits
 				writer.Write(StressTraitId ?? "");
 				writer.Write(JoyTraitId ?? "");
+				writer.Write(CongenitalTraitId ?? "");
 
 				// Other stats
 				writer.Write(VoiceIdx);
@@ -105,7 +108,7 @@ namespace ONI_Together.Networking.Packets.Social
 			{
 				writer.Write(CarePackageId ?? "None");
 				writer.Write(Quantity);
-				writer.Write(CarePackageFacadeId);
+				writer.Write(CarePackageFacadeId ?? string.Empty);
 			}
 
 		}
@@ -122,7 +125,9 @@ namespace ONI_Together.Networking.Packets.Social
 
 				// Traits list
 				int traitCount = reader.ReadInt32();
-				opt.TraitIds = new List<string>();
+				if (traitCount < 0 || traitCount > 128)
+					throw new InvalidDataException($"Invalid ImmigrantOptionEntry traitCount={traitCount}");
+				opt.TraitIds = new List<string>(traitCount);
 				for (int t = 0; t < traitCount; t++)
 				{
 					opt.TraitIds.Add(reader.ReadString());
@@ -131,6 +136,7 @@ namespace ONI_Together.Networking.Packets.Social
 				// Special traits
 				opt.StressTraitId = reader.ReadString();
 				opt.JoyTraitId = reader.ReadString();
+				opt.CongenitalTraitId = reader.ReadString();
 
 				// Other stats
 				opt.VoiceIdx = reader.ReadInt32();
@@ -138,7 +144,9 @@ namespace ONI_Together.Networking.Packets.Social
 
 				// Skill aptitudes
 				int aptCount = reader.ReadInt32();
-				opt.SkillAptitudes = new Dictionary<string, float>();
+				if (aptCount < 0 || aptCount > 128)
+					throw new InvalidDataException($"Invalid ImmigrantOptionEntry aptCount={aptCount}");
+				opt.SkillAptitudes = new Dictionary<string, float>(aptCount);
 				for (int a = 0; a < aptCount; a++)
 				{
 					string key = reader.ReadString();
@@ -148,7 +156,9 @@ namespace ONI_Together.Networking.Packets.Social
 
 				// Starting levels
 				int levelCount = reader.ReadInt32();
-				opt.StartingLevels = new Dictionary<string, int>();
+				if (levelCount < 0 || levelCount > 128)
+					throw new InvalidDataException($"Invalid ImmigrantOptionEntry levelCount={levelCount}");
+				opt.StartingLevels = new Dictionary<string, int>(levelCount);
 				for (int l = 0; l < levelCount; l++)
 				{
 					string key = reader.ReadString();
@@ -198,14 +208,19 @@ namespace ONI_Together.Networking.Packets.Social
 				{
 					EntryType = 0,
 					Name = ms.Name ?? string.Empty,
-					PersonalityId = ms.personality.Id ?? string.Empty,
-					TraitIds = ms.Traits.Select(t => t.Id).ToList(),
-					StressTraitId = ms.stressTrait.Id ?? string.Empty,
-					JoyTraitId = ms.joyTrait.Id ?? string.Empty,
-					VoiceIdx = ms.voiceIdx ,
+					PersonalityId = ms.personality?.Id ?? string.Empty,
+					TraitIds = ms.Traits != null ? ms.Traits.Where(t => t != null).Select(t => t.Id).ToList() : new List<string>(),
+					StressTraitId = ms.stressTrait?.Id ?? string.Empty,
+					JoyTraitId = ms.joyTrait?.Id ?? string.Empty,
+					CongenitalTraitId = ms.congenitaltrait?.Id ?? string.Empty,
+					VoiceIdx = ms.voiceIdx,
 					StickerType = ms.stickerType ?? string.Empty,
-					SkillAptitudes = ms.skillAptitudes.ToDictionary(kvp => kvp.Key.Id, kvp => kvp.Value),
-					StartingLevels = ms.StartingLevels
+					SkillAptitudes = ms.skillAptitudes != null
+						? ms.skillAptitudes.Where(kvp => kvp.Key != null).ToDictionary(kvp => kvp.Key.Id, kvp => kvp.Value)
+						: new Dictionary<string, float>(),
+					StartingLevels = ms.StartingLevels != null
+						? new Dictionary<string, int>(ms.StartingLevels)
+						: new Dictionary<string, int>()
 				};
 			}
 			return INVALID;
@@ -229,6 +244,7 @@ namespace ONI_Together.Networking.Packets.Social
 			       && PersonalityId == other.PersonalityId
 			       && StressTraitId == other.StressTraitId
 			       && JoyTraitId == other.JoyTraitId
+			       && (CongenitalTraitId ?? string.Empty) == (other.CongenitalTraitId ?? string.Empty)
 			       && VoiceIdx == other.VoiceIdx
 			       && StickerType == other.StickerType
 			       && ListsEqual(TraitIds, other.TraitIds)
@@ -292,25 +308,35 @@ namespace ONI_Together.Networking.Packets.Social
 				stats.Name = Name;
 				stats.voiceIdx = VoiceIdx;
 				stats.stickerType = StickerType;
-				if (traits.TryGet(StressTraitId) != null)
+				if (!string.IsNullOrEmpty(StressTraitId) && traits.TryGet(StressTraitId) != null)
 					stats.stressTrait = traits.TryGet(StressTraitId);
-				if (traits.TryGet(JoyTraitId) != null)
+				if (!string.IsNullOrEmpty(JoyTraitId) && traits.TryGet(JoyTraitId) != null)
 					stats.joyTrait = traits.TryGet(JoyTraitId);
+				if (!string.IsNullOrEmpty(CongenitalTraitId) && traits.TryGet(CongenitalTraitId) != null)
+					stats.congenitaltrait = traits.TryGet(CongenitalTraitId);
+				else if (string.IsNullOrEmpty(CongenitalTraitId))
+					stats.congenitaltrait = null;
 
 				stats.Traits.Clear();
-				foreach(var traitId in TraitIds)
+				if (TraitIds != null)
 				{
-					var trait = traits.TryGet(traitId);
-					if (trait != null)
-						stats.Traits.Add(trait);
+					foreach (var traitId in TraitIds)
+					{
+						var trait = traits.TryGet(traitId);
+						if (trait != null)
+							stats.Traits.Add(trait);
+					}
 				}
-				stats.StartingLevels = StartingLevels;
+				stats.StartingLevels = StartingLevels != null ? new Dictionary<string, int>(StartingLevels) : new Dictionary<string, int>();
 				stats.skillAptitudes.Clear();
-				foreach(var kvp in SkillAptitudes)
+				if (SkillAptitudes != null)
 				{
-					var skillGroup = db.SkillGroups.TryGet(kvp.Key);
-					if (skillGroup != null)
-						stats.skillAptitudes[skillGroup] = kvp.Value;
+					foreach (var kvp in SkillAptitudes)
+					{
+						var skillGroup = db.SkillGroups.TryGet(kvp.Key);
+						if (skillGroup != null)
+							stats.skillAptitudes[skillGroup] = kvp.Value;
+					}
 				}
 				return stats;
 			}

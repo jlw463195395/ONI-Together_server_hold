@@ -34,6 +34,8 @@ namespace ONI_Together.Networking.Components
 		private Vector3 _lastAreaDownPos;
 		private bool _lastBrushPreview;
 		private byte _lastBrushRadius;
+		private bool _lastHasUtilityPath;
+		private ulong _lastUtilityPathHash;
 
 		private void Awake()
 		{
@@ -131,25 +133,35 @@ namespace ONI_Together.Networking.Components
 
 			// We do not want to lock cursor sending to a threshold as this updates the cursor position relative to the clients viewport
 
-			// Calculate Viewport
+			// Calculate Viewport (clamped to active world and 16-bit wire bounds so BiggerCameraZoomOut
+			// can never wrap short coordinates or spill into neighboring asteroids).
 			int minX = 0, minY = 0, maxX = 0, maxY = 0;
-			if (Camera.main != null)
+			if (Camera.main != null && Grid.WidthInCells > 0 && Grid.HeightInCells > 0)
 			{
 				Camera cam = Camera.main;
-				// Get corners
 				Vector3 bl = cam.ViewportToWorldPoint(new Vector3(0, 0, 0));
 				Vector3 tr = cam.ViewportToWorldPoint(new Vector3(1, 1, 0));
-
-				minX = Grid.PosToCell(bl);
-				maxX = Grid.PosToCell(tr);
-				// Grid.PosToCell returns cell index, not XY.
-				// We want XY coordinates to define a rectangle.
 
 				Grid.PosToXY(bl, out int x1, out int y1);
 				Grid.PosToXY(tr, out int x2, out int y2);
 
-				minX = x1; minY = y1;
-				maxX = x2; maxY = y2;
+				int boundMinX = 0, boundMinY = 0;
+				int boundMaxX = Mathf.Min(Grid.WidthInCells - 1, short.MaxValue);
+				int boundMaxY = Mathf.Min(Grid.HeightInCells - 1, short.MaxValue);
+
+				var activeWorld = ClusterManager.Instance?.activeWorld;
+				if (activeWorld != null)
+				{
+					boundMinX = Mathf.Clamp(activeWorld.WorldOffset.x, 0, boundMaxX);
+					boundMinY = Mathf.Clamp(activeWorld.WorldOffset.y, 0, boundMaxY);
+					boundMaxX = Mathf.Clamp(activeWorld.WorldOffset.x + activeWorld.WorldSize.x - 1, boundMinX, boundMaxX);
+					boundMaxY = Mathf.Clamp(activeWorld.WorldOffset.y + activeWorld.WorldSize.y - 1, boundMinY, boundMaxY);
+				}
+
+				minX = Mathf.Clamp(x1, boundMinX, boundMaxX);
+				minY = Mathf.Clamp(y1, boundMinY, boundMaxY);
+				maxX = Mathf.Clamp(x2, minX, boundMaxX);
+				maxY = Mathf.Clamp(y2, minY, boundMaxY);
 			}
 
 			var interfaceTool = PlayerController.Instance.ActiveTool;
@@ -189,6 +201,17 @@ namespace ONI_Together.Networking.Components
 				out DragTool.Mode dragMode, out Vector2 lengthLimit,
 				out bool hasBrushPreview, out byte brushRadius);
 
+			ulong utilityPathHash = 0UL;
+			if (hasUtilityPath && utilityPathData != null)
+			{
+				unchecked
+				{
+					utilityPathHash = 14695981039346656037UL ^ (ulong)utilityPathData.Length;
+					for (int i = 0; i < utilityPathData.Length; i++)
+						utilityPathHash = (utilityPathHash ^ utilityPathData[i]) * 1099511628211UL;
+				}
+			}
+
 			// Skip redundant 10 Hz cursor packets when cursor, viewport, tool, and drag state are unchanged;
 			// emit a 1 Hz keepalive so remote viewports stay fresh.
 			float now = Time.unscaledTime;
@@ -202,7 +225,8 @@ namespace ONI_Together.Networking.Components
 				|| dragging != _lastDragging
 				|| hasBrushPreview != _lastBrushPreview
 				|| brushRadius != _lastBrushRadius
-				|| hasUtilityPath
+				|| hasUtilityPath != _lastHasUtilityPath
+				|| (hasUtilityPath && utilityPathHash != _lastUtilityPathHash)
 				|| (dragging && (areaDownPos - _lastAreaDownPos).sqrMagnitude > 0.0004f);
 
 			if (!changed && now - _lastCursorPacketSentAt < 1.0f)
@@ -220,6 +244,8 @@ namespace ONI_Together.Networking.Components
 			_lastAreaDownPos = areaDownPos;
 			_lastBrushPreview = hasBrushPreview;
 			_lastBrushRadius = brushRadius;
+			_lastHasUtilityPath = hasUtilityPath;
+			_lastUtilityPathHash = utilityPathHash;
 
 			var packet = new PlayerCursorPacket
 			{

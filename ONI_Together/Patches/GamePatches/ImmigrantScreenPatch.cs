@@ -277,6 +277,9 @@ namespace ONI_Together.Patches.GamePatches
 
 			DebugConsole.Log($"[ImmigrantScreen] Reshuffle: broadcasting {options.Count} updated options");
 
+			// Update local locked options immediately so closing/reopening the screen never reverts
+			// to pre-reroll cards when the host echo is skipped for the originator.
+			LockOptions(world, options);
 			var blob = PrintingPodSyncer.SerializeOptionsBlob(options);
 			PrintingPodSyncer.GetFor(screen.Telepad)?.RequestRefreshOptions(blob, screen.Telepad.GetMyWorldId());
 		}
@@ -572,10 +575,12 @@ namespace ONI_Together.Patches.GamePatches
 			return true;
 		}
 
-		public static void Postfix(ImmigrantScreen __instance)
+		public static void Postfix(ImmigrantScreen __instance, bool __runOriginal)
 		{
 			using var _ = Profiler.Scope();
 
+			if (!__runOriginal) return;
+			if (!MultiplayerSession.InActiveSession) return;
 			if (MultiplayerSession.IsHost)
 			{
 				DebugConsole.Log("[ImmigrantScreen] Host: Selection made via screen, notifying clients to close");

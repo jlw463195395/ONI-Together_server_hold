@@ -12,11 +12,15 @@ namespace ONI_Together.Networking.Transfer
 {
 	public static class TcpFileTransferClient
 	{
-		public static void Download(string hostIp, int tcpPort, ulong clientId, string token, Action<string, byte[]> onComplete, Action<string> onError)
+		private const int MaxFileNameBytes = 1024;
+		private const int MaxFileBytes = 256 * 1024 * 1024;
+
+		public static void Download(string hostIp, int tcpPort, ulong clientId, string token, System.Action<string, byte[]> onComplete, System.Action<string> onError)
 		{
 			using var _ = Profiler.Scope();
 
-			Thread thread = new Thread(() => DownloadThread(hostIp, tcpPort, clientId, token, onComplete, onError))
+			int timeoutSeconds = Math.Max(5, Configuration.Instance?.Client?.TimeoutSeconds ?? 30);
+			Thread thread = new Thread(() => DownloadThread(hostIp, tcpPort, clientId, token, timeoutSeconds, onComplete, onError))
 			{
 				IsBackground = true,
 				Name = "TcpFileTransfer_Download"
@@ -24,7 +28,7 @@ namespace ONI_Together.Networking.Transfer
 			thread.Start();
 		}
 
-		private static void DownloadThread(string hostIp, int tcpPort, ulong clientId, string token, Action<string, byte[]> onComplete, Action<string> onError)
+		private static void DownloadThread(string hostIp, int tcpPort, ulong clientId, string token, int timeoutSeconds, System.Action<string, byte[]> onComplete, System.Action<string> onError)
 		{
 			using var _ = Profiler.Scope();
 
@@ -34,14 +38,18 @@ namespace ONI_Together.Networking.Transfer
 				{
 					client.ReceiveBufferSize = 65536;
 					IAsyncResult ar = client.BeginConnect(hostIp, tcpPort, null, null);
-					if (!ar.AsyncWaitHandle.WaitOne(TimeSpan.FromSeconds(Configuration.Instance.Client.TimeoutSeconds)))
+					using (ar.AsyncWaitHandle)
 					{
-						throw new TimeoutException("TCP connection timed out");
+						if (!ar.AsyncWaitHandle.WaitOne(TimeSpan.FromSeconds(timeoutSeconds)))
+						{
+							throw new TimeoutException("TCP connection timed out");
+						}
 					}
 					client.EndConnect(ar);
 
 					NetworkStream stream = client.GetStream();
-					stream.ReadTimeout = Configuration.Instance.Client.TimeoutSeconds * 1000;
+					stream.ReadTimeout = timeoutSeconds * 1000;
+					stream.WriteTimeout = timeoutSeconds * 1000;
 
 					byte[] idBytes = BitConverter.GetBytes(clientId);
 					stream.Write(idBytes, 0, 8);
@@ -53,11 +61,15 @@ namespace ONI_Together.Networking.Transfer
 
 					byte[] fileNameLenBuf = ReadExact(stream, 4);
 					int fileNameLen = BitConverter.ToInt32(fileNameLenBuf, 0);
+					if (fileNameLen <= 0 || fileNameLen > MaxFileNameBytes)
+						throw new IOException($"Invalid TCP transfer filename length: {fileNameLen}");
 					byte[] fileNameBuf = ReadExact(stream, fileNameLen);
 					string fileName = Encoding.UTF8.GetString(fileNameBuf);
 
 					byte[] fileSizeBuf = ReadExact(stream, 4);
 					int fileSize = BitConverter.ToInt32(fileSizeBuf, 0);
+					if (fileSize <= 0 || fileSize > MaxFileBytes)
+						throw new IOException($"Invalid TCP transfer file size: {fileSize}");
 
 					DebugConsole.Log($"[TcpFileTransfer] Downloading '{fileName}' ({fileSize} bytes)");
 
@@ -87,7 +99,7 @@ namespace ONI_Together.Networking.Transfer
                             lastUpdate = elapsed;
 
                             int percent = (int)((double)received * 100 / fileSize);
-                            MainThreadExecutor.dispatcher.QueueEvent(() =>
+                            MainThreadExecutor.dispatcher?.QueueEvent(() =>
                             {
                                 var bar = CreateClientProgressBar(percent);
                                 string message = string.Format(
@@ -105,7 +117,7 @@ namespace ONI_Together.Networking.Transfer
 
                     DebugConsole.Log($"[TcpFileTransfer] Download complete: '{fileName}' ({received} bytes)");
 
-					MainThreadExecutor.dispatcher.QueueEvent(() =>
+					MainThreadExecutor.dispatcher?.QueueEvent(() =>
 					{
 						onComplete(fileName, data);
 					});
@@ -114,7 +126,7 @@ namespace ONI_Together.Networking.Transfer
 			catch (Exception ex)
 			{
 				DebugConsole.LogError($"[TcpFileTransfer] Download failed: {ex.Message}", false);
-				MainThreadExecutor.dispatcher.QueueEvent(() =>
+				MainThreadExecutor.dispatcher?.QueueEvent(() =>
 				{
 					onError(ex.Message);
 				});

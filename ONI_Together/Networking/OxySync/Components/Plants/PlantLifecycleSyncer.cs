@@ -428,6 +428,11 @@ namespace ONI_Together.Networking.OxySync.Components
             if (plantGo == null)
                 return false;
 
+            // Pre-assign host NetId BEFORE SetActive(true) so OnSpawn / Growing_OnSpawn_OxySync_Patch
+            // immediately registers under the authoritative host NetId instead of a temporary deterministic hash.
+            if (data.PlantNetId != 0)
+                plantGo.AddOrGet<NetworkIdentity>().NetId = data.PlantNetId;
+
             plantGo.SetActive(true);
             EnsureIdentity(plantGo, data.PlantNetId);
 

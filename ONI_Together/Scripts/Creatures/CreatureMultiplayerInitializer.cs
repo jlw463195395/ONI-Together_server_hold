@@ -70,8 +70,9 @@ namespace ONI_Together.Scripts.Creatures
 
 			if (MultiplayerSession.IsHostInSession && Game.Instance != null && Game.Instance.isSpawned && !GameServerHardSync.IsHardSyncInProgress && !SpawnPrefabPacket.ProcessingIncoming)
 			{
-				if (identity.NetId != 0)
+				if (identity.NetId != 0 && !identity.AnnouncedToClients)
 				{
+					identity.AnnouncedToClients = true;
 					var packet = new ONI_Together.Networking.Packets.World.SpawnPrefabPacket(
 						identity.NetId,
 						go.PrefabID().GetHashCode(),

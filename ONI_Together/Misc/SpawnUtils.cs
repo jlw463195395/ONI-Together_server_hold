@@ -28,8 +28,17 @@ public static class SpawnUtils
     {
         if (!MultiplayerSession.IsHost) return null;
         
-        var go = Util.KInstantiate(prefab, position);
-        go.SetActive(isActive);
+        GameObject go;
+        ONI_Together.Patches.World.PickupablePatches.SuppressSpawnBroadcastDepth++;
+        try
+        {
+            go = Util.KInstantiate(prefab, position);
+            go.SetActive(isActive);
+        }
+        finally
+        {
+            ONI_Together.Patches.World.PickupablePatches.SuppressSpawnBroadcastDepth--;
+        }
         BroadcastSpawn(go, isActive);
         return go;
     }
@@ -53,6 +62,10 @@ public static class SpawnUtils
         var identity = AssignIdentity(go);
         if (identity.NetId == 0)
             return 0;
+
+        identity.AnnouncedToClients = true;
+        identity.SuppressNextOnSpawnBroadcast = true;
+        identity.RemovalBroadcastSent = false;
 
         SpawnPrefabPacket packet = new SpawnPrefabPacket(identity.NetId, go.PrefabID().GetHashCode(), go.transform.position);
         packet.IsActive = isActive;
@@ -82,7 +95,16 @@ public static class SpawnUtils
         Element element = ElementLoader.GetElement(new Tag(elementHash));
         if (element == null) return null;
         
-        var go = element.substance.SpawnResource(position, mass, temperature, diseaseIdx, diseaseCount);
+        GameObject go;
+        ONI_Together.Patches.World.PickupablePatches.SuppressSpawnBroadcastDepth++;
+        try
+        {
+            go = element.substance.SpawnResource(position, mass, temperature, diseaseIdx, diseaseCount);
+        }
+        finally
+        {
+            ONI_Together.Patches.World.PickupablePatches.SuppressSpawnBroadcastDepth--;
+        }
         BroadcastResourceSpawn(go);
         return go;
     }
@@ -111,6 +133,10 @@ public static class SpawnUtils
         var identity = AssignIdentity(go);
         if (identity.NetId == 0)
             return 0;
+
+        identity.AnnouncedToClients = true;
+        identity.SuppressNextOnSpawnBroadcast = true;
+        identity.RemovalBroadcastSent = false;
 
         SpawnPrefabPacket packet = new SpawnPrefabPacket(identity.NetId, (int)primaryElement.ElementID, go.transform.position,
             primaryElement.Mass, primaryElement.Temperature, primaryElement.DiseaseIdx, primaryElement.DiseaseCount);

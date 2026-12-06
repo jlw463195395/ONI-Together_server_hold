@@ -13,7 +13,7 @@ namespace ONI_Together.Patches.World
 		{
 			using var _ = Profiler.Scope();
 
-			if (!MultiplayerSession.IsHostInSession || __result == null)
+			if (!MultiplayerSession.IsHostInSession || __result == null || PickupablePatches.SuppressSpawnBroadcastDepth > 0)
 				return;
 
 			// SpawnPrefab returns the object before it is activated: the callers (butcher and death

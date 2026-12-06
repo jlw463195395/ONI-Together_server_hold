@@ -9,6 +9,7 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 		private static readonly int[] _hashes = new int[]
 		{
 			Shared.Helpers.DeterministicHash.Hash32("UprootPlant"),
+			Shared.Helpers.DeterministicHash.Hash32("CancelUprootPlant"),
 		};
 
 		public int[] SupportedConfigHashes => _hashes;
@@ -51,7 +52,12 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 			if (hash == Shared.Helpers.DeterministicHash.Hash32("UprootPlant"))
 			{
 				uprootable.MarkForUproot();
-				//DebugConsole.Log($"[UprootHandler] Marked plant for uproot at cell {packet.Cell}");
+				return true;
+			}
+
+			if (hash == Shared.Helpers.DeterministicHash.Hash32("CancelUprootPlant"))
+			{
+				uprootable.OnClickCancelUproot();
 				return true;
 			}
 

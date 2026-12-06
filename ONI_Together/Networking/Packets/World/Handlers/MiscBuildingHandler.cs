@@ -61,6 +61,8 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 			Shared.Helpers.DeterministicHash.Hash32("SuitMarkerTraversal"),
 			// FlatTagFilterable (meteor type selection)
 			Shared.Helpers.DeterministicHash.Hash32("FlatTagFilter"),
+			// Gantry extend/retract toggle
+			Shared.Helpers.DeterministicHash.Hash32("GantryToggle"),
 		};
 
 		public int[] SupportedConfigHashes => _hashes;
@@ -189,14 +191,13 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 				return true;
 			}
 
-			// ICheckboxControl
+			// ICheckboxControl (supports StateMachine.Instance such as ClusterTelescope+Instance)
 			if (hash == Shared.Helpers.DeterministicHash.Hash32("Checkbox"))
 			{
-				var checkbox = go.GetComponent<ICheckboxControl>();
+				var checkbox = go.GetComponent<ICheckboxControl>() ?? go.GetSMI<ICheckboxControl>();
 				if (checkbox != null)
 				{
 					checkbox.SetCheckboxValue(packet.Value > 0.5f);
-					//DebugConsole.Log($"[MiscBuildingHandler] Set Checkbox={packet.Value > 0.5f} on {go.name}");
 					return true;
 				}
 			}
@@ -354,6 +355,18 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 					//DebugConsole.Log($"[MiscBuildingHandler] FlatTagFilter tag={tag.Name}, selected={shouldBeSelected} on {go.name}");
 					return true;
 				}
+			}
+
+			// Gantry extend/retract toggle
+			var gantry = go.GetComponent<Gantry>();
+			if (gantry != null && hash == Shared.Helpers.DeterministicHash.Hash32("GantryToggle"))
+			{
+				bool wantSwitchedOn = packet.Value > 0.5f;
+				if (gantry.IsSwitchedOn != wantSwitchedOn)
+				{
+					gantry.Toggle();
+				}
+				return true;
 			}
 
 			return false;

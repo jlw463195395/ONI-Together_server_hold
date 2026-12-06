@@ -3,11 +3,13 @@ using System.Runtime.CompilerServices;
 
 #if DEBUG
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
+using System.Threading;
 using ImGuiNET;
 
 namespace Shared.Profiling
@@ -64,32 +66,38 @@ namespace Shared.Profiling
 
             public void Record( double ms )
             {
-                Calls++;
-                TotalCpu += ms;
-                if( ms > PeakCpu )
-                    PeakCpu = ms;
+                lock( this )
+                {
+                    Calls++;
+                    TotalCpu += ms;
+                    if( ms > PeakCpu )
+                        PeakCpu = ms;
 
-                if( Calls == 1 )
-                    AvgCpu = ms;
-                else
-                    AvgCpu += SectionAlpha * ( ms - AvgCpu );
+                    if( Calls == 1 )
+                        AvgCpu = ms;
+                    else
+                        AvgCpu += SectionAlpha * ( ms - AvgCpu );
+                }
             }
 
             public void RecordBytes( int bytes )
             {
-                HasNetworkData = true;
-                TotalNetwork += bytes;
-                if( bytes > PeakNetwork )
-                    PeakNetwork = bytes;
+                lock( this )
+                {
+                    HasNetworkData = true;
+                    TotalNetwork += bytes;
+                    if( bytes > PeakNetwork )
+                        PeakNetwork = bytes;
 
-                if( TotalNetwork == bytes )
-                    AvgNetwork = bytes;
-                else
-                    AvgNetwork += SectionAlpha * ( bytes - AvgNetwork );
+                    if( TotalNetwork == bytes )
+                        AvgNetwork = bytes;
+                    else
+                        AvgNetwork += SectionAlpha * ( bytes - AvgNetwork );
+                }
             }
         }
 
-        private static readonly Dictionary< string, HotPathEntry > _hotPaths = new( 64 );
+        private static readonly ConcurrentDictionary< string, HotPathEntry > _hotPaths = new();
 
         private static List< HotPathEntry > _hotPathsSorted = new();
 
@@ -215,21 +223,16 @@ namespace Shared.Profiling
             if( !Enabled )
                 return;
 
-            if( !_hotPaths.TryGetValue( key, out var entry ) )
+            var entry = _hotPaths.GetOrAdd( key, k => new HotPathEntry
             {
-                entry = new HotPathEntry
-                {
-                    Key = key,
-                    FilePath = filePath,
-                    MemberName = memberName,
-                    LineNumber = lineNumber
-                };
-                _hotPaths[ key ] = entry;
-                _hotPathSortDirty = 1;
-            }
+                Key = k,
+                FilePath = filePath,
+                MemberName = memberName,
+                LineNumber = lineNumber
+            } );
 
             entry.Record( ms );
-            _hotPathSortDirty = 1;
+            Volatile.Write( ref _hotPathSortDirty, 1 );
         }
 
         private static void RecordHotPath( string key, double ms, int bytes, string memberName, string filePath, int lineNumber )
@@ -237,22 +240,17 @@ namespace Shared.Profiling
             if( !Enabled )
                 return;
 
-            if( !_hotPaths.TryGetValue( key, out var entry ) )
+            var entry = _hotPaths.GetOrAdd( key, k => new HotPathEntry
             {
-                entry = new HotPathEntry
-                {
-                    Key = key,
-                    FilePath = filePath,
-                    MemberName = memberName,
-                    LineNumber = lineNumber
-                };
-                _hotPaths[ key ] = entry;
-                _hotPathSortDirty = 1;
-            }
+                Key = k,
+                FilePath = filePath,
+                MemberName = memberName,
+                LineNumber = lineNumber
+            } );
 
             entry.Record( ms );
             entry.RecordBytes( bytes );
-            _hotPathSortDirty = 1;
+            Volatile.Write( ref _hotPathSortDirty, 1 );
         }
 
         internal static void RecordNetworkStats( string key, long ticks, int messageCount, int bytes )
@@ -586,36 +584,42 @@ namespace Shared.Profiling
 
         private static void RebuildSortedHotPaths()
         {
-            _hotPathsSorted = new List< HotPathEntry >( _hotPaths.Values );
-
-            switch( _hotPathSortColumn )
+            var snapshot = new List< (HotPathEntry entry, double metric) >();
+            foreach( var entry in _hotPaths.Values )
             {
-                case 0:
-                    _hotPathsSorted.Sort( ( a, b ) =>
-                        _hotPathSortAscending ? string.Compare( a.Key, b.Key, StringComparison.OrdinalIgnoreCase ) : string.Compare( b.Key, a.Key, StringComparison.OrdinalIgnoreCase ) );
-                    break;
-                case 1:
-                    _hotPathsSorted.Sort( ( a, b ) => _hotPathSortAscending ? a.Calls.CompareTo( b.Calls ) : b.Calls.CompareTo( a.Calls ) );
-                    break;
-                case 2:
-                    _hotPathsSorted.Sort( ( a, b ) => _hotPathSortAscending ? a.AvgCpu.CompareTo( b.AvgCpu ) : b.AvgCpu.CompareTo( a.AvgCpu ) );
-                    break;
-                case 3:
-                    _hotPathsSorted.Sort( ( a, b ) => _hotPathSortAscending ? a.PeakCpu.CompareTo( b.PeakCpu ) : b.PeakCpu.CompareTo( a.PeakCpu ) );
-                    break;
-                case 4:
-                    _hotPathsSorted.Sort( ( a, b ) => _hotPathSortAscending ? a.TotalCpu.CompareTo( b.TotalCpu ) : b.TotalCpu.CompareTo( a.TotalCpu ) );
-                    break;
-                case 5:
-                    _hotPathsSorted.Sort( ( a, b ) => _hotPathSortAscending ? a.AvgNetwork.CompareTo( b.AvgNetwork ) : b.AvgNetwork.CompareTo( a.AvgNetwork ) );
-                    break;
-                case 6:
-                    _hotPathsSorted.Sort( ( a, b ) => _hotPathSortAscending ? a.PeakNetwork.CompareTo( b.PeakNetwork ) : b.PeakNetwork.CompareTo( a.PeakNetwork ) );
-                    break;
-                case 7:
-                    _hotPathsSorted.Sort( ( a, b ) => _hotPathSortAscending ? a.TotalNetwork.CompareTo( b.TotalNetwork ) : b.TotalNetwork.CompareTo( a.TotalNetwork ) );
-                    break;
+                double metric;
+                lock( entry )
+                {
+                    metric = _hotPathSortColumn switch
+                    {
+                        1 => entry.Calls,
+                        2 => entry.AvgCpu,
+                        3 => entry.PeakCpu,
+                        4 => entry.TotalCpu,
+                        5 => entry.AvgNetwork,
+                        6 => entry.PeakNetwork,
+                        7 => entry.TotalNetwork,
+                        _ => 0d
+                    };
+                }
+                snapshot.Add( (entry, metric) );
             }
+
+            if( _hotPathSortColumn == 0 )
+            {
+                snapshot.Sort( ( a, b ) =>
+                    _hotPathSortAscending
+                        ? string.Compare( a.entry.Key, b.entry.Key, StringComparison.OrdinalIgnoreCase )
+                        : string.Compare( b.entry.Key, a.entry.Key, StringComparison.OrdinalIgnoreCase ) );
+            }
+            else
+            {
+                snapshot.Sort( ( a, b ) => _hotPathSortAscending ? a.metric.CompareTo( b.metric ) : b.metric.CompareTo( a.metric ) );
+            }
+
+            _hotPathsSorted = new List< HotPathEntry >( snapshot.Count );
+            for( int i = 0; i < snapshot.Count; i++ )
+                _hotPathsSorted.Add( snapshot[i].entry );
         }
 
         private static string FormatBytes( long bytes )

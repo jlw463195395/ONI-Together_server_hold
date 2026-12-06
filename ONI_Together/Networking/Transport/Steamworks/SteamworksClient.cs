@@ -187,13 +187,17 @@ namespace ONI_Together.Networking.Transport.Steam
 
                 for (int i = 0; i < msgCount; i++)
                 {
-                    var msg = Marshal.PtrToStructure<SteamNetworkingMessage_t>(_receiveBuffer[i]);
-                    totalBytes += msg.m_cbSize;
-                    byte[] data = new byte[msg.m_cbSize];
-                    Marshal.Copy(msg.m_pData, data, 0, msg.m_cbSize);
-
+                    IntPtr msgPtr = _receiveBuffer[i];
                     try
                     {
+                        var msg = Marshal.PtrToStructure<SteamNetworkingMessage_t>(msgPtr);
+                        if (msg.m_cbSize <= 0 || msg.m_pData == IntPtr.Zero)
+                            continue;
+
+                        totalBytes += msg.m_cbSize;
+                        byte[] data = new byte[msg.m_cbSize];
+                        Marshal.Copy(msg.m_pData, data, 0, msg.m_cbSize);
+
                         NetStats.SetReceiveContext(MultiplayerSession.HostUserID, (msg.m_nFlags & 8) != 0);
                         PacketHandler.HandleIncoming(data);
                     }
@@ -201,8 +205,10 @@ namespace ONI_Together.Networking.Transport.Steam
                     {
                         DebugConsole.LogWarning($"[GameClient] Failed to handle incoming packet: {ex}");
                     }
-
-                    SteamNetworkingMessage_t.Release(_receiveBuffer[i]);
+                    finally
+                    {
+                        SteamNetworkingMessage_t.Release(msgPtr);
+                    }
                 }
 
                 totalMessages += msgCount;

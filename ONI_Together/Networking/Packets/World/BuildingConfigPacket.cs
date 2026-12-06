@@ -33,8 +33,34 @@ namespace ONI_Together.Networking.Packets.World
 		public string StringValue = ""; // For tag names and text fields
 
 		public static bool IsApplyingPacket = false;
-		private static readonly int UprootPlantHash = Shared.Helpers.DeterministicHash.Hash32("UprootPlant");
-		private static readonly int EmptyConduitHash = Shared.Helpers.DeterministicHash.Hash32(AuthoritativeStateHandler.EmptyConduitKey);
+		internal static readonly int UprootPlantHash = Shared.Helpers.DeterministicHash.Hash32("UprootPlant");
+		internal static readonly int CancelUprootPlantHash = Shared.Helpers.DeterministicHash.Hash32("CancelUprootPlant");
+		internal static readonly int EmptyConduitHash = Shared.Helpers.DeterministicHash.Hash32(AuthoritativeStateHandler.EmptyConduitKey);
+		internal static readonly ObjectLayer[] CellFallbackLayers = new[]
+		{
+			ObjectLayer.Building,
+			ObjectLayer.FoundationTile,
+			ObjectLayer.Plants,
+			ObjectLayer.LogicGate,
+			ObjectLayer.LiquidConduitConnection,
+			ObjectLayer.GasConduitConnection,
+			ObjectLayer.SolidConduitConnection,
+			ObjectLayer.WireConnectors,
+			ObjectLayer.Backwall,
+			ObjectLayer.AttachableBuilding,
+			ObjectLayer.Gantry,
+		};
+
+		internal static GameObject ResolveSpecialTarget(BuildingConfigPacket packet)
+		{
+			if (packet == null || !Grid.IsValidCell(packet.Cell))
+				return null;
+			if ((packet.ConfigHash == UprootPlantHash || packet.ConfigHash == CancelUprootPlantHash) && packet.NetId == 0)
+				return UprootHandler.FindUprootableAtCell(packet.Cell)?.gameObject;
+			if (packet.ConfigHash == EmptyConduitHash)
+				return FindEmptyConduitAtCell(packet.Cell, packet.SliderIndex);
+			return null;
+		}
         
 		// Delay refreshing because things like storage lockers cause lag
 		private static float _lastRefreshTime = -999f;
@@ -79,9 +105,9 @@ namespace ONI_Together.Networking.Packets.World
 
 			//DebugConsole.Log($"[BuildingConfigPacket] Received a config update packet. NetId={NetId}, Cell={Cell}");
 
-			// UprootPlant packets target plants by Cell with NetId == 0. Never fall through to
+			// UprootPlant / CancelUprootPlant packets target plants by Cell with NetId == 0. Never fall through to
 			// ObjectLayer.Building or OverrideNetId(0) on a construction site sitting over the plant.
-			if (ConfigHash == UprootPlantHash && NetId == 0)
+			if ((ConfigHash == UprootPlantHash || ConfigHash == CancelUprootPlantHash) && NetId == 0)
 			{
 				var uprootable = UprootHandler.FindUprootableAtCell(Cell);
 				if (uprootable == null)
@@ -154,41 +180,9 @@ namespace ONI_Together.Networking.Packets.World
 			}
 
 			NetworkIdentity identity = null;
-			if (NetId == 0 || !NetworkIdentityRegistry.TryGet(NetId, out identity) || identity == null)
+			if (NetId != 0 && NetworkIdentityRegistry.Exists(NetId))
 			{
-				// Attempt to find building by cell
-				if (Grid.IsValidCell(Cell))
-				{
-					// For multi-layered buildings, we might need a more specific search, but usually
-					// we just look for BuildingComplete components.
-					GameObject buildingGO = Grid.Objects[Cell, (int)ObjectLayer.Building]
-						?? Grid.Objects[Cell, (int)ObjectLayer.FoundationTile]
-						?? Grid.Objects[Cell, (int)ObjectLayer.Plants];
-					if (buildingGO != null)
-					{
-						identity = buildingGO.GetComponent<NetworkIdentity>();
-						if (NetId != 0)
-						{
-							if (identity)
-							{
-								identity.OverrideNetId(NetId); // Override properly from the host
-							}
-							else
-							{
-								identity = buildingGO.AddOrGet<NetworkIdentity>();
-								identity.NetId = NetId; // Client forces the NetId from Host
-								identity.RegisterIdentity();
-							}
-						}
-						else if (identity == null)
-						{
-							identity = buildingGO.AddOrGet<NetworkIdentity>();
-							identity.RegisterIdentity();
-						}
-
-                        //DebugConsole.Log($"[BuildingConfigPacket] Resolved missing identity for {buildingGO.name} at cell {Cell}. Assigned NetId: {NetId}");
-					}
-				}
+				NetworkIdentityRegistry.TryGet(NetId, out identity);
 			}
 
 			if (identity != null)
@@ -205,17 +199,63 @@ namespace ONI_Together.Networking.Packets.World
 					IsApplyingPacket = wasApplying;
 				}
 
-                // HOST RELAY: re-broadcast to the other clients, not back to the sender. Serialize()
-                // restamps Sender with the host's id, so the sender would apply its own change again.
-                if (MultiplayerSession.IsHost)
-                {
-                    PacketSender.SendToAllExcluding(this, new HashSet<ulong> { MultiplayerSession.HostUserID, Sender });
-                }
+				// HOST RELAY: re-broadcast to the other clients (or all clients when client Prefix deferred apply).
+				if (MultiplayerSession.IsHost)
+				{
+					var exclude = InteractionAndDlcHandler.NeedsEchoToSender(ConfigHash)
+						? new HashSet<ulong> { MultiplayerSession.HostUserID }
+						: new HashSet<ulong> { MultiplayerSession.HostUserID, Sender };
+					PacketSender.SendToAllExcluding(this, exclude);
+				}
+				return;
 			}
-			else
+
+			// Cell fallback across building/conduit/logic/plant layers: test each candidate before
+			// touching its NetworkIdentity so a valve/sensor/logic gate co-located on a solid tile
+			// never overrides an unrelated tile's NetId.
+			if (Grid.IsValidCell(Cell))
 			{
-				DebugConsole.LogWarning($"[BuildingConfigPacket] FAILED to resolve entity for NetId {NetId} at Cell {Cell}");
+				for (int i = 0; i < CellFallbackLayers.Length; i++)
+				{
+					GameObject candidate = Grid.Objects[Cell, (int)CellFallbackLayers[i]];
+					if (candidate == null)
+						continue;
+
+					bool handled = false;
+					bool wasApplying = IsApplyingPacket;
+					IsApplyingPacket = true;
+					try
+					{
+						handled = BuildingConfigHandlerRegistry.TryHandle(candidate, this);
+						if (handled)
+							RefreshSideScreenIfOpen(candidate);
+					}
+					finally
+					{
+						IsApplyingPacket = wasApplying;
+					}
+
+					if (!handled)
+						continue;
+
+					if (NetId != 0 && !NetworkIdentityRegistry.Exists(NetId))
+					{
+						var candId = candidate.AddOrGet<NetworkIdentity>();
+						candId.OverrideNetId(NetId);
+					}
+
+					if (MultiplayerSession.IsHost)
+					{
+						var exclude = InteractionAndDlcHandler.NeedsEchoToSender(ConfigHash)
+							? new HashSet<ulong> { MultiplayerSession.HostUserID }
+							: new HashSet<ulong> { MultiplayerSession.HostUserID, Sender };
+						PacketSender.SendToAllExcluding(this, exclude);
+					}
+					return;
+				}
 			}
+
+			DebugConsole.LogWarning($"[BuildingConfigPacket] FAILED to resolve entity for NetId {NetId} at Cell {Cell}");
 		}
 
         /// <summary>

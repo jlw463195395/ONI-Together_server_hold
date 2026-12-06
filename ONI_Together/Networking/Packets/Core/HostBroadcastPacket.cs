@@ -40,6 +40,8 @@ namespace ONI_Together.Networking.Packets.Core
 			writer.Write(InnerPacketData.Length);
 			writer.Write(InnerPacketData);
 		}
+		private const int MaxInnerPacketBytes = 4 * 1024 * 1024;
+
 		public void Deserialize(BinaryReader reader)
 		{
 			using var _ = Profiler.Scope();
@@ -47,6 +49,11 @@ namespace ONI_Together.Networking.Packets.Core
 			InnerPacketId = reader.ReadInt32();
 			SenderId = reader.ReadUInt64();
 			int dataLength = reader.ReadInt32();
+			if (dataLength < 0 || dataLength > MaxInnerPacketBytes)
+			{
+				InnerPacketData = System.Array.Empty<byte>();
+				return;
+			}
 			InnerPacketData = reader.ReadBytes(dataLength);
 		}
 
@@ -59,18 +66,30 @@ namespace ONI_Together.Networking.Packets.Core
 				DebugConsole.LogWarning("[HostBroadcastPacket] unknown inner packet id found, cannot rebroadcast: "+InnerPacketId);
 				return;
 			}
+			if (InnerPacketData == null || InnerPacketData.Length == 0)
+				return;
 			var innerPacket = PacketRegistry.Create(InnerPacketId);
 			using var ms = new MemoryStream(InnerPacketData);
-			using var reader = new BinaryReader(ms);
+			using var reader = new BinaryReader(ms, SafeUtf8);
 			innerPacket.Deserialize(reader);
-			DebugConsole.Log("[HostBroadcastPacket] received packet of type " + innerPacket.GetType().Name+", dispatching");
+			if (DebugConsole.VerboseEnabled)
+				DebugConsole.LogVerbose("[HostBroadcastPacket] received packet of type " + innerPacket.GetType().Name + ", dispatching");
 			//this packet should only be sent by clients to the host
 			if (MultiplayerSession.IsHost)
 			{
 				// Relay to other clients BEFORE executing locally so primary packets (e.g. ScheduleDelete)
 				// arrive before any secondary follow-up packets emitted by OnDispatched().
 				PacketSender.SendToAllExcluding(innerPacket, [MultiplayerSession.HostUserID, SenderId]);
-				innerPacket.OnDispatched();
+				string outer = NetworkIdentityRegistry.DispatchContext;
+				NetworkIdentityRegistry.DispatchContext = innerPacket.GetType().Name;
+				try
+				{
+					innerPacket.OnDispatched();
+				}
+				finally
+				{
+					NetworkIdentityRegistry.DispatchContext = outer;
+				}
 			}
 		}
 

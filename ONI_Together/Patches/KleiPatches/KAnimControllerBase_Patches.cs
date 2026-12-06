@@ -41,6 +41,77 @@ namespace ONI_Together.Patches.KleiPatches
 		///Play() has internal calls to "Queue", prevent duplicate entries
 		static bool LockAnimSending = false;
 		static void Unlock() => LockAnimSending = false;
+		static void SendToViewingWorld(KAnimControllerBase instance, PlayAnimPacket packet)
+		{
+			int worldId = instance.gameObject.GetMyWorldId();
+			if (worldId < 0 || worldId == byte.MaxValue)
+			{
+				PacketSender.SendToAllClients(packet);
+				return;
+			}
+
+			byte[] cachedBytes = null;
+			foreach (var player in MultiplayerSession.ConnectedPlayers.Values)
+			{
+				if (player == null || player.PlayerId == MultiplayerSession.HostUserID || !player.ProtocolVerified || player.Connection == null || player.readyState != ONI_Together.Networking.States.ClientReadyState.Ready)
+					continue;
+				int activeWorld = ONI_Together.Networking.Synchronization.WorldViewRegistry.GetActiveWorld(player.PlayerId);
+				if (activeWorld >= 0 && activeWorld != worldId)
+					continue;
+				PacketSender.SendPreSerializedToPlayer(player, packet, ref cachedBytes, PacketSendMode.Reliable);
+			}
+		}
+
+		/// <summary>
+		/// Host: when a client switches active worlds, immediately push current loop/work animations for
+		/// live duplicants and critters on that world so world-culled PlayAnimPackets never leave stale poses.
+		/// </summary>
+		internal static void SendCurrentWorldAnimsToPlayer(ulong playerId, int worldId)
+		{
+			if (!MultiplayerSession.IsHostInSession || worldId < 0)
+				return;
+			var player = MultiplayerSession.GetPlayer(playerId);
+			if (player == null || player.PlayerId == MultiplayerSession.HostUserID || !player.ProtocolVerified || player.Connection == null || player.readyState != ONI_Together.Networking.States.ClientReadyState.Ready)
+				return;
+
+			var minions = global::Components.LiveMinionIdentities?.Items;
+			if (minions != null)
+			{
+				for (int i = 0; i < minions.Count; i++)
+				{
+					var minion = minions[i];
+					if (minion == null || minion.gameObject == null || minion.gameObject.GetMyWorldId() != worldId)
+						continue;
+					SendCurrentAnimSnapshot(playerId, minion.gameObject);
+				}
+			}
+
+			var brains = global::Components.Brains?.Items;
+			if (brains != null)
+			{
+				for (int i = 0; i < brains.Count; i++)
+				{
+					var brain = brains[i];
+					if (brain == null || !(brain is CreatureBrain) || brain.gameObject == null || brain.gameObject.GetMyWorldId() != worldId)
+						continue;
+					SendCurrentAnimSnapshot(playerId, brain.gameObject);
+				}
+			}
+		}
+
+		private static void SendCurrentAnimSnapshot(ulong playerId, UnityEngine.GameObject go)
+		{
+			var identity = go.GetExistingNetIdentity();
+			if (identity == null || identity.NetId == 0)
+				return;
+			if (!go.TryGetComponent<KAnimControllerBase>(out var kbac) || kbac == null || kbac.CurrentAnim == null)
+				return;
+			HashedString current = kbac.currentAnim;
+			if (current.hash == 0)
+				return;
+			PacketSender.SendToPlayer(playerId, new PlayAnimPacket(identity.NetId, new[] { current }, false, kbac.mode, kbac.playSpeed, kbac.GetElapsedTime()), PacketSendMode.Reliable);
+		}
+
 		static void SendSingleAnimPacketToClients(KAnimControllerBase __instance, bool queueing, HashedString anim, KAnim.PlayMode mode = KAnim.PlayMode.Once, float speed = 1f, float time_offset = 0f)
 		{
 			if (!MultiplayerSession.InActiveSession || MultiplayerSession.IsClient || LockAnimSending)
@@ -53,12 +124,13 @@ namespace ONI_Together.Patches.KleiPatches
 			int netId = __instance.GetNetId();
 			if (netId == 0)
 			{
-				DebugConsole.LogWarning("no netId found on " + __instance.GetProperName());
+				if (DebugConsole.VerboseEnabled)
+					DebugConsole.LogVerbose("no netId found on " + __instance.GetProperName());
 				return;
 			}
 
 			LockAnimSending = true;
-			PacketSender.SendToAllClients(new PlayAnimPacket(netId, [anim], queueing, mode, speed, time_offset));
+			SendToViewingWorld(__instance, new PlayAnimPacket(netId, [anim], queueing, mode, speed, time_offset));
 		}
 
 		static void SendAnimPacketToClients(KAnimControllerBase __instance, bool queueing, HashedString[] anims, KAnim.PlayMode mode = KAnim.PlayMode.Once, float speed = 1f, float time_offset = 0f)
@@ -74,14 +146,15 @@ namespace ONI_Together.Patches.KleiPatches
 				return;
 
 			int netId = __instance.GetNetId();
-			if(netId == 0)
+			if (netId == 0)
 			{
-				DebugConsole.LogWarning("no netId found on " + __instance.GetProperName());
+				if (DebugConsole.VerboseEnabled)
+					DebugConsole.LogVerbose("no netId found on " + __instance.GetProperName());
 				return;
 			}
 
 			LockAnimSending = true;
-			PacketSender.SendToAllClients(new PlayAnimPacket(netId, anims, queueing,mode,speed,time_offset));
+			SendToViewingWorld(__instance, new PlayAnimPacket(netId, anims, queueing, mode, speed, time_offset));
 		}
 
 		[HarmonyPatch(typeof(KAnimControllerBase), nameof(KAnimControllerBase.Play), [typeof(HashedString), typeof(KAnim.PlayMode), typeof(float), typeof(float)])]
@@ -108,7 +181,7 @@ namespace ONI_Together.Patches.KleiPatches
 				}
 			}
 
-			public static void Postfix(KAnimControllerBase __instance) => Unlock();
+			public static void Finalizer() => Unlock();
 		}
 
 		[HarmonyPatch(typeof(KAnimControllerBase), nameof(KAnimControllerBase.Play), [typeof(HashedString[]), typeof(KAnim.PlayMode)])]
@@ -134,7 +207,7 @@ namespace ONI_Together.Patches.KleiPatches
 				}
 			}
 
-			public static void Postfix(KAnimControllerBase __instance) => Unlock();
+			public static void Finalizer() => Unlock();
 		}
 
 		[HarmonyPatch(typeof(KAnimControllerBase), nameof(KAnimControllerBase.Queue))]
@@ -160,7 +233,7 @@ namespace ONI_Together.Patches.KleiPatches
 				}
 			}
 
-			public static void Postfix(KAnimControllerBase __instance) => Unlock();
+			public static void Finalizer() => Unlock();
 		}
 
 		/// Kanim Overrides
@@ -171,14 +244,17 @@ namespace ONI_Together.Patches.KleiPatches
 			using var _ = Profiler.Scope();
 
 			TogglingOverrideFromPacket = true;
-			if (Assets.TryGetAnim(kanim, out var anim))
+			try
 			{
-				kbac.AddAnimOverrides(anim, priority);
+				if (Assets.TryGetAnim(kanim, out var anim))
+					kbac.AddAnimOverrides(anim, priority);
+				else
+					DebugConsole.LogWarning("could not find anim " + kanim);
 			}
-			else
-				DebugConsole.LogWarning("could not find anim " + kanim);
-
-			TogglingOverrideFromPacket = false;
+			finally
+			{
+				TogglingOverrideFromPacket = false;
+			}
 		}
 
 		internal static void RemoveKanimOverride(KAnimControllerBase kbac, string kanim)
@@ -186,13 +262,17 @@ namespace ONI_Together.Patches.KleiPatches
 			using var _ = Profiler.Scope();
 
 			TogglingOverrideFromPacket = true;
-			if (Assets.TryGetAnim(kanim, out var anim))
+			try
 			{
-				kbac.RemoveAnimOverrides(anim);
+				if (Assets.TryGetAnim(kanim, out var anim))
+					kbac.RemoveAnimOverrides(anim);
+				else
+					DebugConsole.LogWarning("could not find anim " + kanim);
 			}
-			else
-				DebugConsole.LogWarning("could not find anim " + kanim);
-			TogglingOverrideFromPacket = false;
+			finally
+			{
+				TogglingOverrideFromPacket = false;
+			}
 		}
 
 

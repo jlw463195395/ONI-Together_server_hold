@@ -8,6 +8,18 @@ namespace ONI_Together.Misc
 {
 	public static class ResourceLoader
 	{
+		private static void ReadExact(Stream stream, byte[] buffer)
+		{
+			int offset = 0;
+			while (offset < buffer.Length)
+			{
+				int read = stream.Read(buffer, offset, buffer.Length - offset);
+				if (read == 0)
+					throw new EndOfStreamException($"Unexpected EOF while reading embedded resource ({offset}/{buffer.Length} bytes).");
+				offset += read;
+			}
+		}
+
 		public static Texture2D LoadEmbeddedTexture(string resourceName)
 		{
 			using var _ = Profiler.Scope();
@@ -22,7 +34,7 @@ namespace ONI_Together.Misc
 				}
 
 				byte[] buffer = new byte[stream.Length];
-				stream.Read(buffer, 0, buffer.Length);
+				ReadExact(stream, buffer);
 
 				Texture2D texture = new Texture2D(2, 2, TextureFormat.ARGB32, false);
 				typeof(ImageConversion).GetMethod("LoadImage", new[] { typeof(Texture2D), typeof(byte[]) }).Invoke(null, new object[] { texture, buffer });
@@ -56,7 +68,7 @@ namespace ONI_Together.Misc
 				}
 
 				byte[] buffer = new byte[stream.Length];
-				stream.Read(buffer, 0, buffer.Length);
+				ReadExact(stream, buffer);
 
 				AssetBundle bundle = AssetBundle.LoadFromMemory(buffer);
 				if (bundle == null)

@@ -89,8 +89,8 @@ namespace ONI_Together.Networking.Packets.Core
 					ms.Write(packetData, 0, packetData.Length);
 					ms.Position = 0;
 					innerPacket.Deserialize(reader);
-					// Inner packets bypass HandleIncoming, so the no-world gate is applied here too.
-					if (PacketHandler.ShouldDispatchWithoutWorld(innerPacket))
+					// Inner packets bypass HandleIncoming, so both readyToProcess and no-world gates apply here.
+					if (PacketHandler.CanDispatch(innerPacket))
 					{
 						string outer = NetworkIdentityRegistry.DispatchContext;
 						NetworkIdentityRegistry.DispatchContext = innerPacket.GetType().Name;

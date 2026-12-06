@@ -96,7 +96,7 @@ namespace ONI_Together.ServerMode
 			return QuickCheckpointRules.SortNewestFirst(result);
 		}
 
-		public static QuickCheckpointMeta SaveCheckpoint(QuickCheckpointKind kind, bool silent = false)
+		public static QuickCheckpointMeta SaveCheckpoint(QuickCheckpointKind kind, bool silent = false, string protectedPath = null)
 		{
 			if (!MultiplayerSession.IsHost || !Utils.IsInGame() || SaveLoader.Instance == null)
 				return null;
@@ -149,7 +149,7 @@ namespace ONI_Together.ServerMode
 					FileSizeBytes = bytes,
 				};
 
-				PruneOldCheckpoints();
+				PruneOldCheckpoints(protectedPath);
 				DebugConsole.Log($"[QuickSL] Saved {kind} checkpoint {fileName} ({bytes / 1024} KB) in {elapsedMs:F0} ms");
 
 				if (!silent)
@@ -170,10 +170,11 @@ namespace ONI_Together.ServerMode
 			}
 		}
 
-		private static void PruneOldCheckpoints()
+		private static void PruneOldCheckpoints(string protectedPath = null)
 		{
 			try
 			{
+				string normalizedProtected = !string.IsNullOrEmpty(protectedPath) ? Path.GetFullPath(protectedPath) : null;
 				var all = ListCheckpoints();
 				var toDelete = QuickCheckpointRules.SelectToPrune(
 					all,
@@ -184,7 +185,11 @@ namespace ONI_Together.ServerMode
 				{
 					try
 					{
-						if (!string.IsNullOrEmpty(item.FullPath) && File.Exists(item.FullPath))
+						if (string.IsNullOrEmpty(item.FullPath))
+							continue;
+						if (normalizedProtected != null && string.Equals(Path.GetFullPath(item.FullPath), normalizedProtected, System.StringComparison.OrdinalIgnoreCase))
+							continue;
+						if (File.Exists(item.FullPath))
 							File.Delete(item.FullPath);
 					}
 					catch (System.Exception ex)
@@ -197,6 +202,13 @@ namespace ONI_Together.ServerMode
 			{
 				DebugConsole.LogWarning($"[QuickSL] PruneOldCheckpoints failed: {ex.Message}");
 			}
+		}
+
+		/// <summary>Fallback reset when returning to the main menu after an aborted or failed async load.</summary>
+		public static void ResetReloadState()
+		{
+			IsReloading = false;
+			MultiplayerPauseHold.Release(PauseHoldReason.HardSync);
 		}
 
 		public static bool ReloadCheckpoint(string checkpointPath, out string error)
@@ -235,12 +247,27 @@ namespace ONI_Together.ServerMode
 		private static IEnumerator ReloadHostCoroutine(string checkpointPath, string activeSavePath)
 		{
 			string fileName = Path.GetFileName(checkpointPath);
+			string fullSrc = Path.GetFullPath(checkpointPath);
+			string fullDst = Path.GetFullPath(activeSavePath);
 			DebugConsole.Log($"[QuickSL] Starting multiplayer rollback reload to {fileName}...");
+
+			MultiplayerPauseHold.Acquire(PauseHoldReason.HardSync, "quick sl reload");
 			try
 			{
-				MultiplayerPauseHold.Acquire(PauseHoldReason.HardSync, "quick sl reload");
-				// Save a pre-reload backup so an accidental SL can always be rolled forward.
-				SaveCheckpoint(QuickCheckpointKind.PreReload, silent: true);
+				// Save a pre-reload backup while protecting fullSrc so reloading the oldest PreReload never prunes itself!
+				SaveCheckpoint(QuickCheckpointKind.PreReload, silent: true, protectedPath: fullSrc);
+
+				// Validate and copy BEFORE notifying/disconnecting clients so a missing/locked file never kicks players.
+				if (!File.Exists(fullSrc))
+					throw new FileNotFoundException($"Checkpoint file missing before reload: {fullSrc}", fullSrc);
+
+				if (!string.Equals(fullSrc, fullDst, System.StringComparison.OrdinalIgnoreCase))
+				{
+					string dstDir = Path.GetDirectoryName(fullDst);
+					if (!string.IsNullOrEmpty(dstDir))
+						Directory.CreateDirectory(dstDir);
+					File.Copy(fullSrc, fullDst, overwrite: true);
+				}
 
 				string label = FormatLabel(checkpointPath);
 				string clientMsg = string.Format(SM.QUICK_SL_CLIENT_WAITING, label);
@@ -251,7 +278,11 @@ namespace ONI_Together.ServerMode
 			}
 			catch (System.Exception ex)
 			{
-				DebugConsole.LogWarning($"[QuickSL] Pre-reload notify failed: {ex}");
+				IsReloading = false;
+				MultiplayerPauseHold.Release(PauseHoldReason.HardSync);
+				MultiplayerOverlay.Close();
+				DebugConsole.LogWarning($"[QuickSL] Pre-reload prepare failed: {ex}");
+				yield break;
 			}
 
 			// Give the transport time to flush HostReloadingPacket to all connected clients.
@@ -259,17 +290,6 @@ namespace ONI_Together.ServerMode
 
 			try
 			{
-				// Copy checkpoint over the colony's active save so ONI's save pointer & future saves stay intact.
-				string fullSrc = Path.GetFullPath(checkpointPath);
-				string fullDst = Path.GetFullPath(activeSavePath);
-				if (!string.Equals(fullSrc, fullDst, System.StringComparison.OrdinalIgnoreCase))
-				{
-					string dstDir = Path.GetDirectoryName(fullDst);
-					if (!string.IsNullOrEmpty(dstDir))
-						Directory.CreateDirectory(dstDir);
-					File.Copy(fullSrc, fullDst, overwrite: true);
-				}
-
 				MultiplayerSession.ShouldHostAfterLoad = true;
 				NetworkConfig.Stop();
 				NetworkIdentityRegistry.Clear();
@@ -282,6 +302,7 @@ namespace ONI_Together.ServerMode
 			catch (System.Exception ex)
 			{
 				IsReloading = false;
+				MultiplayerPauseHold.Release(PauseHoldReason.HardSync);
 				MultiplayerOverlay.Close();
 				DebugConsole.LogWarning($"[QuickSL] Reload failed: {ex}");
 			}

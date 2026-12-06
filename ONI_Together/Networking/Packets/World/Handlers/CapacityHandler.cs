@@ -22,7 +22,7 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 
 			if (packet.ConfigHash != Shared.Helpers.DeterministicHash.Hash32("Capacity")) return false;
 
-			var capacityControl = go.GetComponent<IUserControlledCapacity>();
+			var capacityControl = go.GetComponent<IUserControlledCapacity>() ?? go.GetSMI<IUserControlledCapacity>();
 			if (capacityControl == null) return false;
 
 			capacityControl.UserMaxCapacity = packet.Value;

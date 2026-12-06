@@ -10,15 +10,24 @@ namespace ONI_Together.DebugTools
     public class DebugConsole
     {
         private static DebugConsole _instance;
-        private static readonly List<LogEntry> logEntries = new List<LogEntry>();
+        private const int MaxLines = 300;
+        private static readonly LogEntry[] logRing = new LogEntry[MaxLines];
+        private static int _ringHead = 0;
+        private static int _ringCount = 0;
         private static readonly object _lock = new object();
+
+        /// <summary>
+        /// High-frequency diagnostic logs (per-entity spawn/register/dig/build/save-chunk) are suppressed
+        /// by default to avoid main-thread disk I/O stalls and Player.log flooding.
+        /// Callers on hot paths should check <see cref="VerboseEnabled"/> before interpolating strings.
+        /// </summary>
+        public static bool VerboseEnabled = false;
 
         private Vector2 scrollPos;
         private bool autoScroll = true;
         private bool collapseDuplicates = false;
         private string filter = "";
 
-        private const int MaxLines = 300;
         private bool showConsole = false;
 
         private class LogEntry
@@ -115,6 +124,13 @@ namespace ONI_Together.DebugTools
             _instance.AddLog(message, "", LogType.Success);
         }
 
+        public static void LogVerbose(string message)
+        {
+            if (!VerboseEnabled)
+                return;
+            Log(message);
+        }
+
         public static void LogNonImportant(string message)
         {
             using var _ = Profiler.Scope();
@@ -135,27 +151,43 @@ namespace ONI_Together.DebugTools
 
             lock (_lock)
             {
-                if (collapseDuplicates && logEntries.Count > 0)
+                if (collapseDuplicates && _ringCount > 0)
                 {
-                    var last = logEntries[logEntries.Count - 1];
-                    if (last.message == message && last.type == type)
+                    int lastIdx = (_ringHead + _ringCount - 1) % MaxLines;
+                    var last = logRing[lastIdx];
+                    if (last != null && last.message == message && last.type == type)
                     {
                         last.count++;
                         return;
                     }
                 }
 
-                logEntries.Add(new LogEntry
+                var entry = new LogEntry
                 {
                     message = message,
                     stack = stack,
                     type = type,
                     expanded = false
-                });
+                };
 
-                if (logEntries.Count > MaxLines)
-                    logEntries.RemoveAt(0);
+                if (_ringCount < MaxLines)
+                {
+                    logRing[(_ringHead + _ringCount) % MaxLines] = entry;
+                    _ringCount++;
+                }
+                else
+                {
+                    logRing[_ringHead] = entry;
+                    _ringHead = (_ringHead + 1) % MaxLines;
+                }
             }
+        }
+
+        private static void ClearLogsLocked()
+        {
+            Array.Clear(logRing, 0, MaxLines);
+            _ringHead = 0;
+            _ringCount = 0;
         }
 
         /// <summary>
@@ -205,7 +237,7 @@ namespace ONI_Together.DebugTools
                 {
                     if (ImGui.Button("Clear"))
                     {
-                        lock (_lock) { logEntries.Clear(); }
+                        lock (_lock) { ClearLogsLocked(); }
                     }
                     ImGui.SameLine();
                     ImGui.InputText("Filter", ref filter, 128);
@@ -217,7 +249,7 @@ namespace ONI_Together.DebugTools
             {
                 if (ImGui.Button("Clear"))
                 {
-                    lock (_lock) { logEntries.Clear(); }
+                    lock (_lock) { ClearLogsLocked(); }
                 }
                 ImGui.SameLine();
                 ImGui.SetNextItemWidth(200);
@@ -231,8 +263,11 @@ namespace ONI_Together.DebugTools
 
                 lock (_lock)
                 {
-                    foreach (var entry in logEntries)
+                    for (int i = 0; i < _ringCount; i++)
                     {
+                        var entry = logRing[(_ringHead + i) % MaxLines];
+                        if (entry == null)
+                            continue;
                         if (!string.IsNullOrEmpty(filter) && entry.message.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0)
                             continue;
 

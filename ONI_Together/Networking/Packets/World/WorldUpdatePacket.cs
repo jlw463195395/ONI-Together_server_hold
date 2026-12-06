@@ -18,6 +18,20 @@ namespace ONI_Together.Networking.Packets.World
 			_lastReliableElemChange = null;
 		}
 
+		/// <summary>
+		/// Marks <paramref name="cell"/> as having just received an authoritative reliable element change
+		/// (e.g. via <see cref="DigCompletePacket"/>) so out-of-order unreliable mass updates cannot roll it back.
+		/// </summary>
+		public static void MarkReliableElementChange(int cell)
+		{
+			if (!Grid.IsValidCell(cell) || Grid.CellCount <= 0)
+				return;
+			if (_lastReliableElemChange == null || _lastReliableElemChange.Length != Grid.CellCount)
+				_lastReliableElemChange = new float[Grid.CellCount];
+			float now = UnityEngine.Time.unscaledTime;
+			_lastReliableElemChange[cell] = now > 0f ? now : 0.001f;
+		}
+
 		public List<CellUpdate> Updates = new List<CellUpdate>();
 
 		/// <summary>
@@ -165,31 +179,26 @@ namespace ONI_Together.Networking.Packets.World
 					}
 				}
 
-				// Do not overwrite constructed tiles / joint plates with solid natural elements via Replace;
+				// Do not overwrite constructed solid tiles / joint plates with solid natural elements via Replace;
 				// doing so clears the tile's SolidImpermeable sim properties and makes tiles/joint plates
-				// appear as raw dirt/rock on clients.
+				// appear as raw dirt/rock on clients. MeshTile / GasPermeableMembrane set Grid.Foundation[cell] = true
+				// with doReplaceElement == false, so ice freezing or sand falling inside them MUST NOT be dropped.
 				var tileObj = Grid.Objects[u.Cell, (int)ObjectLayer.FoundationTile];
 				SimCellOccupier occupier = null;
 				if (tileObj != null) tileObj.TryGetComponent(out occupier);
+				if (occupier == null)
+				{
+					var bldgObj = Grid.Objects[u.Cell, (int)ObjectLayer.Building];
+					if (bldgObj != null) bldgObj.TryGetComponent(out occupier);
+				}
 
-				// A constructed solid tile owns its cell; whether it exists is up to the build and deconstruct
-				// packets. Replacing a tile leaves the host's cell empty for a few frames, and a scan in that
-				// window sent Vacuum here after the client had already built the new tile: SimCellOccupier
-				// then destroyed it (OnSolidElementChanged) and everything on top fell through.
+				// A constructed solid tile or joint plate owns its cell; whether it exists is up to the build and
+				// deconstruct packets. Replacing a tile leaves the host's cell empty for a few frames, and a scan
+				// in that window sent Vacuum here after the client had already built the new tile.
 				if (occupier != null && occupier.doReplaceElement)
 					continue;
 
-				// Doors also set Grid.Foundation[cell] = true, but closed ManualPressureDoor / PressureDoor
-				// write a solid metal element into their cells to seal gas. Never drop solid updates on doors.
 				bool isDoorCell = Grid.HasDoor[u.Cell];
-				bool hasSolidTileBuilding = (Grid.Foundation[u.Cell] && !isDoorCell) || occupier != null;
-
-				if (hasSolidTileBuilding &&
-					u.ElementIdx < ElementLoader.elements.Count &&
-					ElementLoader.elements[u.ElementIdx].IsSolid)
-				{
-					continue;
-				}
 
 				if (AllowElementChange && elementDiffers)
 				{

@@ -88,6 +88,9 @@ namespace ONI_Together.Networking.Components
 
 		public static void ResetOnLevelLoad()
 		{
+			_pinnedAreas.Clear();
+			RecentLocalDigs.Clear();
+			RecentLocalMops.Clear();
 			var inst = Instance;
 			if (inst == null) return;
 			inst._initialized = false;
@@ -97,6 +100,12 @@ namespace ONI_Together.Networking.Components
 			inst._bgScanIndex = 0;
 			inst._shadowElements = null;
 			inst._shadowMass = null;
+			inst._clientViewports.Clear();
+		}
+
+		public void ForgetPlayer(ulong userId)
+		{
+			_clientViewports.Remove(userId);
 		}
 
 		public void UpdateClientView(ulong userId, int minX, int minY, int maxX, int maxY)
@@ -237,10 +246,23 @@ namespace ONI_Together.Networking.Components
 			Grid.PosToXY(bl, out int x1, out int y1);
 			Grid.PosToXY(tr, out int x2, out int y2);
 
-			x1 = Mathf.Max(0, x1 - margin);
-			y1 = Mathf.Max(0, y1 - margin);
-			x2 = Mathf.Min(Grid.WidthInCells, x2 + margin);
-			y2 = Mathf.Min(Grid.HeightInCells, y2 + margin);
+			int boundMinX = 0;
+			int boundMinY = 0;
+			int boundMaxX = Grid.WidthInCells;
+			int boundMaxY = Grid.HeightInCells;
+			var activeWorld = ClusterManager.Instance?.activeWorld;
+			if (activeWorld != null)
+			{
+				boundMinX = Mathf.Clamp(activeWorld.WorldOffset.x, 0, Grid.WidthInCells);
+				boundMinY = Mathf.Clamp(activeWorld.WorldOffset.y, 0, Grid.HeightInCells);
+				boundMaxX = Mathf.Clamp(activeWorld.WorldOffset.x + activeWorld.WorldSize.x, boundMinX, Grid.WidthInCells);
+				boundMaxY = Mathf.Clamp(activeWorld.WorldOffset.y + activeWorld.WorldSize.y, boundMinY, Grid.HeightInCells);
+			}
+
+			x1 = Mathf.Clamp(x1 - margin, boundMinX, boundMaxX);
+			y1 = Mathf.Clamp(y1 - margin, boundMinY, boundMaxY);
+			x2 = Mathf.Clamp(x2 + margin, x1, boundMaxX);
+			y2 = Mathf.Clamp(y2 + margin, y1, boundMaxY);
 
 			viewport = new RectInt(x1, y1, Mathf.Max(0, x2 - x1), Mathf.Max(0, y2 - y1));
 			bool valid = viewport.width > 0 && viewport.height > 0;

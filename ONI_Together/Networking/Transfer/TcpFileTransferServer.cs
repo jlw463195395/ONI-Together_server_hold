@@ -17,11 +17,14 @@ namespace ONI_Together.Networking.Transfer
 		private volatile bool _running;
 		private readonly ConcurrentDictionary<ulong, PendingTransfer> _pending = new ConcurrentDictionary<ulong, PendingTransfer>();
 
+		private const long PendingTransferTtlTicks = 120L * TimeSpan.TicksPerSecond;
+
 		private class PendingTransfer
 		{
 			public string FileName;
 			public byte[] Data;
 			public string Token;
+			public long CreatedUtcTicks;
 		}
 
 		/// <summary>The TCP port the server is listening on, or 0 when stopped.</summary>
@@ -68,10 +71,33 @@ namespace ONI_Together.Networking.Transfer
 		{
 			using var _ = Profiler.Scope();
 
+			PruneExpiredTransfers();
 			string token = Guid.NewGuid().ToString("N");
-			_pending[clientId] = new PendingTransfer { FileName = fileName, Data = data, Token = token };
+			_pending[clientId] = new PendingTransfer
+			{
+				FileName = fileName,
+				Data = data,
+				Token = token,
+				CreatedUtcTicks = System.DateTime.UtcNow.Ticks
+			};
 			DebugConsole.Log($"[TcpFileTransfer] Queued transfer '{fileName}' ({data.Length} bytes) for client {clientId}");
 			return token;
+		}
+
+		/// <summary>Evicts abandoned pending transfers older than 120s so 15-50 MB LOH save buffers cannot leak.</summary>
+		public void PruneExpiredTransfers()
+		{
+			if (_pending.IsEmpty)
+				return;
+
+			long cutoff = System.DateTime.UtcNow.Ticks - PendingTransferTtlTicks;
+			foreach (var kv in _pending)
+			{
+				if (kv.Value != null && kv.Value.CreatedUtcTicks < cutoff)
+				{
+					_pending.TryRemove(kv.Key, out var _);
+				}
+			}
 		}
 
 		/// <summary>Drops a queued transfer, for example when the start packet could not be sent.</summary>
@@ -121,6 +147,8 @@ namespace ONI_Together.Networking.Transfer
 					client.SendBufferSize = 65536;
 					NetworkStream stream = client.GetStream();
 					stream.ReadTimeout = 10000;
+					stream.WriteTimeout = 30000;
+					PruneExpiredTransfers();
 
 					byte[] idBuffer = ReadExact(stream, 8);
 					ulong clientId = BitConverter.ToUInt64(idBuffer, 0);

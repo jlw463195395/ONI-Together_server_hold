@@ -64,6 +64,7 @@ internal static class MainMenuPatch
 		}
 
 		SaveHelper.ClearMultiplayerSaveLoad();
+		ONI_Together.ServerMode.QuickCheckpointService.ResetReloadState();
 	}
 
 	// Reflection utility to build ButtonInfo struct

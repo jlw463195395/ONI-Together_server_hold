@@ -45,6 +45,19 @@ namespace ONI_Together.Networking.Components
 		private float _lastStatsLogTime;
 		private const float StatsLogInterval = 30f;
 
+		public static void ResetOnLevelLoad()
+		{
+			TrackedSyncers.Clear();
+			PendingAnimationChanges.Clear();
+			var inst = Instance;
+			if (inst != null)
+			{
+				inst._syncStates.Clear();
+				inst._pendingResyncRequests.Clear();
+				inst._visibleRecipients.Clear();
+			}
+		}
+
 		private void Awake()
 		{
 			using var _ = Profiler.Scope();

@@ -29,6 +29,16 @@ namespace ONI_Together.Patches.GamePatches
             WorldStateSyncer.ResetOnLevelLoad();
             WorldUpdatePacket.ResetOnLevelLoad();
             CellDeltaSyncer.ResetOnLevelLoad();
+            StorageReconciler.ResetOnLevelLoad();
+            ONI_Together.Scripts.Buildings.ClientReceiver_Operational.ResetOnLevelLoad();
+            AnimSyncCoordinator.ResetOnLevelLoad();
+            AnimResyncRequester.ResetOnLevelLoad();
+            LogicStateSyncer.ResetOnLevelLoad();
+            ONI_Together.Networking.OxySync.DupeWorldInterest.ResetOnLevelLoad();
+            PacketSender.ClearBulkQueues();
+            SaveChunkAssembler.Clear();
+            ONI_Together.Networking.Trackers.MopTracker.ResetOnLevelLoad();
+            ONI_Together.Commands.CommandHost.ResetOnLevelLoad();
             ChunkedPacket.Clear();
             DuplicantChoreBroadcaster.Clear();
             NotificationPacket.ResetOnLevelLoad();

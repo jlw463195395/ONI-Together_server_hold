@@ -30,7 +30,7 @@ namespace ONI_Together.Networking.Packets.Social
             switch (UpdateType)
             {
                 case DetailsUpdateType.NAME:
-                    writer.Write(Name);
+                    writer.Write(Name ?? string.Empty);
                     break;
                 case DetailsUpdateType.ALARM_STATE:
                     writer.Write(AlarmActivated);
@@ -75,8 +75,8 @@ namespace ONI_Together.Networking.Packets.Social
         {
             using var _ = Profiler.Scope();
 
-            var schedules = ScheduleManager.Instance.schedules;
-            if (schedules == null)
+            var schedules = ScheduleManager.Instance?.schedules;
+            if (schedules == null || ScheduleIndex < 0 || ScheduleIndex >= schedules.Count)
                 return;
 
             Schedule schedule = schedules[ScheduleIndex];
@@ -84,7 +84,7 @@ namespace ONI_Together.Networking.Packets.Social
                 return;
 
             // Screen has not been opened so update cache data
-            if(ScheduleScreen.Instance == null)
+            if (ScheduleScreen.Instance == null || ScheduleScreen.Instance.scheduleEntries == null || ScheduleIndex >= ScheduleScreen.Instance.scheduleEntries.Count)
             {
                 switch (UpdateType)
                 {

@@ -87,13 +87,14 @@ namespace ONI_Together.Networking.OxySync.Components
 
         public void RequestRefreshOptions(byte[] optionsBlob, int worldIndex)
         {
+            ulong originatorId = MultiplayerSession.LocalUserID;
             if (isServer)
             {
-                ApplyRefreshedOptions(optionsBlob, worldIndex, applyOnHost: false);
+                ApplyRefreshedOptions(optionsBlob, worldIndex, originatorId, applyOnHost: false);
                 return;
             }
 
-            CallCommand(nameof(CmdRefreshOptions), optionsBlob, worldIndex);
+            CallCommand(nameof(CmdRefreshOptions), optionsBlob, worldIndex, originatorId);
         }
 
         public void RequestMakeSelection(byte[] selectionBlob, int worldIndex)
@@ -231,20 +232,34 @@ namespace ONI_Together.Networking.OxySync.Components
         }
 
         [Command(SendMode = (int)PacketSendMode.ReliableImmediate)]
-        private void CmdRefreshOptions(byte[] optionsBlob, int worldIndex)
+        private void CmdRefreshOptions(byte[] optionsBlob, int worldIndex, ulong originatorId)
         {
             int world = CommandWorld(worldIndex, nameof(CmdRefreshOptions));
             if (Immigration.Instance == null || !WorldImmigration.IsAvailable(world)) return;
-            ApplyRefreshedOptions(optionsBlob, world, applyOnHost: true);
+            ApplyRefreshedOptions(optionsBlob, world, originatorId, applyOnHost: true);
         }
 
         [ClientRpc(InterestGroup = -1, SendMode = (int)PacketSendMode.Reliable)]
-        private void RpcOptionsRefreshed(byte[] optionsBlob)
+        private void RpcOptionsRefreshed(byte[] optionsBlob, ulong originatorId)
         {
             if (!ClientAcceptsOptions()) return;
 
             var options = DeserializeOptionsBlob(optionsBlob);
             if (options == null || options.Count == 0) return;
+
+            // DGSM2 rapid reroll fix: never let our own echoed refresh overwrite newer local rerolls
+            // or rebuild cards (which destroys DGSM2 lock buttons and triggers flickering).
+            if (originatorId != 0 && originatorId == MultiplayerSession.LocalUserID)
+            {
+                var localScreen = ImmigrantScreen.instance;
+                if (localScreen == null
+                    || !localScreen.gameObject.activeInHierarchy
+                    || !ImmigrantScreenPatch.ScreenShowsWorld(localScreen, _worldId))
+                {
+                    ImmigrantScreenPatch.LockOptions(_worldId, options);
+                }
+                return;
+            }
 
             ImmigrantScreenPatch.LockOptions(_worldId, options);
 
@@ -260,7 +275,7 @@ namespace ONI_Together.Networking.OxySync.Components
             DebugConsole.Log($"[PrintingPodSync] Client: Refreshed {options.Count} options for w{_worldId} after reshuffle");
         }
 
-        private void ApplyRefreshedOptions(byte[] optionsBlob, int worldIndex, bool applyOnHost)
+        private void ApplyRefreshedOptions(byte[] optionsBlob, int worldIndex, ulong originatorId, bool applyOnHost)
         {
             var options = DeserializeOptionsBlob(optionsBlob);
             if (options == null || options.Count == 0) return;
@@ -282,7 +297,7 @@ namespace ONI_Together.Networking.OxySync.Components
                 }
             }
 
-            CallClientRpc(nameof(RpcOptionsRefreshed), optionsBlob);
+            CallClientRpc(nameof(RpcOptionsRefreshed), optionsBlob, originatorId);
         }
 
         [Command(SendMode = (int)PacketSendMode.ReliableImmediate)]
@@ -379,6 +394,8 @@ namespace ONI_Together.Networking.OxySync.Components
             using var ms = new MemoryStream(data);
             using var reader = new BinaryReader(ms);
             int count = reader.ReadInt32();
+            if (count < 0 || count > 64)
+                return new List<ImmigrantOptionEntry>(0);
             var result = new List<ImmigrantOptionEntry>(count);
             for (int i = 0; i < count; i++)
                 result.Add(ImmigrantOptionEntry.Deserialize(reader));

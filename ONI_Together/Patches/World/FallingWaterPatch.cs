@@ -2,6 +2,7 @@ using System;
 using HarmonyLib;
 using ONI_Together.Networking;
 using ONI_Together.Networking.Packets.World;
+using ONI_Together.Networking.States;
 using ONI_Together.Networking.Synchronization;
 using Shared.Profiling;
 
@@ -37,12 +38,15 @@ namespace ONI_Together.Patches.World
 					int worldId = Grid.WorldIdx[cell];
 					FallingObjectPacket packet = null;
 					var mode = CellDeltaSyncer.Enabled ? PacketSendMode.Unreliable : PacketSendMode.Reliable;
+					var syncer = ONI_Together.Networking.Components.WorldStateSyncer.Instance;
 					foreach (var player in MultiplayerSession.ConnectedPlayers.Values)
 					{
-						if (player == null || player.PlayerId == MultiplayerSession.HostUserID || !player.ProtocolVerified)
+						if (player == null || player.PlayerId == MultiplayerSession.HostUserID || !player.ProtocolVerified || player.readyState != ClientReadyState.Ready)
 							continue;
 						int activeWorld = WorldViewRegistry.GetActiveWorld(player.PlayerId);
 						if (worldId != byte.MaxValue && activeWorld >= 0 && activeWorld != worldId)
+							continue;
+						if (syncer != null && !syncer.IsCellInPlayerViewport(player.PlayerId, cell))
 							continue;
 						packet ??= new FallingObjectPacket
 						{
@@ -83,12 +87,12 @@ namespace ONI_Together.Patches.World
 
 		private static bool Prefix(FallingWater __instance, int cell, int particleIdx, ref int num_particles)
 		{
-			if (!MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient || !CellDeltaSyncer.Enabled)
+			if (!MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient)
 				return true;
 
-			// Under CellDeltaSyncer, falling droplets on clients are visual only:
-			// the host owns cell mass, so calling SimMessages.AddRemoveSubstance locally
-			// would double-deposit mass or displace thin liquids (e.g. 700g vent water).
+			// In multiplayer, falling droplets on clients are always visual only regardless of local
+			// client config flags: the host owns cell mass, so calling SimMessages.AddRemoveSubstance
+			// locally would double-deposit mass or displace thin liquids (e.g. 700g vent water).
 			if (RemoveParticleFn != null)
 			{
 				RemoveParticleFn(__instance, particleIdx, ref num_particles);

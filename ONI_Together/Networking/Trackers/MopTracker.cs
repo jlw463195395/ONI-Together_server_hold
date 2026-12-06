@@ -11,6 +11,14 @@ namespace ONI_Together.Networking.Trackers
 		public static readonly HashSet<GameObject> MopPlacers = new HashSet<GameObject>();
 		private static readonly Tag MopPlacerTag = new Tag("MopPlacer");
 
+		public static void ResetOnLevelLoad()
+		{
+			lock (MopPlacers)
+			{
+				MopPlacers.Clear();
+			}
+		}
+
 		[HarmonyPatch(typeof(KPrefabID), "OnSpawn")]
 		public static class KPrefabID_OnSpawn_Patch
 		{

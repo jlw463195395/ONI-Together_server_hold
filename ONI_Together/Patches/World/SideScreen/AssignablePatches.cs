@@ -4,6 +4,7 @@ using ONI_Together.Networking;
 using ONI_Together.Networking.Components;
 using ONI_Together.Networking.Packets.World;
 using Shared.Profiling;
+using UnityEngine;
 
 namespace ONI_Together.Patches.World.SideScreen
 {
@@ -100,18 +101,41 @@ namespace ONI_Together.Patches.World.SideScreen
     [HarmonyPatch(typeof(Assignable), nameof(Assignable.Unassign))]
 	public static class Assignable_Unassign_Patch
 	{
-		public static void Postfix(Assignable __instance)
+		public static void Prefix(Assignable __instance, out GameObject __state)
+		{
+			__state = null;
+			if (__instance is Equippable eq && eq.assignee != null)
+			{
+				var owner = eq.assignee.GetSoleOwner();
+				if (owner != null)
+				{
+					var proxy = owner.GetComponent<MinionAssignablesProxy>();
+					__state = proxy != null ? proxy.GetTargetGameObject() : owner.gameObject;
+				}
+			}
+		}
+
+		public static void Postfix(Assignable __instance, GameObject __state)
 		{
 			using var _ = Profiler.Scope();
 
-			if (AssignmentPacket.IsApplying) return;
+			if (AssignmentPacket.IsApplying || BuildingConfigPacket.IsApplyingPacket) return;
 			if (Assignable_OnCleanUp_Patch.Active) return;
 			if (!MultiplayerSession.InActiveSession) return;
 			if (__instance.IsNullOrDestroyed()) return;
 
 			var buildingIdentity = __instance.gameObject.GetComponent<NetworkIdentity>();
-			if (!buildingIdentity)
+			if (buildingIdentity == null || buildingIdentity.NetId == 0)
+			{
+				// SuitEquipper "Unequip" button unassigns an Equippable whose NetId may be
+				// absent on clients; sync via the wearer Duplicant's NetworkIdentity + slot id instead.
+				if (__instance is Equippable eq && __state != null)
+				{
+					string slotId = eq.slot != null ? eq.slot.Id : string.Empty;
+					SideScreenSyncHelper.SendConfig(__state, "SuitEquipperUnequip", 1f, BuildingConfigType.String, slotId);
+				}
 				return;
+			}
 
 			var packet = new AssignmentPacket
 			{
@@ -124,7 +148,8 @@ namespace ONI_Together.Patches.World.SideScreen
 			if (MultiplayerSession.IsHost) PacketSender.SendToAllClients(packet);
 			else PacketSender.SendToHost(packet);
 
-			DebugConsole.Log($"[Assignable_Unassign_Patch] Unassigned {__instance.name}");
+			if (DebugConsole.VerboseEnabled)
+				DebugConsole.LogVerbose($"[Assignable_Unassign_Patch] Unassigned {__instance.name}");
 		}
 	}
 }

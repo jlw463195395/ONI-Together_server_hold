@@ -17,7 +17,18 @@ namespace ONI_Together.Patches.World
 	{
 		[HarmonyPatch(typeof(Storage), "OnSpawn")]
 		[HarmonyPostfix]
-		private static void Spawned(Storage __instance) => StorageReconciler.Track(__instance);
+		private static void Spawned(Storage __instance)
+		{
+			if (__instance == null) return;
+			// Ensure construction sites and DLC geyser storages share the same deterministic NetId on both host & client.
+			if (__instance.GetComponent<Constructable>() != null || __instance.gameObject.HasTag(GameTags.GeyserFeature))
+			{
+				var identity = __instance.gameObject.AddOrGet<ONI_Together.Networking.Components.NetworkIdentity>();
+				if (identity.NetId == 0)
+					identity.RegisterIdentity();
+			}
+			StorageReconciler.Track(__instance);
+		}
 
 		[HarmonyPatch(typeof(Storage), "OnCleanUp")]
 		[HarmonyPrefix]

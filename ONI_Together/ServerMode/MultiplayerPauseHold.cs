@@ -67,6 +67,18 @@ namespace ONI_Together.ServerMode
 			Apply(screen, Hold.Acquire(reason), why);
 		}
 
+		/// <summary>Releases a previously acquired pause hold reason (e.g. aborted reload or hard sync).</summary>
+		public static void Release(PauseHoldReason reason, string why = "release")
+		{
+			if (!TryGetHostScreen(out var screen))
+			{
+				Hold.Release(reason, false);
+				return;
+			}
+
+			Apply(screen, Hold.Release(reason, ResumeWhenAllReady), why);
+		}
+
 		/// <summary>
 		/// Called where the host processes "all clients ready": either every connected player is ready,
 		/// or nobody is left (ReadyManager.RefreshReadyState). Clients return straight away.

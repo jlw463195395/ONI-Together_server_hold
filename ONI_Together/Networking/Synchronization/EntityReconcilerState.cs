@@ -50,8 +50,7 @@ namespace ONI_Together.Networking.Synchronization
 				if (EntityDigest.ChunkOf(cell, width) != chunk) continue;
 				var pe = item.GetComponent<PrimaryElement>();
 				var kpid = item.GetComponent<KPrefabID>();
-				bool element = pe.Element != null && pe.Mass > 0f && item.GetComponent<SubstanceChunk>() != null
-					&& pe.ElementID != SimHashes.Creature && pe.ElementID != SimHashes.Void;
+				bool element = PickupablePatches.IsElementResource(item.gameObject, pe);
 				var position = item.transform.position;
 				state.Items.Add(new EntityChunkStatePacket.ItemEntry
 				{
@@ -132,10 +131,10 @@ namespace ONI_Together.Networking.Synchronization
 			}
 
 			Built += built; Removed += removed; Spawned += spawned; Moved += moved;
-			if (built + removed + spawned + moved > 0)
+			if (built + removed + spawned + moved > 0 && DebugConsole.VerboseEnabled)
 			{
 				EntityDigest.ChunkXY(state.Chunk, width, out int cx, out int cy); // same x,y as the overlay's "wN chunk x,y"
-				DebugConsole.Log($"[EntityReconciler] chunk {state.Chunk} ({cx},{cy}): built {built}, removed {removed} ({string.Join(",", removedNames.Take(6))}), spawned {spawned}, moved {moved}");
+				DebugConsole.LogVerbose($"[EntityReconciler] chunk {state.Chunk} ({cx},{cy}): built {built}, removed {removed} ({string.Join(",", removedNames.Take(6))}), spawned {spawned}, moved {moved}");
 			}
 		}
 	}

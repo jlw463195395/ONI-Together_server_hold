@@ -14,9 +14,10 @@ namespace ONI_Together.Networking.Packets.World
     /// <summary>
     /// Modified version of GroundItemPickedUpPacket
     /// </summary>
-    public class StorageItemPacket : IPacket, IBulkablePacket
+    public class StorageItemPacket : IPacket
     {
         private static readonly PendingRemovals PendingPickupNetIds = new PendingRemovals("StoreItemPacket");
+        private static readonly List<Storage> StorageResolveBuffer = new List<Storage>(4);
 
         public int NetId;
         public int StorageNetId;
@@ -26,9 +27,14 @@ namespace ONI_Together.Networking.Packets.World
         public int ConsumedPrefabHash;
         public float ConsumedAmount; // Mass / Units
 
-        public int MaxPackSize => 500;
-
-        public uint IntervalMs => 250;
+        // Protocol 22: target multi-storage slot index & optional in-place creation metadata
+        // so split chunks and container-created chunks (AddOre/AddLiquid/AddGasChunk) replicate immediately.
+        public byte StorageIndex;
+        public bool CanCreateOnClient;
+        public bool IsElement;
+        public float Temperature;
+        public byte DiseaseIndex = byte.MaxValue;
+        public int DiseaseCount;
 
         public static bool TryConsumePending(int netId)
         {
@@ -54,6 +60,16 @@ namespace ONI_Together.Networking.Packets.World
 
             writer.Write(ConsumedPrefabHash);
             writer.Write(ConsumedAmount);
+
+            writer.Write(StorageIndex);
+            writer.Write(CanCreateOnClient);
+            if (CanCreateOnClient)
+            {
+                writer.Write(IsElement);
+                writer.Write(Temperature);
+                writer.Write(DiseaseIndex);
+                writer.Write(DiseaseCount);
+            }
         }
 
         public void Deserialize(BinaryReader reader)
@@ -66,6 +82,47 @@ namespace ONI_Together.Networking.Packets.World
 
             ConsumedPrefabHash = reader.ReadInt32();
             ConsumedAmount = reader.ReadSingle();
+
+            StorageIndex = reader.ReadByte();
+            CanCreateOnClient = reader.ReadBoolean();
+            if (CanCreateOnClient)
+            {
+                IsElement = reader.ReadBoolean();
+                Temperature = reader.ReadSingle();
+                DiseaseIndex = reader.ReadByte();
+                DiseaseCount = reader.ReadInt32();
+            }
+            else
+            {
+                IsElement = false;
+                Temperature = 0f;
+                DiseaseIndex = byte.MaxValue;
+                DiseaseCount = 0;
+            }
+        }
+
+        private static bool TryResolveStorage(int storageNetId, byte storageIndex, out Storage storage)
+        {
+            storage = null;
+            if (storageNetId == 0 || !NetworkIdentityRegistry.Exists(storageNetId))
+                return false;
+            if (!NetworkIdentityRegistry.TryGetGameObject(storageNetId, out var holderGo) || holderGo == null)
+                return false;
+
+            StorageResolveBuffer.Clear();
+            holderGo.GetComponents(StorageResolveBuffer);
+            if (StorageResolveBuffer.Count == 0)
+                return false;
+
+            if (storageIndex >= StorageResolveBuffer.Count)
+            {
+                StorageResolveBuffer.Clear();
+                return false;
+            }
+
+            storage = StorageResolveBuffer[storageIndex];
+            StorageResolveBuffer.Clear();
+            return storage != null;
         }
 
         public void OnDispatched()
@@ -75,7 +132,7 @@ namespace ONI_Together.Networking.Packets.World
             // FX Only
             if (NetId == 0)
             {
-                if (!NetworkIdentityRegistry.TryGetComponent<Storage>(StorageNetId, out var container))
+                if (!TryResolveStorage(StorageNetId, StorageIndex, out var container))
                     return;
 
                 if (PopFXManager.Instance != null && ConsumedPrefabHash != 0)
@@ -85,15 +142,33 @@ namespace ONI_Together.Networking.Packets.World
                 return;
             }
 
-            if (!NetworkIdentityRegistry.TryGetComponent<Pickupable>(NetId, out var pickupable))
+            if (!NetworkIdentityRegistry.Exists(NetId) || !NetworkIdentityRegistry.TryGetComponent<Pickupable>(NetId, out var pickupable))
             {
+                // Protocol 22: if the item was created directly in storage or split on the host,
+                // create it directly in the target Storage[StorageIndex] under the host's NetId.
+                if (CanCreateOnClient
+                    && ConsumedPrefabHash != 0
+                    && ConsumedAmount > 0f
+                    && TryResolveStorage(StorageNetId, StorageIndex, out var targetStorage)
+                    && targetStorage.GetComponent<MinionIdentity>() == null)
+                {
+                    var created = ONI_Together.Networking.Synchronization.StorageReconciler.CreateFromStorePacket(
+                        targetStorage, NetId, ConsumedPrefabHash, IsElement, ConsumedAmount, Temperature, DiseaseIndex, DiseaseCount);
+                    if (created != null)
+                    {
+                        DisplayFX(created, targetStorage);
+                        return;
+                    }
+                }
+
                 PendingPickupNetIds.Add(NetId);
                 return;
             }
 
-            if (!NetworkIdentityRegistry.TryGetComponent<Storage>(StorageNetId, out var storage))
+            if (!TryResolveStorage(StorageNetId, StorageIndex, out var storage))
             {
-                DebugConsole.LogWarning($"[StoreItemPacket] No storage found with NetID: {StorageNetId}");
+                if (DebugConsole.VerboseEnabled)
+                    DebugConsole.LogVerbose($"[StoreItemPacket] No storage found with NetID: {StorageNetId} (index {StorageIndex})");
                 Util.KDestroyGameObject(pickupable.gameObject); // Still destroy the pickupable
                 return;
             }
@@ -104,6 +179,10 @@ namespace ONI_Together.Networking.Packets.World
             // (SuitLockerEquipPacket), so it has to be there.
             if (storage.GetComponent<SuitLocker>() != null && pickupable.GetComponent<Equippable>() != null)
             {
+                if (pickupable.storage == storage)
+                    return;
+                if (pickupable.storage != null)
+                    pickupable.storage.Drop(pickupable.gameObject, true);
                 storage.Store(pickupable.gameObject, true);
                 return;
             }
@@ -114,7 +193,15 @@ namespace ONI_Together.Networking.Packets.World
             if (storage.GetComponent<MinionIdentity>() == null)
             {
                 if (pickupable.storage == storage)
+                {
+                    // Host merged another chunk into this already-stored item; mirror the updated mass/temp.
+                    if (FxPrefix == FXPrefix.Delivered && ConsumedAmount > 0f && pickupable.TryGetComponent<PrimaryElement>(out var pe))
+                    {
+                        pe.Mass = ConsumedAmount;
+                        if (Temperature > 0f) pe.Temperature = Temperature;
+                    }
                     return;
+                }
                 if (pickupable.storage != null)
                     pickupable.storage.Transfer(pickupable.gameObject, storage, block_events: false, hide_popups: true);
                 else

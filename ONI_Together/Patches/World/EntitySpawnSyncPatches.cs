@@ -17,28 +17,50 @@ namespace ONI_Together.Patches.World
 	internal static class EntitySpawnSyncPatches
 	{
 		[ThreadStatic]
-		private static bool _capturingHostSpawns;
+		private static int _capturingHostSpawnsDepth;
 		[ThreadStatic]
 		private static List<GameObject> _capturedSpawns;
 
 		private static void BeginCapture()
 		{
-			_capturingHostSpawns = true;
-			_capturedSpawns ??= new List<GameObject>(4);
-			_capturedSpawns.Clear();
+			if (_capturingHostSpawnsDepth == 0)
+			{
+				_capturedSpawns ??= new List<GameObject>(4);
+				_capturedSpawns.Clear();
+			}
+			_capturingHostSpawnsDepth++;
 		}
 
-		private static void EndCaptureAndBroadcast()
+		private static void ReleaseCaptureDepth(bool captured)
 		{
-			_capturingHostSpawns = false;
-			if (_capturedSpawns == null || _capturedSpawns.Count == 0)
+			if (!captured)
+				return;
+			if (_capturingHostSpawnsDepth > 0)
+				_capturingHostSpawnsDepth--;
+			if (_capturingHostSpawnsDepth == 0)
+				_capturedSpawns?.Clear();
+		}
+
+		private static void BroadcastCapturedSpawns(bool skipItemPath = false)
+		{
+			if (_capturingHostSpawnsDepth != 1 || _capturedSpawns == null || _capturedSpawns.Count == 0)
 				return;
 
 			for (int i = 0; i < _capturedSpawns.Count; i++)
 			{
 				var go = _capturedSpawns[i];
-				if (go != null && !go.IsNullOrDestroyed())
-					SpawnUtils.BroadcastSpawn(go, go.activeSelf);
+				if (go == null || go.IsNullOrDestroyed())
+					continue;
+				if (go.TryGetComponent<NetworkIdentity>(out var existing) && existing.AnnouncedToClients)
+					continue;
+				if (skipItemPath)
+				{
+					bool itemPath = go.GetComponent<Pickupable>() != null && go.GetComponent<CreatureBrain>() == null
+						&& go.GetComponent<Health>() == null && go.GetComponent<MinionIdentity>() == null;
+					if (itemPath)
+						continue;
+				}
+				SpawnUtils.BroadcastSpawn(go, go.activeSelf);
 			}
 			_capturedSpawns.Clear();
 		}
@@ -59,7 +81,7 @@ namespace ONI_Together.Patches.World
 		{
 			static void Postfix(GameObject __result)
 			{
-				if (_capturingHostSpawns && __result != null && __result.TryGetComponent<KPrefabID>(out var kpid) && kpid.PrefabTag.Name != "TargetLocator")
+				if (_capturingHostSpawnsDepth > 0 && __result != null && __result.TryGetComponent<KPrefabID>(out var kpid) && kpid.PrefabTag.Name != "TargetLocator")
 					_capturedSpawns?.Add(__result);
 			}
 		}
@@ -105,8 +127,9 @@ namespace ONI_Together.Patches.World
 		[HarmonyPatch(typeof(IncubationMonitor), nameof(IncubationMonitor.SpawnBaby))]
 		internal static class IncubationMonitor_SpawnBaby_Patch
 		{
-			static bool Prefix(IncubationMonitor.Instance smi)
+			static bool Prefix(IncubationMonitor.Instance smi, out bool __state)
 			{
+				__state = false;
 				if (!MultiplayerSession.InActiveSession)
 					return true;
 
@@ -115,14 +138,17 @@ namespace ONI_Together.Patches.World
 
 				NotifyDestroyedOnClients(smi?.gameObject);
 				BeginCapture();
+				__state = true;
 				return true;
 			}
 
-			static void Postfix()
+			static void Postfix(bool __state)
 			{
-				if (_capturingHostSpawns)
-					EndCaptureAndBroadcast();
+				if (__state)
+					BroadcastCapturedSpawns();
 			}
+
+			static void Finalizer(bool __state) => ReleaseCaptureDepth(__state);
 		}
 
 		[HarmonyPatch(typeof(IncubationMonitor), nameof(IncubationMonitor.SpawnShell))]
@@ -168,8 +194,9 @@ namespace ONI_Together.Patches.World
 		[HarmonyPatch(typeof(IncubationMonitor), nameof(IncubationMonitor.SpawnGenericEgg))]
 		internal static class IncubationMonitor_SpawnGenericEgg_Patch
 		{
-			static bool Prefix()
+			static bool Prefix(out bool __state)
 			{
+				__state = false;
 				if (!MultiplayerSession.InActiveSession)
 					return true;
 
@@ -177,14 +204,17 @@ namespace ONI_Together.Patches.World
 					return false;
 
 				BeginCapture();
+				__state = true;
 				return true;
 			}
 
-			static void Postfix()
+			static void Postfix(bool __state)
 			{
-				if (_capturingHostSpawns)
-					EndCaptureAndBroadcast();
+				if (__state)
+					BroadcastCapturedSpawns();
 			}
+
+			static void Finalizer(bool __state) => ReleaseCaptureDepth(__state);
 		}
 
 		// --- Baby critters maturing into adults ---
@@ -192,8 +222,9 @@ namespace ONI_Together.Patches.World
 		[HarmonyPatch(typeof(BabyMonitor.Instance), nameof(BabyMonitor.Instance.SpawnAdult))]
 		internal static class BabyMonitor_SpawnAdult_Patch
 		{
-			static bool Prefix(BabyMonitor.Instance __instance)
+			static bool Prefix(BabyMonitor.Instance __instance, out bool __state)
 			{
+				__state = false;
 				if (!MultiplayerSession.InActiveSession)
 					return true;
 
@@ -202,14 +233,17 @@ namespace ONI_Together.Patches.World
 
 				NotifyDestroyedOnClients(__instance?.gameObject);
 				BeginCapture();
+				__state = true;
 				return true;
 			}
 
-			static void Postfix()
+			static void Postfix(bool __state)
 			{
-				if (_capturingHostSpawns)
-					EndCaptureAndBroadcast();
+				if (__state)
+					BroadcastCapturedSpawns();
 			}
+
+			static void Finalizer(bool __state) => ReleaseCaptureDepth(__state);
 		}
 
 		// --- Care package contents (printing pod) ---
@@ -222,8 +256,9 @@ namespace ONI_Together.Patches.World
 		[HarmonyPatch(typeof(CarePackage), "SpawnContents")]
 		internal static class CarePackage_SpawnContents_Patch
 		{
-			static bool Prefix()
+			static bool Prefix(out bool __state)
 			{
+				__state = false;
 				if (!MultiplayerSession.InActiveSession)
 					return true;
 
@@ -231,28 +266,17 @@ namespace ONI_Together.Patches.World
 					return false;
 
 				BeginCapture();
+				__state = true;
 				return true;
 			}
 
-			static void Postfix()
+			static void Postfix(bool __state)
 			{
-				if (!_capturingHostSpawns)
-					return;
-				_capturingHostSpawns = false;
-				if (_capturedSpawns == null)
-					return;
-				for (int i = 0; i < _capturedSpawns.Count; i++)
-				{
-					var go = _capturedSpawns[i];
-					if (go == null || go.IsNullOrDestroyed())
-						continue;
-					bool itemPath = go.GetComponent<Pickupable>() != null && go.GetComponent<CreatureBrain>() == null
-						&& go.GetComponent<Health>() == null && go.GetComponent<MinionIdentity>() == null;
-					if (!itemPath)
-						SpawnUtils.BroadcastSpawn(go, go.activeSelf);
-				}
-				_capturedSpawns.Clear();
+				if (__state)
+					BroadcastCapturedSpawns(skipItemPath: true);
 			}
+
+			static void Finalizer(bool __state) => ReleaseCaptureDepth(__state);
 		}
 
 		// --- Critter butcher drops (meat, eggshell, etc.) ---
@@ -260,12 +284,18 @@ namespace ONI_Together.Patches.World
 		[HarmonyPatch(typeof(Butcherable), nameof(Butcherable.CreateDrops))]
 		internal static class Butcherable_CreateDrops_Patch
 		{
-			static bool Prefix(ref GameObject[] __result)
+			static bool Prefix(ref GameObject[] __result, out bool __state)
 			{
+				__state = false;
 				if (MultiplayerSession.InActiveSession && MultiplayerSession.IsClient)
 				{
 					__result = Array.Empty<GameObject>();
 					return false;
+				}
+				if (MultiplayerSession.IsHostInSession)
+				{
+					PickupablePatches.SuppressSpawnBroadcastDepth++;
+					__state = true;
 				}
 				return true;
 			}
@@ -281,6 +311,12 @@ namespace ONI_Together.Patches.World
 					if (drop != null && !drop.IsNullOrDestroyed())
 						SpawnUtils.BroadcastSpawn(drop, drop.activeSelf);
 				}
+			}
+
+			static void Finalizer(bool __state)
+			{
+				if (__state && PickupablePatches.SuppressSpawnBroadcastDepth > 0)
+					PickupablePatches.SuppressSpawnBroadcastDepth--;
 			}
 		}
 
@@ -323,12 +359,18 @@ namespace ONI_Together.Patches.World
 		[HarmonyPatch(typeof(SeedProducer), nameof(SeedProducer.ProduceSeed))]
 		internal static class SeedProducer_ProduceSeed_Patch
 		{
-			static bool Prefix(ref GameObject __result)
+			static bool Prefix(ref GameObject __result, out bool __state)
 			{
+				__state = false;
 				if (MultiplayerSession.InActiveSession && MultiplayerSession.IsClient)
 				{
 					__result = null;
 					return false;
+				}
+				if (MultiplayerSession.IsHostInSession)
+				{
+					PickupablePatches.SuppressSpawnBroadcastDepth++;
+					__state = true;
 				}
 				return true;
 			}
@@ -337,6 +379,12 @@ namespace ONI_Together.Patches.World
 			{
 				if (MultiplayerSession.IsHostInSession && __result != null && !__result.IsNullOrDestroyed())
 					SpawnUtils.BroadcastSpawn(__result, __result.activeSelf);
+			}
+
+			static void Finalizer(bool __state)
+			{
+				if (__state && PickupablePatches.SuppressSpawnBroadcastDepth > 0)
+					PickupablePatches.SuppressSpawnBroadcastDepth--;
 			}
 		}
 

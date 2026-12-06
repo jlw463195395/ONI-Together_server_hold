@@ -72,14 +72,14 @@ namespace ONI_Together.Networking.Packets.World
 		{
 			using var _ = Profiler.Scope();
 
-			// The dig itself (DigCompletePacket) comes after the drop; spawned into the still solid cell the
-			// drop would be entombed and its mass folded back into the cell (DeferredDrops).
-			if (DeferredDrops.DeferWhileSolid(this, Position))
+			// Already here (the reconciler or another packet already created it): check BEFORE
+			// queueing in DeferredDrops so we never park an already-existing drop for 3s.
+			if (!MultiplayerSession.IsHost && NetId != 0 && NetworkIdentityRegistry.Exists(NetId))
 				return;
 
-			// Already here (the reconciler recreated it while this drop waited for its cell): spawning it
-			// again made a second object that took the NetId over from the first.
-			if (!MultiplayerSession.IsHost && NetId != 0 && NetworkIdentityRegistry.Exists(NetId))
+			// If the dig itself (DigCompletePacket) has not opened the cell yet, wait until it opens
+			// so the drop is not entombed and folded back into the solid cell (DeferredDrops).
+			if (DeferredDrops.DeferWhileSolid(this, Position))
 				return;
 
 			ProcessingIncoming = true;
@@ -93,15 +93,17 @@ namespace ONI_Together.Networking.Packets.World
 				if (dropMass <= 0f)
 					return;
 
-				GameObject dropped = element.substance.SpawnResource(Position, dropMass, Temperature, DiseaseIndex, DiseaseCount);
+				GameObject dropped = element.substance.SpawnResource(Position, dropMass, Temperature, DiseaseIndex, DiseaseCount, prevent_merge: true);
 				NetworkIdentity identity = dropped.GetComponent<NetworkIdentity>();
 				identity.OverrideNetId(NetId);
-				DebugConsole.Log("[WorldDamageSpawnResourcePacket] Synchronized Network ID");
+				if (DebugConsole.VerboseEnabled)
+					DebugConsole.LogVerbose($"[WorldDamageSpawnResourcePacket] Synchronized Network ID {NetId}");
 
 				// First check GroundItemPickedUp, then PickupItem then StoreItem, TODO: Rope into 1 list
 				if (GroundItemPickedUpPacket.TryConsumePending(NetId) || StorageItemPacket.TryConsumePending(NetId))
 				{
-					DebugConsole.Log($"[WorldDamageSpawnResourcePacket] Consumed pending ground-item pickup for NetId {NetId}");
+					if (DebugConsole.VerboseEnabled)
+						DebugConsole.LogVerbose($"[WorldDamageSpawnResourcePacket] Consumed pending ground-item pickup for NetId {NetId}");
 					Util.KDestroyGameObject(dropped);
 					return;
 				}
@@ -122,27 +124,29 @@ namespace ONI_Together.Networking.Packets.World
 			}
 		}
 
+		private static readonly System.Action<WorldDamage, Element, Vector3> CachedPlaySound = CreatePlaySoundDelegate();
+
+		private static System.Action<WorldDamage, Element, Vector3> CreatePlaySoundDelegate()
+		{
+			var method = typeof(WorldDamage).GetMethod("PlaySoundForSubstance", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+			if (method == null)
+			{
+				DebugConsole.LogWarning("[Multiplayer] Could not find PlaySoundForSubstance via reflection.");
+				return null;
+			}
+			return (System.Action<WorldDamage, Element, Vector3>)System.Delegate.CreateDelegate(
+				typeof(System.Action<WorldDamage, Element, Vector3>), method);
+		}
+
 		private static void InvokePlaySoundForSubstance(Element element, Vector3 position)
 		{
 			using var _ = Profiler.Scope();
 
-			var method = typeof(WorldDamage).GetMethod("PlaySoundForSubstance", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-
-			if (method == null)
-			{
-				DebugConsole.LogWarning("[Multiplayer] Could not find PlaySoundForSubstance via reflection.");
-				return;
-			}
-
 			var worldDamage = WorldDamage.Instance;
-
-			if (worldDamage == null)
-			{
-				DebugConsole.LogWarning("[Multiplayer] WorldDamage.Instance is null.");
+			if (worldDamage == null || CachedPlaySound == null)
 				return;
-			}
 
-			method.Invoke(worldDamage, new object[] { element, position });
+			CachedPlaySound(worldDamage, element, position);
 		}
 
 	}

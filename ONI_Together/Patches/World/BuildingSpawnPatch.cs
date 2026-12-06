@@ -30,7 +30,22 @@ namespace ONI_Together.Patches.World
             typeof(Compost),
             typeof(StorageLocker),
             typeof(Refrigerator),
-            typeof(RationBox)
+            typeof(RationBox),
+            typeof(Assignable),
+            typeof(DropAllWorkable),
+            typeof(Demolishable),
+            typeof(Repairable),
+            typeof(Desalinator),
+            typeof(Carvable),
+            typeof(CreatureLure),
+            typeof(LogicBroadcastReceiver),
+            typeof(LogicBroadcaster),
+            typeof(WarpPortal),
+            typeof(GeneShuffler),
+            typeof(RailGun),
+            typeof(IHighEnergyParticleDirection),
+            typeof(ILogicRibbonBitSelector),
+            typeof(FewOptionSideScreen.IFewOptionSideScreen)
         };
 
         public static void Postfix(Building __instance)

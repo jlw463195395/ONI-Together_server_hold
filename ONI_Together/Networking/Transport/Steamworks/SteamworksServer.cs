@@ -118,10 +118,22 @@ namespace ONI_Together.Networking.Transport.Steam
             OxySyncChat.AddSystemMessage(string.Format(STRINGS.UI.MP_CHATWINDOW.CHAT_SERVER_STOPPED, "Steam"));
 
             if (PollGroup.m_HSteamNetPollGroup != 0)
+            {
                 SteamNetworkingSockets.DestroyPollGroup(PollGroup);
+                PollGroup = HSteamNetPollGroup.Invalid;
+            }
 
             if (ListenSocket.m_HSteamListenSocket != 0)
+            {
                 SteamNetworkingSockets.CloseListenSocket(ListenSocket);
+                ListenSocket = HSteamListenSocket.Invalid;
+            }
+
+            if (_connectionStatusChangedCallback != null)
+            {
+                _connectionStatusChangedCallback.Dispose();
+                _connectionStatusChangedCallback = null;
+            }
 
             MultiplayerSession.InActiveSession = false;
         }
@@ -218,13 +230,17 @@ namespace ONI_Together.Networking.Transport.Steam
 
                 for (int i = 0; i < msgCount; i++)
                 {
-                    var msg = Marshal.PtrToStructure<SteamNetworkingMessage_t>(_receiveBuffer[i]);
-                    totalBytes += msg.m_cbSize;
-                    byte[] bytes = new byte[msg.m_cbSize];
-                    Marshal.Copy(msg.m_pData, bytes, 0, msg.m_cbSize);
-
+                    IntPtr msgPtr = _receiveBuffer[i];
                     try
                     {
+                        var msg = Marshal.PtrToStructure<SteamNetworkingMessage_t>(msgPtr);
+                        if (msg.m_cbSize <= 0 || msg.m_pData == IntPtr.Zero)
+                            continue;
+
+                        totalBytes += msg.m_cbSize;
+                        byte[] bytes = new byte[msg.m_cbSize];
+                        Marshal.Copy(msg.m_pData, bytes, 0, msg.m_cbSize);
+
                         NetStats.SetReceiveContext(msg.m_identityPeer.GetSteamID64(), (msg.m_nFlags & 8) != 0);
                         PacketHandler.HandleIncoming(bytes);
                     }
@@ -232,8 +248,10 @@ namespace ONI_Together.Networking.Transport.Steam
                     {
                         DebugConsole.LogWarning($"[GameServer] Rejected invalid incoming packet: {ex}");
                     }
-
-                    SteamNetworkingMessage_t.Release(_receiveBuffer[i]);
+                    finally
+                    {
+                        SteamNetworkingMessage_t.Release(msgPtr);
+                    }
                 }
 
                 totalMessages += msgCount;
@@ -349,10 +367,12 @@ namespace ONI_Together.Networking.Transport.Steam
             using var _ = Profiler.Scope();
 
             SteamNetworkingSockets.CloseConnection(conn, 0, null, false);
+            PacketSender.ForgetConnection(conn);
 
             if (MultiplayerSession.ConnectedPlayers.TryGetValue(clientId.m_SteamID, out var playerToRemove))
             {
                 playerToRemove.Connection = null;
+                MultiplayerSession.RemoveConnectedPlayer(clientId.m_SteamID);
             }
 
             DebugConsole.Log($"[GameServer] Connection closed for {clientId}");

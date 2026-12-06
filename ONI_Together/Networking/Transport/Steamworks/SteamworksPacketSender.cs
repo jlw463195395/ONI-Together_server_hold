@@ -79,18 +79,27 @@ namespace ONI_Together.Networking.Transport.Steam
             return false;
         }
 
-        private static EResult SendRawPinned(HSteamNetConnection s_conn, byte[] bytes, int sendFlags)
+        private static unsafe EResult SendRawPinned(HSteamNetConnection s_conn, byte[] bytes, int sendFlags)
         {
-            GCHandle handle = GCHandle.Alloc(bytes, GCHandleType.Pinned);
-            try
+            if (bytes == null || bytes.Length == 0)
+                return SteamNetworkingSockets.SendMessageToConnection(s_conn, IntPtr.Zero, 0u, sendFlags, out _);
+            fixed (byte* p = bytes)
             {
-                IntPtr ptr = handle.AddrOfPinnedObject();
-                return SteamNetworkingSockets.SendMessageToConnection(s_conn, ptr, (uint)bytes.Length, sendFlags, out _);
+                return SteamNetworkingSockets.SendMessageToConnection(s_conn, (IntPtr)p, (uint)bytes.Length, sendFlags, out _);
             }
-            finally
-            {
-                handle.Free();
-            }
+        }
+
+        public override void ForgetConnection(object conn)
+        {
+            base.ForgetConnection(conn);
+            if (conn is HSteamNetConnection s_conn)
+                _reliableRetryQueues.Remove(s_conn.m_HSteamNetConnection);
+        }
+
+        public override void ClearQueues()
+        {
+            base.ClearQueues();
+            _reliableRetryQueues.Clear();
         }
 
         public override void Flush()

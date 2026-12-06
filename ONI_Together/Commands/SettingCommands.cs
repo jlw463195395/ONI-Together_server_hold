@@ -130,18 +130,26 @@ namespace ONI_Together.Commands
 			return packet;
 		}
 
-		/// <summary>The building a config packet is about: by NetId, else the building (or plant) at its cell.</summary>
+		/// <summary>The building a config packet is about: special target, NetId, else 11-layer cell fallback.</summary>
 		private static GameObject Resolve(BuildingConfigPacket packet, int hostNetId = 0)
 		{
+			var special = BuildingConfigPacket.ResolveSpecialTarget(packet);
+			if (special != null)
+				return special;
 			if (hostNetId != 0 && NetworkIdentityRegistry.TryGetGameObject(hostNetId, out var linked) && linked != null)
 				return linked;
 			if (packet.NetId != 0 && NetworkIdentityRegistry.TryGetGameObject(packet.NetId, out var go) && go != null)
 				return go;
 			if (!Grid.IsValidCell(packet.Cell))
 				return null;
-			return Grid.Objects[packet.Cell, (int)ObjectLayer.Building]
-				?? Grid.Objects[packet.Cell, (int)ObjectLayer.FoundationTile]
-				?? Grid.Objects[packet.Cell, (int)ObjectLayer.Plants];
+			var layers = BuildingConfigPacket.CellFallbackLayers;
+			for (int i = 0; i < layers.Length; i++)
+			{
+				var candidate = Grid.Objects[packet.Cell, (int)layers[i]];
+				if (candidate != null)
+					return candidate;
+			}
+			return null;
 		}
 
 		private static bool ApplyConfig(GameObject go, BuildingConfigPacket packet)
@@ -226,22 +234,22 @@ namespace ONI_Together.Commands
 				}
 				if (hash == Threshold)
 				{
-					var threshold = go.GetComponent<IThresholdSwitch>();
+					var threshold = go.GetComponent<IThresholdSwitch>() ?? go.GetSMI<IThresholdSwitch>();
 					return threshold != null ? Value(hash, BuildingConfigType.Float, threshold.Threshold) : System.Array.Empty<byte>();
 				}
 				if (hash == ThresholdDir || hash == ThresholdDirection)
 				{
-					var threshold = go.GetComponent<IThresholdSwitch>();
+					var threshold = go.GetComponent<IThresholdSwitch>() ?? go.GetSMI<IThresholdSwitch>();
 					return threshold != null ? Value(hash, BuildingConfigType.Boolean, threshold.ActivateAboveThreshold ? 1f : 0f) : System.Array.Empty<byte>();
 				}
 				if (hash == Slider)
 				{
-					var slider = go.GetComponent<ISliderControl>();
+					var slider = go.GetComponent<ISliderControl>() ?? go.GetSMI<ISliderControl>();
 					return slider != null ? Value(hash, packet.ConfigType, slider.GetSliderValue(packet.SliderIndex), packet.SliderIndex) : System.Array.Empty<byte>();
 				}
 				if (hash == Capacity)
 				{
-					var capacity = go.GetComponent<IUserControlledCapacity>();
+					var capacity = go.GetComponent<IUserControlledCapacity>() ?? go.GetSMI<IUserControlledCapacity>();
 					return capacity != null ? Value(hash, BuildingConfigType.Float, capacity.UserMaxCapacity) : System.Array.Empty<byte>();
 				}
 				if (hash == DoorState)
@@ -269,7 +277,7 @@ namespace ONI_Together.Commands
 				}
 				if (hash == Checkbox)
 				{
-					var checkbox = go.GetComponent<ICheckboxControl>();
+					var checkbox = go.GetComponent<ICheckboxControl>() ?? go.GetSMI<ICheckboxControl>();
 					return checkbox != null ? Value(hash, BuildingConfigType.Boolean, checkbox.GetCheckboxValue() ? 1f : 0f) : System.Array.Empty<byte>();
 				}
 				if (hash == QueueToggleable)
@@ -329,10 +337,28 @@ namespace ONI_Together.Commands
 					item.Reason = CommandReason.Obstacle;
 					continue;
 				}
-				bool handled;
+				bool handled = false;
 				try
 				{
 					handled = ApplyConfig(item.Target, item.Packet);
+					// If fallback picked a co-located tile/building on another layer (e.g. valve on a tile),
+					// probe the remaining CellFallbackLayers before giving up.
+					if (!handled && Grid.IsValidCell(item.Packet.Cell))
+					{
+						var layers = BuildingConfigPacket.CellFallbackLayers;
+						for (int l = 0; l < layers.Length; l++)
+						{
+							var alt = Grid.Objects[item.Packet.Cell, (int)layers[l]];
+							if (alt == null || ReferenceEquals(alt, item.Target))
+								continue;
+							if (ApplyConfig(alt, item.Packet))
+							{
+								item.Target = alt;
+								handled = true;
+								break;
+							}
+						}
+					}
 				}
 				catch (System.Exception ex)
 				{
@@ -347,8 +373,11 @@ namespace ONI_Together.Commands
 					item.Text = $"{item.Target.GetProperName()} ignores setting {item.Packet.ConfigHash}";
 					continue;
 				}
-				// The other clients take the change the way they always did.
-				PacketSender.SendToAllExcluding(item.Packet, new HashSet<ulong> { MultiplayerSession.HostUserID, context.Envelope.PlayerId });
+				// Relay to other clients (or all clients including sender when client Prefix deferred local apply).
+				var exclude = ONI_Together.Networking.Packets.World.Handlers.InteractionAndDlcHandler.NeedsEchoToSender(item.Packet.ConfigHash)
+					? new HashSet<ulong> { MultiplayerSession.HostUserID }
+					: new HashSet<ulong> { MultiplayerSession.HostUserID, context.Envelope.PlayerId };
+				PacketSender.SendToAllExcluding(item.Packet, exclude);
 			}
 		}
 

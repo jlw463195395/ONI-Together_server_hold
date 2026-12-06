@@ -295,6 +295,8 @@ namespace ONI_Together.Rockets
 					ApplyPads(selector, state);
 				}
 				var action = ApplyStatus(craft, traveler, state);
+				if (action == FlightAction.Conflict)
+					PendingFull.Add(state.NetId);
 				if (!full)
 					return;
 				if (action == FlightAction.Conflict && (craft.Status == Clustercraft.CraftStatus.Grounded || craft.Status == Clustercraft.CraftStatus.Landing))
@@ -414,11 +416,8 @@ namespace ONI_Together.Rockets
 		{
 			byte local = (byte)craft.Status;
 			float now = Time.unscaledTime;
-			if (local == state.Status)
-			{
-				MismatchSince.Remove(state.NetId);
-				return FlightAction.None;
-			}
+			// Check Grounded -> Grounded/Landing pad relocation BEFORE the local == state.Status early return,
+			// otherwise cross-pad relocations when both sides are Grounded are unreachable dead code.
 			if (local == CraftStatusCode.Grounded && (state.Status == CraftStatusCode.Grounded || state.Status == CraftStatusCode.Landing))
 			{
 				// Same status, other pad: a launch whose first step reached the destination lands within the same frame
@@ -426,7 +425,15 @@ namespace ONI_Together.Rockets
 				var hostPad = ResolvePad(state.PadNetId, state.PadCell);
 				var localPad = craft.ModuleInterface.CurrentPad;
 				if (hostPad != null && localPad != null && hostPad != localPad)
+				{
+					MismatchSince.Remove(state.NetId);
 					return Relocate(craft, traveler, state, hostPad);
+				}
+			}
+			if (local == state.Status)
+			{
+				MismatchSince.Remove(state.NetId);
+				return FlightAction.None;
 			}
 			if (!MismatchSince.TryGetValue(state.NetId, out float since))
 				MismatchSince[state.NetId] = since = now;

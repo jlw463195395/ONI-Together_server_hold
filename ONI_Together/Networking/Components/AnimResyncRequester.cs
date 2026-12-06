@@ -21,12 +21,33 @@ namespace ONI_Together.Networking.Components
 		// fragments silently when the payload exceeds MTU.
 		private const int MaxNetIdsPerPacket = 64;
 
+		public static AnimResyncRequester Instance { get; private set; }
+
 		private bool _subscribed;
 		private bool _initialRequestSent;
 		private float _nextInitialRequestTime = float.MaxValue;
 		private float _lastRetryTime;
 		private float _retryInterval = RetryIntervalBase;
 		private readonly Dictionary<int, float> _lastRequestTime = [];
+
+		private void Awake() => Instance = this;
+
+		private void OnDestroy()
+		{
+			if (Instance == this)
+				Instance = null;
+		}
+
+		public static void ResetOnLevelLoad()
+		{
+			var inst = Instance;
+			if (inst == null) return;
+			inst._subscribed = false;
+			inst._initialRequestSent = false;
+			inst._nextInitialRequestTime = float.MaxValue;
+			inst._retryInterval = RetryIntervalBase;
+			inst._lastRequestTime.Clear();
+		}
 
 		private void Update()
 		{

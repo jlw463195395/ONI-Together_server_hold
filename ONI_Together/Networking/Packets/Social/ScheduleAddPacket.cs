@@ -17,6 +17,8 @@ namespace ONI_Together.Networking.Packets.Social
         public bool Duplicated;
         /// <summary>M6: owner key of the new schedule ("" = shared). Appended to the wire format (protocol 12).</summary>
         public string OwnerKey = string.Empty;
+        /// <summary>Protocol 22: preserves vanilla's isDefaultForBionics flag across peers for 72-block Bionic schedules.</summary>
+        public bool IsDefaultForBionics;
 
         /// <summary>M6: the owner of the schedule being added by <see cref="Apply"/> (read by the AddSchedule/DuplicateSchedule postfix).</summary>
         public static string ApplyingOwner;
@@ -25,16 +27,17 @@ namespace ONI_Together.Networking.Packets.Social
         {
             using var _ = Profiler.Scope();
 
-            writer.Write(Name);
+            writer.Write(Name ?? string.Empty);
             writer.Write(Blocks.Count);
             foreach (ScheduleBlock block in Blocks)
             {
-                writer.Write(block.name);
-                writer.Write(block.GroupId);
+                writer.Write(block.name ?? string.Empty);
+                writer.Write(block.GroupId ?? string.Empty);
             }
             writer.Write(AlarmActivated);
             writer.Write(Duplicated);
             writer.Write(OwnerKey ?? string.Empty);
+            writer.Write(IsDefaultForBionics);
         }
 
         public void Deserialize(BinaryReader reader)
@@ -44,6 +47,8 @@ namespace ONI_Together.Networking.Packets.Social
             Name = reader.ReadString();
             Blocks.Clear();
             int blocks_count = reader.ReadInt32();
+            if (blocks_count < 0 || blocks_count > 256)
+                return;
             for(int i = 0; i < blocks_count; i++)
             {
                 string blockName = reader.ReadString();
@@ -54,6 +59,7 @@ namespace ONI_Together.Networking.Packets.Social
             AlarmActivated = reader.ReadBoolean();
             Duplicated = reader.ReadBoolean();
             OwnerKey = reader.ReadString();
+            IsDefaultForBionics = reader.ReadBoolean();
         }
 
         public void OnDispatched()
@@ -93,7 +99,9 @@ namespace ONI_Together.Networking.Packets.Social
         {
             using var _ = Profiler.Scope();
 
-            ScheduleManager.Instance.AddSchedule(Db.Get().ScheduleGroups.allGroups, Name, AlarmActivated);
+            Schedule created = ScheduleManager.Instance.AddSchedule(Db.Get().ScheduleGroups.allGroups, Name, AlarmActivated);
+            if (created != null && IsDefaultForBionics)
+                created.isDefaultForBionics = true;
         }
 
         private void DuplicateSchedule()
@@ -101,12 +109,18 @@ namespace ONI_Together.Networking.Packets.Social
             using var _ = Profiler.Scope();
 
             Schedule source = new Schedule(Name, Blocks, AlarmActivated);
+            source.isDefaultForBionics = IsDefaultForBionics;
             Schedule created = ScheduleManager.Instance.DuplicateSchedule(source);
-            // DuplicateSchedule prefixes "Copy of" to the source's name, but Name already is the sender's final name.
-            if (created != null && created.name != Name)
+            if (created != null)
             {
-                created.name = Name;
-                ONI_Together.SharedUniverse.PlayerScheduleState.RaiseSchedulesChanged();
+                if (IsDefaultForBionics)
+                    created.isDefaultForBionics = true;
+                // DuplicateSchedule prefixes "Copy of" to the source's name, but Name already is the sender's final name.
+                if (created.name != Name)
+                {
+                    created.name = Name;
+                    ONI_Together.SharedUniverse.PlayerScheduleState.RaiseSchedulesChanged();
+                }
             }
         }
 

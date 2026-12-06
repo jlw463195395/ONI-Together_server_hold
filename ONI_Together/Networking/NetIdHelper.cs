@@ -70,9 +70,11 @@ namespace ONI_Together.Networking
 				return 0;
 
 			int hash = go.PrefabID().GetHashCode();
-			if(useCell)
+			if (useCell)
 				hash = hash ^ cell.GetHashCode();
-			hash = hash ^ DeterministicHash.Hash32(go.GetProperName()) ^ primaryElement.ElementID.GetHashCode() ^ primaryElement.Mass.GetHashCode() ^ primaryElement.Temperature.GetHashCode();
+			// Protocol 22: omit localized GetProperName() and IEEE-754 float Mass/Temperature bits
+			// so cross-language peers and tiny sim-drift differences always derive identical IDs.
+			hash = hash ^ primaryElement.ElementID.GetHashCode();
 
 			int breakoff = 0;
 			if (useBreakOff)
@@ -83,8 +85,8 @@ namespace ONI_Together.Networking
 				}
 			}
 			hash += breakoff;
-			if(useBreakOff)
-				DebugConsole.Log($"Registered entity {go.PrefabID().ToString()} with id: {hash}");
+			if (useBreakOff && DebugConsole.VerboseEnabled)
+				DebugConsole.LogVerbose($"Registered entity {go.PrefabID().ToString()} with id: {hash}");
 			return hash;
 		}
 	}

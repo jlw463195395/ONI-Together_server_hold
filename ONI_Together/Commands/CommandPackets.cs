@@ -160,7 +160,7 @@ namespace ONI_Together.Commands
 	}
 
 	/// <summary>Host -> client (when it reported Ready, and whenever the host setting changes): use the command pipeline or the legacy packets.</summary>
-	public class PlayerCommandModePacket : IPacket
+	public class PlayerCommandModePacket : IPacket, IAllowedWithoutWorldPacket
 	{
 		/// <summary>Bumped when the command payloads change in a way older builds of this pipeline cannot read.</summary>
 		public const ushort PipelineRevision = 1;

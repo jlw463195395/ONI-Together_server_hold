@@ -146,6 +146,8 @@ namespace ONI_Together.Networking.Packets.Core
 		    else
 		        UtilityPathData = null;
 		}
+		private static readonly HashSet<ulong> RelayExcludedScratch = new HashSet<ulong>(2);
+
         public void OnDispatched()
 		{
 			using var _ = Profiler.Scope();
@@ -159,8 +161,9 @@ namespace ONI_Together.Networking.Packets.Core
 				cursor.SetState(CursorState);
 				cursor.SetColor(Color);
 				cursor.SetVisibility(true);
-				cursor.StopCoroutine("InterpolateCursorPosition");
-				cursor.StartCoroutine(InterpolateCursorPosition(cursor, cursor.transform, Position));
+				if (cursor.InterpCoroutine != null)
+					cursor.StopCoroutine(cursor.InterpCoroutine);
+				cursor.InterpCoroutine = cursor.StartCoroutine(InterpolateCursorPosition(cursor, cursor.transform, Position));
 			}
 			else
 			{
@@ -199,8 +202,10 @@ namespace ONI_Together.Networking.Packets.Core
 				// Forward cursor updates unreliably only to OTHER clients (never echo back to sender or send Reliable)
 				if (MultiplayerSession.ConnectedPlayers.Count > 1)
 				{
-					var excluded = new HashSet<ulong> { MultiplayerSession.HostUserID, PlayerID };
-					PacketSender.SendToAllExcluding(this, excluded, PacketSendMode.Unreliable);
+					RelayExcludedScratch.Clear();
+					RelayExcludedScratch.Add(MultiplayerSession.HostUserID);
+					RelayExcludedScratch.Add(PlayerID);
+					PacketSender.SendToAllExcluding(this, RelayExcludedScratch, PacketSendMode.Unreliable);
 				}
 			}
 		}
@@ -246,9 +251,17 @@ namespace ONI_Together.Networking.Packets.Core
 
 		private static int ResolveViewportWorldId(ulong playerId, PlayerCursor cursor)
 		{
-			// Derive the world from the viewport center (or reported active world) rather than the mouse cursor
-			// position: when zoomed out near an asteroid edge (e.g. a launch pad a few cells from the border),
-			// the mouse cursor can sit over the inter-world gap or an adjacent asteroid in the global grid.
+			// Always prefer the client's authoritative reported ClusterManager.activeWorldId first:
+			// Mods such as BiggerCameraZoomOut relax CameraController.ConstrainToWorld so the viewport
+			// center can spill into an adjacent asteroid in the global grid near edges or rocket interiors.
+			if (WorldViewRegistry.IsReported(playerId))
+			{
+				int reportedWorld = WorldViewRegistry.GetActiveWorld(playerId);
+				if (reportedWorld >= 0)
+					return reportedWorld;
+			}
+
+			// Fallback before the client's first ClientViewPacket arrives: derive from viewport center.
 			if (Grid.WorldIdx != null && cursor.ViewMaxX > cursor.ViewMinX && cursor.ViewMaxY > cursor.ViewMinY)
 			{
 				int cx = (cursor.ViewMinX + cursor.ViewMaxX) / 2;
@@ -274,12 +287,39 @@ namespace ONI_Together.Networking.Packets.Core
 
 		private void UpdateChunkSubscriptions(ulong playerId, PlayerCursor cursor, int worldId)
 		{
+			int minX = cursor.ViewMinX;
+			int minY = cursor.ViewMinY;
+			int maxX = cursor.ViewMaxX;
+			int maxY = cursor.ViewMaxY;
+
+			// Defensively clamp viewport rectangle to the active world's bounds so zoom-out mods
+			// never subscribe thousands of out-of-world chunks or produce inverted rects.
+			var world = ClusterManager.Instance != null ? ClusterManager.Instance.GetWorld(worldId) : null;
+			if (world != null)
+			{
+				int wMinX = world.WorldOffset.x;
+				int wMinY = world.WorldOffset.y;
+				int wMaxX = wMinX + world.WorldSize.x - 1;
+				int wMaxY = wMinY + world.WorldSize.y - 1;
+				minX = Mathf.Clamp(minX, wMinX, wMaxX);
+				minY = Mathf.Clamp(minY, wMinY, wMaxY);
+				maxX = Mathf.Clamp(maxX, wMinX, wMaxX);
+				maxY = Mathf.Clamp(maxY, wMinY, wMaxY);
+			}
+			else if (Grid.WidthInCells > 0 && Grid.HeightInCells > 0)
+			{
+				minX = Mathf.Clamp(minX, 0, Grid.WidthInCells - 1);
+				minY = Mathf.Clamp(minY, 0, Grid.HeightInCells - 1);
+				maxX = Mathf.Clamp(maxX, 0, Grid.WidthInCells - 1);
+				maxY = Mathf.Clamp(maxY, 0, Grid.HeightInCells - 1);
+			}
+
+			var newChunks = cursor.NextSubscribedChunks;
+			newChunks.Clear();
 			// ViewMax is the camera's top-right cell itself (inclusive); the rect is exclusive, so +1 keeps its chunk
 			// (the client's resync rule, OxySyncEntityPositionHandler.ShouldRequestPosition, uses the same rect).
-			var newChunks = new HashSet<int>(
-				WorldChunkHelper.GetChunkGroupIdsInRect(
-					worldId, cursor.ViewMinX, cursor.ViewMinY,
-					cursor.ViewMaxX + 1, cursor.ViewMaxY + 1));
+			foreach (var g in WorldChunkHelper.GetChunkGroupIdsInRect(worldId, minX, minY, maxX + 1, maxY + 1))
+				newChunks.Add(g);
 
 			foreach (var g in newChunks)
 				if (!cursor.SubscribedChunks.Contains(g))
@@ -292,7 +332,10 @@ namespace ONI_Together.Networking.Packets.Core
 				if (!newChunks.Contains(g))
 					InterestGroupManager.RemovePlayerFromGroup(playerId, g);
 
+			var prev = cursor.SubscribedChunks;
 			cursor.SubscribedChunks = newChunks;
+			cursor.NextSubscribedChunks = prev;
+			prev.Clear();
 		}
 
 	}

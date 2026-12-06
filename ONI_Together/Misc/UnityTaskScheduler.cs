@@ -27,14 +27,22 @@ namespace ONI_Together.Misc
 			using var _ = Profiler.Scope();
 
 			var length = CreateSnapshot();
-			for (var i = 0; i < length; ++i)
+			try
 			{
-				var task = snapshot[i];
-				TryExecuteTask(task);
-				if (task.Status == TaskStatus.RanToCompletion)
-					continue;
-				if (task.Exception != null)
-					throw new Exception("Scheduled task threw an exception", task.Exception);
+				for (var i = 0; i < length; ++i)
+				{
+					var task = snapshot[i];
+					TryExecuteTask(task);
+					if (task.Status == TaskStatus.RanToCompletion)
+						continue;
+					if (task.Exception != null)
+						throw new Exception("Scheduled task threw an exception", task.Exception);
+				}
+			}
+			finally
+			{
+				if (length > 0)
+					Array.Clear(snapshot, 0, length);
 			}
 		}
 

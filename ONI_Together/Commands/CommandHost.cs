@@ -140,6 +140,21 @@ namespace ONI_Together.Commands
 				Enqueue(command);
 		}
 
+		public static void ForgetPlayer(ulong playerId)
+		{
+			_sequencer.Forget(playerId);
+			_queues.Remove(playerId);
+		}
+
+		public static void ResetOnLevelLoad()
+		{
+			_sequencer.Clear();
+			_queues.Clear();
+			_refused.Clear();
+			_refusedOrder.Clear();
+			_obstacles.Clear();
+		}
+
 		private static void Enqueue(CommandEnvelope command)
 		{
 			if (!_queues.TryGetValue(command.PlayerId, out var queue))

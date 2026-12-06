@@ -15,14 +15,28 @@ namespace ONI_Together.Networking.Packets.Architecture
 		private static bool _readyToProcess = true;
 
 		/// <summary>
-		/// A client in the frontend receives the host's live broadcasts before it has a world, and
-		/// they throw there (Grid is 0x0). It only runs IAllowedWithoutWorldPacket packets and mod
-		/// API packets until the world loads; the rest is dropped, the save carries that state.
+		/// True when the local client has finished loading into a live world with a valid Grid.
+		/// Prevents live gameplay packets from running during the LoadingWorld transition when
+		/// Utils.IsInMenu() has already turned false but SaveLoader has not spawned Game/Grid yet.
+		/// </summary>
+		public static bool HasReadyWorld()
+		{
+			return !Utils.IsInMenu()
+				&& Game.Instance != null
+				&& Game.Instance.isSpawned
+				&& Grid.WidthInCells > 0;
+		}
+
+		/// <summary>
+		/// A client in the frontend or mid-world-load receives the host's live broadcasts before it has
+		/// a spawned world, and they throw or drop state there (Grid is 0x0). It only runs
+		/// IAllowedWithoutWorldPacket packets and mod API packets until the world loads; the rest is
+		/// dropped because the save carries that state.
 		/// </summary>
 		public static bool ShouldDispatchWithoutWorld(IPacket packet)
 		{
 			if (MultiplayerSession.IsHost) return true;
-			if (!Utils.IsInMenu()) return true;
+			if (HasReadyWorld()) return true;
 			return packet is IAllowedWithoutWorldPacket || packet is IModApiPacket;
 		}
 
@@ -109,16 +123,14 @@ namespace ONI_Together.Networking.Packets.Architecture
 
 			NetStats.RecordReceived(data);
 
-			if (!_readyToProcess)
+			bool ready = _readyToProcess;
+			if (!ready)
 			{
 				if (Time.unscaledTime - _notReadySince > NOT_READY_TIMEOUT)
 				{
 					DebugConsole.LogWarning($"[PacketHandler] readyToProcess was false for >{NOT_READY_TIMEOUT}s — force-recovering");
 					_readyToProcess = true;
-				}
-				else
-				{
-					return;
+					ready = true;
 				}
 			}
 
@@ -127,7 +139,7 @@ namespace ONI_Together.Networking.Packets.Architecture
 			if (!TryDeserializePacket(data, out int type, out var packet))
 				return;
 
-			if (!ShouldDispatchWithoutWorld(packet))
+			if (!CanDispatch(packet, ready))
 				return;
 
 			string packetName = PacketRegistry.GetPacketName(type, packet);
@@ -148,6 +160,15 @@ namespace ONI_Together.Networking.Packets.Architecture
 				if (netId > 0)
 					tracker.RecordActivity(netId, data.Length);
 			}
+		}
+
+		internal static bool CanDispatch(IPacket packet) => CanDispatch(packet, _readyToProcess);
+
+		internal static bool CanDispatch(IPacket packet, bool ready)
+		{
+			if (!ready)
+				return packet is IAllowedWithoutWorldPacket || packet is IModApiPacket;
+			return ShouldDispatchWithoutWorld(packet);
 		}
 
 		private static void Dispatch(IPacket packet, string packetName)

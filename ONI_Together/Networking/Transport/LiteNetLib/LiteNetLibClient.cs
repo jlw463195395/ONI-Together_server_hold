@@ -382,12 +382,20 @@ namespace ONI_Together.Networking.Transport.Lan
             UpdateMetrics();
         }
 
+        private const int MaxMessagesPerFrame = 512;
+        private const double MaxDrainMsPerFrame = 6.0;
+
         public override void OnMessageRecieved()
         {
             using var _ = Profiler.Scope();
 
-            while (_incomingPackets.TryDequeue(out var received))
+            int processed = 0;
+            long startTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+            double maxTicks = MaxDrainMsPerFrame * System.Diagnostics.Stopwatch.Frequency / 1000.0;
+
+            while (processed < MaxMessagesPerFrame && _incomingPackets.TryDequeue(out var received))
             {
+                processed++;
                 try
                 {
                     NetStats.SetReceiveContext(MultiplayerSession.HostUserID, received.reliable);
@@ -397,6 +405,8 @@ namespace ONI_Together.Networking.Transport.Lan
                 {
                     DebugConsole.LogError("[LiteNetLibClient] Exception while handling packet from host: " + ex);
                 }
+                if (processed >= 16 && (System.Diagnostics.Stopwatch.GetTimestamp() - startTicks) >= maxTicks)
+                    break;
             }
         }
 

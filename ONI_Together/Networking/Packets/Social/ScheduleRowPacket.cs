@@ -65,6 +65,8 @@ namespace ONI_Together.Networking.Packets.Social
                 case RowAction.DUPLICATE:
                     NewBlocks.Clear();
                     int block_count = reader.ReadInt32();
+                    if (block_count < 0 || block_count > 256)
+                        break;
                     for(int i = 0; i < block_count; i++)
                     {
                         string block_name = reader.ReadString();
@@ -97,8 +99,8 @@ namespace ONI_Together.Networking.Packets.Social
         {
             using var _ = Profiler.Scope();
 
-            var schedules = ScheduleManager.Instance.schedules;
-            if (schedules == null)
+            var schedules = ScheduleManager.Instance?.schedules;
+            if (schedules == null || ScheduleIndex < 0 || ScheduleIndex >= schedules.Count)
                 return;
 
             Schedule schedule = schedules[ScheduleIndex];
@@ -163,9 +165,13 @@ namespace ONI_Together.Networking.Packets.Social
             using var _ = Profiler.Scope();
 
             // Schedule screen hasn't been opened so we can't update UI
-            if(ScheduleScreen.Instance == null)
+            if (ScheduleScreen.Instance == null)
             {
-                List<ScheduleBlock> range = schedule.GetBlocks().GetRange(TimetableToIndex * 24, 24);
+                int start = TimetableToIndex * 24;
+                var allBlocks = schedule.GetBlocks();
+                if (start < 0 || start + 24 > allBlocks.Count)
+                    return;
+                List<ScheduleBlock> range = allBlocks.GetRange(start, 24);
                 List<ScheduleBlock> list = new List<ScheduleBlock>();
                 for (int i = 0; i < range.Count; i++)
                 {
@@ -177,7 +183,7 @@ namespace ONI_Together.Networking.Packets.Social
                 return;
             }
 
-            if (ScheduleScreen.Instance.scheduleEntries.Count <= ScheduleIndex)
+            if (ScheduleIndex < 0 || ScheduleScreen.Instance.scheduleEntries == null || ScheduleScreen.Instance.scheduleEntries.Count <= ScheduleIndex)
                 return;
 
             ScheduleScreenEntry entry = ScheduleScreen.Instance.scheduleEntries[ScheduleIndex];
@@ -191,9 +197,11 @@ namespace ONI_Together.Networking.Packets.Social
         {
             using var _ = Profiler.Scope();
 
-            if(ScheduleScreen.Instance == null)
+            if (ScheduleScreen.Instance == null)
             {
                 int index = TimetableToIndex * 24;
+                if (index < 0 || index + 24 > schedule.blocks.Count)
+                    return;
                 int num = schedule.blocks.Count / 24;
                 schedule.blocks.RemoveRange(index, 24);
                 bool flag = TimetableToIndex == schedule.progressTimetableIdx;
@@ -206,14 +214,14 @@ namespace ONI_Together.Networking.Packets.Social
                 return;
             }
 
-            if (ScheduleScreen.Instance.scheduleEntries.Count <= ScheduleIndex)
+            if (ScheduleIndex < 0 || ScheduleScreen.Instance.scheduleEntries == null || ScheduleScreen.Instance.scheduleEntries.Count <= ScheduleIndex)
                 return;
 
             // TimetableToIndex in this instance is the index of the timetableRows for the assosiated row
             ScheduleScreenEntry entry = ScheduleScreen.Instance.scheduleEntries[ScheduleIndex];
-            if(entry != null)
+            if (entry != null)
             {
-                if (entry.timetableRows.Count == 0 || entry.timetableRows.Count <= TimetableToIndex)
+                if (TimetableToIndex < 0 || entry.timetableRows == null || entry.timetableRows.Count <= TimetableToIndex)
                     return;
 
                 GameObject row = entry.timetableRows[TimetableToIndex];

@@ -11,6 +11,19 @@ namespace ONI_Together.Patches.World
 {
 	public static class StoragePatches
 	{
+        private static readonly System.Collections.Generic.List<Storage> StorageIndexBuffer = new System.Collections.Generic.List<Storage>(4);
+
+        private static byte ResolveStorageIndex(Storage storage)
+        {
+            if (storage == null || storage.gameObject == null)
+                return 0;
+            StorageIndexBuffer.Clear();
+            storage.gameObject.GetComponents(StorageIndexBuffer);
+            int idx = StorageIndexBuffer.IndexOf(storage);
+            StorageIndexBuffer.Clear();
+            return idx > 0 && idx <= byte.MaxValue ? (byte)idx : (byte)0;
+        }
+
         [HarmonyPatch(typeof(Storage), nameof(Storage.Remove))]
         public static class StorageRemovePatch
         {
@@ -28,7 +41,7 @@ namespace ONI_Together.Patches.World
                 // If this is a duplicant's storage, notify clients to remove the carried item visual
                 if (__instance.GetComponent<MinionBrain>() != null)
                 {
-                    var goIdentity = go.GetNetIdentity();
+                    var goIdentity = go.GetExistingNetIdentity();
                     int removedItemNetId = (goIdentity != null) ? goIdentity.NetId : 0;
                     PacketSender.SendToAllClients(new DuplicantCarryItemPacket
                     {
@@ -44,6 +57,8 @@ namespace ONI_Together.Patches.World
                     {
                         NetId = 0, // FX Only
                         StorageNetId = storageIdentity.NetId,
+                        StorageIndex = ResolveStorageIndex(__instance),
+                        CanCreateOnClient = false,
                         DoDiseaseTransfer = false,
                         FxPrefix = Storage.FXPrefix.PickedUp,
                         ConsumedPrefabHash = go.PrefabID().GetHashCode(),
@@ -91,33 +106,42 @@ namespace ONI_Together.Patches.World
         [HarmonyPatch(typeof(Storage), nameof(Storage.Store), new System.Type[] { typeof(GameObject), typeof(bool), typeof(bool), typeof(bool), typeof(bool) })]
         public static class StorageStorePatch
         {
-            public static void Postfix(Storage __instance, GameObject go, bool hide_popups, bool block_events, bool do_disease_transfer, bool is_deserializing)
+            public static void Postfix(Storage __instance, GameObject go, GameObject __result, bool hide_popups, bool block_events, bool do_disease_transfer, bool is_deserializing)
             {
                 using var _ = Profiler.Scope();
                 try
                 {
                     if (!MultiplayerSession.IsHost || !MultiplayerSession.InActiveSession)
                         return;
-                    if (go == null)
+                    // When Storage.Store merges go into an existing item inside storage, go is destroyed and __result is the surviving item.
+                    var storedGo = __result != null ? __result : go;
+                    if (storedGo == null || storedGo.IsNullOrDestroyed())
                         return;
                     if (SuitLockerEquipPacket.InHostCall > 0)
                         return; // a suit moving between a locker and a dupe; SuitLockerEquipPacket covers it
                     if (ONI_Together.SharedUniverse.PodMailService.MovingItems > 0)
                         return; // pod mail moving an item between its own storages; PodMailStatePacket mirrors both
 
+                    if (is_deserializing)
+                        return;
+
                     var storageIdentity = __instance.GetNetIdentity();
                     if (storageIdentity == null || storageIdentity.NetId == 0)
                         return;
 
-                    var identity = go.GetNetIdentity();
-                    var pe = go.GetComponent<PrimaryElement>();
+                    bool isDupeStorage = __instance.GetComponent<MinionBrain>() != null;
+                    var identity = isDupeStorage ? storedGo.GetExistingNetIdentity() : storedGo.GetNetIdentity();
+                    if (!isDupeStorage && identity != null && identity.NetId == 0)
+                        identity.RegisterIdentity();
+
+                    var pe = storedGo.GetComponent<PrimaryElement>();
                     int itemNetId = (identity != null) ? identity.NetId : 0;
                     
                     // If this is a duplicant's storage, notify clients to show the item on their back
                     // Works even for container-origin items that may lack a NetworkIdentity
-                    if (__instance.GetComponent<MinionBrain>() != null)
+                    if (isDupeStorage)
                     {
-                        var itemAnimCtrl = go.GetComponentInChildren<KBatchedAnimController>();
+                        var itemAnimCtrl = storedGo.GetComponentInChildren<KBatchedAnimController>();
                         var animFile = itemAnimCtrl?.AnimFiles?[0]?.name;
                         if (animFile != null)
                         {
@@ -126,20 +150,39 @@ namespace ONI_Together.Patches.World
                                 NetId = storageIdentity.NetId,
                                 PickupableNetId = itemNetId,
                                 AnimFileName = animFile,
-                                ItemPrefabHash = go.PrefabID().GetHashCode(),
+                                ItemPrefabHash = storedGo.PrefabID().GetHashCode(),
                                 IsCarrying = true
                             });
                         }
                     }
                     else
                     {
+                        bool canCreate = itemNetId != 0
+                            && pe != null
+                            && pe.Mass > 0f
+                            && storedGo.GetComponent<CreatureBrain>() == null
+                            && storedGo.GetComponent<Health>() == null
+                            && storedGo.GetComponent<MinionIdentity>() == null;
+
+                        if (identity != null && itemNetId != 0)
+                        {
+                            identity.AnnouncedToClients = true;
+                            identity.RemovalBroadcastSent = false;
+                        }
+
                         PacketSender.SendToAllClients(new StorageItemPacket
                         {
                             NetId = itemNetId,
                             StorageNetId = storageIdentity.NetId,
+                            StorageIndex = ResolveStorageIndex(__instance),
+                            CanCreateOnClient = canCreate,
+                            IsElement = canCreate && PickupablePatches.IsElementResource(storedGo, pe),
+                            Temperature = pe?.Temperature ?? 0f,
+                            DiseaseIndex = pe?.DiseaseIdx ?? byte.MaxValue,
+                            DiseaseCount = pe?.DiseaseCount ?? 0,
                             DoDiseaseTransfer = do_disease_transfer,
                             FxPrefix = Storage.FXPrefix.Delivered,
-                            ConsumedPrefabHash = go.PrefabID().GetHashCode(),
+                            ConsumedPrefabHash = storedGo.PrefabID().GetHashCode(),
                             ConsumedAmount = pe?.Mass ?? 0
                         });
                     }

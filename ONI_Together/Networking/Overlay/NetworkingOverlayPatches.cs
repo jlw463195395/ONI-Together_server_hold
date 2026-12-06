@@ -285,7 +285,8 @@ namespace ONI_Together.Networking.Overlay
 		{
 			internal static void Prefix(HoverTextDrawer __instance)
 			{
-				if (SimDebugView.Instance?.GetMode() != NetworkingOverlayMode.ID)
+				var simView = SimDebugView.Instance;
+				if (simView == null || simView.GetMode() != NetworkingOverlayMode.ID)
 					return;
 
 				var hover = SelectTool.Instance?.hover;

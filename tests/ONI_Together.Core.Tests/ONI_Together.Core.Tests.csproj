@@ -6,6 +6,7 @@
 
   <ItemGroup>
     <Compile Include="../../Shared/Helpers/DeterministicHash.cs" Link="Production/DeterministicHash.cs" />
+    <Compile Include="../../Shared/Helpers/GZipStringCodec.cs" Link="Production/GZipStringCodec.cs" />
     <Compile Include="../../Shared/Networking/SnapshotFreshness.cs" Link="Production/SnapshotFreshness.cs" />
     <Compile Include="../../Shared/Networking/SnapshotOrdering.cs" Link="Production/SnapshotOrdering.cs" />
     <Compile Include="../../Shared/Networking/FrameActionQueue.cs" Link="Production/FrameActionQueue.cs" />

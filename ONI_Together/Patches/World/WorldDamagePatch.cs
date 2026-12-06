@@ -43,10 +43,35 @@ namespace ONI_Together.Patches.World
 			Grid.Damage[cell] = 0f;
 			InvokePlaySoundForSubstance(element, vector);
 			//Instance.PlaySoundForSubstance(element, vector);
+			// Broadcast the cell destruction authoritatively from the C++ Sim completion callback BEFORE
+			// the resource drop packet so non-Diggable destruction (overpressure, AutoMiner, meteors) and
+			// Diggable.OnStopWork races open the cell on clients immediately instead of timing out in DeferredDrops.
+			if (MultiplayerSession.IsHost && MultiplayerSession.InActiveSession && Grid.IsValidCell(cell))
+			{
+				PacketSender.SendToAllClients(new DigCompletePacket
+				{
+					Cell = cell,
+					Mass = mass,
+					Temperature = temperature,
+					ElementIdx = element_idx,
+					DiseaseIdx = disease_idx,
+					DiseaseCount = disease_count
+				});
+			}
+
 			float num = mass * 0.5f;
 			if (!(num <= 0f))
 			{
-				GameObject gameObject = element.substance.SpawnResource(vector, num, temperature, disease_idx, disease_count);
+				GameObject gameObject;
+				PickupablePatches.SuppressSpawnBroadcastDepth++;
+				try
+				{
+					gameObject = element.substance.SpawnResource(vector, num, temperature, disease_idx, disease_count);
+				}
+				finally
+				{
+					PickupablePatches.SuppressSpawnBroadcastDepth--;
+				}
 				NetworkIdentity networkIdentity = gameObject.GetComponent<NetworkIdentity>();
 
 				Pickupable component = gameObject.GetComponent<Pickupable>();
@@ -78,48 +103,51 @@ namespace ONI_Together.Patches.World
 						}
 						else
 						{
-							Vector3 pos = Grid.CellToPos(cell, CellAlignment.RandomInternal, Grid.SceneLayer.Ore);
-
 							var packet = new WorldDamageSpawnResourcePacket
 							{
 								NetId = networkIdentity.NetId,
-								Position = pos,
-								Mass = mass * 0.5f,
+								Position = vector,
+								Mass = num,
 								Temperature = temperature,
 								ElementIndex = element_idx,
 								DiseaseIndex = disease_idx,
 								DiseaseCount = disease_count
 							};
 
+							networkIdentity.AnnouncedToClients = true;
+							networkIdentity.SuppressNextOnSpawnBroadcast = true;
 							PacketSender.SendToAllClients(packet);
-							DebugConsole.Log("Sent spawn resource packet with netid " + networkIdentity.NetId);
+							if (DebugConsole.VerboseEnabled)
+								DebugConsole.LogVerbose("Sent spawn resource packet with netid " + networkIdentity.NetId);
 						}
 					}
 				}
 			}
 		}
 
+		private static readonly System.Action<WorldDamage, Element, Vector3> CachedPlaySound = CreatePlaySoundDelegate();
+
+		private static System.Action<WorldDamage, Element, Vector3> CreatePlaySoundDelegate()
+		{
+			var method = typeof(WorldDamage).GetMethod("PlaySoundForSubstance", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+			if (method == null)
+			{
+				DebugConsole.LogWarning("[Multiplayer] Could not find PlaySoundForSubstance via reflection.");
+				return null;
+			}
+			return (System.Action<WorldDamage, Element, Vector3>)System.Delegate.CreateDelegate(
+				typeof(System.Action<WorldDamage, Element, Vector3>), method);
+		}
+
 		private static void InvokePlaySoundForSubstance(Element element, Vector3 position)
 		{
 			using var _ = Profiler.Scope();
 
-			var method = typeof(WorldDamage).GetMethod("PlaySoundForSubstance", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-
-			if (method == null)
-			{
-				DebugConsole.LogWarning("[Multiplayer] Could not find PlaySoundForSubstance via reflection.");
-				return;
-			}
-
 			var worldDamage = WorldDamage.Instance;
-
-			if (worldDamage == null)
-			{
-				DebugConsole.LogWarning("[Multiplayer] WorldDamage.Instance is null.");
+			if (worldDamage == null || CachedPlaySound == null)
 				return;
-			}
 
-			method.Invoke(worldDamage, new object[] { element, position });
+			CachedPlaySound(worldDamage, element, position);
 		}
 	}
 }
