@@ -62,14 +62,14 @@ namespace ONI_Together.Scripts.Creatures
 
 		void InitializeHost(GameObject go)
 		{
+			var identity = go.AddOrGet<NetworkIdentity>();
+			if (identity.NetId == 0)
+				identity.RegisterIdentity();
+
 			go.AddOrGet<StatusItemsSyncer>();
 
 			if (MultiplayerSession.IsHostInSession && Game.Instance != null && Game.Instance.isSpawned && !GameServerHardSync.IsHardSyncInProgress && !SpawnPrefabPacket.ProcessingIncoming)
 			{
-				var identity = go.AddOrGet<NetworkIdentity>();
-				if (identity.NetId == 0)
-					identity.RegisterIdentity();
-
 				if (identity.NetId != 0)
 				{
 					var packet = new ONI_Together.Networking.Packets.World.SpawnPrefabPacket(

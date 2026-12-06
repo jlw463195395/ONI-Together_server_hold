@@ -33,7 +33,9 @@ namespace ONI_Together.Networking.OxySync.Components
         private readonly Dictionary<int, HashSet<ISyncBehaviour>> _behavioursByGroup = new();
         private readonly HashSet<int> _indexGroupScratch = new();
 
-        private readonly Dictionary<(int, int), ISyncBehaviour> _behaviourLookup = new();
+        private readonly BehaviourLookupIndex<ISyncBehaviour> _behaviourLookup = new();
+        private readonly Dictionary<int, List<ISyncBehaviour>> _behavioursByObjectId = new();
+        private readonly Dictionary<ISyncBehaviour, int> _objectIdByBehaviour = new();
 
         private static readonly Dictionary<Type, bool> _fixedGroupAttrCache = new();
         private static readonly double StopwatchTicksToMs = 1000.0 / Stopwatch.Frequency;
@@ -155,7 +157,7 @@ namespace ONI_Together.Networking.OxySync.Components
             if (Instance == null)
                 return false;
 
-            if (Instance._behaviourLookup.TryGetValue((NetId, BehaviourId), out var syncBehaviour)
+            if (Instance._behaviourLookup.TryGet(NetId, BehaviourId, out var syncBehaviour)
                 && syncBehaviour is NativeSyncBehaviour native)
             {
                 behaviour = native.Native;
@@ -172,7 +174,7 @@ namespace ONI_Together.Networking.OxySync.Components
                 return false;
             }
 
-            return Instance._behaviourLookup.TryGetValue((NetId, BehaviourId), out behaviour);
+            return Instance._behaviourLookup.TryGet(NetId, BehaviourId, out behaviour);
         }
 
         private void Awake()
@@ -181,6 +183,7 @@ namespace ONI_Together.Networking.OxySync.Components
 
             NetworkBehaviour.OnSpawned += Register;
             NetworkBehaviour.OnBehaviourCleanUp += Unregister;
+            NetworkIdentity.OnNetIdChanged += HandleNetIdChanged;
 
             NetworkBehaviour.NetIdQuery = (behaviour) =>
             {
@@ -265,6 +268,7 @@ namespace ONI_Together.Networking.OxySync.Components
         {
             NetworkBehaviour.OnSpawned -= Register;
             NetworkBehaviour.OnBehaviourCleanUp -= Unregister;
+            NetworkIdentity.OnNetIdChanged -= HandleNetIdChanged;
 
             if (Instance == this)
                 Instance = null;
@@ -300,30 +304,18 @@ namespace ONI_Together.Networking.OxySync.Components
 
             behaviour.RefreshSyncVars();
 
-            ResolveBehaviourId(behaviour);
-            _behaviourLookup[(behaviour.NetId, behaviour.BehaviourId)] = behaviour;
-
-            var behaviourType = behaviour.UnderlyingType;
-            bool isFixedGroup = IsFixedInterestGroupType(behaviourType);
-
-            if (behaviour.InterestGroup == -1 && !isFixedGroup)
+            // If a NetworkBehaviour spawns before its sibling NetworkIdentity.OnSpawn() has run
+            // (for example, worldgen/hatched critters or food), assign the identity eagerly so
+            // BehaviourId resolution uses the real NetId instead of 0.
+            var go = behaviour.GameObject;
+            if (behaviour.NetId == 0 && go != null && go.TryGetComponent<NetworkIdentity>(out var siblingIdentity) && siblingIdentity.NetId == 0)
             {
-                bool isMinionBroadcast = behaviour.GameObject != null
-                    && behaviour.GameObject.TryGetComponent<MinionIdentity>(out _)
-                    && behaviour is NativeSyncBehaviour nat
-                    && (nat.Native is NetworkTransform || nat.Native is StatusItemsSyncer);
-
-                if (!isMinionBroadcast)
-                {
-                    int worldId = behaviour.GetMyWorldId();
-                    if (worldId >= 0 && behaviour.GameObject != null)
-                    {
-                        int cell = Grid.PosToCell(behaviour.GameObject.transform.position);
-                        if (Grid.IsValidCell(cell))
-                            behaviour.InterestGroup = WorldChunkHelper.GetGroupId(worldId, cell);
-                    }
-                }
+                siblingIdentity.RegisterIdentity();
             }
+
+            TrackBehaviourObject(behaviour, go);
+            ReindexLookup(behaviour, behaviour.NetId);
+            AssignChunkInterestGroupIfNeeded(behaviour);
 
             IndexBehaviour(behaviour);
 
@@ -418,9 +410,8 @@ namespace ONI_Together.Networking.OxySync.Components
             if (behaviour is NativeSyncBehaviour native && native.Native != null)
                 _nativeToAdapter.Remove(native.Native);
 
-            var lookupKey = (behaviour.NetId, behaviour.BehaviourId);
-            if (_behaviourLookup.TryGetValue(lookupKey, out var current) && ReferenceEquals(current, behaviour))
-                _behaviourLookup.Remove(lookupKey);
+            _behaviourLookup.Remove(behaviour);
+            UntrackBehaviourObject(behaviour);
 
             RemoveBehaviourFromGroupIndex(behaviour, behaviour.InterestGroup);
             int fieldCount = behaviour.SyncVarCount;
@@ -587,6 +578,9 @@ namespace ONI_Together.Networking.OxySync.Components
             int netId = behaviour.NetId;
             if (netId == 0)
                 return 0;
+
+            if (!_behaviourLookup.IsIndexedAt(behaviour, netId))
+                ReindexLookup(behaviour, netId);
 
             int behaviourId = behaviour.BehaviourId;
             int changesCount = 0;
@@ -755,6 +749,8 @@ namespace ONI_Together.Networking.OxySync.Components
 
                 int netId = behaviour.NetId;
                 if (netId == 0) continue;
+                if (!Instance._behaviourLookup.IsIndexedAt(behaviour, netId))
+                    Instance.ReindexLookup(behaviour, netId);
                 int behaviourId = behaviour.BehaviourId;
 
                 behaviour.RefreshSyncVars();
@@ -798,25 +794,101 @@ namespace ONI_Together.Networking.OxySync.Components
             }
         }
 
-        private void ResolveBehaviourId(ISyncBehaviour behaviour)
+        private static int GetBaseBehaviourId(ISyncBehaviour behaviour)
         {
-            int netId = behaviour.NetId;
-            int id = behaviour.BehaviourId;
+            var type = behaviour.UnderlyingType;
+            if (type != null)
+                return DeterministicHash.Hash32(type.FullName ?? type.Name);
+            return behaviour.BehaviourId;
+        }
 
-            // A destroyed behaviour's entry is evicted, not stepped over: the reloaded object
-            // must keep the id the other side addresses. Only a live collision moves it.
-            while (_behaviourLookup.TryGetValue((netId, id), out var existing))
+        private void TrackBehaviourObject(ISyncBehaviour behaviour, GameObject go)
+        {
+            if (go == null) return;
+            int objectId = go.GetInstanceID();
+            if (_objectIdByBehaviour.TryGetValue(behaviour, out int prevId))
             {
-                if (existing == null || existing.IsDestroyed || ReferenceEquals(existing, behaviour)
-                    || (existing is NativeSyncBehaviour a && behaviour is NativeSyncBehaviour b && a.Native == b.Native))
-                {
-                    _behaviourLookup.Remove((netId, id));
-                    break;
-                }
-                id++;
+                if (prevId == objectId)
+                    return;
+                UntrackBehaviourObject(behaviour);
             }
+            _objectIdByBehaviour[behaviour] = objectId;
+            if (!_behavioursByObjectId.TryGetValue(objectId, out var list))
+            {
+                list = new List<ISyncBehaviour>(2);
+                _behavioursByObjectId[objectId] = list;
+            }
+            list.Add(behaviour);
+        }
 
-            behaviour.BehaviourId = id;
+        private void UntrackBehaviourObject(ISyncBehaviour behaviour)
+        {
+            if (!_objectIdByBehaviour.TryGetValue(behaviour, out int objectId))
+                return;
+            _objectIdByBehaviour.Remove(behaviour);
+            if (_behavioursByObjectId.TryGetValue(objectId, out var list))
+            {
+                list.Remove(behaviour);
+                if (list.Count == 0)
+                    _behavioursByObjectId.Remove(objectId);
+            }
+        }
+
+        private void ReindexLookup(ISyncBehaviour behaviour, int netId)
+        {
+            int baseId = GetBaseBehaviourId(behaviour);
+            behaviour.BehaviourId = _behaviourLookup.Index(behaviour, netId, baseId, b => b.IsDestroyed);
+        }
+
+        private void AssignChunkInterestGroupIfNeeded(ISyncBehaviour behaviour)
+        {
+            var behaviourType = behaviour.UnderlyingType;
+            bool isFixedGroup = behaviourType != null && IsFixedInterestGroupType(behaviourType);
+            if (behaviour.InterestGroup != -1 || isFixedGroup)
+                return;
+
+            var go = behaviour.GameObject;
+            bool isMinionBroadcast = go != null
+                && go.TryGetComponent<MinionIdentity>(out _)
+                && behaviour is NativeSyncBehaviour nat
+                && (nat.Native is NetworkTransform || nat.Native is StatusItemsSyncer);
+
+            if (isMinionBroadcast || go == null)
+                return;
+
+            int worldId = behaviour.GetMyWorldId();
+            if (worldId >= 0)
+            {
+                int cell = Grid.PosToCell(go.transform.position);
+                if (Grid.IsValidCell(cell))
+                    behaviour.InterestGroup = WorldChunkHelper.GetGroupId(worldId, cell);
+            }
+        }
+
+        private void HandleNetIdChanged(NetworkIdentity identity, int oldNetId, int newNetId)
+        {
+            if (identity == null || identity.gameObject == null)
+                return;
+
+            int objectId = identity.gameObject.GetInstanceID();
+            if (!_behavioursByObjectId.TryGetValue(objectId, out var list) || list.Count == 0)
+                return;
+
+            for (int i = 0; i < list.Count; i++)
+            {
+                var behaviour = list[i];
+                if (behaviour == null || behaviour.IsDestroyed)
+                    continue;
+
+                // Use the behaviour's own NetId in case a subclass overrides NetId with a custom ID.
+                int effectiveNetId = behaviour.NetId;
+                ReindexLookup(behaviour, effectiveNetId);
+
+                int prevGroup = behaviour.InterestGroup;
+                AssignChunkInterestGroupIfNeeded(behaviour);
+                if (prevGroup == -1 && behaviour.InterestGroup != -1)
+                    IndexBehaviour(behaviour);
+            }
         }
     }
 }

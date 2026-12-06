@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using HarmonyLib;
 using ONI_Together.DebugTools;
 using ONI_Together.Menus;
+using ONI_Together.Misc;
 using ONI_Together.Networking;
 using ONI_Together.Networking.Components;
 using ONI_Together.Networking.OxySync.Components;
@@ -28,8 +29,14 @@ namespace ONI_Together.Patches.Critters
 					if (__result == null || __result.HasTag(GameTags.BaseMinion))
 						return;
 
-					__result.AddOrGet<OxySyncEntityPositionHandler>();
+					var saveRoot = __result.GetComponent<SaveLoadRoot>();
+					if (saveRoot != null)
+						saveRoot.TryDeclareOptionalComponent<NetworkIdentity>();
+
+					// NetworkIdentity MUST be added before OxySyncEntityPositionHandler so OnSpawn()
+					// registers the NetId before OxySyncManager indexes the behaviour.
 					__result.AddOrGet<NetworkIdentity>();
+					__result.AddOrGet<OxySyncEntityPositionHandler>();
 					__result.AddOrGet<AnimStateSyncer>();
 					__result.AddOrGet<CreatureMultiplayerInitializer>();
 				}

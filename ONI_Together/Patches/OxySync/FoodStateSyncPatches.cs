@@ -1,5 +1,6 @@
 using HarmonyLib;
 using ONI_Together.Networking;
+using ONI_Together.Networking.Components;
 using ONI_Together.Networking.OxySync.StateMachines;
 using Shared.OxySync;
 using UnityEngine;
@@ -15,6 +16,7 @@ namespace ONI_Together.Patches.OxySync
                 return;
             if (__instance.IsNullOrDestroyed())
                 return;
+            __instance.gameObject.AddOrGet<NetworkIdentity>();
             __instance.gameObject.AddOrGet<RottableStateSyncer>();
             __instance.gameObject.AddOrGet<EdibleConsumptionSyncer>();
         }

@@ -1,5 +1,6 @@
 using KSerialization;
 using ONI_Together.DebugTools;
+using System;
 using System.IO;
 using Shared.Profiling;
 
@@ -8,6 +9,12 @@ namespace ONI_Together.Networking.Components
 	[SerializationConfig(MemberSerialization.OptIn)]
 	public class NetworkIdentity : KMonoBehaviour
 	{
+		/// <summary>
+		/// Fired whenever an instance transitions from an unassigned/old NetId to a new non-zero NetId
+		/// via <see cref="RegisterIdentity"/> or <see cref="OverrideNetId"/>.
+		/// </summary>
+		public static event Action<NetworkIdentity, int, int> OnNetIdChanged;
+
 		[Serialize]
 		public int NetId = 0;
 
@@ -28,6 +35,8 @@ namespace ONI_Together.Networking.Components
 
 			if (IsRegistered)
 				return;
+
+			int oldNetId = NetId;
 
 			if (Grid.WidthInCells == 0)
 			{
@@ -86,6 +95,9 @@ namespace ONI_Together.Networking.Components
 				// DebugConsole.Log($"[NetworkIdentity] Registered Existing NetId {NetId} for {gameObject.name}");
 			}
 			IsRegistered = true;
+
+			if (NetId != 0 && NetId != oldNetId)
+				OnNetIdChanged?.Invoke(this, oldNetId, NetId);
 		}
 
 		/// <summary>
@@ -95,6 +107,8 @@ namespace ONI_Together.Networking.Components
 		public void OverrideNetId(int netIdOverride)
 		{
 			using var _ = Profiler.Scope();
+
+			int oldNetId = NetId;
 
 			// Unregister old NetId only if this component still owns that registry slot
 			if (NetId != 0 && NetId != netIdOverride)
@@ -106,6 +120,9 @@ namespace ONI_Together.Networking.Components
 			// Re-register with new NetId
 			NetworkIdentityRegistry.RegisterOverride(this, netIdOverride);
 			IsRegistered = true;
+
+			if (NetId != oldNetId)
+				OnNetIdChanged?.Invoke(this, oldNetId, NetId);
 
 			//DebugConsole.Log($"[NetworkIdentity] Overridden NetId. New NetId = {NetId} for {gameObject.name}");
 		}

@@ -11,12 +11,24 @@ using Shared.Profiling;
 
 namespace ONI_Together.Patches.World
 {
+    internal static class StructureSyncIdentityHelper
+    {
+        public static void EnsureIdentity(UnityEngine.GameObject go)
+        {
+            if (go == null)
+                return;
+            var identity = go.AddOrGet<NetworkIdentity>();
+            if (identity.NetId == 0)
+                identity.RegisterIdentity();
+        }
+    }
+
     [HarmonyPatch(typeof(Battery), nameof(Battery.OnSpawn))]
     public static class BatterySpawnPatch
     {
         public static void Postfix(Battery __instance)
         {
-            //BatteryStateSyncer syncer = __instance.gameObject.AddOrGet<BatteryStateSyncer>();
+            StructureSyncIdentityHelper.EnsureIdentity(__instance.gameObject);
             __instance.gameObject.AddOrGet<BatterySyncer>();
         }
     }
@@ -26,6 +38,7 @@ namespace ONI_Together.Patches.World
     {
         public static void Postfix(Generator __instance)
         {
+            StructureSyncIdentityHelper.EnsureIdentity(__instance.gameObject);
             if (__instance.gameObject.TryGetComponent<EnergyGenerator>(out _))
             {
                 //EnergyGeneratorSyncer egenSyncer = __instance.gameObject.AddOrGet<EnergyGeneratorSyncer>();
@@ -48,7 +61,9 @@ namespace ONI_Together.Patches.World
         public static void Postfix(object __instance)
         {
             using var _ = Profiler.Scope();
-            ((KMonoBehaviour)__instance).gameObject.AddOrGet<StorageSyncer>();
+            var go = ((KMonoBehaviour)__instance).gameObject;
+            StructureSyncIdentityHelper.EnsureIdentity(go);
+            go.AddOrGet<StorageSyncer>();
         }
 
         [HarmonyTargetMethods]
@@ -84,6 +99,7 @@ namespace ONI_Together.Patches.World
         public static void Postfix(FlushToilet __instance)
         {
             using var _ = Profiler.Scope();
+            StructureSyncIdentityHelper.EnsureIdentity(__instance.gameObject);
             __instance.gameObject.AddOrGet<ToiletStructureSyncer>();
         }
     }
@@ -94,6 +110,7 @@ namespace ONI_Together.Patches.World
         public static void Postfix(Toilet __instance)
         {
             using var _ = Profiler.Scope();
+            StructureSyncIdentityHelper.EnsureIdentity(__instance.gameObject);
             __instance.gameObject.AddOrGet<ToiletStructureSyncer>();
         }
     }
@@ -104,6 +121,7 @@ namespace ONI_Together.Patches.World
         public static void Postfix(Reactor __instance)
         {
             using var _ = Profiler.Scope();
+            StructureSyncIdentityHelper.EnsureIdentity(__instance.gameObject);
             __instance.gameObject.AddOrGet<NuclearReactorSyncer>();
         }
     }

@@ -2,6 +2,7 @@
 using HarmonyLib;
 using ONI_Together.DebugTools;
 using ONI_Together.Networking.Packets.Architecture;
+using ONI_Together.Networking.Packets.World;
 using Shared.Profiling;
 using Steamworks;
 using UnityEngine;
@@ -10,6 +11,8 @@ namespace ONI_Together.Networking.Packets.Tools.Capture;
 
 public class CaptureToolPacket : IPacket
 {
+    public static bool ProcessingIncoming;
+
     private ulong        SenderId = MultiplayerSession.LocalUserID;
     private Vector2         Min;
     private Vector2         Max;
@@ -54,25 +57,37 @@ public class CaptureToolPacket : IPacket
     {
         using var _ = Profiler.Scope();
 
-        var priorityScreen = ToolMenu.Instance?.PriorityScreen;
-        if (priorityScreen == null)
-        {
-            DebugConsole.LogWarning("[CaptureToolPacket] PriorityScreen is null in OnDispatched; applying capture without overriding priority");
-            CaptureTool.MarkForCapture(Min, Max, true);
-            return;
-        }
-
-        Traverse        lastSelectedPriority = Traverse.Create(priorityScreen).Field("lastSelectedPriority");
-        PrioritySetting prioritySetting      = lastSelectedPriority.GetValue<PrioritySetting>();
-
-        lastSelectedPriority.SetValue(Priority);
+        bool prevProcessing = ProcessingIncoming;
+        bool prevPrioritize = PrioritizeStatePacket.IsApplying;
+        ProcessingIncoming = true;
+        PrioritizeStatePacket.IsApplying = true;
         try
         {
-            CaptureTool.MarkForCapture(Min, Max, true);
+            var priorityScreen = ToolMenu.Instance?.PriorityScreen;
+            if (priorityScreen == null)
+            {
+                DebugConsole.LogWarning("[CaptureToolPacket] PriorityScreen is null in OnDispatched; applying capture without overriding priority");
+                CaptureTool.MarkForCapture(Min, Max, true);
+                return;
+            }
+
+            Traverse        lastSelectedPriority = Traverse.Create(priorityScreen).Field("lastSelectedPriority");
+            PrioritySetting prioritySetting      = lastSelectedPriority.GetValue<PrioritySetting>();
+
+            lastSelectedPriority.SetValue(Priority);
+            try
+            {
+                CaptureTool.MarkForCapture(Min, Max, true);
+            }
+            finally
+            {
+                lastSelectedPriority.SetValue(prioritySetting);
+            }
         }
         finally
         {
-            lastSelectedPriority.SetValue(prioritySetting);
+            PrioritizeStatePacket.IsApplying = prevPrioritize;
+            ProcessingIncoming = prevProcessing;
         }
     }
 }

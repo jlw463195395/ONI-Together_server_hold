@@ -2,6 +2,7 @@
 using HarmonyLib;
 using ONI_Together.DebugTools;
 using ONI_Together.Networking.Packets.Architecture;
+using ONI_Together.Networking.Packets.World;
 using Shared.Profiling;
 using Steamworks;
 using UnityEngine;
@@ -10,6 +11,8 @@ namespace ONI_Together.Networking.Packets.Tools.Attack;
 
 public class AttackToolPacket : IPacket
 {
+    public static bool ProcessingIncoming;
+
     private ulong        SenderId = MultiplayerSession.LocalUserID;
     private Vector2         Min;
     private Vector2         Max;
@@ -54,25 +57,37 @@ public class AttackToolPacket : IPacket
     {
         using var _ = Profiler.Scope();
 
-        var priorityScreen = ToolMenu.Instance?.PriorityScreen;
-        if (priorityScreen == null)
-        {
-            DebugConsole.LogWarning("[AttackToolPacket] PriorityScreen is null in OnDispatched; applying attack without overriding priority");
-            AttackTool.MarkForAttack(Min, Max, true);
-            return;
-        }
-
-        Traverse        lastSelectedPriority = Traverse.Create(priorityScreen).Field("lastSelectedPriority");
-        PrioritySetting prioritySetting      = lastSelectedPriority.GetValue<PrioritySetting>();
-
-        lastSelectedPriority.SetValue(Priority);
+        bool prevProcessing = ProcessingIncoming;
+        bool prevPrioritize = PrioritizeStatePacket.IsApplying;
+        ProcessingIncoming = true;
+        PrioritizeStatePacket.IsApplying = true;
         try
         {
-            AttackTool.MarkForAttack(Min, Max, true);
+            var priorityScreen = ToolMenu.Instance?.PriorityScreen;
+            if (priorityScreen == null)
+            {
+                DebugConsole.LogWarning("[AttackToolPacket] PriorityScreen is null in OnDispatched; applying attack without overriding priority");
+                AttackTool.MarkForAttack(Min, Max, true);
+                return;
+            }
+
+            Traverse        lastSelectedPriority = Traverse.Create(priorityScreen).Field("lastSelectedPriority");
+            PrioritySetting prioritySetting      = lastSelectedPriority.GetValue<PrioritySetting>();
+
+            lastSelectedPriority.SetValue(Priority);
+            try
+            {
+                AttackTool.MarkForAttack(Min, Max, true);
+            }
+            finally
+            {
+                lastSelectedPriority.SetValue(prioritySetting);
+            }
         }
         finally
         {
-            lastSelectedPriority.SetValue(prioritySetting);
+            PrioritizeStatePacket.IsApplying = prevPrioritize;
+            ProcessingIncoming = prevProcessing;
         }
     }
 }

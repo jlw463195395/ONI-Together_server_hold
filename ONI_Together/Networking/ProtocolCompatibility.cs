@@ -73,7 +73,10 @@ namespace ONI_Together.Networking
 		// adds per-player colony defaults & policies (PlayerDefaultsStatePacket/RequestPacket: personal priorities, default forbidden consumables, Enable Proximity,
 		// Auto-Disinfect toggle/threshold, LogicAlarm pause/zoom scoping, Bionic per-owner schedules, management table owner filtering on Priorities/Consumables/Vitals/Skills),
 		// adds monotonic Version to PlayerResearchSnapshot (format v2), and fixes tool relay/slider leak/conduit/reactor/vitals/OxySync cleanup bugs.
-		public const int CurrentProtocolVersion = 20;
+		// Version 21 adds CritterOrderPacket for NetId-based attack (FactionAlignment.SetPlayerTargeted) and capture (Capturable.MarkForCapture)
+		// syncing across side-panel buttons, drag tools, and cancellations, and fixes OxySyncManager NetId==0 BehaviourId drift & NetId re-indexing
+		// alongside NetworkIdentity component ordering for critters, food, and structures.
+		public const int CurrentProtocolVersion = 21;
 
 		private static int? _packetFingerprint;
 		private static string _modVersion;

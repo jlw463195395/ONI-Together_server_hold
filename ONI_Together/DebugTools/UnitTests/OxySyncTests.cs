@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Text;
 using ONI_Together.Misc;
 using ONI_Together.Networking;
+using ONI_Together.Networking.Components;
 using ONI_Together.Networking.OxySync;
 using ONI_Together.Networking.OxySync.Components;
 using ONI_Together.Networking.OxySync.Packets;
@@ -1520,6 +1521,9 @@ namespace ONI_Together.DebugTools.UnitTests
             var go = new GameObject("MultiNetworkBehaviourTestObject");
             try
             {
+                var identity = go.AddComponent<NetworkIdentity>();
+                identity.OverrideNetId(unchecked((int)0x51A2B3C4));
+
                 const int count = 3;
                 var behaviours = new List<NetworkBehaviour>();
                 for (int i = 0; i < count; i++)
@@ -1550,6 +1554,44 @@ namespace ONI_Together.DebugTools.UnitTests
             finally
             {
                 UnityEngine.Object.Destroy(go);
+            }
+        }
+
+        [UnitTest(name: "Unassigned NetId=0 objects do not shift each other's BehaviourId", category: "OxySync")]
+        public static UnitTestResult SeparateObjectsWithZeroNetIdDoNotCollide()
+        {
+            var go1 = new GameObject("ZeroNetIdTestA");
+            var go2 = new GameObject("ZeroNetIdTestB");
+            try
+            {
+                var b1 = go1.AddComponent<FewSyncVarBehaviour>();
+                b1.OnSpawn();
+                var b2 = go2.AddComponent<FewSyncVarBehaviour>();
+                b2.OnSpawn();
+
+                if (b1.BehaviourId != b2.BehaviourId)
+                    return UnitTestResult.Fail(
+                        $"Expected identical base BehaviourId before NetId assignment, got {b1.BehaviourId} vs {b2.BehaviourId}");
+
+                var id1 = go1.AddComponent<NetworkIdentity>();
+                id1.OverrideNetId(unchecked((int)0x51A2B3D1));
+                var id2 = go2.AddComponent<NetworkIdentity>();
+                id2.OverrideNetId(unchecked((int)0x51A2B3D2));
+
+                if (b1.BehaviourId != b2.BehaviourId)
+                    return UnitTestResult.Fail(
+                        $"Expected identical BehaviourId after distinct NetIds, got {b1.BehaviourId} vs {b2.BehaviourId}");
+
+                if (!OxySyncManager.TryGetBehaviour(id1.NetId, b1.BehaviourId, out var f1) || f1 != b1
+                    || !OxySyncManager.TryGetBehaviour(id2.NetId, b2.BehaviourId, out var f2) || f2 != b2)
+                    return UnitTestResult.Fail("Re-indexed lookup failed after NetId assignment");
+
+                return UnitTestResult.Pass("Separate NetId=0 objects kept base BehaviourId and re-indexed cleanly");
+            }
+            finally
+            {
+                UnityEngine.Object.Destroy(go1);
+                UnityEngine.Object.Destroy(go2);
             }
         }
     }
