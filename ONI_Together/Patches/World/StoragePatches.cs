@@ -157,6 +157,7 @@ namespace ONI_Together.Patches.World
                     }
                     else
                     {
+                        bool isConstructableStorage = __instance.GetComponent<Constructable>() != null;
                         bool canCreate = itemNetId != 0
                             && pe != null
                             && pe.Mass > 0f
@@ -164,7 +165,7 @@ namespace ONI_Together.Patches.World
                             && storedGo.GetComponent<Health>() == null
                             && storedGo.GetComponent<MinionIdentity>() == null;
 
-                        if (identity != null && itemNetId != 0)
+                        if (identity != null && itemNetId != 0 && !isConstructableStorage)
                         {
                             identity.AnnouncedToClients = true;
                             identity.RemovalBroadcastSent = false;

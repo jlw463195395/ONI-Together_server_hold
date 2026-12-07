@@ -659,6 +659,26 @@ namespace ONI_Together.Patches.GamePatches
 	[HarmonyPatch(typeof(CharacterContainer), nameof(CharacterContainer.Reshuffle))]
 	public static class CharacterContainerReshufflePatch
 	{
+		private static int _lastReshuffleFrame = -1;
+		private static int _lastReshuffleContainerId = 0;
+
+		public static bool Prefix(CharacterContainer __instance)
+		{
+			if (__instance == null)
+				return true;
+			// DGSM2 attaches a reroll listener in ImmigrantScreen.Initialize before CharacterContainer.OnSpawn()
+			// appends vanilla's starter-pool listener, causing a single click to invoke Reshuffle twice 2ms apart.
+			// Block the duplicate same-frame invocation on the same card so DGSM2's locked roll isn't clobbered
+			// and CmdRefreshOptions is only sent once.
+			int frame = UnityEngine.Time.frameCount;
+			int id = __instance.GetInstanceID();
+			if (frame == _lastReshuffleFrame && id == _lastReshuffleContainerId)
+				return false;
+			_lastReshuffleFrame = frame;
+			_lastReshuffleContainerId = id;
+			return true;
+		}
+
 		public static void Postfix()
 		{
 			using var _ = Profiler.Scope();

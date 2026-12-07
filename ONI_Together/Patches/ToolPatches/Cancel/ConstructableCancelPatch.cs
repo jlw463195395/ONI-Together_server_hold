@@ -16,12 +16,16 @@ namespace ONI_Together.Patches.ToolPatches.Cancel
 	[HarmonyPatch(typeof(Constructable), "OnCancel")]
 	public static class ConstructableCancelPatch
 	{
+		private static int _lastFrame = -1;
+		private static readonly System.Collections.Generic.HashSet<int> _sentThisFrame = new System.Collections.Generic.HashSet<int>();
+
 		public static void Postfix(Constructable __instance)
 		{
 			using var _ = Profiler.Scope();
 
 			try
 			{
+				if (__instance == null) return;
 				if (!MultiplayerSession.InActiveSession) return;
 				if (BuildingActionPacket.ProcessingIncoming) return;
 				// Drag path already syncs via CancelPacket; skip here to avoid double-send.
@@ -29,7 +33,16 @@ namespace ONI_Together.Patches.ToolPatches.Cancel
 
 				var identity = __instance.GetComponent<NetworkIdentity>();
 				if (identity == null || identity.NetId == 0) return;
-				if (CommandGuards.Applying) return;
+				if (CommandGuards.Applying || CommandGuards.InLocalTool) return;
+
+				int frame = UnityEngine.Time.frameCount;
+				if (frame != _lastFrame)
+				{
+					_lastFrame = frame;
+					_sentThisFrame.Clear();
+				}
+				if (!_sentThisFrame.Add(__instance.GetInstanceID()))
+					return;
 				if (CommandClient.Routes)
 				{
 					BuildingActionCommandHandler.Send(__instance.gameObject, identity.NetId, BuildingActionKind.CancelConstruct);

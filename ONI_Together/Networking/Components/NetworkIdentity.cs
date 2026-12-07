@@ -89,6 +89,16 @@ namespace ONI_Together.Networking.Components
 						NetId = detId;
 					}
 				}
+				else if (GetComponent<CancellableMove>() != null)
+				{
+					// MovePickupablePlacer has no Building/Workable/PrimaryElement; derive a cell-deterministic NetId
+					// so host and client share the same NetId when changing priority (e.g. Yellow Alert !!) on the move marker.
+					int cell = Grid.PosToCell(gameObject);
+					if (Grid.IsValidCell(cell))
+					{
+						NetId = cell.GetHashCode() ^ Shared.Helpers.DeterministicHash.Hash32("MovePickupablePlacer") ^ ((int)ObjectLayer.MovePlacer).GetHashCode();
+					}
+				}
 				else
 				{
 					int detId = NetIdHelper.GetDeterministicEntityId(gameObject);

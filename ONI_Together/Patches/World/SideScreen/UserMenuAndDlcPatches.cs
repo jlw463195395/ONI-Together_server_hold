@@ -1,6 +1,8 @@
 using HarmonyLib;
+using ONI_Together.Commands;
 using ONI_Together.Networking;
 using ONI_Together.Networking.Components;
+using ONI_Together.Networking.OxySync.Components;
 using ONI_Together.Networking.Packets.World;
 using Shared.Profiling;
 using UnityEngine;
@@ -39,6 +41,8 @@ namespace ONI_Together.Patches.World.SideScreen
 		[System.ThreadStatic] private static int _dropAllOnSpawnDepth;
 		[System.ThreadStatic] private static int _carvableOnSpawnDepth;
 		[System.ThreadStatic] private static int _logicBroadcastSuppressDepth;
+		[System.ThreadStatic] private static int _demolishableOnSpawnDepth;
+		[System.ThreadStatic] private static int _geneShufflerRechargeDepth;
 
 		[HarmonyPatch(typeof(DropAllWorkable), "OnSpawn")]
 		public static class DropAllWorkable_OnSpawn_Patch
@@ -127,15 +131,29 @@ namespace ONI_Together.Patches.World.SideScreen
 			}
 		}
 
+		[HarmonyPatch(typeof(Demolishable), "OnSpawn")]
+		public static class Demolishable_OnSpawn_Patch
+		{
+			public static void Prefix() => _demolishableOnSpawnDepth++;
+			public static void Finalizer() { if (_demolishableOnSpawnDepth > 0) _demolishableOnSpawnDepth--; }
+		}
+
 		// --- Demolishable (POI ruins furniture / doors / lockers demolish & cancel) ---
 		[HarmonyPatch(typeof(Demolishable), nameof(Demolishable.QueueDemolition))]
 		public static class Demolishable_QueueDemolition_Patch
 		{
-			public static void Postfix(Demolishable __instance)
+			public static void Prefix(Demolishable __instance, out bool __state)
+			{
+				__state = __instance != null && __instance.isMarkedForDemolition;
+			}
+
+			public static void Postfix(Demolishable __instance, bool __state)
 			{
 				using var _ = Profiler.Scope();
 
-				if (BuildingConfigPacket.IsApplyingPacket || !MultiplayerSession.InActiveSession || __instance == null)
+				if (_demolishableOnSpawnDepth > 0 || BuildingConfigPacket.IsApplyingPacket || !MultiplayerSession.InActiveSession || __instance == null || !__instance.isSpawned)
+					return;
+				if (__state == __instance.isMarkedForDemolition)
 					return;
 
 				SideScreenSyncHelper.SendConfig(__instance.gameObject, "Demolishable", 1f, BuildingConfigType.Boolean);
@@ -145,11 +163,18 @@ namespace ONI_Together.Patches.World.SideScreen
 		[HarmonyPatch(typeof(Demolishable), nameof(Demolishable.CancelDemolition))]
 		public static class Demolishable_CancelDemolition_Patch
 		{
-			public static void Postfix(Demolishable __instance)
+			public static void Prefix(Demolishable __instance, out bool __state)
+			{
+				__state = __instance != null && __instance.isMarkedForDemolition;
+			}
+
+			public static void Postfix(Demolishable __instance, bool __state)
 			{
 				using var _ = Profiler.Scope();
 
-				if (BuildingConfigPacket.IsApplyingPacket || !MultiplayerSession.InActiveSession || __instance == null)
+				if (_demolishableOnSpawnDepth > 0 || BuildingConfigPacket.IsApplyingPacket || !MultiplayerSession.InActiveSession || __instance == null || !__instance.isSpawned)
+					return;
+				if (__state == __instance.isMarkedForDemolition)
 					return;
 
 				SideScreenSyncHelper.SendConfig(__instance.gameObject, "Demolishable", 0f, BuildingConfigType.Boolean);
@@ -164,7 +189,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				using var _ = Profiler.Scope();
 
-				if (BuildingConfigPacket.IsApplyingPacket || !MultiplayerSession.InActiveSession || __instance == null)
+				if (BuildingConfigPacket.IsApplyingPacket || !MultiplayerSession.InActiveSession || __instance == null || !__instance.isSpawned)
 					return;
 
 				SideScreenSyncHelper.SendConfig(__instance.gameObject, "Dumpable", __instance.isMarkedForDumping ? 1f : 0f, BuildingConfigType.Boolean);
@@ -175,11 +200,24 @@ namespace ONI_Together.Patches.World.SideScreen
 		[HarmonyPatch(typeof(HarvestDesignatable), nameof(HarvestDesignatable.SetHarvestWhenReady))]
 		public static class HarvestDesignatable_SetHarvestWhenReady_Patch
 		{
-			public static void Postfix(HarvestDesignatable __instance, bool state)
+			public static void Prefix(HarvestDesignatable __instance, out bool __state)
+			{
+				__state = __instance != null && __instance.HarvestWhenReady;
+			}
+
+			public static void Postfix(HarvestDesignatable __instance, bool state, bool __state)
 			{
 				using var _ = Profiler.Scope();
 
-				if (BuildingConfigPacket.IsApplyingPacket || !MultiplayerSession.InActiveSession || __instance == null)
+				if (BuildingConfigPacket.IsApplyingPacket || PlantLifecycleSyncer.IsApplyingState
+					|| CommandGuards.Applying || CommandGuards.InLocalTool
+					|| !MultiplayerSession.InActiveSession || __instance == null || !__instance.isSpawned)
+					return;
+				if (__state == state)
+					return;
+				// Host Growing plants already replicate HarvestWhenReady reliably via PlantSyncer [SyncVar];
+				// skipping redundant host-side Growing SM auto-resets avoids 50+ BuildingConfigPacket floods.
+				if (MultiplayerSession.IsHost && __instance.GetComponent<PlantSyncer>() != null)
 					return;
 
 				SideScreenSyncHelper.SendConfig(__instance.gameObject, "HarvestWhenReady", state ? 1f : 0f, BuildingConfigType.Boolean);
@@ -194,7 +232,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				using var _ = Profiler.Scope();
 
-				if (BuildingConfigPacket.IsApplyingPacket || !MultiplayerSession.InActiveSession || __instance == null)
+				if (BuildingConfigPacket.IsApplyingPacket || !MultiplayerSession.InActiveSession || __instance == null || !__instance.isSpawned)
 					return;
 
 				SideScreenSyncHelper.SendConfig(__instance.gameObject, "Repairable", 1f, BuildingConfigType.Boolean);
@@ -208,14 +246,14 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				using var _ = Profiler.Scope();
 
-				if (BuildingConfigPacket.IsApplyingPacket || !MultiplayerSession.InActiveSession || __instance == null)
+				if (BuildingConfigPacket.IsApplyingPacket || !MultiplayerSession.InActiveSession || __instance == null || !__instance.isSpawned)
 					return;
 
 				SideScreenSyncHelper.SendConfig(__instance.gameObject, "Repairable", 0f, BuildingConfigType.Boolean);
 			}
 		}
 
-		// --- Desalinator (empty salt button) ---
+		// --- Desalinator (empty salt button; ignore state-machine auto transitions & cleanup on unspawned buildings) ---
 		[HarmonyPatch(typeof(Desalinator.StatesInstance), nameof(Desalinator.StatesInstance.CreateEmptyChore))]
 		public static class Desalinator_CreateEmptyChore_Patch
 		{
@@ -223,7 +261,11 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				using var _ = Profiler.Scope();
 
-				if (BuildingConfigPacket.IsApplyingPacket || !MultiplayerSession.InActiveSession || __instance == null)
+				if (BuildingConfigPacket.IsApplyingPacket || !MultiplayerSession.InActiveSession
+					|| __instance == null || __instance.master == null || !__instance.master.isSpawned
+					|| !__instance.IsRunning())
+					return;
+				if (MultiplayerSession.IsClient && __instance.gameObject.IsNullOrDestroyed())
 					return;
 
 				SideScreenSyncHelper.SendConfig(__instance.gameObject, "DesalinatorEmpty", 1f, BuildingConfigType.Boolean);
@@ -237,7 +279,11 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				using var _ = Profiler.Scope();
 
-				if (BuildingConfigPacket.IsApplyingPacket || !MultiplayerSession.InActiveSession || __instance == null)
+				if (BuildingConfigPacket.IsApplyingPacket || !MultiplayerSession.InActiveSession
+					|| __instance == null || __instance.master == null || !__instance.master.isSpawned
+					|| !__instance.IsRunning())
+					return;
+				if (MultiplayerSession.IsClient && __instance.gameObject.IsNullOrDestroyed())
 					return;
 
 				SideScreenSyncHelper.SendConfig(__instance.gameObject, "DesalinatorEmpty", 0f, BuildingConfigType.Boolean);
@@ -428,15 +474,29 @@ namespace ONI_Together.Patches.World.SideScreen
 			}
 		}
 
+		[HarmonyPatch(typeof(GeneShuffler), nameof(GeneShuffler.Recharge))]
+		public static class GeneShuffler_Recharge_GuardPatch
+		{
+			public static void Prefix() => _geneShufflerRechargeDepth++;
+			public static void Finalizer() { if (_geneShufflerRechargeDepth > 0) _geneShufflerRechargeDepth--; }
+		}
+
 		// --- GeneShuffler (Neural Vacillator recharge request) ---
 		[HarmonyPatch(typeof(GeneShuffler), nameof(GeneShuffler.RequestRecharge))]
 		public static class GeneShuffler_RequestRecharge_Patch
 		{
-			public static void Postfix(GeneShuffler __instance, bool request)
+			public static void Prefix(GeneShuffler __instance, out bool __state)
+			{
+				__state = __instance != null && __instance.RechargeRequested;
+			}
+
+			public static void Postfix(GeneShuffler __instance, bool request, bool __state)
 			{
 				using var _ = Profiler.Scope();
 
-				if (BuildingConfigPacket.IsApplyingPacket || !MultiplayerSession.InActiveSession || __instance == null)
+				if (_geneShufflerRechargeDepth > 0 || BuildingConfigPacket.IsApplyingPacket || !MultiplayerSession.InActiveSession || __instance == null || !__instance.isSpawned)
+					return;
+				if (__state == request)
 					return;
 
 				SideScreenSyncHelper.SendConfig(__instance.gameObject, "GeneShufflerRecharge", request ? 1f : 0f, BuildingConfigType.Boolean);

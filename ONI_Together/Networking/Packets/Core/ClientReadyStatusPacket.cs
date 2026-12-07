@@ -144,6 +144,17 @@ namespace ONI_Together.Networking.Packets.Core
 				});
 			}
 
+			if (Status == ClientReadyState.Ready)
+			{
+				// Send feature flags, shared-universe ownership, player defaults, commands, and rocket state
+				// BEFORE RefreshReadyState() broadcasts AllClientsReadyPacket to drop the client loading overlay,
+				// preventing a ~600ms window where UI tables treat other players' worlds as unowned.
+				ONI_Together.Networking.Synchronization.FeatureFlags.OnClientReady(SenderId);
+				ONI_Together.SharedUniverse.HomeClaimService.OnClientReady(SenderId);
+				ONI_Together.Commands.CommandHost.OnClientReady(SenderId);
+				ONI_Together.Rockets.RocketCraftStateSync.OnClientReady(SenderId);
+			}
+
 			bool allReady = ReadyManager.IsEveryoneReady();
 			DebugConsole.Log($"[ClientReadyStatusPacket] Is everyone ready? {allReady}");
 			if (!allReady)
@@ -151,14 +162,6 @@ namespace ONI_Together.Networking.Packets.Core
 				ReadyManager.RefreshScreen();
 			}
 			ReadyManager.RefreshReadyState();
-			if (Status == ClientReadyState.Ready)
-			{
-				// Feature switches first: the rocket roster and flight state below are ignored by a client whose switch is off.
-				ONI_Together.Networking.Synchronization.FeatureFlags.OnClientReady(SenderId);
-				ONI_Together.SharedUniverse.HomeClaimService.OnClientReady(SenderId);
-				ONI_Together.Commands.CommandHost.OnClientReady(SenderId);
-				ONI_Together.Rockets.RocketCraftStateSync.OnClientReady(SenderId);
-			}
 		}
 	}
 }

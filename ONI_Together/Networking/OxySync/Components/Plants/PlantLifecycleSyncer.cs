@@ -52,11 +52,27 @@ namespace ONI_Together.Networking.OxySync.Components
 
         public override void OnSpawn()
         {
+            // Set NetId and InterestGroup BEFORE base.OnSpawn() so OxySyncManager registers
+            // this behaviour under a non-zero deterministic NetId (BehaviourLookupIndex rejects 0).
+            NetId = Shared.Helpers.DeterministicHash.Hash32(nameof(PlantLifecycleSyncer));
+            InterestGroup = -1;
             base.OnSpawn();
             Instance = this;
-            InterestGroup = -1;
             _initializationTime = Time.unscaledTime;
             _initialized = true;
+        }
+
+        public static void RegisterNetId(GameObject parent = null)
+        {
+            var root = parent == null ? Game.Instance.gameObject : parent;
+            if (Instance == null)
+            {
+                var syncerRoot = new GameObject("PlantLifecycleSyncer");
+                syncerRoot.transform.SetParent(root.transform);
+                Instance = syncerRoot.AddComponent<PlantLifecycleSyncer>();
+            }
+            Instance.NetId = Shared.Helpers.DeterministicHash.Hash32(nameof(PlantLifecycleSyncer));
+            Instance.InterestGroup = -1;
         }
 
         public override void OnCleanUp()
@@ -291,9 +307,11 @@ namespace ONI_Together.Networking.OxySync.Components
         {
             using var _ = Profiler.Scope();
 
+            bool prevApplyingConfig = ONI_Together.Networking.Packets.World.BuildingConfigPacket.IsApplyingPacket;
             try
             {
                 IsApplyingState = true;
+                ONI_Together.Networking.Packets.World.BuildingConfigPacket.IsApplyingPacket = true;
                 return SpawnOrUpdatePlant(data);
             }
             catch (System.Exception ex)
@@ -304,6 +322,7 @@ namespace ONI_Together.Networking.OxySync.Components
             finally
             {
                 IsApplyingState = false;
+                ONI_Together.Networking.Packets.World.BuildingConfigPacket.IsApplyingPacket = prevApplyingConfig;
             }
         }
 
@@ -311,9 +330,11 @@ namespace ONI_Together.Networking.OxySync.Components
         {
             using var _ = Profiler.Scope();
 
+            bool prevApplyingConfig = ONI_Together.Networking.Packets.World.BuildingConfigPacket.IsApplyingPacket;
             try
             {
                 IsApplyingState = true;
+                ONI_Together.Networking.Packets.World.BuildingConfigPacket.IsApplyingPacket = true;
                 return RemovePlant(data);
             }
             catch (System.Exception ex)
@@ -324,6 +345,7 @@ namespace ONI_Together.Networking.OxySync.Components
             finally
             {
                 IsApplyingState = false;
+                ONI_Together.Networking.Packets.World.BuildingConfigPacket.IsApplyingPacket = prevApplyingConfig;
             }
         }
 

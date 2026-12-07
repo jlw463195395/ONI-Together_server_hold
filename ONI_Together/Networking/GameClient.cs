@@ -150,6 +150,7 @@ namespace ONI_Together.Networking
 		{
 			using var _ = Profiler.Scope();
 
+			MultiplayerSession.InActiveSession = false;
 			NetworkConfig.TransportClient.Disconnect();
 		}
 

@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using ONI_Together.DebugTools;
+using ONI_Together.Networking;
 using PeterHan.PLib.UI;
 using Shared.SharedUniverse;
 using UnityEngine;
@@ -53,6 +54,51 @@ namespace ONI_Together.SharedUniverse
 			if (!string.IsNullOrEmpty(local))
 				return local;
 			return PerPlayerOwnership.StartWorldOwner() ?? string.Empty;
+		}
+
+		/// <summary>True when the local player is allowed to mutate per-player defaults for <paramref name="ownerKey"/>.</summary>
+		public static bool CanEditOwner(string ownerKey)
+		{
+			if (string.IsNullOrEmpty(ownerKey))
+				return false;
+			if (!MultiplayerSession.InActiveSession)
+				return true;
+			if (MultiplayerSession.IsClient && HomeClaimClient.State.Info == null)
+				return false;
+			string local = PerPlayerOwnership.LocalKey;
+			if (string.IsNullOrEmpty(local))
+				return false;
+			return string.Equals(ownerKey, local, System.StringComparison.Ordinal);
+		}
+
+		/// <summary>True when bulk edits (column header / reset / cascade) may touch this duplicant.</summary>
+		public static bool CanEditMinion(GameObject go)
+		{
+			if (!IsPerPlayerActive)
+				return true;
+			if (go == null)
+				return false;
+			if (MultiplayerSession.IsClient && HomeClaimClient.State.Info == null)
+				return false;
+			int worldId = go.GetMyWorldId();
+			if (PerPlayerOwnership.IsOtherPlayersHome(worldId))
+				return false;
+			return IsMinionVisible(go);
+		}
+
+		/// <summary>True when bulk edits (column header / reset / cascade) may touch this assignable identity.</summary>
+		public static bool CanEditMinion(IAssignableIdentity identity)
+		{
+			if (!IsPerPlayerActive)
+				return true;
+			if (identity == null)
+				return false;
+			if (MultiplayerSession.IsClient && HomeClaimClient.State.Info == null)
+				return false;
+			int worldId = WorldIdOfIdentity(identity);
+			if (worldId >= 0 && PerPlayerOwnership.IsOtherPlayersHome(worldId))
+				return false;
+			return IsMinionVisible(identity);
 		}
 
 		public static void SetView(string view)

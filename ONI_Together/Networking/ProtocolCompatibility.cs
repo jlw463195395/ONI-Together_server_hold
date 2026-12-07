@@ -80,7 +80,12 @@ namespace ONI_Together.Networking
 		// creation sync, removes localized GetProperName() and IEEE-754 float Mass/Temperature bits from NetIdHelper deterministic entity IDs,
 		// appends IsDefaultForBionics to ScheduleAddPacket, preserves CongenitalTrait + reroll generation guards on PrintingPod options,
 		// and ships comprehensive CoreCLR .NET 10, side-screen/UserMenu/DLC1-5, viewport/sim, rocket/Quick-SL, hot-path CPU/GC, and memory-leak fixes.
-		public const int CurrentProtocolVersion = 22;
+		// Version 23 fixes the multithreaded PlayerDefaultsState.TryResolve() Dictionary crash in Chore.Precondition.Context.SetPriority,
+		// gives PlantLifecycleSyncer a deterministic non-zero NetId on Game.Instance so plant/branch RPCs are no longer dropped,
+		// fixes NetIdHelper.GetDeterministicWorkableId PrefabID XOR cancellation & workTime race + PlantablePlot final-cell deposit timing,
+		// adds deterministic NetId & Layer 44 fallback for MovePickupablePlacer yellow-alert hauling, fixes BuildingComplete.WasReplaced() tile deletion,
+		// hardens per-player priority/consumables isolation & ClientReady ordering, and eliminates duplicate drag/reshuffle/SideScreen packet bursts.
+		public const int CurrentProtocolVersion = 23;
 
 		private static int? _packetFingerprint;
 		private static string _modVersion;

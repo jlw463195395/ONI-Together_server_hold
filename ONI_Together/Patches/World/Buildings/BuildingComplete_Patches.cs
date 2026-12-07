@@ -53,6 +53,10 @@ namespace ONI_Together.Patches.World.Buildings
                         return;
                     if (__instance == null || __instance.Def == null)
                         return;
+                    if (__instance.WasReplaced())
+                        return; // replacement sends BuildCompletePacket which already deletes the old tile and builds the new one
+                    if (__instance.TryGetComponent<Deconstructable>(out var deconstructable) && deconstructable.HasBeenDestroyed)
+                        return; // DeconstructablePatch already sent DeconstructCompletePacket
                     if (ONI_Together.Rockets.RocketAssemblySync.OwnsDestruction(__instance.gameObject))
                         return; // removed by a rocket op that clients replay; by now the module above holds this cell
 

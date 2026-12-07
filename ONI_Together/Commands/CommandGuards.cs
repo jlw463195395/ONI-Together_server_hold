@@ -22,6 +22,7 @@ namespace ONI_Together.Commands
 			private readonly bool _applying;
 			private readonly bool _prioritize;
 			private readonly bool _buildingAction;
+			private readonly bool _buildingConfig;
 			private readonly bool _clearable;
 			private bool _done;
 
@@ -30,9 +31,11 @@ namespace ONI_Together.Commands
 				_applying = applying;
 				_prioritize = PrioritizeStatePacket.IsApplying;
 				_buildingAction = BuildingActionPacket.ProcessingIncoming;
+				_buildingConfig = BuildingConfigPacket.IsApplyingPacket;
 				_clearable = ClearableActionPacket.ProcessingIncoming;
 				PrioritizeStatePacket.IsApplying = true;
 				BuildingActionPacket.ProcessingIncoming = true;
+				BuildingConfigPacket.IsApplyingPacket = true;
 				if (applying)
 				{
 					ClearableActionPacket.ProcessingIncoming = true;
@@ -51,6 +54,7 @@ namespace ONI_Together.Commands
 				_done = true;
 				PrioritizeStatePacket.IsApplying = _prioritize;
 				BuildingActionPacket.ProcessingIncoming = _buildingAction;
+				BuildingConfigPacket.IsApplyingPacket = _buildingConfig;
 				if (_applying)
 				{
 					ClearableActionPacket.ProcessingIncoming = _clearable;

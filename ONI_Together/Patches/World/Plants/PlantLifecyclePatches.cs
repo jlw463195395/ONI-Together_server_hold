@@ -2,6 +2,7 @@ using HarmonyLib;
 using ONI_Together.Networking;
 using ONI_Together.Networking.Components;
 using ONI_Together.Networking.OxySync.Components;
+using ONI_Together.Networking.Packets.World;
 using Shared.Profiling;
 using UnityEngine;
 
@@ -10,28 +11,93 @@ namespace ONI_Together.Patches.World.Plants
 	[HarmonyPatch]
 	internal static class PlantLifecyclePatches
 	{
-		[HarmonyPatch(typeof(PlantablePlot), nameof(PlantablePlot.SpawnOccupyingObject))]
-		private static class PlantablePlot_SpawnOccupyingObject_Patch
+		/// <summary>
+		/// Patch SingleEntityReceptacle.OnDepositObject instead of PlantablePlot.SpawnOccupyingObject:
+		/// SpawnOccupyingObject runs BEFORE ConfigureOccupyingObject (RegisterWithPlant -> SetHarvestWhenReady)
+		/// and BEFORE PositionOccupyingObject() moves the plant from the farm tile cell to its final cell (+1 row).
+		/// Suppressing BuildingConfigPacket during deposit prevents premature plot-cell HarvestWhenReady packets,
+		/// and re-deriving the plant's deterministic NetId at its final cell before BroadcastSpawn eliminates
+		/// the +1978 cell offset mismatch.
+		/// </summary>
+		[HarmonyPatch(typeof(SingleEntityReceptacle), "OnDepositObject")]
+		private static class SingleEntityReceptacle_OnDepositObject_Patch
 		{
-			private static void Postfix(PlantablePlot __instance, GameObject __result)
+			private static void Prefix(SingleEntityReceptacle __instance, out (bool Guarded, bool PrevApplying) __state)
+			{
+				__state = default;
+				if (__instance is not PlantablePlot)
+					return;
+				__state = (true, BuildingConfigPacket.IsApplyingPacket);
+				BuildingConfigPacket.IsApplyingPacket = true;
+			}
+
+			private static void Postfix(SingleEntityReceptacle __instance)
 			{
 				using var _ = Profiler.Scope();
 
+				if (__instance is not PlantablePlot plot)
+					return;
 				if (!MultiplayerSession.IsHostInSession)
 					return;
-				if (!PlantLifecycleSyncer.CanBroadcast)
-					return;
-				if (__result == null || PlantLifecycleSyncer.IsApplyingState)
-					return;
-				if (__result.GetComponent<EntityPreview>() != null)
-					return;
-				if (!__result.TryGetComponent<KPrefabID>(out var kpid) || kpid == null)
-					return;
-				if (__result.GetComponent<Growing>() == null && !kpid.HasTag(GameTags.Plant))
+				if (!PlantLifecycleSyncer.CanBroadcast || PlantLifecycleSyncer.IsApplyingState)
 					return;
 
-				PlantLifecycleSyncer.Instance?.BroadcastSpawn(__result, __instance);
+				var occupant = plot.Occupant;
+				if (occupant == null || occupant.GetComponent<EntityPreview>() != null)
+					return;
+				if (!occupant.TryGetComponent<KPrefabID>(out var kpid) || kpid == null)
+					return;
+				if (occupant.GetComponent<Growing>() == null && !kpid.HasTag(GameTags.Plant))
+					return;
+
+				// PositionOccupyingObject() has now placed the plant at its final cell; refresh its deterministic NetId
+				// if it was previously registered at the plot's tile cell during SpawnOccupyingObject -> SetActive(true).
+				if (occupant.TryGetComponent<NetworkIdentity>(out var identity) && identity != null)
+				{
+					int finalDetId = occupant.GetComponent<Workable>() != null
+						? NetIdHelper.GetDeterministicWorkableId(occupant)
+						: NetIdHelper.GetDeterministicEntityId(occupant);
+					if (finalDetId != 0 && identity.NetId != finalDetId)
+						identity.OverrideNetId(finalDetId);
+				}
+
+				PlantLifecycleSyncer.Instance?.BroadcastSpawn(occupant, plot);
 			}
+
+			private static void Finalizer((bool Guarded, bool PrevApplying) __state)
+			{
+				if (__state.Guarded)
+					BuildingConfigPacket.IsApplyingPacket = __state.PrevApplying;
+			}
+		}
+
+		// Prevent client-side environmental plant deaths / uproots from diverging from host
+		// (e.g. Nature Reserve wild plant count mismatch). Host is authoritative via PlantLifecycleSyncer.RpcRemovePlant.
+		[HarmonyPatch(typeof(TemperatureVulnerable), nameof(TemperatureVulnerable.SlicedSim1000ms))]
+		private static class TemperatureVulnerable_ClientSuppress_Patch
+		{
+			private static bool Prefix(TemperatureVulnerable __instance) =>
+				!MultiplayerSession.IsClient || __instance == null || __instance.GetComponent<Uprootable>() == null;
+		}
+
+		[HarmonyPatch(typeof(PressureVulnerable), nameof(PressureVulnerable.SlicedSim1000ms))]
+		private static class PressureVulnerable_ClientSuppress_Patch
+		{
+			private static bool Prefix(PressureVulnerable __instance) =>
+				!MultiplayerSession.IsClient || __instance == null || __instance.GetComponent<Uprootable>() == null;
+		}
+
+		[HarmonyPatch(typeof(DrowningMonitor), nameof(DrowningMonitor.CheckDrowning))]
+		private static class DrowningMonitor_PlantClientSuppress_Patch
+		{
+			private static bool Prefix(DrowningMonitor __instance) =>
+				!MultiplayerSession.IsClient || __instance == null || __instance.GetComponent<Uprootable>() == null;
+		}
+
+		[HarmonyPatch(typeof(UprootedMonitor), nameof(UprootedMonitor.OnGroundChanged))]
+		private static class UprootedMonitor_ClientSuppress_Patch
+		{
+			private static bool Prefix() => !MultiplayerSession.IsClient;
 		}
 
 		[HarmonyPatch(typeof(Growing), nameof(Growing.OnSpawn))]

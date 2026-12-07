@@ -30,8 +30,11 @@ namespace ONI_Together.SharedUniverse
 		[Serialize] private List<string> forbiddenTags = new List<string>();
 
 		private PlayerDefaultsSaveData _saved;
-		private bool _resolved;
-		private bool _shared;
+		private PlayerDefaultsSnapshot _pendingHostSnapshot;
+		private readonly object _resolveLock = new object();
+		private volatile bool _resolved;
+		private volatile bool _shared;
+		private int _mainThreadId;
 		private int _cachedOwnershipVersion = -1;
 		private int _cachedModelVersion = -1;
 		private int _cachedUniformOwnershipVersion = -1;
@@ -42,6 +45,28 @@ namespace ONI_Together.SharedUniverse
 		private bool _uniformAutoDisinfect;
 		private bool _uniformAutoEnabled;
 		private int _uniformAutoMinGerms;
+
+		// Immutable snapshot published on the main thread for lock-free worker-thread reads
+		// inside Chore.Precondition.Context.SetPriority (MultithreadedCollectChoreContext).
+		internal sealed class ThreadSafeAdvancedSnapshot
+		{
+			public static readonly ThreadSafeAdvancedSnapshot Inactive = new ThreadSafeAdvancedSnapshot(false, true, false, null);
+
+			public readonly bool IsPerPlayer;
+			public readonly bool IsUniform;
+			public readonly bool UniformValue;
+			public readonly bool[] PerWorld;
+
+			public ThreadSafeAdvancedSnapshot(bool isPerPlayer, bool isUniform, bool uniformValue, bool[] perWorld)
+			{
+				IsPerPlayer = isPerPlayer;
+				IsUniform = isUniform;
+				UniformValue = uniformValue;
+				PerWorld = perWorld;
+			}
+		}
+
+		private volatile ThreadSafeAdvancedSnapshot _advancedSnapshot = ThreadSafeAdvancedSnapshot.Inactive;
 
 		// O(1) hot-path caches indexed by worldId (0..255), rebuilt only on ownership or model version change.
 		private readonly bool[] _worldAdvancedCache = new bool[256];
@@ -61,6 +86,28 @@ namespace ONI_Together.SharedUniverse
 
 		public static bool Active => Instance != null && Instance.IsPerPlayer;
 
+		internal bool IsMainThread => _mainThreadId != 0 && System.Threading.Thread.CurrentThread.ManagedThreadId == _mainThreadId;
+
+		internal static ThreadSafeAdvancedSnapshot GetThreadSafeAdvancedSnapshot()
+		{
+			var inst = Instance;
+			return inst != null ? inst._advancedSnapshot : ThreadSafeAdvancedSnapshot.Inactive;
+		}
+
+		internal void EnsureSnapshotReadyOnMainThread()
+		{
+			if (_mainThreadId == 0)
+				_mainThreadId = System.Threading.Thread.CurrentThread.ManagedThreadId;
+			if (!_resolved && !TryResolve())
+				return;
+			if (!_shared)
+			{
+				_advancedSnapshot = ThreadSafeAdvancedSnapshot.Inactive;
+				return;
+			}
+			EnsureUniformCache();
+		}
+
 		static PlayerDefaultsState()
 		{
 			PerPlayerOwnership.OnOwnershipChanged += () => Instance?.InvalidateWorldCache();
@@ -69,7 +116,15 @@ namespace ONI_Together.SharedUniverse
 		public override void OnPrefabInit()
 		{
 			base.OnPrefabInit();
+			_mainThreadId = System.Threading.Thread.CurrentThread.ManagedThreadId;
 			Instance = this;
+		}
+
+		public override void OnSpawn()
+		{
+			base.OnSpawn();
+			_mainThreadId = System.Threading.Thread.CurrentThread.ManagedThreadId;
+			EnsureSnapshotReadyOnMainThread();
 		}
 
 		public override void OnCleanUp()
@@ -159,30 +214,48 @@ namespace ONI_Together.SharedUniverse
 		{
 			if (_resolved)
 				return true;
-			var universe = SharedUniverseState.Instance;
-			var immigration = Immigration.Instance;
-			var cm = ClusterManager.Instance;
-			if (universe == null || Game.Instance == null || SaveGame.Instance == null
-				|| immigration == null || !immigration.isSpawned
-				|| cm == null || cm.WorldContainers == null || cm.WorldContainers.Count == 0)
+			// Never run Unity / Dictionary initialization on GlobalJobManager worker threads.
+			if (_mainThreadId != 0 && System.Threading.Thread.CurrentThread.ManagedThreadId != _mainThreadId)
 				return false;
-			IsAuthority = !WorldImmigrationState.IsClientRoleNow();
-			Model.Restore(_saved);
-			_shared = universe.IsSharedUniverse;
-
-			// Migrate legacy saves (no saved per-player defaults yet) BEFORE setting _resolved = true
-			// so reading vanilla Immigration defaults cannot recurse into our Harmony prefix.
-			if (IsAuthority && _shared && (_saved == null || !_saved.HasData))
+			lock (_resolveLock)
 			{
-				string seedOwner = PerPlayerOwnership.StartWorldOwner();
-				if (string.IsNullOrEmpty(seedOwner) && !SharedUniverseSettings.IsDedicatedServer)
-					seedOwner = PerPlayerOwnership.LocalKey;
-				if (!string.IsNullOrEmpty(seedOwner))
-					SeedEntryFromVanilla(seedOwner);
+				if (_resolved)
+					return true;
+				var universe = SharedUniverseState.Instance;
+				var immigration = Immigration.Instance;
+				var cm = ClusterManager.Instance;
+				if (universe == null || Game.Instance == null || SaveGame.Instance == null
+					|| immigration == null || !immigration.isSpawned
+					|| cm == null || cm.WorldContainers == null || cm.WorldContainers.Count == 0)
+					return false;
+				IsAuthority = !WorldImmigrationState.IsClientRoleNow();
+				Model.Restore(_saved);
+				_shared = universe.IsSharedUniverse;
+
+				if (!IsAuthority && _pendingHostSnapshot != null)
+				{
+					Model.ApplySnapshot(_pendingHostSnapshot);
+					_pendingHostSnapshot = null;
+				}
+
+				// Migrate legacy saves (no saved per-player defaults yet) BEFORE setting _resolved = true
+				// so reading vanilla Immigration defaults cannot recurse into our Harmony prefix.
+				if (IsAuthority && _shared && (_saved == null || !_saved.HasData))
+				{
+					string seedOwner = PerPlayerOwnership.StartWorldOwner();
+					if (string.IsNullOrEmpty(seedOwner) && !SharedUniverseSettings.IsDedicatedServer)
+						seedOwner = PerPlayerOwnership.LocalKey;
+					if (!string.IsNullOrEmpty(seedOwner))
+						SeedEntryFromVanilla(seedOwner);
+				}
+				_resolved = true;
+				InvalidateWorldCache();
+				if (_shared)
+					EnsureUniformCache();
+				else
+					_advancedSnapshot = ThreadSafeAdvancedSnapshot.Inactive;
+				return true;
 			}
-			_resolved = true;
-			InvalidateWorldCache();
-			return true;
 		}
 
 		private void SeedEntryFromVanilla(string ownerKey)
@@ -215,8 +288,14 @@ namespace ONI_Together.SharedUniverse
 			}
 		}
 
-		internal static void BeginApplyForOwner(string ownerKey) => _scopedApplyOwner = ownerKey;
-		internal static void EndApplyForOwner() => _scopedApplyOwner = null;
+		internal static string CurrentScopedOwner => _scopedApplyOwner;
+		internal static string BeginApplyForOwner(string ownerKey)
+		{
+			string prev = _scopedApplyOwner;
+			_scopedApplyOwner = ownerKey;
+			return prev;
+		}
+		internal static void EndApplyForOwner(string previous = null) => _scopedApplyOwner = previous;
 
 		/// <summary>Owner to read/write when Immigration methods run (spawned minion's owner during delivery, else viewed table owner).</summary>
 		public static string ResolveActiveOwner()
@@ -245,6 +324,10 @@ namespace ONI_Together.SharedUniverse
 			_cachedUniformModelVersion = -1;
 			_cachedUniformWorldCount = -1;
 			Array.Clear(_worldCachePopulated, 0, _worldCachePopulated.Length);
+			if (_resolved && _shared && IsMainThread)
+				EnsureUniformCache();
+			else if (!_shared)
+				_advancedSnapshot = ThreadSafeAdvancedSnapshot.Inactive;
 		}
 
 		private void EnsureUniformCache()
@@ -264,6 +347,7 @@ namespace ONI_Together.SharedUniverse
 			bool advAllSame = true, advRef = false;
 			bool autoAllSame = true, autoEnRef = true;
 			int autoGermsRef = PlayerDefaultsEntry.DefaultMinGermCount;
+			bool[] perWorldCopy = null;
 
 			if (worlds != null)
 			{
@@ -293,6 +377,20 @@ namespace ONI_Together.SharedUniverse
 			_uniformAutoDisinfect = !first && autoAllSame;
 			_uniformAutoEnabled = autoEnRef;
 			_uniformAutoMinGerms = autoGermsRef;
+
+			if (!_uniformAdv && worlds != null)
+			{
+				perWorldCopy = new bool[_worldAdvancedCache.Length];
+				for (int i = 0; i < worlds.Count; i++)
+				{
+					var w = worlds[i];
+					if (w != null && w.id >= 0 && w.id < perWorldCopy.Length)
+						perWorldCopy[w.id] = _worldAdvancedCache[w.id];
+				}
+			}
+			_advancedSnapshot = _shared
+				? new ThreadSafeAdvancedSnapshot(true, _uniformAdv, _uniformAdvValue, perWorldCopy)
+				: ThreadSafeAdvancedSnapshot.Inactive;
 		}
 
 		public bool TryGetUniformAdvanced(out bool adv)
@@ -324,11 +422,11 @@ namespace ONI_Together.SharedUniverse
 				return;
 
 			string owner = ResolvePolicyOwnerForWorld(worldId);
-			bool fallbackAdv = Game.Instance != null && Game.Instance.advancedPersonalPriorities;
 			bool fallbackAuto = SaveGame.Instance == null || SaveGame.Instance.enableAutoDisinfect;
 			int fallbackGerms = SaveGame.Instance != null ? SaveGame.Instance.minGermCountForDisinfect : PlayerDefaultsEntry.DefaultMinGermCount;
 
-			_worldAdvancedCache[worldId] = Model.GetAdvancedPersonalPriorities(owner, fallbackAdv);
+			// Align missing-entry fallback with GetAdvancedPersonalPriorities (default false, never host's Game.advancedPersonalPriorities).
+			_worldAdvancedCache[worldId] = Model.GetAdvancedPersonalPriorities(owner, false);
 			Model.GetAutoDisinfect(owner, out bool autoDis, out int minGerms, fallbackAuto, fallbackGerms);
 			_worldAutoDisinfectCache[worldId] = autoDis;
 			_worldMinGermsCache[worldId] = minGerms;
@@ -476,11 +574,23 @@ namespace ONI_Together.SharedUniverse
 		{
 			if (!IsAuthority || !IsPerPlayer || req == null)
 				return;
+			string senderKey = null;
+			bool hasSenderKey = req.SenderId != 0 && PlayerIdentityService.TryGetPlayerKey(req.SenderId, out senderKey)
+				&& PlayerDefaultsModel.TryNormalizeOwner(senderKey, out senderKey);
+
 			string owner = req.OwnerKey;
-			if (string.IsNullOrEmpty(owner) && !PlayerIdentityService.TryGetPlayerKey(req.SenderId, out owner))
-				return;
+			if (string.IsNullOrEmpty(owner) && hasSenderKey)
+				owner = senderKey;
 			if (!PlayerDefaultsModel.TryNormalizeOwner(owner, out string key))
 				return;
+
+			// Enforce per-player isolation: remote clients may only edit their own PlayerDefaults entry.
+			if (req.SenderId != 0 && req.SenderId != MultiplayerSession.HostUserID && hasSenderKey
+				&& !string.Equals(key, senderKey, StringComparison.Ordinal))
+			{
+				DebugConsole.LogWarning($"[PerPlayer] Rejected cross-player PlayerDefaults request {req.Action} from {PlayerKey.Abbreviate(senderKey)} targeting {PlayerKey.Abbreviate(key)}.");
+				return;
+			}
 
 			bool changed = false;
 			bool refreshDisinfect = false;
@@ -509,6 +619,7 @@ namespace ONI_Together.SharedUniverse
 
 			if (changed)
 			{
+				DebugConsole.Log($"[PerPlayer] Applied PlayerDefaults {req.Action} ({req.Key}={req.IntValue}/{req.BoolValue}) for {PlayerKey.Abbreviate(key)}.");
 				NotifyAndBroadcast();
 				if (refreshDisinfect)
 					RefreshHostAutoDisinfectables();
@@ -517,8 +628,17 @@ namespace ONI_Together.SharedUniverse
 
 		internal void ApplyHostSnapshot(PlayerDefaultsSnapshot snapshot)
 		{
-			TryResolve();
-			if (IsAuthority || snapshot == null)
+			if (snapshot == null)
+				return;
+			if (!TryResolve())
+			{
+				// Save snapshot until TryResolve() completes so Model.Restore(_saved) cannot overwrite it.
+				if (!WorldImmigrationState.IsClientRoleNow())
+					return;
+				_pendingHostSnapshot = snapshot;
+				return;
+			}
+			if (IsAuthority)
 				return;
 			if (!Model.ApplySnapshot(snapshot))
 				return;

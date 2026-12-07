@@ -45,12 +45,16 @@ namespace ONI_Together.Networking.Packets.Tools.Deconstruct
 					// Material drops are host authoritative. Running the full deconstruction
 					// path again can access storage after cleanup (the coat rack crash).
 					go.DeleteObject();
+					if (Grid.Objects[Cell, ObjectLayer] == go)
+						Grid.Objects[Cell, ObjectLayer] = null;
 				}
 			}
 			else if (go.GetComponent<BuildingComplete>() != null || go.GetComponent<Constructable>() != null)
 			{
 				DebugConsole.Log($"[DeconstructCompletePacket] Removing destroyed building at cell {Cell} on objectlayer {ObjectLayer} on client.");
 				go.DeleteObject();
+				if (Grid.Objects[Cell, ObjectLayer] == go)
+					Grid.Objects[Cell, ObjectLayer] = null;
 			}
 		}
 	}

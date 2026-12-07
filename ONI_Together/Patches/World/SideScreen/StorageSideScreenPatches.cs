@@ -135,55 +135,8 @@ namespace ONI_Together.Patches.World.SideScreen
 		}
 	}
 
-	/// <summary>
-	/// Sync fabricator recipe queue changes
-	/// </summary>
-	[HarmonyPatch(typeof(ComplexFabricator), nameof(ComplexFabricator.SetRecipeQueueCount))]
-	public static class ComplexFabricator_SetRecipeQueueCount_Patch
-	{
-	public static void Postfix(ComplexFabricator __instance, ComplexRecipe recipe, int count)
-		{
-			using var _ = Profiler.Scope();
-
-			try
-			{
-				DebugConsole.Log($"[ComplexFabricator] SetRecipeQueueCount Postfix called: recipe={recipe?.id ?? "null"}, count={count}");
-
-				if (BuildingConfigPacket.IsApplyingPacket)
-				{
-					DebugConsole.Log($"[ComplexFabricator] Ignoring sync - IsApplyingPacket=true");
-					return;
-				}
-				if (!MultiplayerSession.InActiveSession)
-				{
-					DebugConsole.Log($"[ComplexFabricator] Not in session, skipping sync");
-					return;
-				}
-
-				var identity = __instance.gameObject.AddOrGet<NetworkIdentity>();
-				identity.RegisterIdentity();
-
-				// Use recipe ID hash and pack count into Value
-				var packet = new BuildingConfigPacket
-				{
-					NetId = identity.NetId,
-					Cell = Grid.PosToCell(__instance.gameObject),
-					ConfigHash = Shared.Helpers.DeterministicHash.Hash32(recipe.id),
-					Value = count,
-					ConfigType = BuildingConfigType.RecipeQueue
-				};
-
-				DebugConsole.Log($"[ComplexFabricator] Sending recipe={recipe.id}, count={count}, NetId={identity.NetId}, Hash={packet.ConfigHash}");
-
-				if (MultiplayerSession.IsHost) PacketSender.SendToAllClients(packet);
-				else PacketSender.SendToHost(packet);
-			}
-			catch (System.Exception ex)
-			{
-				DebugConsole.Log($"[ComplexFabricator] ERROR in Postfix: {ex.Message}");
-			}
-		}
-	}
+	// ComplexFabricator.SetRecipeQueueCount is patched in ComplexFabricatorSideScreenPatches.cs
+	// (removed duplicate patch here that caused every recipe queue edit to send/apply twice).
 
 	/// <summary>
 	/// Sync FoodStorage SpicedFoodOnly toggle (seasoned food only option on Refrigerator)

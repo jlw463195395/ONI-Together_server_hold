@@ -34,7 +34,7 @@ namespace ONI_Together.Networking.OxySync.Components.Tools
             return false;
         }
 
-        private void MoveToLocation(int targetNetId, int targetCell)
+        private bool MoveToLocation(int targetNetId, int targetCell)
         {
             DebugConsole.Log($"[MoveToLocationToolSyncer] RpcMoveToLocation sync to move targetNetId {targetNetId} to cell {targetCell}");
             if (NetworkIdentityRegistry.TryGet(targetNetId, out var go) && go != null)
@@ -47,18 +47,23 @@ namespace ONI_Together.Networking.OxySync.Components.Tools
                 {
                     nav.GetSMI<MoveToLocationMonitor.Instance>()?.MoveToLocation(targetCell);
                     DebugConsole.Log($"[MoveToLocationToolSyncer] Navigator with NetId {targetNetId} moved to {targetCell}");
-                    return;
+                    return true;
                 }
 
                 if (go.TryGetComponent(out Movable movable) && movable != null)
                 {
                     movable.MoveToLocation(targetCell);
+                    // Eagerly register deterministic NetId on the spawned MovePickupablePlacer so side-panel
+                    // priority changes (including Yellow Alert !!) resolve immediately on both host and clients.
+                    var placer = Grid.IsValidCell(targetCell) ? Grid.Objects[targetCell, (int)ObjectLayer.MovePlacer] : null;
+                    placer?.GetNetIdentity();
                     DebugConsole.Log($"[MoveToLocationToolSyncer] Movable with NetId {targetNetId} moved to {targetCell}");
-                    return;
+                    return true;
                 }
             }
 
             DebugConsole.LogWarning($"[MoveToLocationToolSyncer] No Navigator/Movable found on entity with NetId {targetNetId}");
+            return false;
         }
 
         public static MoveToLocationToolSyncer Instance { get; private set; }
@@ -142,9 +147,10 @@ namespace ONI_Together.Networking.OxySync.Components.Tools
         [Command]
         private void CmdHostMoveToLocation(int targetNetId, int targetCell)
         {
-            MoveToLocation(targetNetId, targetCell);
+            if (!MoveToLocation(targetNetId, targetCell))
+                return;
 
-            // MoveToLocation would not trigger the MoveToLocationTool.SetMoveToLocation Prifix. Directly call to sync
+            // MoveToLocation would not trigger the MoveToLocationTool.SetMoveToLocation Prefix. Directly call to sync
             CallClientRpc(nameof(RpcMoveToLocation), targetNetId, targetCell);
         }
 

@@ -66,13 +66,40 @@ namespace ONI_Together.Networking.Packets.World
 						prioritizable = identity.GetComponent<Prioritizable>();
 					}
 
-					// Fallback lookup by cell for items/pickupables if NetId is 0 or unmapped
+					// Fallback lookup by cell: check MovePickupablePlacer (Layer 44) first, then scan Pickupables list
+					// without clobbering unrelated items when NetId was non-zero.
 					if (prioritizable == null && Grid.IsValidCell(p.Cell))
 					{
-						var pickupableGo = Grid.Objects[p.Cell, (int)ObjectLayer.Pickupables];
-						if (pickupableGo != null)
+						var movePlacerGo = Grid.Objects[p.Cell, (int)ObjectLayer.MovePlacer];
+						if (movePlacerGo != null)
 						{
-							prioritizable = pickupableGo.GetComponent<Prioritizable>();
+							var placerId = movePlacerGo.GetExistingNetIdentity();
+							if (p.NetId == 0 || placerId == null || placerId.NetId == 0 || placerId.NetId == p.NetId)
+								prioritizable = movePlacerGo.GetComponent<Prioritizable>();
+						}
+
+						if (prioritizable == null)
+						{
+							var pickupableGo = Grid.Objects[p.Cell, (int)ObjectLayer.Pickupables];
+							if (pickupableGo != null && pickupableGo.TryGetComponent<Pickupable>(out var pickupable))
+							{
+								var item = pickupable.objectLayerListItem;
+								int guard = 0;
+								while (item != null && guard++ < 4096)
+								{
+									var itemGo = item.gameObject;
+									item = item.nextItem;
+									if (itemGo == null)
+										continue;
+									var itemId = itemGo.GetExistingNetIdentity();
+									if (p.NetId == 0 || (itemId != null && itemId.NetId == p.NetId))
+									{
+										prioritizable = itemGo.GetComponent<Prioritizable>();
+										if (prioritizable != null)
+											break;
+									}
+								}
+							}
 						}
 					}
 

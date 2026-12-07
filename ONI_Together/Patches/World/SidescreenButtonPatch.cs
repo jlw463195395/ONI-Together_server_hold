@@ -155,11 +155,24 @@ namespace ONI_Together.Patches.World
 					t => t == typeof(IceMachine));
 			}
 
-			public static void Postfix(object __instance, FewOptionSideScreen.IFewOptionSideScreen.Option option)
+			public static void Prefix(object __instance, FewOptionSideScreen.IFewOptionSideScreen.Option option, out bool __state)
+			{
+				__state = false;
+				if (BuildingConfigPacket.IsApplyingPacket || !MultiplayerSession.InActiveSession || __instance == null)
+					return;
+				var go = ResolveTargetGameObject(__instance);
+				if (go == null || !go.TryGetComponent<KMonoBehaviour>(out var mb) || !mb.isSpawned)
+					return;
+				if (__instance is FewOptionSideScreen.IFewOptionSideScreen few && few.GetSelectedOption() == option.tag)
+					return;
+				__state = true;
+			}
+
+			public static void Postfix(object __instance, FewOptionSideScreen.IFewOptionSideScreen.Option option, bool __state)
 			{
 				using var _ = Profiler.Scope();
 
-				if (BuildingConfigPacket.IsApplyingPacket || !MultiplayerSession.InActiveSession || __instance == null)
+				if (!__state || BuildingConfigPacket.IsApplyingPacket || !MultiplayerSession.InActiveSession || __instance == null)
 					return;
 
 				var go = ResolveTargetGameObject(__instance);

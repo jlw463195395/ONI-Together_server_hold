@@ -32,7 +32,7 @@ namespace ONI_Together.Commands
 		public static System.IDisposable Filters(FilteredDragTool tool, ICollection<string> on)
 		{
 			var filters = tool != null ? tool.currentFilters : null;
-			if (filters == null || on == null || on.Count == 0)
+			if (filters == null || on == null)
 				return None;
 			var saved = new ToolParameterMenu.ToggleState[filters.Length];
 			for (int i = 0; i < filters.Length; i++)

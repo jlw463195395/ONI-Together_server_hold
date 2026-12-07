@@ -88,7 +88,16 @@ namespace ONI_Together.Networking.OxySync.Components
 		private void OnHarvestWhenReadyChanged(bool oldValue, bool newValue)
 		{
 			if (_harvest == null || _harvest.HarvestWhenReady == newValue) return;
-			_harvest.SetHarvestWhenReady(newValue);
+			bool prevApplying = ONI_Together.Networking.Packets.World.BuildingConfigPacket.IsApplyingPacket;
+			ONI_Together.Networking.Packets.World.BuildingConfigPacket.IsApplyingPacket = true;
+			try
+			{
+				_harvest.SetHarvestWhenReady(newValue);
+			}
+			finally
+			{
+				ONI_Together.Networking.Packets.World.BuildingConfigPacket.IsApplyingPacket = prevApplying;
+			}
 		}
 
 		private void OnMarkedForHarvestChanged(bool oldValue, bool newValue)

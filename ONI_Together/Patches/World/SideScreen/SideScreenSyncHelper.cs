@@ -20,12 +20,19 @@ namespace ONI_Together.Patches.World.SideScreen
 			SyncSliderChange(target.gameObject, value, sliderIndex);
 		}
 
+		private static bool CanSendNow()
+		{
+			if (BuildingConfigPacket.IsApplyingPacket) return false;
+			if (!MultiplayerSession.InActiveSession) return false;
+			if (MultiplayerSession.IsClient && GameClient.State != ONI_Together.Networking.States.ClientState.InGame) return false;
+			return true;
+		}
+
 		public static void SyncSliderChange(GameObject target, float value, int sliderIndex = 0)
 		{
 			using var _ = Profiler.Scope();
 
-			if (BuildingConfigPacket.IsApplyingPacket) return;
-			if (!MultiplayerSession.InActiveSession) return;
+			if (!CanSendNow()) return;
 			if (target == null) return;
 
 			var identity = target.AddOrGet<NetworkIdentity>();
@@ -49,8 +56,7 @@ namespace ONI_Together.Patches.World.SideScreen
 		{
 			using var _ = Profiler.Scope();
 
-			if (BuildingConfigPacket.IsApplyingPacket) return;
-			if (!MultiplayerSession.InActiveSession) return;
+			if (!CanSendNow()) return;
 			if (target == null) return;
 
 			var identity = target.AddOrGet<NetworkIdentity>();
@@ -76,8 +82,7 @@ namespace ONI_Together.Patches.World.SideScreen
 		{
 			using var _ = Profiler.Scope();
 
-			if (BuildingConfigPacket.IsApplyingPacket) return;
-			if (!MultiplayerSession.InActiveSession) return;
+			if (!CanSendNow()) return;
 			if (target == null) return;
 
 			var identity = target.AddOrGet<NetworkIdentity>();
@@ -100,8 +105,7 @@ namespace ONI_Together.Patches.World.SideScreen
 		{
 			using var _ = Profiler.Scope();
 
-			if (BuildingConfigPacket.IsApplyingPacket) return;
-			if (!MultiplayerSession.InActiveSession) return;
+			if (!CanSendNow()) return;
 			if (target == null) return;
 
 			var identity = target.AddOrGet<NetworkIdentity>();
@@ -124,8 +128,7 @@ namespace ONI_Together.Patches.World.SideScreen
 		{
 			using var _ = Profiler.Scope();
 
-			if (BuildingConfigPacket.IsApplyingPacket) return;
-			if (!MultiplayerSession.InActiveSession) return;
+			if (!CanSendNow()) return;
 			if (target == null) return;
 
 			var identity = target.AddOrGet<NetworkIdentity>();
@@ -148,8 +151,7 @@ namespace ONI_Together.Patches.World.SideScreen
 		{
 			using var _ = Profiler.Scope();
 
-			if (BuildingConfigPacket.IsApplyingPacket) return;
-			if (!MultiplayerSession.InActiveSession) return;
+			if (!CanSendNow()) return;
 			if (target == null) return;
 
 			var identity = target.AddOrGet<NetworkIdentity>();
@@ -172,8 +174,7 @@ namespace ONI_Together.Patches.World.SideScreen
 		{
 			using var _ = Profiler.Scope();
 
-			if (BuildingConfigPacket.IsApplyingPacket) return;
-			if (!MultiplayerSession.InActiveSession) return;
+			if (!CanSendNow()) return;
 			if (target == null) return;
 
 			var identity = target.GetNetIdentity();

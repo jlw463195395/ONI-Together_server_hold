@@ -281,6 +281,7 @@ namespace ONI_Together.Networking.Transport.Lan
             using var _ = Profiler.Scope();
 
             _serverPeer = null;
+            MultiplayerSession.InActiveSession = false;
 
             OnClientDisconnected?.Invoke();
             MultiplayerSession.ConnectedPlayers.Clear();
@@ -356,6 +357,7 @@ namespace ONI_Together.Networking.Transport.Lan
             _serverPeer = null;
             _connectedEventDelivered = false;
             _client = null;
+            MultiplayerSession.InActiveSession = false;
 
             while (_incomingPackets.TryDequeue(out var _)) { }
         }

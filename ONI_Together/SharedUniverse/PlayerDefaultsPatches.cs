@@ -27,10 +27,13 @@ namespace ONI_Together.SharedUniverse
 		[System.ThreadStatic]
 		private static int _deliverDepth;
 
-		// Per-frame consumer worldId cache for Chore.Precondition.Context.SetPriority hot path.
-		private static ChoreConsumerState _lastChoreConsumer;
-		private static int _lastChoreConsumerFrame = -1;
-		private static int _lastChoreConsumerWorld = -1;
+		[System.ThreadStatic]
+		private static int _cascadeDepth;
+
+		// Main-thread context published right before ChoreProvider.CollectChores dispatches
+		// MultithreadedCollectChoreContext worker threads, so worker threads never call Unity APIs.
+		private static volatile ChoreConsumerState _activeCollectConsumer;
+		private static volatile int _activeCollectWorldId = -1;
 
 		static PlayerDefaultsPatches()
 		{
@@ -81,6 +84,8 @@ namespace ONI_Together.SharedUniverse
 				string owner = PlayerDefaultsState.ResolveActiveOwner();
 				if (string.IsNullOrEmpty(owner))
 					return true;
+				if (string.IsNullOrEmpty(PlayerDefaultsState.CurrentScopedOwner) && !TableOwnerUi.CanEditOwner(owner))
+					return false;
 				state.SetPersonalPriority(owner, group, value);
 				return false;
 			}
@@ -97,6 +102,8 @@ namespace ONI_Together.SharedUniverse
 				string owner = PlayerDefaultsState.ResolveActiveOwner();
 				if (string.IsNullOrEmpty(owner))
 					return true;
+				if (string.IsNullOrEmpty(PlayerDefaultsState.CurrentScopedOwner) && !TableOwnerUi.CanEditOwner(owner))
+					return false;
 				state.ResetPersonalPriorities(owner);
 				return false;
 			}
@@ -105,22 +112,36 @@ namespace ONI_Together.SharedUniverse
 		[HarmonyPatch(typeof(Immigration), nameof(Immigration.ApplyDefaultPersonalPriorities))]
 		internal static class Immigration_ApplyDefaultPersonalPriorities_Patch
 		{
-			public static void Prefix(GameObject minion, out string __state)
+			public struct ApplyScopeState
 			{
-				__state = null;
+				public bool Pushed;
+				public string PreviousOwner;
+				public string EffectiveOwner;
+			}
+
+			public static void Prefix(GameObject minion, out ApplyScopeState __state)
+			{
+				__state = default;
 				if (!PlayerDefaultsState.Active || minion == null)
 					return;
+				string existing = PlayerDefaultsState.CurrentScopedOwner;
+				if (!string.IsNullOrEmpty(existing))
+				{
+					__state.EffectiveOwner = existing;
+					return;
+				}
 				string owner = PerPlayerOwnership.OwnerOf(minion);
 				if (string.IsNullOrEmpty(owner))
 					owner = PerPlayerOwnership.StartWorldOwner();
 				if (!string.IsNullOrEmpty(owner))
 				{
-					__state = owner;
-					PlayerDefaultsState.BeginApplyForOwner(owner);
+					__state.Pushed = true;
+					__state.PreviousOwner = PlayerDefaultsState.BeginApplyForOwner(owner);
+					__state.EffectiveOwner = owner;
 				}
 			}
 
-			public static void Postfix(GameObject minion, string __state)
+			public static void Postfix(GameObject minion, ApplyScopeState __state)
 			{
 				// Only initialize new-minion default consumables during MinionStartingStats.Deliver;
 				// JobsTableScreen Reset also calls ApplyDefaultPersonalPriorities and must NOT wipe food permissions!
@@ -137,9 +158,9 @@ namespace ONI_Together.SharedUniverse
 				if (minion.TryGetComponent<ConsumableConsumer>(out var consumer) && consumer != null)
 				{
 					consumer.forbiddenTagSet.Clear();
-					if (!state.IsAuthority || string.IsNullOrEmpty(__state))
+					if (!state.IsAuthority || string.IsNullOrEmpty(__state.EffectiveOwner))
 						return;
-					if (state.Model.TryGet(__state, out var entry) && entry.ForbiddenConsumables.Count > 0)
+					if (state.Model.TryGet(__state.EffectiveOwner, out var entry) && entry.ForbiddenConsumables.Count > 0)
 					{
 						foreach (string tagName in entry.ForbiddenConsumables)
 						{
@@ -168,7 +189,53 @@ namespace ONI_Together.SharedUniverse
 				}
 			}
 
-			public static void Finalizer() => PlayerDefaultsState.EndApplyForOwner();
+			public static void Finalizer(ApplyScopeState __state)
+			{
+				if (__state.Pushed)
+					PlayerDefaultsState.EndApplyForOwner(__state.PreviousOwner);
+			}
+		}
+
+		// POI / auto-pilot spawners call Immigration.ApplyDefaultPersonalPriorities BEFORE positioning
+		// the newly spawned minion away from (0,0,0); scope the spawner's own world owner around them.
+		[HarmonyPatch(typeof(CryoTank), nameof(CryoTank.DropContents))]
+		internal static class CryoTank_DropContents_OwnerScope_Patch
+		{
+			public static void Prefix(CryoTank __instance, out (bool Pushed, string Prev) __state)
+			{
+				__state = default;
+				if (!PlayerDefaultsState.Active || __instance == null)
+					return;
+				string owner = PerPlayerOwnership.OwnerOf(__instance.gameObject);
+				if (!string.IsNullOrEmpty(owner))
+					__state = (true, PlayerDefaultsState.BeginApplyForOwner(owner));
+			}
+
+			public static void Finalizer((bool Pushed, string Prev) __state)
+			{
+				if (__state.Pushed)
+					PlayerDefaultsState.EndApplyForOwner(__state.Prev);
+			}
+		}
+
+		[HarmonyPatch(typeof(AutoRocketUtility), nameof(AutoRocketUtility.AddPilot))]
+		internal static class AutoRocketUtility_AddPilot_OwnerScope_Patch
+		{
+			public static void Prefix(RocketControlStation station, out (bool Pushed, string Prev) __state)
+			{
+				__state = default;
+				if (!PlayerDefaultsState.Active || station == null)
+					return;
+				string owner = PerPlayerOwnership.OwnerOf(station.gameObject);
+				if (!string.IsNullOrEmpty(owner))
+					__state = (true, PlayerDefaultsState.BeginApplyForOwner(owner));
+			}
+
+			public static void Finalizer((bool Pushed, string Prev) __state)
+			{
+				if (__state.Pushed)
+					PlayerDefaultsState.EndApplyForOwner(__state.Prev);
+			}
 		}
 
 		// ---- 2. ConsumablesTableScreen Default row per-player isolation ----
@@ -266,6 +333,8 @@ namespace ONI_Together.SharedUniverse
 				string owner = TableOwnerUi.ViewedOwnerOrLocal();
 				if (string.IsNullOrEmpty(owner))
 					return true;
+				if (!TableOwnerUi.CanEditOwner(owner))
+					return false;
 				bool currentlyForbidden = state.IsConsumableForbidden(owner, col.consumable_info.ConsumableId);
 				col.on_set_action(widget_go, currentlyForbidden ? TableScreen.ResultValues.True : TableScreen.ResultValues.False);
 				return false;
@@ -281,14 +350,24 @@ namespace ONI_Together.SharedUniverse
 				if (state == null || !state.IsPerPlayer || __instance == null || widget_go == null)
 					return true;
 				TableRow row = __instance.GetWidgetRow(widget_go);
-				if (row == null || row.rowType != TableRow.RowType.Default)
+				if (row == null)
 					return true;
+				if (row.rowType != TableRow.RowType.Default)
+				{
+					// Mid-coroutine view switch guard: never cascade-edit another player's home duplicants.
+					if ((row.rowType == TableRow.RowType.Minion || row.rowType == TableRow.RowType.StoredMinon)
+						&& _cascadeDepth > 0 && !TableOwnerUi.CanEditMinion(row.GetIdentity()))
+						return false;
+					return true;
+				}
 				var col = __instance.GetWidgetColumn(widget_go) as ConsumableInfoTableColumn;
 				if (col?.consumable_info == null)
 					return true;
 				string owner = TableOwnerUi.ViewedOwnerOrLocal();
 				if (string.IsNullOrEmpty(owner))
 					return true;
+				if (!TableOwnerUi.CanEditOwner(owner))
+					return false;
 
 				bool permitted = new_value == TableScreen.ResultValues.True || new_value == TableScreen.ResultValues.ConditionalGroup;
 				state.SetConsumablePermitted(owner, col.consumable_info.ConsumableId, permitted);
@@ -308,44 +387,94 @@ namespace ONI_Together.SharedUniverse
 
 		// ---- 3. Enable Proximity (Game.Instance.advancedPersonalPriorities) per-player ----
 
+		[HarmonyPatch(typeof(ChoreProvider), nameof(ChoreProvider.CollectChores))]
+		internal static class ChoreProvider_CollectChores_SnapshotPatch
+		{
+			public static void Prefix(ChoreConsumerState consumer_state, out (ChoreConsumerState PrevConsumer, int PrevWorld) __state)
+			{
+				__state = (_activeCollectConsumer, _activeCollectWorldId);
+				PlayerDefaultsState.Instance?.EnsureSnapshotReadyOnMainThread();
+				_activeCollectConsumer = consumer_state;
+				_activeCollectWorldId = consumer_state?.gameObject != null ? consumer_state.gameObject.GetMyWorldId() : -1;
+			}
+
+			public static void Finalizer((ChoreConsumerState PrevConsumer, int PrevWorld) __state)
+			{
+				_activeCollectConsumer = __state.PrevConsumer;
+				_activeCollectWorldId = __state.PrevWorld;
+			}
+		}
+
 		[HarmonyPatch(typeof(Chore.Precondition.Context), nameof(Chore.Precondition.Context.SetPriority))]
 		internal static class ChoreContext_SetPriority_Patch
 		{
 			public static void Postfix(ref Chore.Precondition.Context __instance, Chore chore)
 			{
-				var state = PlayerDefaultsState.Instance;
-				if (state == null || !state.IsPerPlayer || chore == null)
+				if (chore == null)
+					return;
+				// Lock-free read of immutable snapshot published on the main thread; safe on GlobalJobManager/FastJobs workers.
+				var snap = PlayerDefaultsState.GetThreadSafeAdvancedSnapshot();
+				if (!snap.IsPerPlayer)
 					return;
 				bool adv;
-				if (state.TryGetUniformAdvanced(out adv))
+				if (snap.IsUniform)
 				{
-					if (Game.Instance != null && adv == Game.Instance.advancedPersonalPriorities)
-						return;
+					adv = snap.UniformValue;
 				}
 				else
 				{
-					var consumerState = __instance.consumerState;
-					if (consumerState == null)
+					var perWorld = snap.PerWorld;
+					if (perWorld == null)
 						return;
-					int frame = Time.frameCount;
-					int worldId;
-					if (ReferenceEquals(consumerState, _lastChoreConsumer) && _lastChoreConsumerFrame == frame)
+					int worldId = -1;
+					var consumerState = __instance.consumerState;
+					if (consumerState != null && ReferenceEquals(consumerState, _activeCollectConsumer))
 					{
-						worldId = _lastChoreConsumerWorld;
+						worldId = _activeCollectWorldId;
 					}
-					else
+					else if (consumerState != null)
 					{
-						var go = consumerState.gameObject;
-						if (go == null)
-							return;
-						worldId = go.GetMyWorldId();
-						_lastChoreConsumer = consumerState;
-						_lastChoreConsumerFrame = frame;
-						_lastChoreConsumerWorld = worldId;
+						var state = PlayerDefaultsState.Instance;
+						if (state != null && state.IsMainThread && consumerState.gameObject != null)
+							worldId = consumerState.gameObject.GetMyWorldId();
 					}
-					adv = state.GetAdvancedPrioritiesForWorld(worldId);
+					if (worldId < 0 || worldId >= perWorld.Length)
+						return;
+					adv = perWorld[worldId];
 				}
 				__instance.priority = adv ? chore.choreType.explicitPriority : chore.choreType.priority;
+			}
+		}
+
+		[HarmonyPatch(typeof(ClearableManager), nameof(ClearableManager.CollectChores))]
+		internal static class ClearableManager_CollectChores_Patch
+		{
+			public struct SavedAdv
+			{
+				public bool Swapped;
+				public bool OldAdv;
+			}
+
+			public static void Prefix(ChoreConsumerState consumer_state, out SavedAdv __state)
+			{
+				__state = default;
+				var state = PlayerDefaultsState.Instance;
+				var game = Game.Instance;
+				if (state == null || !state.IsPerPlayer || game == null || consumer_state?.gameObject == null)
+					return;
+				bool adv;
+				if (!state.TryGetUniformAdvanced(out adv))
+					adv = state.GetAdvancedPrioritiesForWorld(consumer_state.gameObject.GetMyWorldId());
+				if (adv == game.advancedPersonalPriorities)
+					return;
+				__state = new SavedAdv { Swapped = true, OldAdv = game.advancedPersonalPriorities };
+				game.advancedPersonalPriorities = adv;
+			}
+
+			public static void Finalizer(SavedAdv __state)
+			{
+				if (__state.Swapped && Game.Instance != null)
+					Game.Instance.advancedPersonalPriorities = __state.OldAdv;
 			}
 		}
 
@@ -360,6 +489,8 @@ namespace ONI_Together.SharedUniverse
 				string owner = TableOwnerUi.ViewedOwnerOrLocal();
 				if (string.IsNullOrEmpty(owner))
 					return true;
+				if (!TableOwnerUi.CanEditOwner(owner))
+					return false;
 				bool next = !state.GetAdvancedPersonalPriorities(owner);
 				state.SetAdvancedPersonalPriorities(owner, next);
 				if (__instance?.toggleAdvancedModeButton?.fgImage != null)
@@ -379,23 +510,33 @@ namespace ONI_Together.SharedUniverse
 				string owner = TableOwnerUi.ViewedOwnerOrLocal();
 				if (string.IsNullOrEmpty(owner))
 					return true;
+				if (!TableOwnerUi.CanEditOwner(owner))
+					return false;
 
 				bool adv = state.GetAdvancedPersonalPriorities(owner);
 				if (adv)
 				{
 					state.ResetPersonalPriorities(owner);
-					foreach (var minion in global::Components.LiveMinionIdentities.Items)
+					string prevScope = PlayerDefaultsState.BeginApplyForOwner(owner);
+					try
 					{
-						if (minion == null || !TableOwnerUi.IsMinionVisible(minion.gameObject))
-							continue;
-						Immigration.Instance?.ApplyDefaultPersonalPriorities(minion.gameObject);
+						foreach (var minion in global::Components.LiveMinionIdentities.Items)
+						{
+							if (minion == null || !TableOwnerUi.CanEditMinion(minion.gameObject))
+								continue;
+							Immigration.Instance?.ApplyDefaultPersonalPriorities(minion.gameObject);
+						}
+					}
+					finally
+					{
+						PlayerDefaultsState.EndApplyForOwner(prevScope);
 					}
 				}
 				else
 				{
 					foreach (var minion in global::Components.LiveMinionIdentities.Items)
 					{
-						if (minion == null || !TableOwnerUi.IsMinionVisible(minion.gameObject))
+						if (minion == null || !TableOwnerUi.CanEditMinion(minion.gameObject))
 							continue;
 						var consumer = minion.GetComponent<ChoreConsumer>();
 						if (consumer == null)
@@ -429,12 +570,23 @@ namespace ONI_Together.SharedUniverse
 				if (choreGroup == null)
 					return true;
 
+				string viewedOwner = TableOwnerUi.ViewedOwnerOrLocal();
+				bool canEditDefault = TableOwnerUi.CanEditOwner(viewedOwner);
+
 				foreach (TableRow row in __instance.rows)
 				{
 					if (row == null)
 						continue;
-					if ((row.rowType == TableRow.RowType.Minion || row.rowType == TableRow.RowType.StoredMinon) && !row.gameObject.activeSelf)
-						continue;
+					if (row.rowType == TableRow.RowType.Default)
+					{
+						if (!canEditDefault)
+							continue;
+					}
+					else if (row.rowType == TableRow.RowType.Minion || row.rowType == TableRow.RowType.StoredMinon)
+					{
+						if (!row.gameObject.activeSelf || !TableOwnerUi.CanEditMinion(row.GetIdentity()))
+							continue;
+					}
 					IPersonalPriorityManager mgr = __instance.GetPriorityManager(row);
 					if (mgr != null)
 					{
@@ -680,10 +832,50 @@ namespace ONI_Together.SharedUniverse
 				for (int i = 0; i < rows.Count; i++)
 				{
 					var r = rows[i];
-					if (r != null && r.gameObject.activeSelf)
-						filtered.Add(r);
+					if (r == null || !r.gameObject.activeSelf)
+						continue;
+					if (r.rowType == TableRow.RowType.Default)
+					{
+						if (!TableOwnerUi.CanEditOwner(TableOwnerUi.ViewedOwnerOrLocal()))
+							continue;
+					}
+					else if ((r.rowType == TableRow.RowType.Minion || r.rowType == TableRow.RowType.StoredMinon)
+						&& !TableOwnerUi.CanEditMinion(r.GetIdentity()))
+					{
+						continue;
+					}
+					filtered.Add(r);
 				}
 				rows = filtered;
+			}
+
+			public static void Postfix(ref System.Collections.IEnumerator __result)
+			{
+				if (__result == null || !TableOwnerUi.IsPerPlayerActive)
+					return;
+				var inner = __result;
+				__result = WrapCascade(inner);
+			}
+
+			private static System.Collections.IEnumerator WrapCascade(System.Collections.IEnumerator inner)
+			{
+				while (true)
+				{
+					bool hasNext;
+					_cascadeDepth++;
+					try
+					{
+						hasNext = inner.MoveNext();
+					}
+					finally
+					{
+						if (_cascadeDepth > 0)
+							_cascadeDepth--;
+					}
+					if (!hasNext)
+						yield break;
+					yield return inner.Current;
+				}
 			}
 		}
 

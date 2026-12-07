@@ -20,18 +20,6 @@ namespace ONI_Together.Patches.ToolPatches.Build
 
             // TryBuild returns at once when the drag stays on the cell it last built at.
             __state = __instance != null && __instance.lastDragCell == cell && __instance.buildingOrientation == __instance.lastDragOrientation;
-            try
-            {
-                var def = __instance.def;
-                if (def != null)
-                {
-                    DebugConsole.Log($"[BuildTool] Attempting to build: {def.PrefabID} at cell {cell}");
-                }
-            }
-            catch (Exception ex)
-            {
-                DebugConsole.LogError($"[BuildToolPatch.Prefix] {ex}");
-            }
         }
 
         static void Postfix(BuildTool __instance, int cell, bool __state)
@@ -42,12 +30,18 @@ namespace ONI_Together.Patches.ToolPatches.Build
             {
                 if (!MultiplayerSession.InActiveSession || __instance == null)
                     return;
+                if (__state || __instance.lastDragCell != cell)
+                    return; // TryBuild did nothing for this cell (drag stayed on previous cell or placement invalid)
 
                 var def = __instance.def;
                 var selectedElements = __instance.selectedElements;
                 var orientation = __instance.GetBuildingOrientation;
 
                 if (def == null || selectedElements == null)
+                    return;
+
+                bool instantBuild = DebugHandler.InstantBuildMode || (Game.Instance.SandboxModeActive && SandboxToolParameterMenu.instance.settings.InstantBuild);
+                if (CommandGuards.Applying)
                     return;
 
                 GameObject obj = Grid.Objects[cell, (int) def.ObjectLayer];
@@ -61,13 +55,8 @@ namespace ONI_Together.Patches.ToolPatches.Build
                     DebugConsole.Log($"[BuildTool] Placed intention/ghost for {def.PrefabID} at cell {cell}");
                 }
 
-                bool instantBuild = DebugHandler.InstantBuildMode || (Game.Instance.SandboxModeActive && SandboxToolParameterMenu.instance.settings.InstantBuild);
-                if (CommandGuards.Applying)
-                    return;
                 if (CommandClient.Routes)
                 {
-                    if (__state || __instance.lastDragCell != cell)
-                        return; // TryBuild did nothing for this cell
                     var order = new SiteOrder
                     {
                         PrefabId = def.PrefabID,

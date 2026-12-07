@@ -10,15 +10,27 @@ namespace ONI_Together.Patches.ToolPatches.Cancel
 	[HarmonyPatch(typeof(CancelTool), nameof(CancelTool.OnDragTool))]
 	public static class CancelToolPatch
 	{
-		public static void Prefix(out bool __state)
+		public struct DragState
 		{
-			// Command pipeline: the vanilla tool acts locally, the postfix sends the cell with its resulting state.
-			__state = MultiplayerSession.InActiveSession && !CancelPacket.ProcessingIncoming && CommandClient.Routes;
-			if (__state)
+			public bool Guarded;
+			public bool RouteCommand;
+		}
+
+		public static void Prefix(out DragState __state)
+		{
+			// Command pipeline (client) OR legacy host drag: suppress duplicate BuildingActionPacket
+			// triggered per-layer by CancelTool.OnDragTool while the drag packet covers the cell.
+			bool active = MultiplayerSession.InActiveSession && !CancelPacket.ProcessingIncoming && !CommandGuards.Applying;
+			__state = new DragState
+			{
+				Guarded = active,
+				RouteCommand = active && CommandClient.Routes,
+			};
+			if (__state.Guarded)
 				CommandGuards.BeginLocalTool();
 		}
 
-		public static void Postfix(int cell, int distFromOrigin, bool __state)
+		public static void Postfix(int cell, int distFromOrigin, DragState __state)
 		{
 			using var _ = Profiler.Scope();
 
@@ -28,7 +40,7 @@ namespace ONI_Together.Patches.ToolPatches.Cancel
 			//prevent recursion
 			if (CancelPacket.ProcessingIncoming || CommandGuards.Applying)
 				return;
-			if (__state)
+			if (__state.RouteCommand)
 			{
 				CommandClient.Capture(Shared.Commands.PlayerCommandKind.Cancel, CancelCommandHandler.Header(), cell, System.Array.Empty<byte>());
 				return;
@@ -36,9 +48,9 @@ namespace ONI_Together.Patches.ToolPatches.Cancel
 			PacketSender.SendToAllOtherPeers(new CancelPacket() { cell = cell, distFromOrigin = distFromOrigin });
 		}
 
-		public static System.Exception Finalizer(System.Exception __exception, bool __state)
+		public static System.Exception Finalizer(System.Exception __exception, DragState __state)
 		{
-			if (__state)
+			if (__state.Guarded)
 				CommandGuards.EndLocalTool();
 			return __exception;
 		}

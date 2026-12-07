@@ -18,12 +18,18 @@ namespace ONI_Together.Patches.ToolPatches.Deconstruct
 	[HarmonyPatch(typeof(Deconstructable), nameof(Deconstructable.QueueDeconstruction), new System.Type[] { typeof(bool) })]
 	public static class DeconstructableQueuePatch
 	{
-		public static void Postfix(Deconstructable __instance, bool userTriggered)
+		public static void Prefix(Deconstructable __instance, out bool __state)
+		{
+			__state = __instance != null && !__instance.IsMarkedForDeconstruction();
+		}
+
+		public static void Postfix(Deconstructable __instance, bool userTriggered, bool __state)
 		{
 			using var _ = Profiler.Scope();
 
 			try
 			{
+				if (!__state || __instance == null || !__instance.IsMarkedForDeconstruction()) return;
 				if (!MultiplayerSession.InActiveSession) return;
 				if (BuildingActionPacket.ProcessingIncoming) return;
 				// Drag path already has its own sync via DeconstructPacket; don't double-send.
@@ -33,7 +39,7 @@ namespace ONI_Together.Patches.ToolPatches.Deconstruct
 
 				var identity = __instance.GetComponent<NetworkIdentity>();
 				if (identity == null || identity.NetId == 0) return;
-				if (CommandGuards.Applying) return;
+				if (CommandGuards.Applying || CommandGuards.InLocalTool) return;
 				if (CommandClient.Routes)
 				{
 					BuildingActionCommandHandler.Send(__instance.gameObject, identity.NetId, BuildingActionKind.QueueDeconstruct);

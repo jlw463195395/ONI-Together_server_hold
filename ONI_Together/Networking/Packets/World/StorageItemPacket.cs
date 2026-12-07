@@ -144,12 +144,13 @@ namespace ONI_Together.Networking.Packets.World
 
             if (!NetworkIdentityRegistry.Exists(NetId) || !NetworkIdentityRegistry.TryGetComponent<Pickupable>(NetId, out var pickupable))
             {
+                bool storageResolved = TryResolveStorage(StorageNetId, StorageIndex, out var targetStorage);
                 // Protocol 22: if the item was created directly in storage or split on the host,
                 // create it directly in the target Storage[StorageIndex] under the host's NetId.
-                if (CanCreateOnClient
+                if (storageResolved
+                    && CanCreateOnClient
                     && ConsumedPrefabHash != 0
                     && ConsumedAmount > 0f
-                    && TryResolveStorage(StorageNetId, StorageIndex, out var targetStorage)
                     && targetStorage.GetComponent<MinionIdentity>() == null)
                 {
                     var created = ONI_Together.Networking.Synchronization.StorageReconciler.CreateFromStorePacket(
@@ -161,7 +162,10 @@ namespace ONI_Together.Networking.Packets.World
                     }
                 }
 
-                PendingPickupNetIds.Add(NetId);
+                // Only park in PendingPickupNetIds when the target storage exists on this client;
+                // unresolved holders converge via StorageReconciler once spawned, avoiding 60s expired entries.
+                if (storageResolved)
+                    PendingPickupNetIds.Add(NetId);
                 return;
             }
 

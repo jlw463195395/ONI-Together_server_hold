@@ -104,11 +104,42 @@ namespace ONI_Together.Commands
 		public override void Converge(int cell, byte[] header, byte[] data, byte[] state, byte[] extra, int netId)
 		{
 			var host = KeyedState.FromBytes(state);
+			List<GameObject> stalePhantoms = null;
 			Visit(cell, (key, prioritizable) =>
 			{
-				if (host.TryGet(key, out int value) && value != Encode(prioritizable.GetMasterPriority()))
-					prioritizable.SetMasterPriority(Decode(value));
+				if (host.TryGet(key, out int value))
+				{
+					if (value != Encode(prioritizable.GetMasterPriority()))
+						prioritizable.SetMasterPriority(Decode(value));
+				}
+				else if (key >= 0 && key < CellMasks.Layers)
+				{
+					// Clean up client-only phantom markers/construction sites that no longer exist on the host
+					// so repeated Prioritize drags on the same cell converge instead of rejecting indefinitely.
+					var go = prioritizable.gameObject;
+					if (go != null && (go.GetComponent<Constructable>() != null
+						|| go.GetComponent<Diggable>() != null
+						|| go.GetComponent<Moppable>() != null))
+					{
+						stalePhantoms ??= new List<GameObject>();
+						if (!stalePhantoms.Contains(go))
+							stalePhantoms.Add(go);
+					}
+				}
 			});
+			if (stalePhantoms != null)
+			{
+				for (int i = 0; i < stalePhantoms.Count; i++)
+				{
+					var phantom = stalePhantoms[i];
+					if (phantom == null)
+						continue;
+					if (phantom.GetComponent<Constructable>() != null)
+						SitePlacer.CancelSite(phantom);
+					else
+						phantom.Trigger((int)GameHashes.Cancel);
+				}
+			}
 		}
 	}
 

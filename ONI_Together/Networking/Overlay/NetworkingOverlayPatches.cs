@@ -76,6 +76,24 @@ namespace ONI_Together.Networking.Overlay
 					PUtil.LogDebug("Creating NetworkingOverlayMode");
 					registerMethod.Invoke(__instance, new object[] { new NetworkingOverlayMode() });
 				}
+				RegisterStatusItemOverlayMapping();
+			}
+
+			private static void RegisterStatusItemOverlayMapping()
+			{
+				try
+				{
+					var mapField = typeof(StatusItem).GetField("overlayBitfieldMap", BindingFlags.Static | BindingFlags.NonPublic);
+					if (mapField?.GetValue(null) is IDictionary<HashedString, StatusItem.StatusItemOverlays> map
+						&& !map.ContainsKey(NetworkingOverlayMode.ID))
+					{
+						map[NetworkingOverlayMode.ID] = StatusItem.StatusItemOverlays.None;
+					}
+				}
+				catch (Exception ex)
+				{
+					PUtil.LogWarning("Unable to register NetworkingOverlayMode status overlay mapping: " + ex.Message);
+				}
 			}
 		}
 

@@ -20,6 +20,8 @@ namespace ONI_Together.Networking.Synchronization
 		private const int MaxQueued = 512;
 		private static readonly CellGatedQueue<IPacket> Queue = new CellGatedQueue<IPacket>(MaxQueued, MaxWaitSeconds);
 		private static readonly List<(IPacket Item, int Cell, bool Expired)> Ready = new List<(IPacket, int, bool)>();
+		private static readonly Dictionary<int, float> LastWarnedByCell = new Dictionary<int, float>();
+		private const float WarnThrottleSeconds = 600f;
 		private static Runner _runner;
 
 		/// <summary>True while a parked packet is dispatched again (it must not park itself a second time).</summary>
@@ -71,7 +73,14 @@ namespace ONI_Together.Networking.Synchronization
 				target = Grid.CellAbove(target);
 			if (!Grid.IsValidCell(target) || Grid.Solid[target]) return;
 			Vector3 position = Grid.CellToPosCCC(target, Grid.SceneLayer.Ore);
-			DebugConsole.LogWarning($"[DeferredDrops] cell {cell} stayed solid, spawning {packet.GetType().Name} at {target}");
+			float now = Time.realtimeSinceStartup;
+			if (!LastWarnedByCell.TryGetValue(cell, out float last) || now - last >= WarnThrottleSeconds)
+			{
+				if (LastWarnedByCell.Count > 512)
+					LastWarnedByCell.Clear();
+				LastWarnedByCell[cell] = now;
+				DebugConsole.LogWarning($"[DeferredDrops] cell {cell} stayed solid, spawning {packet.GetType().Name} at {target}");
+			}
 			switch (packet)
 			{
 				case WorldDamageSpawnResourcePacket drop: drop.Position = position; break;
