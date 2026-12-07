@@ -54,9 +54,33 @@ namespace ONI_Together.Networking.Packets.Tools.Clear
 				if (target == null && Grid.IsValidCell(Cell))
 				{
 					var pickupableGo = Grid.Objects[Cell, (int)ObjectLayer.Pickupables];
-					if (pickupableGo != null)
+					if (pickupableGo != null && pickupableGo.TryGetComponent<Pickupable>(out var pickupable))
 					{
-						target = pickupableGo.GetComponent<Clearable>();
+						var item = pickupable.objectLayerListItem;
+						int guard = 0;
+						while (item != null && guard++ < 4096)
+						{
+							var itemGo = item.gameObject;
+							item = item.nextItem;
+							if (itemGo == null)
+								continue;
+							if (NetId == 0)
+							{
+								target = itemGo.GetComponent<Clearable>();
+								if (target != null)
+									break;
+							}
+							else
+							{
+								var itemId = itemGo.GetExistingNetIdentity();
+								if (itemId != null && itemId.NetId == NetId)
+								{
+									target = itemGo.GetComponent<Clearable>();
+									if (target != null)
+										break;
+								}
+							}
+						}
 					}
 				}
 

@@ -80,6 +80,42 @@ namespace ONI_Together.Commands
 		private static readonly Dictionary<(int Cell, string Prefab), GameObject> _placedThisFrame = new Dictionary<(int Cell, string Prefab), GameObject>();
 		private static int _placedFrame = -1;
 
+		private static readonly System.Reflection.FieldInfo BuildingRotatableField =
+			HarmonyLib.AccessTools.Field(typeof(Building), "rotatable");
+		private static readonly System.Reflection.FieldInfo RotatableOrientationField =
+			HarmonyLib.AccessTools.Field(typeof(Rotatable), "orientation");
+
+		private static readonly Orientation[] BridgeOrientations =
+		{
+			Orientation.Neutral,
+			Orientation.R90,
+			Orientation.R180,
+			Orientation.R270,
+			Orientation.FlipH,
+			Orientation.FlipV,
+		};
+
+		/// <summary>
+		/// BuildingPreview prefabs are instantiated inactive (Awake has not wired [MyCmpGet] Building.rotatable yet).
+		/// Wire rotatable and set its orientation before IsValidPlaceLocation/TryPlace so bridge validators
+		/// (IsValidWireBridgeLocation / IsValidHighWattBridgeLocation) read the true rotated link cells instead of Neutral.
+		/// </summary>
+		internal static void PreparePreview(GameObject preview, Orientation orientation)
+		{
+			if (preview == null)
+				return;
+			var rot = preview.GetComponent<Rotatable>();
+			if (rot == null)
+				return;
+			var building = preview.GetComponent<Building>();
+			if (building != null && BuildingRotatableField != null)
+				BuildingRotatableField.SetValue(building, rot);
+			if (preview.GetComponent<KBatchedAnimController>() != null)
+				rot.SetOrientation(orientation);
+			else if (RotatableOrientationField != null)
+				RotatableOrientationField.SetValue(rot, orientation);
+		}
+
 		public static GameObject Place(BuildingDef def, int cell, SiteOrder order, out CommandReason reason, out string text)
 		{
 			reason = CommandReason.None;
@@ -100,6 +136,7 @@ namespace ONI_Together.Commands
 			using (ToolScopes.ActiveWorldOf(cell))
 			{
 				GameObject preview = Util.KInstantiate(def.BuildingPreview, pos);
+				PreparePreview(preview, order.Orientation);
 				try
 				{
 					GameObject placed = order.Instant
@@ -177,6 +214,9 @@ namespace ONI_Together.Commands
 		/// it replaces, so a refused replacement is told apart from the tile that was already there.
 		/// </summary>
 		public static byte State(BuildingDef def, int cell, ObjectLayer layer, out GameObject found)
+			=> State(def, cell, layer, null, out found);
+
+		public static byte State(BuildingDef def, int cell, ObjectLayer layer, Orientation? orientation, out GameObject found)
 		{
 			found = null;
 			if (def == null || !Grid.IsValidCell(cell))
@@ -196,7 +236,111 @@ namespace ONI_Together.Commands
 				found = go;
 				return (byte)(go.GetComponent<Constructable>() != null ? 1 : 2);
 			}
+			if (IsBridgeRule(def.BuildLocationRule))
+			{
+				var bridge = FindBridgeAtCell(def, cell, layer, orientation);
+				if (bridge != null)
+				{
+					found = bridge;
+					return (byte)(bridge.GetComponent<Constructable>() != null ? 1 : 2);
+				}
+			}
 			return 0;
+		}
+
+		internal static bool IsBridgeRule(BuildLocationRule rule) =>
+			rule == BuildLocationRule.WireBridge
+			|| rule == BuildLocationRule.HighWattBridgeTile
+			|| rule == BuildLocationRule.Conduit
+			|| rule == BuildLocationRule.LogicBridge;
+
+		private static GameObject FindBridgeAtCell(BuildingDef def, int cell, ObjectLayer layer, Orientation? orientation)
+		{
+			if (orientation.HasValue)
+			{
+				var hit = ProbeBridgeOrientation(def, cell, layer, orientation.Value);
+				if (hit != null)
+					return hit;
+			}
+			for (int i = 0; i < BridgeOrientations.Length; i++)
+			{
+				var cand = BridgeOrientations[i];
+				if (orientation.HasValue && cand == orientation.Value)
+					continue;
+				var hit = ProbeBridgeOrientation(def, cell, layer, cand);
+				if (hit != null)
+					return hit;
+			}
+			return null;
+		}
+
+		private static GameObject ProbeBridgeOrientation(BuildingDef def, int cell, ObjectLayer layer, Orientation orientation)
+		{
+			var rule = def.BuildLocationRule;
+			if (rule == BuildLocationRule.WireBridge || rule == BuildLocationRule.HighWattBridgeTile)
+			{
+				var link = def.BuildingComplete != null ? def.BuildingComplete.GetComponent<UtilityNetworkLink>() : null;
+				if (link != null)
+				{
+					link.GetCells(cell, orientation, out int c1, out int c2);
+					var hit = MatchBridge(c1, ObjectLayer.WireConnectors, def, cell)
+						?? MatchBridge(c2, ObjectLayer.WireConnectors, def, cell);
+					if (hit != null)
+						return hit;
+				}
+			}
+			if (rule == BuildLocationRule.Conduit)
+			{
+				if (def.InputConduitType != ConduitType.None)
+				{
+					int cIn = Grid.OffsetCell(cell, Rotatable.GetRotatedCellOffset(def.UtilityInputOffset, orientation));
+					var hit = MatchBridge(cIn, Grid.GetObjectLayerForConduitType(def.InputConduitType), def, cell);
+					if (hit != null)
+						return hit;
+				}
+				if (def.OutputConduitType != ConduitType.None)
+				{
+					int cOut = Grid.OffsetCell(cell, Rotatable.GetRotatedCellOffset(def.UtilityOutputOffset, orientation));
+					var hit = MatchBridge(cOut, Grid.GetObjectLayerForConduitType(def.OutputConduitType), def, cell);
+					if (hit != null)
+						return hit;
+				}
+			}
+			if (rule == BuildLocationRule.LogicBridge)
+			{
+				var ports = def.BuildingComplete != null ? def.BuildingComplete.GetComponent<LogicPorts>() : null;
+				if (ports?.inputPortInfo != null)
+				{
+					for (int i = 0; i < ports.inputPortInfo.Length; i++)
+					{
+						int cPort = Grid.OffsetCell(cell, Rotatable.GetRotatedCellOffset(ports.inputPortInfo[i].cellOffset, orientation));
+						var hit = MatchBridge(cPort, layer, def, cell);
+						if (hit != null)
+							return hit;
+					}
+				}
+				if (ports?.outputPortInfo != null)
+				{
+					for (int i = 0; i < ports.outputPortInfo.Length; i++)
+					{
+						int cPort = Grid.OffsetCell(cell, Rotatable.GetRotatedCellOffset(ports.outputPortInfo[i].cellOffset, orientation));
+						var hit = MatchBridge(cPort, layer, def, cell);
+						if (hit != null)
+							return hit;
+					}
+				}
+			}
+			return null;
+		}
+
+		private static GameObject MatchBridge(int probeCell, ObjectLayer probeLayer, BuildingDef def, int expectedOriginCell)
+		{
+			if (!Grid.IsValidCell(probeCell))
+				return null;
+			var go = Grid.Objects[probeCell, (int)probeLayer];
+			if (IsOf(go, def) && Grid.PosToCell(go) == expectedOriginCell)
+				return go;
+			return null;
 		}
 
 		private static bool IsOf(GameObject go, BuildingDef def)
@@ -223,7 +367,8 @@ namespace ONI_Together.Commands
 	{
 		public override PlayerCommandKind Kind => PlayerCommandKind.Build;
 
-		public static byte[] Core(BuildingDef def, int cell) => new byte[] { SitePlacer.State(def, cell, def.ObjectLayer, out _) };
+		public static byte[] Core(BuildingDef def, int cell, Orientation? orientation = null) =>
+			new byte[] { SitePlacer.State(def, cell, def.ObjectLayer, orientation, out _) };
 
 		private static bool TryOrder(byte[] data, out SiteOrder order, out BuildingDef def)
 		{
@@ -243,7 +388,7 @@ namespace ONI_Together.Commands
 			var placed = SitePlacer.Place(def, cell, order, out var reason, out var text);
 			if (placed == null)
 			{
-				SitePlacer.State(def, cell, def.ObjectLayer, out var existing);
+				SitePlacer.State(def, cell, def.ObjectLayer, order.Orientation, out var existing);
 				return existing != null ? EntryApply.Ok(existing) : EntryApply.Refused(reason, text);
 			}
 			return EntryApply.Ok(placed);
@@ -251,7 +396,7 @@ namespace ONI_Together.Commands
 
 		public override byte[] ReadCore(int cell, byte[] header, byte[] data)
 		{
-			return TryOrder(data, out _, out var def) ? Core(def, cell) : new byte[] { 0 };
+			return TryOrder(data, out var order, out var def) ? Core(def, cell, order.Orientation) : new byte[] { 0 };
 		}
 
 		protected override int ReadNetId(int cell, byte[] header, byte[] data) => CommandHost.NetIdOf(FindLocal(cell, header, data));
@@ -265,9 +410,9 @@ namespace ONI_Together.Commands
 
 		public override GameObject FindLocal(int cell, byte[] header, byte[] data)
 		{
-			if (!TryOrder(data, out _, out var def))
+			if (!TryOrder(data, out var order, out var def))
 				return null;
-			SitePlacer.State(def, cell, def.ObjectLayer, out var found);
+			SitePlacer.State(def, cell, def.ObjectLayer, order.Orientation, out var found);
 			return found;
 		}
 
@@ -276,7 +421,7 @@ namespace ONI_Together.Commands
 			if (!TryOrder(data, out var order, out var def))
 				return;
 			byte want = state != null && state.Length > 0 ? state[0] : (byte)0;
-			byte have = SitePlacer.State(def, cell, def.ObjectLayer, out var found);
+			byte have = SitePlacer.State(def, cell, def.ObjectLayer, order.Orientation, out var found);
 			if (want == have)
 				return;
 			switch (want)

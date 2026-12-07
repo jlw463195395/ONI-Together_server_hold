@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using ONI_Together.DebugTools;
 using ONI_Together.Networking.Components;
+using ONI_Together.Networking.Packets.World;
 using Shared.OxySync;
 using Shared.OxySync.Attributes;
 using UnityEngine;
@@ -12,8 +13,13 @@ namespace ONI_Together.Networking.OxySync.Components.Tools
     public class MoveToLocationToolSyncer : NetworkBehaviour
     {
         public static bool GetTargetNetIdFromMoveToLocationTool(MoveToLocationTool tool, out int netId)
+            => GetTargetInfoFromMoveToLocationTool(tool, out netId, out _, out _);
+
+        public static bool GetTargetInfoFromMoveToLocationTool(MoveToLocationTool tool, out int netId, out int sourceCell, out int prefabHash)
         {
             netId = 0;
+            sourceCell = Grid.InvalidCell;
+            prefabHash = 0;
             if (tool == null || tool.gameObject == null || tool.gameObject.IsNullOrDestroyed())
             {
                 DebugConsole.LogWarning("[MoveToLocationToolSyncer] MoveToLocationTool instance is null or destroyed.");
@@ -27,11 +33,40 @@ namespace ONI_Together.Networking.OxySync.Components.Tools
                 if (identity != null && identity.NetId != 0)
                 {
                     netId = identity.NetId;
+                    sourceCell = Grid.PosToCell(go);
+                    if (go.TryGetComponent<KPrefabID>(out var kpid) && kpid != null)
+                        prefabHash = kpid.PrefabTag.GetHashCode();
                     return true;
                 }
             }
 
             return false;
+        }
+
+        private static int FindFallbackMovableAtCell(int sourceCell, int prefabHash)
+        {
+            if (prefabHash == 0 || !Grid.IsValidCell(sourceCell))
+                return 0;
+            var pickupableGo = Grid.Objects[sourceCell, (int)ObjectLayer.Pickupables];
+            if (pickupableGo == null || !pickupableGo.TryGetComponent<Pickupable>(out var pickupable))
+                return 0;
+            var item = pickupable.objectLayerListItem;
+            int guard = 0;
+            while (item != null && guard++ < 4096)
+            {
+                var itemGo = item.gameObject;
+                item = item.nextItem;
+                if (itemGo == null || itemGo.GetComponent<MinionIdentity>() != null || itemGo.GetComponent<CreatureBrain>() != null)
+                    continue;
+                if (itemGo.GetComponent<Movable>() == null)
+                    continue;
+                if (!itemGo.TryGetComponent<KPrefabID>(out var kpid) || kpid == null || kpid.PrefabTag.GetHashCode() != prefabHash)
+                    continue;
+                var id = itemGo.GetNetIdentity();
+                if (id != null && id.NetId != 0)
+                    return id.NetId;
+            }
+            return 0;
         }
 
         private bool MoveToLocation(int targetNetId, int targetCell)
@@ -117,7 +152,7 @@ namespace ONI_Together.Networking.OxySync.Components.Tools
             Instance?.moveToAuthorization.Remove((targetNetId, targetCell));
         }
 
-        public static void RequestCallMoveToLocation(int targetNetId, int targetCell)
+        public static void RequestCallMoveToLocation(int targetNetId, int targetCell, int sourceCell = -1, int prefabHash = 0)
         {
             var syncer = Instance;
             if (syncer == null)
@@ -129,8 +164,10 @@ namespace ONI_Together.Networking.OxySync.Components.Tools
             try
             {
                 DebugConsole.Log($"[MoveToLocationToolSyncer] Sync MoveTo Tool with targetNetId {targetNetId} to cell {targetCell}");
-                var cmdName = MultiplayerSession.IsHostInSession ? nameof(CmdClientMoveToLocation) : nameof(CmdHostMoveToLocation);
-                syncer.CallCommand(cmdName, targetNetId, targetCell);
+                if (MultiplayerSession.IsHostInSession)
+                    syncer.CallCommand(nameof(CmdClientMoveToLocation), targetNetId, targetCell);
+                else
+                    syncer.CallCommand(nameof(CmdHostMoveToLocation), targetNetId, targetCell, sourceCell, prefabHash);
             }
             catch (System.Exception ex)
             {
@@ -145,19 +182,58 @@ namespace ONI_Together.Networking.OxySync.Components.Tools
         }
 
         [Command]
-        private void CmdHostMoveToLocation(int targetNetId, int targetCell)
+        private void CmdHostMoveToLocation(int targetNetId, int targetCell, int sourceCell, int prefabHash)
         {
-            if (!MoveToLocation(targetNetId, targetCell))
+            if (MoveToLocation(targetNetId, targetCell))
+            {
+                // MoveToLocation would not trigger the MoveToLocationTool.SetMoveToLocation Prefix. Directly call to sync
+                CallClientRpc(nameof(RpcMoveToLocation), targetNetId, targetCell);
                 return;
+            }
 
-            // MoveToLocation would not trigger the MoveToLocationTool.SetMoveToLocation Prefix. Directly call to sync
-            CallClientRpc(nameof(RpcMoveToLocation), targetNetId, targetCell);
+            // Protocol 24: if the client clicked a pickupable whose NetId was merged/replaced on the host,
+            // fall back to a matching prefab stack at sourceCell so the move still succeeds and stale phantoms clear.
+            int fallbackNetId = FindFallbackMovableAtCell(sourceCell, prefabHash);
+            if (fallbackNetId != 0 && MoveToLocation(fallbackNetId, targetCell))
+            {
+                DebugConsole.Log($"[MoveToLocationToolSyncer] Resolved stale NetId {targetNetId} at cell {sourceCell} -> host NetId {fallbackNetId}");
+                CallClientRpc(nameof(RpcMoveToLocation), fallbackNetId, targetCell);
+                if (fallbackNetId != targetNetId)
+                    CallClientRpc(nameof(RpcRemoveStaleMovable), targetNetId);
+                return;
+            }
+
+            // Target is genuinely absent on host: remove any stale client-only ground pickupable phantom.
+            if (prefabHash != 0)
+                CallClientRpc(nameof(RpcRemoveStaleMovable), targetNetId);
         }
 
         [ClientRpc]
         private void RpcMoveToLocation(int targetNetId, int targetCell)
         {
             MoveToLocation(targetNetId, targetCell);
+        }
+
+        [ClientRpc]
+        private void RpcRemoveStaleMovable(int staleNetId)
+        {
+            if (!MultiplayerSession.IsClient || staleNetId == 0)
+                return;
+            if (!NetworkIdentityRegistry.TryGet(staleNetId, out var go) || go == null)
+                return;
+            if (go.GetComponent<Movable>() == null || go.GetComponent<MinionIdentity>() != null || go.GetComponent<CreatureBrain>() != null)
+                return;
+            DebugConsole.Log($"[MoveToLocationToolSyncer] Removing stale client-only movable phantom NetId={staleNetId} ({go.name})");
+            bool prevApplying = GroundItemPickedUpPacket.IsApplying;
+            GroundItemPickedUpPacket.IsApplying = true;
+            try
+            {
+                Util.KDestroyGameObject(go);
+            }
+            finally
+            {
+                GroundItemPickedUpPacket.IsApplying = prevApplying;
+            }
         }
     }
 }

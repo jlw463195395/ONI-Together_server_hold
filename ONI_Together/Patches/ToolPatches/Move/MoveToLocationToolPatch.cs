@@ -21,7 +21,7 @@ namespace ONI_Together.Patches.ToolPatches.Move
 				return true;
 			}
 
-			if (!MoveToLocationToolSyncer.GetTargetNetIdFromMoveToLocationTool(__instance, out int target_NetId) || target_NetId == 0)
+			if (!MoveToLocationToolSyncer.GetTargetInfoFromMoveToLocationTool(__instance, out int target_NetId, out int sourceCell, out int prefabHash) || target_NetId == 0)
 			{
 				DebugConsole.LogWarning("[MoveToLocationToolPatch] Cannot find a valid target NetId.");
 				return true; // Allow normal execution to handle the error
@@ -33,14 +33,14 @@ namespace ONI_Together.Patches.ToolPatches.Move
 			if (MultiplayerSession.IsClient && !MoveToLocationToolSyncer.IsAuthorized(target_NetId, target_cell))
 			{
 				DebugConsole.Log($"[MoveToLocationToolPatch] Sent MoveToLocation Request to host for NetId {target_NetId} to move to {target_cell}");
-				MoveToLocationToolSyncer.RequestCallMoveToLocation(target_NetId, target_cell);
+				MoveToLocationToolSyncer.RequestCallMoveToLocation(target_NetId, target_cell, sourceCell, prefabHash);
 
 				return false;
 			}
 
 			if (MultiplayerSession.IsHostInSession)
 			{
-				MoveToLocationToolSyncer.RequestCallMoveToLocation(target_NetId, target_cell);
+				MoveToLocationToolSyncer.RequestCallMoveToLocation(target_NetId, target_cell, sourceCell, prefabHash);
 			}
 
 			return true; // Allow normal execution to proceed

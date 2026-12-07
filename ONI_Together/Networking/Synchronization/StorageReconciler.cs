@@ -66,7 +66,9 @@ namespace ONI_Together.Networking.Synchronization
 		private static readonly Queue<Pending> Queue = new Queue<Pending>();
 		private static readonly Dictionary<int, int> UnresolvedChunkFails = new Dictionary<int, int>();
 		private static readonly Dictionary<int, float> UnresolvedChunkBackoffUntil = new Dictionary<int, float>();
+		private static readonly Dictionary<(int Chunk, int HolderNetId), float> LastBackoffWarnAt = new Dictionary<(int, int), float>();
 		private const float UnresolvedChunkBackoffSeconds = 60f;
+		private const float BackoffWarnThrottleSeconds = 300f;
 		private static float _lastDigestAt = -1000f;
 
 		private sealed class Pending
@@ -288,9 +290,19 @@ namespace ONI_Together.Networking.Synchronization
 					UnresolvedChunkFails[pending.Chunk] = fails;
 					if (fails >= 3)
 					{
-						UnresolvedChunkBackoffUntil[pending.Chunk] = Time.unscaledTime + UnresolvedChunkBackoffSeconds;
+						float now = Time.unscaledTime;
+						UnresolvedChunkBackoffUntil[pending.Chunk] = now + UnresolvedChunkBackoffSeconds;
 						if (fails == 3)
-							DebugConsole.LogWarning($"[StorageReconciler] Backing off chunk {pending.Chunk} for {UnresolvedChunkBackoffSeconds:F0}s: unresolved holder NetId={pending.Entry.HolderNetId}:{pending.Entry.Index}");
+						{
+							var warnKey = (pending.Chunk, pending.Entry.HolderNetId);
+							if (!LastBackoffWarnAt.TryGetValue(warnKey, out float lastWarn) || now - lastWarn >= BackoffWarnThrottleSeconds)
+							{
+								if (LastBackoffWarnAt.Count > 256)
+									LastBackoffWarnAt.Clear();
+								LastBackoffWarnAt[warnKey] = now;
+								DebugConsole.LogWarning($"[StorageReconciler] Backing off chunk {pending.Chunk} for {UnresolvedChunkBackoffSeconds:F0}s: unresolved holder NetId={pending.Entry.HolderNetId}:{pending.Entry.Index}");
+							}
+						}
 					}
 					continue;
 				}
@@ -356,6 +368,7 @@ namespace ONI_Together.Networking.Synchronization
 
 			int spawned = 0, removed = 0, moved = 0, adopted = 0;
 			Applying++;
+			ONI_Together.Patches.World.ClearablePatches.SuppressItemPackets++;
 			try
 			{
 				foreach (var step in steps)
@@ -414,6 +427,7 @@ namespace ONI_Together.Networking.Synchronization
 			}
 			finally
 			{
+				ONI_Together.Patches.World.ClearablePatches.SuppressItemPackets--;
 				Applying--;
 			}
 			Spawned += spawned; Removed += removed; Moved += moved; Adopted += adopted;
@@ -522,12 +536,14 @@ namespace ONI_Together.Networking.Synchronization
 				DiseaseCount = diseaseCount,
 			};
 			Applying++;
+			ONI_Together.Patches.World.ClearablePatches.SuppressItemPackets++;
 			try
 			{
 				return Create(storage, entry, consumePendingRemoval: false);
 			}
 			finally
 			{
+				ONI_Together.Patches.World.ClearablePatches.SuppressItemPackets--;
 				Applying--;
 			}
 		}
@@ -558,6 +574,7 @@ namespace ONI_Together.Networking.Synchronization
 			Planner.Clear();
 			UnresolvedChunkFails.Clear();
 			UnresolvedChunkBackoffUntil.Clear();
+			LastBackoffWarnAt.Clear();
 			_lastDigestAt = -1000f;
 		}
 

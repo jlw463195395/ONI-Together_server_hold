@@ -1,7 +1,12 @@
 using HarmonyLib;
+using ONI_Together.Commands;
 using ONI_Together.DebugTools;
 using ONI_Together.Networking;
 using ONI_Together.Networking.Packets.Tools.Clear;
+using ONI_Together.Networking.Packets.Tools.Deconstruct;
+using ONI_Together.Networking.Packets.World;
+using ONI_Together.Networking.States;
+using ONI_Together.Networking.Synchronization;
 using Shared.Profiling;
 using UnityEngine;
 
@@ -43,8 +48,11 @@ namespace ONI_Together.Patches.World
 				if (SuppressItemPackets > 0) return;
 				if (ClearableActionPacket.ProcessingIncoming) return;
 				if (ClearPacket.ProcessingIncoming) return;
+				if (CommandGuards.Applying || CommandGuards.InLocalTool) return;
+				if (StorageReconciler.Applying > 0 || StorageItemPacket.IsApplying || GroundItemPickedUpPacket.IsApplying || DeconstructCompletePacket.IsApplying || BuildingConfigPacket.IsApplyingPacket) return;
 				if (!MultiplayerSession.InActiveSession) return;
-				if (__instance == null || __instance.gameObject == null) return;
+				if (MultiplayerSession.IsClient && GameClient.State != ClientState.InGame) return;
+				if (__instance == null || __instance.gameObject == null || !__instance.isSpawned) return;
 
 				Send(__instance, true);
 			}
@@ -64,8 +72,13 @@ namespace ONI_Together.Patches.World
 				if (SuppressItemPackets > 0) return;
 				if (ClearableActionPacket.ProcessingIncoming) return;
 				if (ClearPacket.ProcessingIncoming) return;
+				if (CommandGuards.Applying || CommandGuards.InLocalTool) return;
+				if (StorageReconciler.Applying > 0 || StorageItemPacket.IsApplying || GroundItemPickedUpPacket.IsApplying || DeconstructCompletePacket.IsApplying || BuildingConfigPacket.IsApplyingPacket) return;
 				if (!MultiplayerSession.InActiveSession) return;
-				if (__instance == null || __instance.gameObject == null) return;
+				if (MultiplayerSession.IsClient && GameClient.State != ClientState.InGame) return;
+				if (__instance == null || __instance.gameObject == null || !__instance.isSpawned) return;
+				// If the item is currently inside a storage, CancelClearing was triggered by Storage.Store/Transfer, not a user cancel click.
+				if (__instance.TryGetComponent<Pickupable>(out var pickupable) && pickupable.storage != null) return;
 
 				Send(__instance, false);
 			}

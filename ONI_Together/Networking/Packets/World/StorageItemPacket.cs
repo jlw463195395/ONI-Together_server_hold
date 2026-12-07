@@ -16,6 +16,8 @@ namespace ONI_Together.Networking.Packets.World
     /// </summary>
     public class StorageItemPacket : IPacket
     {
+        internal static bool IsApplying;
+
         private static readonly PendingRemovals PendingPickupNetIds = new PendingRemovals("StoreItemPacket");
         private static readonly List<Storage> StorageResolveBuffer = new List<Storage>(4);
 
@@ -128,7 +130,20 @@ namespace ONI_Together.Networking.Packets.World
         public void OnDispatched()
         {
             using var _ = Profiler.Scope();
+            bool prevApplying = IsApplying;
+            IsApplying = true;
+            try
+            {
+                DispatchInner();
+            }
+            finally
+            {
+                IsApplying = prevApplying;
+            }
+        }
 
+        private void DispatchInner()
+        {
             // FX Only
             if (NetId == 0)
             {

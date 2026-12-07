@@ -210,14 +210,31 @@ namespace ONI_Together.Misc
 				return false;
 			return true;
 		}
+		private static readonly System.Reflection.FieldInfo TmpShouldActivateNextUpdateField =
+			HarmonyLib.AccessTools.Field(typeof(TMP_InputField), "m_ShouldActivateNextUpdate");
+
+		private static bool IsTmpInputActive(TMP_InputField tmp)
+		{
+			if (tmp == null || !tmp.gameObject.activeInHierarchy)
+				return false;
+			if (tmp.isFocused)
+				return true;
+			if (TmpShouldActivateNextUpdateField != null
+				&& TmpShouldActivateNextUpdateField.GetValue(tmp) is bool activating
+				&& activating)
+				return true;
+			return false;
+		}
+
 		public static bool IsAnyTextInputFocused(GameObject ignoreRoot = null)
 		{
-			// Active DetailsScreen title rename box (covers 1-frame open & Chinese IME composition).
+			// Active DetailsScreen title rename box (covers 1-frame open via m_ShouldActivateNextUpdate & active focus;
+			// never traps KInputManager if the input lost focus without closing its GameObject).
 			var details = DetailsScreen.Instance;
 			if (details != null && details.gameObject.activeInHierarchy)
 			{
 				var tabTitle = details.TabTitle;
-				if (tabTitle != null && tabTitle.inputField != null && tabTitle.inputField.gameObject.activeInHierarchy)
+				if (tabTitle != null && IsTmpInputActive(tabTitle.inputField))
 				{
 					if (ignoreRoot == null || !tabTitle.transform.IsChildOf(ignoreRoot.transform))
 						return true;
@@ -234,8 +251,12 @@ namespace ONI_Together.Misc
 					var inputGo = entry != null ? entry.GetNameInputField() : null;
 					if (inputGo != null && inputGo.activeInHierarchy)
 					{
-						if (ignoreRoot == null || !inputGo.transform.IsChildOf(ignoreRoot.transform))
-							return true;
+						var schedTmp = inputGo.GetComponent<TMP_InputField>() ?? inputGo.GetComponentInChildren<TMP_InputField>();
+						if (IsTmpInputActive(schedTmp))
+						{
+							if (ignoreRoot == null || !inputGo.transform.IsChildOf(ignoreRoot.transform))
+								return true;
+						}
 					}
 				}
 			}
@@ -245,24 +266,17 @@ namespace ONI_Together.Misc
 			bool selectedInIgnored = selected != null && ignoreRoot != null
 				&& (selected == ignoreRoot || selected.transform.IsChildOf(ignoreRoot.transform));
 
-			// Active IME composition (e.g. Chinese Pinyin before selecting a candidate with Space / 1-9).
-			if (!selectedInIgnored && !string.IsNullOrEmpty(UnityEngine.Input.compositionString))
-				return true;
-
 			if (selected == null || selectedInIgnored)
 				return false;
 
 			var tmp = selected.GetComponentInParent<TMP_InputField>();
-			if (tmp != null && tmp.isFocused)
+			if (IsTmpInputActive(tmp))
 				return true;
 			var legacy = selected.GetComponentInParent<UnityEngine.UI.InputField>();
 			if (legacy != null && legacy.isFocused)
 				return true;
-			var editableTitle = selected.GetComponentInParent<EditableTitleBar>();
-			if (editableTitle != null && editableTitle.inputField != null && editableTitle.inputField.gameObject.activeInHierarchy)
-				return true;
-			var screen = selected.GetComponentInParent<KScreen>();
-			if (screen != null && screen.isEditing)
+			// Active IME composition while a text input object is selected (e.g. Chinese Pinyin before picking candidate).
+			if ((tmp != null || legacy != null) && !string.IsNullOrEmpty(UnityEngine.Input.compositionString))
 				return true;
 			return false;
 		}

@@ -229,12 +229,16 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 				return true;
 			}
 
-			// FoodStorage (Refrigerator spiced food toggle)
+			// FoodStorage (Refrigerator / RationBox spiced food toggle)
 			var foodStorage = go.GetComponent<FoodStorage>();
 			if (foodStorage != null && hash == Shared.Helpers.DeterministicHash.Hash32("FoodStorageSpicedFoodOnly"))
 			{
-				foodStorage.SpicedFoodOnly = packet.Value > 0.5f;
-				//DebugConsole.Log($"[MiscBuildingHandler] Set SpicedFoodOnly={packet.Value > 0.5f} on {go.name}");
+				bool target = packet.Value > 0.5f;
+				if (foodStorage.FilteredStorage != null)
+					foodStorage.SpicedFoodOnly = target;
+				else
+					Traverse.Create(foodStorage).Field("onlyStoreSpicedFood").SetValue(target);
+				//DebugConsole.Log($"[MiscBuildingHandler] Set SpicedFoodOnly={target} on {go.name}");
 				return true;
 			}
 

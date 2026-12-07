@@ -121,6 +121,7 @@ namespace ONI_Together.Networking.Packets.Tools.Build
         private GameObject QueueBuild(BuildingDef def, List<Tag> selected_elements, Vector3 pos)
         {
             GameObject visualizer = Util.KInstantiate(def.BuildingPreview, pos);
+            ONI_Together.Commands.SitePlacer.PreparePreview(visualizer, Orientation);
             // restrictToActiveWorld: false - the 5-argument overload refused every cell outside the world this
             // instance looks at, so a build on another asteroid was lost on the host (and on clients) without a trace.
             var placed = def.TryPlace(visualizer, pos, Orientation, selected_elements, "DEFAULT_FACADE", false);
@@ -145,6 +146,7 @@ namespace ONI_Together.Networking.Packets.Tools.Build
                 return null;
 
             GameObject visualizer = Util.KInstantiate(def.BuildingPreview, pos);
+            ONI_Together.Commands.SitePlacer.PreparePreview(visualizer, Orientation);
             GameObject builtItem;
             using (ONI_Together.Commands.ToolScopes.ActiveWorldOf(Cell))
                 builtItem = def.TryReplaceTile(visualizer, pos, Orientation, selected_elements, "DEFAULT_FACADE");

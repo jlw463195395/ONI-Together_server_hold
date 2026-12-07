@@ -160,12 +160,14 @@ namespace ONI_Together.Networking.Packets.Tools
 				{
 					case DragToolMode.OnDragTool:
 						DebugConsole.Log($"[FilteredDragToolPacket] OnDispatched OnDragTool - cell: {cell}, distFromOrigin: {distFromOrigin}");
-						ToolInstance.OnDragTool(cell, distFromOrigin);
+						using (ONI_Together.Commands.ToolScopes.ActiveWorldOf(cell))
+							ToolInstance.OnDragTool(cell, distFromOrigin);
 						break;
 					case DragToolMode.OnDragComplete:
 						ToolInstance.downPos = downPos;
 						DebugConsole.Log($"[FilteredDragToolPacket] OnDispatched OnDragComplete - startPos: {downPos}, endPos: {upPos}");
-						ToolInstance.OnDragComplete(downPos, upPos);
+						using (ONI_Together.Commands.ToolScopes.ActiveWorldOf(Grid.PosToCell(downPos)))
+							ToolInstance.OnDragComplete(downPos, upPos);
 						break;
 					default:
 						DebugConsole.LogWarning("[FilteredDragToolPacket] OnDispatched called with invalid ToolMode");

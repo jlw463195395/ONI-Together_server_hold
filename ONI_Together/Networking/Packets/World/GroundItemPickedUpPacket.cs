@@ -15,6 +15,8 @@ namespace ONI_Together.Networking.Packets.World
 	/// </summary>
 	public class GroundItemPickedUpPacket : IPacket
 	{
+		internal static bool IsApplying;
+
 		private static readonly PendingRemovals PendingPickupNetIds = new PendingRemovals(nameof(GroundItemPickedUpPacket));
 
 		public int NetId;
@@ -57,7 +59,16 @@ namespace ONI_Together.Networking.Packets.World
 				return;
 			}
 
-			Util.KDestroyGameObject(pickupable.gameObject);
+			bool prevApplying = IsApplying;
+			IsApplying = true;
+			try
+			{
+				Util.KDestroyGameObject(pickupable.gameObject);
+			}
+			finally
+			{
+				IsApplying = prevApplying;
+			}
 		}
 	}
 

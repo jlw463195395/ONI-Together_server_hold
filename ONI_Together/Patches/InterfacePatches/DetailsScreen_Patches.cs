@@ -126,9 +126,10 @@ namespace ONI_Together.Patches.InterfacePatches
 				var es = UnityEngine.EventSystems.EventSystem.current;
 				var selectedGo = es != null ? es.currentSelectedGameObject : null;
 				int compLen = Input.compositionString != null ? Input.compositionString.Length : 0;
+				bool spacePressed = Input.GetKeyDown(KeyCode.Space) || Input.GetKey(KeyCode.Space);
 				// Normal Return submit via TMP_InputField.OnUpdateSelected keeps the input field selected
-				// with compLen==0 even after Unity consumes KeyDown; only log genuine mid-IME or focus-stolen exits.
-				if (compLen == 0 && __instance.inputField != null && selectedGo == __instance.inputField.gameObject)
+				// with compLen==0 even after Unity consumes KeyDown; log genuine mid-IME, Space-triggered, or focus-stolen exits.
+				if (compLen == 0 && !spacePressed && __instance.inputField != null && selectedGo == __instance.inputField.gameObject)
 					return;
 				string selectedName = selectedGo != null ? selectedGo.name : "null";
 				string stack = new System.Diagnostics.StackTrace(1, false).ToString();

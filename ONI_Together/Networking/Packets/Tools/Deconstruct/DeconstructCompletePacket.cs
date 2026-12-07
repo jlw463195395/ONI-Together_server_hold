@@ -1,5 +1,7 @@
-﻿using ONI_Together.DebugTools;
+﻿using ONI_Together.Commands;
+using ONI_Together.DebugTools;
 using ONI_Together.Networking.Packets.Architecture;
+using ONI_Together.Networking.Packets.World;
 using System.IO;
 using Shared.Profiling;
 using UnityEngine;
@@ -8,6 +10,8 @@ namespace ONI_Together.Networking.Packets.Tools.Deconstruct
 {
 	public class DeconstructCompletePacket : IPacket
 	{
+		internal static bool IsApplying;
+
 		public int Cell, ObjectLayer;
 
 		public void Serialize(BinaryWriter writer)
@@ -44,17 +48,35 @@ namespace ONI_Together.Networking.Packets.Tools.Deconstruct
 					DebugConsole.Log($"[DeconstructCompletePacket] Removing deconstructed object at cell {Cell} on objectlayer {ObjectLayer} on client.");
 					// Material drops are host authoritative. Running the full deconstruction
 					// path again can access storage after cleanup (the coat rack crash).
-					go.DeleteObject();
-					if (Grid.Objects[Cell, ObjectLayer] == go)
-						Grid.Objects[Cell, ObjectLayer] = null;
+					DeleteAuthoritative(go);
 				}
 			}
 			else if (go.GetComponent<BuildingComplete>() != null || go.GetComponent<Constructable>() != null)
 			{
 				DebugConsole.Log($"[DeconstructCompletePacket] Removing destroyed building at cell {Cell} on objectlayer {ObjectLayer} on client.");
-				go.DeleteObject();
-				if (Grid.Objects[Cell, ObjectLayer] == go)
-					Grid.Objects[Cell, ObjectLayer] = null;
+				DeleteAuthoritative(go);
+			}
+		}
+
+		private void DeleteAuthoritative(GameObject go)
+		{
+			bool prevApplying = IsApplying;
+			bool prevConfig = BuildingConfigPacket.IsApplyingPacket;
+			IsApplying = true;
+			BuildingConfigPacket.IsApplyingPacket = true;
+			try
+			{
+				using (CommandGuards.Apply())
+				{
+					go.DeleteObject();
+					if (Grid.Objects[Cell, ObjectLayer] == go)
+						Grid.Objects[Cell, ObjectLayer] = null;
+				}
+			}
+			finally
+			{
+				BuildingConfigPacket.IsApplyingPacket = prevConfig;
+				IsApplying = prevApplying;
 			}
 		}
 	}

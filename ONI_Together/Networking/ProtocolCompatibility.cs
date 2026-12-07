@@ -85,7 +85,13 @@ namespace ONI_Together.Networking
 		// fixes NetIdHelper.GetDeterministicWorkableId PrefabID XOR cancellation & workTime race + PlantablePlot final-cell deposit timing,
 		// adds deterministic NetId & Layer 44 fallback for MovePickupablePlacer yellow-alert hauling, fixes BuildingComplete.WasReplaced() tile deletion,
 		// hardens per-player priority/consumables isolation & ClientReady ordering, and eliminates duplicate drag/reshuffle/SideScreen packet bursts.
-		public const int CurrentProtocolVersion = 23;
+		// Version 24 fixes rotated bridge placement & silent refusal swallowing (wires preview Building.rotatable orientation before
+		// IsValidWireBridgeLocation/IsValidHighWattBridgeLocation and probes rotated bridge endpoint layers in SitePlacer.State),
+		// prevents StandaloneInputModule Submit/Space/IME commits from deactivating focused TMP_InputFields or trapping KInputManager,
+		// guards ClearablePatches/ClearableActionPacket/DeconstructCompletePacket/StorageItemPacket/GroundItemPickedUpPacket/StorageReconciler
+		// so clients never cancel host sweep orders, adds ActiveWorldOf to DragToolPacket, fixes FoodStorage.SpicedFoodOnly NRE when
+		// FilteredStorage is null, and adds MoveToLocation stale-NetId cell/prefab fallback + phantom cleanup.
+		public const int CurrentProtocolVersion = 24;
 
 		private static int? _packetFingerprint;
 		private static string _modVersion;
