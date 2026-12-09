@@ -65,4 +65,55 @@ namespace ONI_Together.Patches.World
 			return false;
 		}
 	}
+
+	/// <summary>
+	/// Symmetric counterpart to <see cref="ExhaustClientPatch"/>: prevents clients from locally
+	/// consuming world gases/liquids via ElementConsumer (GasPump, GasMiniPump, LiquidPump, etc.).
+	/// Without this, GasVent emissions are suppressed on clients while GasPump still drains 500 g/s
+	/// out of client rooms (emptying sealed Hydrogen chambers and thin liquid locks).
+	/// </summary>
+	[HarmonyPatch(typeof(ElementConsumer), "UpdateSimData")]
+	internal static class ElementConsumer_UpdateSimData_ClientPatch
+	{
+		private static bool Prefix(ElementConsumer __instance)
+		{
+			using var _ = Profiler.Scope();
+
+			if (!MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient)
+				return true;
+			if (__instance == null || !Sim.IsValidHandle(__instance.simHandle))
+				return false;
+
+			int sampleCell = Grid.PosToCell(__instance.transform.GetPosition() + __instance.sampleCellOffset);
+			SimMessages.SetElementConsumerData(__instance.simHandle, sampleCell, 0f);
+			return false;
+		}
+	}
+
+	/// <summary>
+	/// GasReservoir / LiquidReservoir storages are host-authoritative via StorageSyncer + StorageReconciler
+	/// (and pipes via ConduitFlowSyncer). Running local ConduitDispenser.Dispense on clients drained idle
+	/// or off-screen reservoirs to 0 kg while StorageLocalChunkPatch blocked local refills.
+	/// </summary>
+	[HarmonyPatch(typeof(ConduitDispenser), "Dispense")]
+	internal static class ConduitDispenser_ReservoirClientPatch
+	{
+		private static bool Prefix(ConduitDispenser __instance)
+		{
+			if (!MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient)
+				return true;
+			return __instance == null || __instance.GetComponent<Reservoir>() == null;
+		}
+	}
+
+	[HarmonyPatch(typeof(ConduitConsumer), "Consume")]
+	internal static class ConduitConsumer_ReservoirClientPatch
+	{
+		private static bool Prefix(ConduitConsumer __instance)
+		{
+			if (!MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient)
+				return true;
+			return __instance == null || __instance.GetComponent<Reservoir>() == null;
+		}
+	}
 }

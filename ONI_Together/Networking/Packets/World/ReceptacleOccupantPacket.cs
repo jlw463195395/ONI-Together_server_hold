@@ -515,7 +515,7 @@ namespace ONI_Together.Networking.Packets.World
 			{
 				// Re-notify EggIncubatorStates of current operational state so egg enters incubating vs unpowered immediately.
 				if (inc.operational != null)
-					inc.Trigger(-592767678, inc.operational.IsOperational);
+					inc.BoxingTrigger(-592767678, inc.operational.IsOperational);
 				EggIncubatorUpdateProgressMethod?.Invoke(inc, null);
 			}
 		}
@@ -699,7 +699,7 @@ namespace ONI_Together.Networking.Packets.World
 			TriggerOperationalSignalMethod?.Invoke(receptacle, null);
 			if (receptacle is EggIncubator inc)
 			{
-				inc.Trigger(-592767678, isOperational);
+				inc.BoxingTrigger(-592767678, isOperational);
 				if (inc.Occupant != null && !inc.Occupant.IsNullOrDestroyed())
 					inc.Occupant.GetSMI<IncubationMonitor.Instance>()?.OnOperationalChanged();
 				EggIncubatorUpdateProgressMethod?.Invoke(inc, null);

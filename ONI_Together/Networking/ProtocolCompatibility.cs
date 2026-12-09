@@ -101,8 +101,12 @@ namespace ONI_Together.Networking
 		// detours (Activatable.OnSidescreenButtonPressed), eagerly registers NetworkIdentity on all building
 		// Storage holders & DigPlacers, suppresses unannounced/dupe-carried Pickupable SyncVar & Edible WorkProgress
 		// spam, adds reload-window guard and exact-NetId utility layer fallback to BuildingConfigPacket, defers
-		// utility replacement builds to destroy events to prevent UtilityNetworkManager stomping, and bounds
-		// DeferredDrops relocations to the drop's own valid world.
+		// utility replacement builds to destroy events to prevent UtilityNetworkManager stomping, bounds
+		// DeferredDrops relocations to the drop's own valid world, and prevents client gas/Hydrogen loss
+		// (attaches StorageSyncer to GasReservoir/LiquidReservoir, stops client Reservoir ConduitDispenser/
+		// ConduitConsumer local drain, disables client ElementConsumer sim suction symmetric with
+		// ExhaustClientPatch, and caps CellResync gas presence thresholds at 0.5/2.5 kg so small Hydrogen
+		// pockets inside Oxygen-heavy chunks always trigger resync).
 		public const int CurrentProtocolVersion = 25;
 
 		private static int? _packetFingerprint;

@@ -110,6 +110,11 @@ namespace Shared.Sync
         /// <summary>An element is "present" above this share of its phase's mass in the chunk, "strong" above the second.</summary>
         public const double WeakShare = 0.02, StrongShare = 0.10;
         public const double LiquidWeakKg = 0.005, LiquidStrongKg = 0.05, GasWeakKg = 0.05, GasStrongKg = 0.5;
+        /// <summary>
+        /// Absolute caps for gas presence thresholds so a high-mass Oxygen/CO2 chunk (e.g. 300-5000 kg)
+        /// never masks a vanished Hydrogen / NaturalGas / Chlorine pocket (>= 2.5 kg) from CellResync.
+        /// </summary>
+        public const double GasWeakMaxKg = 0.5, GasStrongMaxKg = 2.5;
         /// <summary>Minimum liquid cell mass (10 g) included in the position-sensitive liquid layout hash.</summary>
         public const float LiquidCellMinKg = 0.01f;
         private const int MaxElements = 32;
@@ -182,14 +187,25 @@ namespace Shared.Sync
                 SolidTemperature = _solidThermal > 0 ? (float)(_solidHeat / _solidThermal) : 0f,
             };
             Masks(_liquidElement, _liquidMassOf, _liquids, _liquidMass, LiquidWeakKg, LiquidStrongKg, out d.LiquidWeak, out d.LiquidStrong);
-            Masks(_gasElement, _gasMassOf, _gases, _gasMass, GasWeakKg, GasStrongKg, out d.GasWeak, out d.GasStrong);
+            Masks(_gasElement, _gasMassOf, _gases, _gasMass, GasWeakKg, GasStrongKg, out d.GasWeak, out d.GasStrong, GasWeakMaxKg, GasStrongMaxKg);
             return d;
         }
 
-        private static void Masks(int[] elements, double[] masses, int count, double total, double weakKg, double strongKg, out ulong weak, out ulong strong)
+        private static void Masks(
+            int[] elements,
+            double[] masses,
+            int count,
+            double total,
+            double weakKg,
+            double strongKg,
+            out ulong weak,
+            out ulong strong,
+            double weakCapKg = double.PositiveInfinity,
+            double strongCapKg = double.PositiveInfinity)
         {
             weak = strong = 0;
-            double weakLimit = Math.Max(weakKg, WeakShare * total), strongLimit = Math.Max(strongKg, StrongShare * total);
+            double weakLimit = Math.Min(weakCapKg, Math.Max(weakKg, WeakShare * total));
+            double strongLimit = Math.Min(strongCapKg, Math.Max(strongKg, StrongShare * total));
             for (int i = 0; i < count; i++)
             {
                 ulong bit = 1UL << (elements[i] & 63);

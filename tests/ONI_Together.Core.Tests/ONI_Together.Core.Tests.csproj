@@ -31,6 +31,7 @@
     <Compile Include="../../Shared/Sync/SyncCadence.cs" Link="Production/SyncCadence.cs" />
     <Compile Include="../../Shared/Sync/VisualSyncCounters.cs" Link="Production/VisualSyncCounters.cs" />
     <Compile Include="../../Shared/Sync/CritterOrderPayload.cs" Link="Production/CritterOrderPayload.cs" />
+    <Compile Include="../../Shared/Sync/ReceptacleSyncRules.cs" Link="Production/ReceptacleSyncRules.cs" />
     <Compile Include="../../Shared/OxySync/InterestGroupIds.cs" Link="Production/InterestGroupIds.cs" />
     <Compile Include="../../Shared/OxySync/BehaviourLookupIndex.cs" Link="Production/BehaviourLookupIndex.cs" />
     <Compile Include="../../Shared/SharedUniverse/*.cs" LinkBase="Production/SharedUniverse" />

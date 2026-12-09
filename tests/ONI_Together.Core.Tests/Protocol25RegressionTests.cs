@@ -31,6 +31,7 @@ static class Protocol25RegressionTests
         ("Incubator state broadcast gates on song buff change or incubation delta", IncubatorBroadcastGating),
         ("Inherited interface method deduplication yields base method once and override separately", InheritedInterfaceMethodDedup),
         ("BuildingConfig exact-NetId fallback prefers matching utility layer over co-located tile", UtilityLayerExactNetIdFallback),
+        ("CellResync detects vanished Hydrogen pocket inside high-mass Oxygen chunk", HydrogenPocketResyncDetection),
     };
 
     static void OrderTagRoundTrip()
@@ -158,5 +159,34 @@ static class Protocol25RegressionTests
         }
         if (pass1Match != "LiquidConduit")
             throw new Exception($"Pass 1 exact-NetId fallback must pick LiquidConduit, got '{pass1Match}'");
+    }
+
+    static void HydrogenPocketResyncDetection()
+    {
+        // Host chunk: 500 kg Oxygen + 5 kg Hydrogen pocket.
+        // Client chunk: 500 kg Oxygen + 0 kg Hydrogen (vanished due to pump/vent desync).
+        // Before Protocol 25, StrongShare (10% of 505 kg = 50.5 kg) hid the 5 kg Hydrogen pocket from GasStrong.
+        const int oxygenIdx = 10;
+        const int hydrogenIdx = 11;
+
+        var hostBuilder = new CellResyncDigestBuilder();
+        for (int i = 0; i < 200; i++)
+            hostBuilder.Add(i, oxygenIdx, CellPhase.Gas, 2.5f, 300f);
+        for (int i = 200; i < 210; i++)
+            hostBuilder.Add(i, hydrogenIdx, CellPhase.Gas, 0.5f, 300f);
+        var host = hostBuilder.Finish();
+
+        var clientBuilder = new CellResyncDigestBuilder();
+        for (int i = 0; i < 200; i++)
+            clientBuilder.Add(i, oxygenIdx, CellPhase.Gas, 2.5f, 300f);
+        for (int i = 200; i < 210; i++)
+            clientBuilder.Add(i, 0, CellPhase.Vacuum, 0f, 0f);
+        var client = clientBuilder.Finish();
+
+        var tol = CellResyncTolerances.Default;
+        tol.Gases = true;
+        var reasons = CellResyncCompare.Classify(host, client, tol, out _);
+        if ((reasons & CellResyncReason.Gas) == 0)
+            throw new Exception($"Expected CellResyncReason.Gas when 5 kg Hydrogen pocket vanishes in 500 kg Oxygen chunk, got {reasons}");
     }
 }

@@ -75,7 +75,7 @@ namespace ONI_Together.Patches.World
 			yield return AccessTools.Method(typeof(Refrigerator), name);
             yield return AccessTools.Method(typeof(CargoBay), name);
             yield return AccessTools.Method(typeof(CargoBayCluster), name);
-            //yield return AccessTools.Method(typeof(LiquidReservoir), name); // LiquidReservoir needs its actual class setting here
+            yield return AccessTools.Method(typeof(Reservoir), name);
         }
     }
 
