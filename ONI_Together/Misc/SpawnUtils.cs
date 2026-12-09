@@ -67,7 +67,8 @@ public static class SpawnUtils
         identity.SuppressNextOnSpawnBroadcast = true;
         identity.RemovalBroadcastSent = false;
 
-        SpawnPrefabPacket packet = new SpawnPrefabPacket(identity.NetId, go.PrefabID().GetHashCode(), go.transform.position);
+        var prefabTag = go.PrefabID();
+        SpawnPrefabPacket packet = new SpawnPrefabPacket(identity.NetId, prefabTag.GetHashCode(), go.transform.position, prefabTag.Name);
         packet.IsActive = isActive;
         packet.SetPrimaryData(go.GetComponent<PrimaryElement>());
         PacketSender.SendToAllClients(packet);

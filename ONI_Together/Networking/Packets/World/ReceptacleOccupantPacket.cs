@@ -3,10 +3,12 @@ using Klei.AI;
 using ONI_Together.DebugTools;
 using ONI_Together.Misc;
 using ONI_Together.Networking.Components;
+using ONI_Together.Networking.OxySync.Components;
 using ONI_Together.Networking.Packets.Architecture;
 using ONI_Together.Networking.States;
 using ONI_Together.Patches.World;
 using ONI_Together.Patches.World.SideScreen;
+using ONI_Together.Scripts.Creatures;
 using Shared;
 using Shared.Profiling;
 using System;
@@ -645,6 +647,9 @@ namespace ONI_Together.Networking.Packets.World
 				var spawned = Util.KInstantiate(prefab, pos);
 				if (spawned == null)
 					return null;
+				var netIdComp = OccupantNetId != 0 ? spawned.AddOrGet<NetworkIdentity>() : null;
+				if (netIdComp != null)
+					netIdComp.NetId = OccupantNetId;
 				spawned.SetActive(true);
 				if (!isBaby && Mass > 0f && spawned.TryGetComponent<PrimaryElement>(out var pe))
 				{
@@ -654,11 +659,17 @@ namespace ONI_Together.Networking.Packets.World
 					if (DiseaseIndex != byte.MaxValue && DiseaseCount > 0)
 						pe.AddDisease(DiseaseIndex, DiseaseCount, "Multiplayer receptacle sync");
 				}
-				if (OccupantNetId != 0)
+				if (netIdComp != null)
 				{
-					spawned.AddOrGet<NetworkIdentity>().OverrideNetId(OccupantNetId);
+					netIdComp.OverrideNetId(OccupantNetId);
 					StorageItemPacket.TryConsumePending(OccupantNetId);
 					GroundItemPickedUpPacket.TryConsumePending(OccupantNetId);
+				}
+				if (isBaby || spawned.GetComponent<CreatureBrain>() != null || spawned.HasTag(GameTags.Creature))
+				{
+					spawned.AddOrGet<OxySyncEntityPositionHandler>();
+					spawned.AddOrGet<AnimStateSyncer>();
+					spawned.AddOrGet<CreatureMultiplayerInitializer>();
 				}
 				return spawned;
 			}

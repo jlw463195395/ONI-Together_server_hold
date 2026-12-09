@@ -121,6 +121,8 @@ namespace ONI_Together.Patches.World
                         return; // a suit moving between a locker and a dupe; SuitLockerEquipPacket covers it
                     if (ONI_Together.SharedUniverse.PodMailService.MovingItems > 0)
                         return; // pod mail moving an item between its own storages; PodMailStatePacket mirrors both
+                    if (ONI_Together.Patches.World.SideScreen.IncubatorPatches_State.StoreBabyDepth > 0)
+                        return; // EggIncubator_StoreBaby_Patch broadcasts SpawnPrefabPacket + ReceptacleOccupantPacket(StoreBaby)
 
                     if (is_deserializing)
                         return;
@@ -158,14 +160,35 @@ namespace ONI_Together.Patches.World
                     else
                     {
                         bool isConstructableStorage = __instance.GetComponent<Constructable>() != null;
+                        bool isLivingCreature = storedGo.GetComponent<CreatureBrain>() != null
+                            || storedGo.HasTag(GameTags.Creature);
+
+                        // If a newly hatched/spawned creature is stored directly into a building storage
+                        // (traps, drop-offs, etc.) before SpawnPrefabPacket was sent, announce it FIRST so
+                        // clients always spawn the creature before receiving StorageItemPacket.
+                        if (Shared.Sync.ReceptacleSyncRules.ShouldBroadcastCreatureBeforeStorage(
+                            isDupeStorage,
+                            isLivingCreature,
+                            identity != null && identity.AnnouncedToClients))
+                        {
+                            ONI_Together.Misc.SpawnUtils.BroadcastSpawn(storedGo, isActive: true);
+                            identity = storedGo.GetExistingNetIdentity();
+                            itemNetId = (identity != null) ? identity.NetId : 0;
+                        }
+
                         bool canCreate = itemNetId != 0
                             && pe != null
                             && pe.Mass > 0f
-                            && storedGo.GetComponent<CreatureBrain>() == null
+                            && !isLivingCreature
                             && storedGo.GetComponent<Health>() == null
                             && storedGo.GetComponent<MinionIdentity>() == null;
 
-                        if (identity != null && itemNetId != 0 && !isConstructableStorage)
+                        // Only mark AnnouncedToClients when StorageItemPacket can actually create the item on clients;
+                        // marking un-creatable entities (critters/minions/0-mass) poisoned IncubationMonitor.SpawnBaby
+                        // and CreatureMultiplayerInitializer, causing incubator-hatched babies to vanish on clients.
+                        if (identity != null
+                            && itemNetId != 0
+                            && Shared.Sync.ReceptacleSyncRules.ShouldMarkStorageItemAnnounced(canCreate, isConstructableStorage))
                         {
                             identity.AnnouncedToClients = true;
                             identity.RemovalBroadcastSent = false;

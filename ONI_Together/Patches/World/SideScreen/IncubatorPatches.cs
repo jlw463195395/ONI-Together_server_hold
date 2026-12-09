@@ -143,11 +143,22 @@ namespace ONI_Together.Patches.World.SideScreen
 	[HarmonyPatch(typeof(EggIncubator), nameof(EggIncubator.StoreBaby))]
 	public static class EggIncubator_StoreBaby_Patch
 	{
-		public static bool Prefix(out bool __state)
+		public static bool Prefix(GameObject baby, out bool __state)
 		{
 			__state = false;
 			if (MultiplayerSession.IsClient && !ReceptacleOccupantPacket.IsApplying)
 				return false;
+
+			// Broadcast baby creature spawn BEFORE EggIncubator.StoreBaby calls storage.Store(baby)
+			// so the reliable ordered channel always creates the active baby on clients before
+			// ReceptacleOccupantPacket(StoreBaby) binds it inside the incubator, and StorageStorePatch
+			// never runs ahead of SpawnPrefabPacket.
+			if (MultiplayerSession.IsHostInSession && baby != null && !baby.IsNullOrDestroyed())
+			{
+				if (!baby.TryGetComponent<NetworkIdentity>(out var existing) || !existing.AnnouncedToClients)
+					SpawnUtils.BroadcastSpawn(baby, isActive: true);
+			}
+
 			IncubatorPatches_State.StoreBabyDepth++;
 			__state = true;
 			return true;
@@ -159,11 +170,8 @@ namespace ONI_Together.Patches.World.SideScreen
 			if (!__state || !MultiplayerSession.IsHostInSession || __instance == null || baby == null || baby.IsNullOrDestroyed())
 				return;
 
-			// Broadcast baby creature spawn BEFORE StoreBaby so the ordered reliable channel creates
-			// the baby on clients before ReceptacleOccupantPacket binds it inside the incubator.
-			// EntitySpawnSyncPatches.BroadcastCapturedSpawns skips entities already marked AnnouncedToClients.
 			if (!baby.TryGetComponent<NetworkIdentity>(out var existing) || !existing.AnnouncedToClients)
-				SpawnUtils.BroadcastSpawn(baby, baby.activeSelf);
+				SpawnUtils.BroadcastSpawn(baby, isActive: true);
 
 			ReceptacleOccupantPacket.BroadcastStoreBaby(__instance, baby);
 		}

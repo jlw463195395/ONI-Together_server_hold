@@ -32,6 +32,7 @@ static class Protocol25RegressionTests
         ("Inherited interface method deduplication yields base method once and override separately", InheritedInterfaceMethodDedup),
         ("BuildingConfig exact-NetId fallback prefers matching utility layer over co-located tile", UtilityLayerExactNetIdFallback),
         ("CellResync detects vanished Hydrogen pocket inside high-mass Oxygen chunk", HydrogenPocketResyncDetection),
+        ("StorageStorePatch never poisons AnnouncedToClients for un-creatable creatures and pre-broadcasts them", StorageStoreNeverPoisonsCreatureAnnouncement),
     };
 
     static void OrderTagRoundTrip()
@@ -188,5 +189,23 @@ static class Protocol25RegressionTests
         var reasons = CellResyncCompare.Classify(host, client, tol, out _);
         if ((reasons & CellResyncReason.Gas) == 0)
             throw new Exception($"Expected CellResyncReason.Gas when 5 kg Hydrogen pocket vanishes in 500 kg Oxygen chunk, got {reasons}");
+    }
+
+    static void StorageStoreNeverPoisonsCreatureAnnouncement()
+    {
+        // Creatures have canCreateOnClient=false; marking AnnouncedToClients=true suppressed IncubationMonitor.SpawnBaby & CreatureMultiplayerInitializer.
+        if (ReceptacleSyncRules.ShouldMarkStorageItemAnnounced(canCreateOnClient: false, isConstructableStorage: false))
+            throw new Exception("Un-creatable items (creatures/minions/0-mass) must NOT be marked AnnouncedToClients by StorageStorePatch");
+        if (ReceptacleSyncRules.ShouldMarkStorageItemAnnounced(canCreateOnClient: true, isConstructableStorage: true))
+            throw new Exception("Constructable storages must NOT mark items AnnouncedToClients");
+        if (!ReceptacleSyncRules.ShouldMarkStorageItemAnnounced(canCreateOnClient: true, isConstructableStorage: false))
+            throw new Exception("Creatable normal-storage items should be marked AnnouncedToClients");
+
+        if (!ReceptacleSyncRules.ShouldBroadcastCreatureBeforeStorage(isDupeStorage: false, isLivingCreature: true, alreadyAnnounced: false))
+            throw new Exception("Unannounced creature stored into building storage must trigger SpawnUtils.BroadcastSpawn first");
+        if (ReceptacleSyncRules.ShouldBroadcastCreatureBeforeStorage(isDupeStorage: false, isLivingCreature: true, alreadyAnnounced: true))
+            throw new Exception("Already-announced creature must not broadcast twice");
+        if (ReceptacleSyncRules.ShouldBroadcastCreatureBeforeStorage(isDupeStorage: true, isLivingCreature: true, alreadyAnnounced: false))
+            throw new Exception("Duplicant carry storage uses DuplicantCarryItemPacket, not BroadcastSpawn");
     }
 }

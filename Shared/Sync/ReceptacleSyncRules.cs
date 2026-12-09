@@ -84,5 +84,26 @@ namespace Shared.Sync
 				return true;
 			return Math.Abs(currentIncubation - prevIncubation) >= minDelta;
 		}
+
+		/// <summary>
+		/// StorageStorePatch may mark an item AnnouncedToClients ONLY when StorageItemPacket can actually
+		/// instantiate it on clients (non-constructable storage AND CanCreateOnClient == true).
+		/// Setting AnnouncedToClients=true for creatures (CanCreateOnClient == false) poisoned downstream
+		/// spawn announcers (IncubationMonitor_SpawnBaby_Patch &amp; CreatureMultiplayerInitializer), causing
+		/// incubator-hatched babies to never spawn on clients while the EggShell did.
+		/// </summary>
+		public static bool ShouldMarkStorageItemAnnounced(bool canCreateOnClient, bool isConstructableStorage)
+		{
+			return canCreateOnClient && !isConstructableStorage;
+		}
+
+		/// <summary>
+		/// When a brand-new living creature is stored directly into a non-duplicant storage before its
+		/// spawn has been announced (e.g. EggIncubator.StoreBaby or traps), broadcast SpawnPrefabPacket first.
+		/// </summary>
+		public static bool ShouldBroadcastCreatureBeforeStorage(bool isDupeStorage, bool isLivingCreature, bool alreadyAnnounced)
+		{
+			return !isDupeStorage && isLivingCreature && !alreadyAnnounced;
+		}
 	}
 }

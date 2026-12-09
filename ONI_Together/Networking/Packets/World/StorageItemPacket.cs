@@ -184,11 +184,16 @@ namespace ONI_Together.Networking.Packets.World
                 return;
             }
 
+            bool isLivingEntity = pickupable.GetComponent<CreatureBrain>() != null
+                || pickupable.GetComponent<Health>() != null
+                || pickupable.GetComponent<MinionIdentity>() != null;
+
             if (!TryResolveStorage(StorageNetId, StorageIndex, out var storage))
             {
                 if (DebugConsole.VerboseEnabled)
                     DebugConsole.LogVerbose($"[StoreItemPacket] No storage found with NetID: {StorageNetId} (index {StorageIndex})");
-                Util.KDestroyGameObject(pickupable.gameObject); // Still destroy the pickupable
+                if (!isLivingEntity)
+                    Util.KDestroyGameObject(pickupable.gameObject); // Still destroy loose pickupable
                 return;
             }
 
@@ -229,7 +234,8 @@ namespace ONI_Together.Networking.Packets.World
             }
 
             HandleDiseaseTransfer(pickupable.gameObject, storage);
-            Util.KDestroyGameObject(pickupable.gameObject);
+            if (!isLivingEntity)
+                Util.KDestroyGameObject(pickupable.gameObject);
         }
 
         public void DisplayFX(GameObject pickupable, Storage storage)
