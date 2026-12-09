@@ -44,6 +44,8 @@ namespace ONI_Together.Patches.GamePatches
             NotificationPacket.ResetOnLevelLoad();
             ScheduleUi.Reset();
             TableOwnerUi.Reset();
+            ONI_Together.Patches.World.SideScreen.ReceptacleSideScreenSync.ResetOnLevelLoad();
+            ONI_Together.Patches.World.SideScreen.IncubatorPatches_State.ClearAll();
 		}
     }
 

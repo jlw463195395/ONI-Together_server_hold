@@ -102,6 +102,8 @@ public static class WorkProgressPatch
 	{
 		return workable is DefragmentationZone
 			|| workable.GetType().Name == "RancherWorkable"
-			|| workable is LiquidPumpingStation;
+			|| workable is LiquidPumpingStation
+			|| workable is Edible
+			|| workable is Pickupable;
 	}
 }

@@ -149,6 +149,9 @@ namespace ONI_Together.Networking.Packets.Tools.Build
 
             var rocketSite = ONI_Together.Rockets.RocketAssemblySync.SiteOf(existing); // deleted below, but alive this frame
 
+            bool deferUntilOldUtilityDestroyed = false;
+            BuildingComplete replacedUtilityComplete = null;
+
             if (existing != null)
             {
                 // If the exact completed building is already present (e.g. duplicate packet or BuildingSyncer),
@@ -169,8 +172,24 @@ namespace ONI_Together.Networking.Packets.Tools.Build
                 // SeaLettuce under a ladder), and deleting it left the site next to the finished ladder.
                 if (existing.GetComponent<Building>() != null)
                 {
-                    existing.DeleteObject();
-                    Grid.Objects[Cell, layerIndex] = null;
+                    // When replacing an existing completed wire/conduit (e.g. Wire -> HighWattageWire),
+                    // DeleteObject() cleans up the utility network entry on destroy. Mirror ONI's
+                    // Constructable.OnCompleteWork by deferring def.Build until BuildingComplete's
+                    // destroy event (-21016276) so UtilityNetworkManager never logs a stomp warning.
+                    if (existingComplete != null && existing.GetComponent<IHaveUtilityNetworkMgr>() != null)
+                    {
+                        if (existing.TryGetComponent<Conduit>(out var oldConduit))
+                            oldConduit.GetFlowManager()?.MarkForReplacement(Cell);
+                        if (existing.TryGetComponent<KAnimGraphTileVisualizer>(out var oldVis))
+                            oldVis.skipCleanup = true;
+                        replacedUtilityComplete = existingComplete;
+                        deferUntilOldUtilityDestroyed = true;
+                    }
+                    else
+                    {
+                        existing.DeleteObject();
+                        Grid.Objects[Cell, layerIndex] = null;
+                    }
                 }
                 else existing = null;
             }
@@ -184,11 +203,42 @@ namespace ONI_Together.Networking.Packets.Tools.Build
                 : def.Temperature;
             string safeFacade = string.IsNullOrEmpty(FacadeID) ? "DEFAULT_FACADE" : FacadeID;
 
+            if (deferUntilOldUtilityDestroyed && replacedUtilityComplete != null)
+            {
+                int targetCell = Cell;
+                Orientation targetOrientation = Orientation;
+                UtilityConnections targetFlags = UtilityConnectionFlags;
+                string targetPrefabId = PrefabID;
+                replacedUtilityComplete.Subscribe(-21016276, _ =>
+                {
+                    if (!ONI_Together.Misc.Utils.IsInGame() || !Grid.IsValidCell(targetCell))
+                        return;
+                    BuildFinalizedObject(def, targetCell, targetOrientation, tags, safeTemp, safeFacade, rocketSite, targetFlags, targetPrefabId);
+                });
+                replacedUtilityComplete.gameObject.DeleteObject();
+                Grid.Objects[Cell, layerIndex] = null;
+                return;
+            }
+
+            BuildFinalizedObject(def, Cell, Orientation, tags, safeTemp, safeFacade, rocketSite, UtilityConnectionFlags, PrefabID);
+        }
+
+        private void BuildFinalizedObject(
+            BuildingDef def,
+            int cell,
+            Orientation orientation,
+            List<Tag> tags,
+            float safeTemp,
+            string safeFacade,
+            Constructable rocketSite,
+            UtilityConnections utilityConnectionFlags,
+            string prefabId)
+        {
             try
             {
                 var builtObj = def.Build(
-                    Cell,
-                    Orientation,
+                    cell,
+                    orientation,
                     null,
                     tags,
                     safeTemp,
@@ -208,24 +258,25 @@ namespace ONI_Together.Networking.Packets.Tools.Build
                 ONI_Together.Rockets.RocketAssemblySync.AfterClientBuild(builtObj, rocketSite);
 
                 // Apply wire/pipe connections for utility buildings
-                if (builtObj != null && (int)UtilityConnectionFlags != 0)
+                if (builtObj != null && (int)utilityConnectionFlags != 0)
                 {
-                    ApplyUtilityConnections(builtObj, def);
+                    if (builtObj.TryGetComponent<KAnimGraphTileVisualizer>(out var vis))
+                        ApplyUtilityConnections(vis, utilityConnectionFlags);
                 }
 
                 // Ensure tile visuals refresh immediately on clients after def.Build
                 if (def.TileLayer != ObjectLayer.NumLayers)
                 {
-                    TileVisualizer.RefreshCell(Cell, def.TileLayer, def.ReplacementLayer);
+                    TileVisualizer.RefreshCell(cell, def.TileLayer, def.ReplacementLayer);
                 }
             }
             catch (System.Exception ex)
             {
-                DebugConsole.LogError($"[BuildCompletePacket] Failed to build {PrefabID} at cell {Cell}: {ex}");
+                DebugConsole.LogError($"[BuildCompletePacket] Failed to build {prefabId} at cell {cell}: {ex}");
             }
 
             if (DebugConsole.VerboseEnabled)
-                DebugConsole.LogVerbose($"[BuildCompletePacket] Finalized {PrefabID} at cell {Cell}");
+                DebugConsole.LogVerbose($"[BuildCompletePacket] Finalized {prefabId} at cell {cell}");
         }
 
         /// <summary>The construction site of this building at this cell, when the layer lookup did not find it.</summary>

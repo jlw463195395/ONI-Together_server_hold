@@ -20,10 +20,22 @@ namespace ONI_Together.Patches.World
 		private static void Spawned(Storage __instance)
 		{
 			if (__instance == null) return;
-			// Ensure construction sites and DLC geyser storages share the same deterministic NetId on both host & client.
-			if (__instance.GetComponent<Constructable>() != null || __instance.gameObject.HasTag(GameTags.GeyserFeature))
+			var go = __instance.gameObject;
+			// Ensure every building (complete & construction site), receptacle, and geyser storage shares
+			// the same deterministic NetId on both host and client. Without this, non-animated building
+			// storages (e.g. HydroponicFarm, WaterPurifier, AlgaeHabitat) receive a lazy NetworkIdentity
+			// on the host via StorageStorePatch while remaining unregistered on clients, causing
+			// StorageReconciler chunk backoffs and cascading SyncVar/PendingPickup misses.
+			if (go != null
+				&& go.GetComponent<EntityPreview>() == null
+				&& go.GetComponent<MinionIdentity>() == null
+				&& go.GetComponent<Equippable>() == null
+				&& go.GetComponent<LiquidPumpingStation>() == null
+				&& (go.GetComponent<Building>() != null
+					|| go.GetComponent<SingleEntityReceptacle>() != null
+					|| go.HasTag(GameTags.GeyserFeature)))
 			{
-				var identity = __instance.gameObject.AddOrGet<ONI_Together.Networking.Components.NetworkIdentity>();
+				var identity = go.AddOrGet<ONI_Together.Networking.Components.NetworkIdentity>();
 				if (identity.NetId == 0)
 					identity.RegisterIdentity();
 			}

@@ -1,20 +1,27 @@
 using UnityEngine;
 using ONI_Together.DebugTools;
+using ONI_Together.Patches.World.SideScreen;
 using Shared.Profiling;
+using Shared.Sync;
 
 namespace ONI_Together.Networking.Packets.World.Handlers
 {
 	/// <summary>
-	/// Handles SingleEntityReceptacle buildings (planters, incubators, etc.).
+	/// Handles SingleEntityReceptacle buildings (planters, incubators, pedestals, etc.).
 	/// </summary>
 	public class ReceptacleHandler : IBuildingConfigHandler
 	{
+		private static readonly int ReceptacleEntityTagHash = Shared.Helpers.DeterministicHash.Hash32("ReceptacleEntityTag");
+		private static readonly int ReceptacleFilterTagHash = Shared.Helpers.DeterministicHash.Hash32("ReceptacleFilterTag");
+		private static readonly int ReceptacleCancelRequestHash = Shared.Helpers.DeterministicHash.Hash32("ReceptacleCancelRequest");
+		private static readonly int IncubatorAutoReplaceHash = Shared.Helpers.DeterministicHash.Hash32("IncubatorAutoReplace");
+
 		private static readonly int[] _hashes = new int[]
 		{
-			Shared.Helpers.DeterministicHash.Hash32("ReceptacleEntityTag"),
-			Shared.Helpers.DeterministicHash.Hash32("ReceptacleFilterTag"),
-			Shared.Helpers.DeterministicHash.Hash32("ReceptacleCancelRequest"),
-			Shared.Helpers.DeterministicHash.Hash32("IncubatorAutoReplace"),
+			ReceptacleEntityTagHash,
+			ReceptacleFilterTagHash,
+			ReceptacleCancelRequestHash,
+			IncubatorAutoReplaceHash,
 		};
 
 		public int[] SupportedConfigHashes => _hashes;
@@ -29,45 +36,54 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 			var receptacle = go.GetComponent<SingleEntityReceptacle>();
 			if (receptacle != null)
 			{
-				if (hash == Shared.Helpers.DeterministicHash.Hash32("ReceptacleEntityTag"))
+				if (hash == ReceptacleEntityTagHash)
 				{
 					if (packet.ConfigType == BuildingConfigType.String)
 					{
-						Tag entityTag = string.IsNullOrEmpty(packet.StringValue) ? Tag.Invalid : new Tag(packet.StringValue);
+						ReceptacleSyncRules.DecodeOrderTagNames(packet.StringValue, out string entityName, out string filterName);
+						Tag entityTag = string.IsNullOrEmpty(entityName) ? Tag.Invalid : new Tag(entityName);
+						Tag filterTag = string.IsNullOrEmpty(filterName) ? Tag.Invalid : new Tag(filterName);
 						if (entityTag.IsValid)
 						{
-							receptacle.CreateOrder(entityTag, Tag.Invalid);
-							//DebugConsole.Log($"[ReceptacleHandler] Created order for {entityTag} on {go.name}");
+							// Never create a duplicate FetchChore on an already-occupied receptacle on the host;
+							// instead re-broadcast the true occupant state so any out-of-sync client self-heals.
+							if (MultiplayerSession.IsHost && receptacle.Occupant != null && !receptacle.Occupant.IsNullOrDestroyed())
+							{
+								if (ReceptacleOccupantPacket.IsSupportedReceptacle(receptacle))
+									ReceptacleOccupantPacket.BroadcastDeposit(receptacle);
+								return true;
+							}
+							receptacle.CreateOrder(entityTag, filterTag);
 						}
 						else
 						{
 							receptacle.CancelActiveRequest();
-							//DebugConsole.Log($"[ReceptacleHandler] Cancelled order on {go.name}");
 						}
+						ReceptacleSideScreenSync.TryRefreshOpenSideScreen(go);
 						return true;
 					}
 				}
 
-				if (hash == Shared.Helpers.DeterministicHash.Hash32("ReceptacleFilterTag"))
+				if (hash == ReceptacleFilterTagHash)
 				{
-					// Additional filter tag (for mutations, etc.) is handled together with entity tag
+					// Legacy / additional filter tag (now packed into ReceptacleEntityTag as "Entity|Filter").
 					return true;
 				}
 
-				if (hash == Shared.Helpers.DeterministicHash.Hash32("ReceptacleCancelRequest"))
+				if (hash == ReceptacleCancelRequestHash)
 				{
 					receptacle.CancelActiveRequest();
-					//DebugConsole.Log($"[ReceptacleHandler] Cancelled request on {go.name}");
+					ReceptacleSideScreenSync.TryRefreshOpenSideScreen(go);
 					return true;
 				}
 			}
 
 			// Handle EggIncubator auto-replace
 			var incubator = go.GetComponent<EggIncubator>();
-			if (incubator != null && hash == Shared.Helpers.DeterministicHash.Hash32("IncubatorAutoReplace"))
+			if (incubator != null && hash == IncubatorAutoReplaceHash)
 			{
 				incubator.autoReplaceEntity = packet.Value > 0.5f;
-				//DebugConsole.Log($"[ReceptacleHandler] Set autoReplaceEntity={incubator.autoReplaceEntity} on {go.name}");
+				ReceptacleSideScreenSync.TryRefreshOpenSideScreen(go);
 				return true;
 			}
 

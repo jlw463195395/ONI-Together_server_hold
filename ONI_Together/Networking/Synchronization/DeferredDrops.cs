@@ -65,13 +65,16 @@ namespace ONI_Together.Networking.Synchronization
 			}
 		}
 
-		/// <summary>The cell never opened: spawn in the first free cell above instead of entombing the drop.</summary>
+		/// <summary>The cell never opened: spawn in the first free in-world cell nearby instead of entombing the drop.</summary>
 		private static void MoveOutOfSolid(IPacket packet, int cell)
 		{
-			int target = cell;
-			for (int i = 0; i < 4 && Grid.IsValidCell(target) && Grid.Solid[target]; i++)
-				target = Grid.CellAbove(target);
-			if (!Grid.IsValidCell(target) || Grid.Solid[target]) return;
+			if (!Grid.IsValidCell(cell)) return;
+			byte worldIdx = Grid.WorldIdx[cell];
+			if (worldIdx == ClusterManager.INVALID_WORLD_IDX) return;
+
+			int target = FindNearbyOpenCellInWorld(cell, worldIdx);
+			if (!Grid.IsValidCell(target)) return;
+
 			Vector3 position = Grid.CellToPosCCC(target, Grid.SceneLayer.Ore);
 			float now = Time.realtimeSinceStartup;
 			if (!LastWarnedByCell.TryGetValue(cell, out float last) || now - last >= WarnThrottleSeconds)
@@ -79,13 +82,43 @@ namespace ONI_Together.Networking.Synchronization
 				if (LastWarnedByCell.Count > 512)
 					LastWarnedByCell.Clear();
 				LastWarnedByCell[cell] = now;
-				DebugConsole.LogWarning($"[DeferredDrops] cell {cell} stayed solid, spawning {packet.GetType().Name} at {target}");
+				if (DebugConsole.VerboseEnabled)
+					DebugConsole.LogVerbose($"[DeferredDrops] cell {cell} stayed solid, spawning {packet.GetType().Name} at {target}");
 			}
 			switch (packet)
 			{
 				case WorldDamageSpawnResourcePacket drop: drop.Position = position; break;
 				case SpawnPrefabPacket spawn: spawn.Position = position; break;
 			}
+		}
+
+		private static bool IsOpenInSameWorld(int candidate, byte worldIdx)
+		{
+			return Grid.IsValidCell(candidate)
+				&& !Grid.Solid[candidate]
+				&& Grid.WorldIdx[candidate] == worldIdx
+				&& Grid.WorldIdx[candidate] != ClusterManager.INVALID_WORLD_IDX;
+		}
+
+		private static int FindNearbyOpenCellInWorld(int cell, byte worldIdx)
+		{
+			int probe = cell;
+			for (int i = 0; i < 4; i++)
+			{
+				probe = Grid.CellAbove(probe);
+				if (!Grid.IsValidCell(probe) || Grid.WorldIdx[probe] != worldIdx)
+					break;
+				if (!Grid.Solid[probe])
+					return probe;
+			}
+
+			int left = Grid.CellLeft(cell);
+			if (IsOpenInSameWorld(left, worldIdx)) return left;
+			int right = Grid.CellRight(cell);
+			if (IsOpenInSameWorld(right, worldIdx)) return right;
+			int below = Grid.CellBelow(cell);
+			if (IsOpenInSameWorld(below, worldIdx)) return below;
+			return Grid.InvalidCell;
 		}
 
 		private sealed class Runner : MonoBehaviour

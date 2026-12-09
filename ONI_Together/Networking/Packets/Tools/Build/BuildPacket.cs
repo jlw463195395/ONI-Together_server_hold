@@ -115,16 +115,23 @@ namespace ONI_Together.Networking.Packets.Tools.Build
                 builtItem = HandleReplacementInstant(def, pos, selected_elements) ?? HandleReplacementQueued(def, pos, selected_elements);
 
             SetPriority(builtItem);
-            DebugConsole.Log("[BuildPacket] Built item " + def);
+            if (builtItem != null)
+            {
+                var id = builtItem.AddOrGet<ONI_Together.Networking.Components.NetworkIdentity>();
+                if (id.NetId == 0)
+                    id.RegisterIdentity();
+                DebugConsole.Log("[BuildPacket] Built item " + def);
+            }
         }
 
         private GameObject QueueBuild(BuildingDef def, List<Tag> selected_elements, Vector3 pos)
         {
             GameObject visualizer = Util.KInstantiate(def.BuildingPreview, pos);
             ONI_Together.Commands.SitePlacer.PreparePreview(visualizer, Orientation);
-            // restrictToActiveWorld: false - the 5-argument overload refused every cell outside the world this
-            // instance looks at, so a build on another asteroid was lost on the host (and on clients) without a trace.
-            var placed = def.TryPlace(visualizer, pos, Orientation, selected_elements, "DEFAULT_FACADE", false);
+            // restrictToActiveWorld: false plus ActiveWorldOf(Cell) so remote asteroid placements succeed on clients too.
+            GameObject placed;
+            using (ONI_Together.Commands.ToolScopes.ActiveWorldOf(Cell))
+                placed = def.TryPlace(visualizer, pos, Orientation, selected_elements, "DEFAULT_FACADE", false);
             UnityEngine.Object.Destroy(visualizer);
             return placed;
         }

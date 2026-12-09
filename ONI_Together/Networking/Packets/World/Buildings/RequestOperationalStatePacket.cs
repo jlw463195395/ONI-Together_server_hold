@@ -16,6 +16,7 @@ namespace ONI_Together.Networking.Packets.World.Buildings
 			using var _ = Profiler.Scope();
 
 			NetId = o.GetNetId();
+			Requester = MultiplayerSession.LocalUserID;
 		}
 
 		/// <summary>0 asks for every building, answered to <see cref="Requester"/> only.</summary>
@@ -89,7 +90,20 @@ namespace ONI_Together.Networking.Packets.World.Buildings
 			if (!entity.TryGetComponent<Operational>(out var server))
 				return;
 
-			server.IsOperational = server.IsOperational;
+			var state = new OperationalStatePacket(server);
+			if (state.NetId == 0)
+				return;
+
+			if (Requester != 0
+				&& MultiplayerSession.ConnectedPlayers.TryGetValue(Requester, out var player)
+				&& player?.Connection != null)
+			{
+				PacketSender.SendToConnection(player.Connection, state);
+			}
+			else
+			{
+				PacketSender.SendToAllClients(state);
+			}
 		}
 	}
 }

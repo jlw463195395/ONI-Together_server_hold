@@ -51,6 +51,15 @@ namespace ONI_Together.Networking.Packets.World
 			ObjectLayer.Gantry,
 		};
 
+		internal static readonly ObjectLayer[] UtilityFallbackLayers = new[]
+		{
+			ObjectLayer.LiquidConduit,
+			ObjectLayer.GasConduit,
+			ObjectLayer.SolidConduit,
+			ObjectLayer.Wire,
+			ObjectLayer.LogicWire,
+		};
+
 		internal static GameObject ResolveSpecialTarget(BuildingConfigPacket packet)
 		{
 			if (packet == null || !Grid.IsValidCell(packet.Cell))
@@ -101,6 +110,10 @@ namespace ONI_Together.Networking.Packets.World
 
 			// We sent this ignore
 			if (Sender == NetworkConfig.GetLocalID())
+				return;
+
+			// Drop config packets arriving while unloading/reloading a world (e.g. Quick-SL host reload).
+			if (!Utils.IsInGame() || (MultiplayerSession.IsClient && GameClient.State != ONI_Together.Networking.States.ClientState.InGame))
 				return;
 
 			//DebugConsole.Log($"[BuildingConfigPacket] Received a config update packet. NetId={NetId}, Cell={Cell}");
@@ -210,52 +223,69 @@ namespace ONI_Together.Networking.Packets.World
 				return;
 			}
 
-			// Cell fallback across building/conduit/logic/plant layers: test each candidate before
-			// touching its NetworkIdentity so a valve/sensor/logic gate co-located on a solid tile
-			// never overrides an unrelated tile's NetId.
+			// Cell fallback across building/conduit/logic/plant/utility layers:
+			// Pass 1: exact deterministic NetId match across all layers (prevents co-located tiles from
+			// stealing a pipe/wire BuildingHP packet).
+			// Pass 2: handler probe across CellFallbackLayers then UtilityFallbackLayers.
 			if (Grid.IsValidCell(Cell))
 			{
-				for (int i = 0; i < CellFallbackLayers.Length; i++)
-				{
-					GameObject candidate = Grid.Objects[Cell, (int)CellFallbackLayers[i]];
-					if (candidate == null)
-						continue;
-
-					bool handled = false;
-					bool wasApplying = IsApplyingPacket;
-					IsApplyingPacket = true;
-					try
-					{
-						handled = BuildingConfigHandlerRegistry.TryHandle(candidate, this);
-						if (handled)
-							RefreshSideScreenIfOpen(candidate);
-					}
-					finally
-					{
-						IsApplyingPacket = wasApplying;
-					}
-
-					if (!handled)
-						continue;
-
-					if (NetId != 0 && !NetworkIdentityRegistry.Exists(NetId))
-					{
-						var candId = candidate.AddOrGet<NetworkIdentity>();
-						candId.OverrideNetId(NetId);
-					}
-
-					if (MultiplayerSession.IsHost)
-					{
-						var exclude = InteractionAndDlcHandler.NeedsEchoToSender(ConfigHash)
-							? new HashSet<ulong> { MultiplayerSession.HostUserID }
-							: new HashSet<ulong> { MultiplayerSession.HostUserID, Sender };
-						PacketSender.SendToAllExcluding(this, exclude);
-					}
+				if (NetId != 0 && TryApplyCellFallback(CellFallbackLayers, requireExactNetId: true))
 					return;
-				}
+				if (NetId != 0 && TryApplyCellFallback(UtilityFallbackLayers, requireExactNetId: true))
+					return;
+				if (TryApplyCellFallback(CellFallbackLayers, requireExactNetId: false))
+					return;
+				if (TryApplyCellFallback(UtilityFallbackLayers, requireExactNetId: false))
+					return;
 			}
 
 			DebugConsole.LogWarning($"[BuildingConfigPacket] FAILED to resolve entity for NetId {NetId} at Cell {Cell}");
+		}
+
+		private bool TryApplyCellFallback(ObjectLayer[] layers, bool requireExactNetId)
+		{
+			for (int i = 0; i < layers.Length; i++)
+			{
+				GameObject candidate = Grid.Objects[Cell, (int)layers[i]];
+				if (candidate == null)
+					continue;
+
+				if (requireExactNetId && NetIdHelper.GetDeterministicBuildingId(candidate) != NetId)
+					continue;
+
+				bool handled = false;
+				bool wasApplying = IsApplyingPacket;
+				IsApplyingPacket = true;
+				try
+				{
+					handled = BuildingConfigHandlerRegistry.TryHandle(candidate, this);
+					if (handled)
+						RefreshSideScreenIfOpen(candidate);
+				}
+				finally
+				{
+					IsApplyingPacket = wasApplying;
+				}
+
+				if (!handled)
+					continue;
+
+				if (NetId != 0 && !NetworkIdentityRegistry.Exists(NetId))
+				{
+					var candId = candidate.AddOrGet<NetworkIdentity>();
+					candId.OverrideNetId(NetId);
+				}
+
+				if (MultiplayerSession.IsHost)
+				{
+					var exclude = InteractionAndDlcHandler.NeedsEchoToSender(ConfigHash)
+						? new HashSet<ulong> { MultiplayerSession.HostUserID }
+						: new HashSet<ulong> { MultiplayerSession.HostUserID, Sender };
+					PacketSender.SendToAllExcluding(this, exclude);
+				}
+				return true;
+			}
+			return false;
 		}
 
         /// <summary>
@@ -320,6 +350,10 @@ namespace ONI_Together.Networking.Packets.World
             try
             {
                 if (Utils.IsAnyTextInputFocused()) return;
+                // Refresh ReceptacleSideScreen (Incubator / Planter / Pedestal) in-place without
+                // Select(null)/Select(selectable) teardown which flickers and resets the picker.
+                if (ONI_Together.Patches.World.SideScreen.ReceptacleSideScreenSync.TryRefreshOpenSideScreen(go))
+                    return;
                 if (go.TryGetComponent<KSelectable>(out var selectable) && SelectTool.Instance != null && SelectTool.Instance.selected == selectable)
                 {
                     SelectTool.Instance.Select(null, true);

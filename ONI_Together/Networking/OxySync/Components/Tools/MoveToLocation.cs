@@ -126,7 +126,7 @@ namespace ONI_Together.Networking.OxySync.Components.Tools
             var root = parent == null ? Game.Instance.gameObject : parent;
             if (Instance == null)
             {
-                DebugConsole.LogWarning("[MoveToLocationToolSyncer] Initializing MoveToLocationToolSyncer instance.");
+                DebugConsole.Log("[MoveToLocationToolSyncer] Initializing MoveToLocationToolSyncer instance.");
                 var syncerRoot = new GameObject("MoveToLocationToolSyncer");
                 syncerRoot.transform.SetParent(root.transform);
                 Instance = syncerRoot.AddComponent<MoveToLocationToolSyncer>();

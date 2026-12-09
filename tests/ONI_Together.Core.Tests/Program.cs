@@ -40,7 +40,7 @@ var tests = new (string Name, System.Action Run)[]
     ("resume stops at the step limit", HoldResumeIsBounded),
 }.Concat(EntityDiffTests.All).Concat(CellGatedQueueTests.All).Concat(EntityDigestTests.All).ToArray();
 
-tests = tests.Concat(DeterministicHashTests.All).Concat(SharedUniverseTests.All).Concat(ClaimFlowTests.All).Concat(HomePickerTests.All).Concat(PlantBranchTests.All).Concat(StorageReconcileTests.All).Concat(ImmigrationTests.All).Concat(CommandTests.All).Concat(HostFlowTests.All).Concat(HighTickSyncTests.All).Concat(CellResyncTests.All).Concat(RocketTests.All).Concat(RocketFlightTests.All).Concat(PerPlayerTests.All).Concat(PodMailTests.All).Concat(QuickCheckpointTests.All).Concat(BehaviourLookupAndCritterOrderTests.All).Concat(Protocol22RegressionTests.All).Concat(Protocol23RegressionTests.All).Concat(Protocol24RegressionTests.All).ToArray();
+tests = tests.Concat(DeterministicHashTests.All).Concat(SharedUniverseTests.All).Concat(ClaimFlowTests.All).Concat(HomePickerTests.All).Concat(PlantBranchTests.All).Concat(StorageReconcileTests.All).Concat(ImmigrationTests.All).Concat(CommandTests.All).Concat(HostFlowTests.All).Concat(HighTickSyncTests.All).Concat(CellResyncTests.All).Concat(RocketTests.All).Concat(RocketFlightTests.All).Concat(PerPlayerTests.All).Concat(PodMailTests.All).Concat(QuickCheckpointTests.All).Concat(BehaviourLookupAndCritterOrderTests.All).Concat(Protocol22RegressionTests.All).Concat(Protocol23RegressionTests.All).Concat(Protocol24RegressionTests.All).Concat(Protocol25RegressionTests.All).ToArray();
 
 var failures = 0;
 foreach (var test in tests)

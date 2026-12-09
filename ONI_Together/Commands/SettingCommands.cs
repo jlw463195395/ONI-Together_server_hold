@@ -174,6 +174,10 @@ namespace ONI_Together.Commands
 			{
 				if (ONI_Together.Misc.Utils.IsAnyTextInputFocused())
 					return;
+				// Refresh ReceptacleSideScreen (Incubator / Planter / Pedestal) in-place instead of
+				// Select(null)/Select(selectable) teardown which flickers and wipes the egg picker.
+				if (ONI_Together.Patches.World.SideScreen.ReceptacleSideScreenSync.TryRefreshOpenSideScreen(go))
+					return;
 				if (go.TryGetComponent<KSelectable>(out var selectable) && SelectTool.Instance != null && SelectTool.Instance.selected == selectable)
 				{
 					SelectTool.Instance.Select(null, true);

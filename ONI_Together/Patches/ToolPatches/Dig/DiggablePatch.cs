@@ -13,7 +13,19 @@ namespace ONI_Together.Patches.ToolPatches.Dig
 		{
 			using var _ = Profiler.Scope();
 
-			if (!MultiplayerSession.IsHostInSession || __instance == null)
+			if (__instance == null)
+				return;
+
+			// Eagerly register deterministic DigPlacer NetId on both host and client so
+			// StandardWorker_WorkingState_Packet and WorkableProgressPacket resolve immediately.
+			if (MultiplayerSession.InActiveSession)
+			{
+				var identity = __instance.gameObject.AddOrGet<ONI_Together.Networking.Components.NetworkIdentity>();
+				if (identity.NetId == 0)
+					identity.RegisterIdentity();
+			}
+
+			if (!MultiplayerSession.IsHostInSession)
 				return;
 
 			// Constructable.PlaceDiggables spawns BuildDig diggers directly on the host once materials arrive

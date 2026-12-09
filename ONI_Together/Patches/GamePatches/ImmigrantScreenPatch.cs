@@ -275,7 +275,8 @@ namespace ONI_Together.Patches.GamePatches
 			var options = BuildOptionsFromScreen(screen);
 			if (options.Count == 0) return;
 
-			DebugConsole.Log($"[ImmigrantScreen] Reshuffle: broadcasting {options.Count} updated options");
+			if (DebugConsole.VerboseEnabled)
+				DebugConsole.LogVerbose($"[ImmigrantScreen] Reshuffle: broadcasting {options.Count} updated options");
 
 			// Update local locked options immediately so closing/reopening the screen never reverts
 			// to pre-reroll cards when the host echo is skipped for the originator.

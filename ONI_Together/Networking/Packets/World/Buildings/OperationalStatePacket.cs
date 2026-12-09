@@ -65,9 +65,16 @@ namespace ONI_Together.Networking.Packets.World.Buildings
 			if (!entity.TryGetComponent<ClientReceiver_Operational>(out var client))
 				return;
 
+			bool opChanged = !client.HasReceivedState || client.IsOperational != IsOperational;
+			client.HasReceivedState = true;
 			client.IsFunctional = IsFunctional;
 			client.IsOperational = IsOperational;
 			client.IsActive = IsActive;
+
+			if (opChanged && entity.TryGetComponent<SingleEntityReceptacle>(out var receptacle) && receptacle != null)
+			{
+				ReceptacleOccupantPacket.TriggerOperationalOnClientReceptacle(receptacle, IsOperational);
+			}
 		}
 	}
 }

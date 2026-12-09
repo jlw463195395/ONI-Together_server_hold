@@ -91,7 +91,19 @@ namespace ONI_Together.Networking
 		// guards ClearablePatches/ClearableActionPacket/DeconstructCompletePacket/StorageItemPacket/GroundItemPickedUpPacket/StorageReconciler
 		// so clients never cancel host sweep orders, adds ActiveWorldOf to DragToolPacket, fixes FoodStorage.SpicedFoodOnly NRE when
 		// FilteredStorage is null, and adds MoveToLocation stale-NetId cell/prefab fallback + phantom cleanup.
-		public const int CurrentProtocolVersion = 24;
+		// Version 25 adds authoritative ReceptacleOccupantPacket synchronization for EggIncubator (egg deposit,
+		// StoreBaby hatching, OrderRemoveOccupant/ClearOccupant, EggSong lullaby buff, incubation progress,
+		// initial join snapshot) and other non-plant SingleEntityReceptacles (ItemPedestal/OrnamentReceptacle),
+		// fixes IncubatorSideScreen/ReceptacleSideScreen egg-picker flickering (UpdateAvailableAmounts vs
+		// RefreshToggleStates, RecycleToggle delegate leak, and in-place refresh without Select(null) teardown)
+		// and client "Awaiting Delivery + Cancel" UI/status items, fixes RequestOperationalStatePacket single-entity
+		// no-op and forwards operational changes to client EggIncubators, deduplicates inherited interface Harmony
+		// detours (Activatable.OnSidescreenButtonPressed), eagerly registers NetworkIdentity on all building
+		// Storage holders & DigPlacers, suppresses unannounced/dupe-carried Pickupable SyncVar & Edible WorkProgress
+		// spam, adds reload-window guard and exact-NetId utility layer fallback to BuildingConfigPacket, defers
+		// utility replacement builds to destroy events to prevent UtilityNetworkManager stomping, and bounds
+		// DeferredDrops relocations to the drop's own valid world.
+		public const int CurrentProtocolVersion = 25;
 
 		private static int? _packetFingerprint;
 		private static string _modVersion;

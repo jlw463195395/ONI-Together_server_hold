@@ -35,7 +35,10 @@ namespace ONI_Together.Patches.World
 
 		internal static IEnumerable<MethodBase> FindInterfaceImplementations(Type interfaceType, string interfaceMethodName, Func<Type, bool> excludeType = null)
 		{
-			var seen = new HashSet<MethodBase>();
+			// Deduplicate by (DeclaringType, MetadataToken) and canonicalize inherited RuntimeMethodInfo
+			// wrappers whose ReflectedType differs per subclass (prevents MonoMod multiple-detour warnings
+			// on inherited interface methods such as Activatable.OnSidescreenButtonPressed).
+			var seen = new HashSet<(Type DeclaringType, int MetadataToken)>();
 			Type[] allTypes;
 			try
 			{
@@ -74,8 +77,26 @@ namespace ONI_Together.Patches.World
 					if (map.InterfaceMethods[m].Name != interfaceMethodName)
 						continue;
 					var impl = map.TargetMethods[m];
-					if (impl != null && !impl.IsAbstract && !impl.IsGenericMethodDefinition && seen.Add(impl))
-						yield return impl;
+					if (impl == null || impl.IsAbstract || impl.IsGenericMethodDefinition)
+						continue;
+
+					var declaring = impl.DeclaringType;
+					if (declaring == null || !seen.Add((declaring, impl.MetadataToken)))
+						continue;
+
+					MethodBase canonical = impl;
+					if (impl.ReflectedType != declaring)
+					{
+						try
+						{
+							canonical = MethodBase.GetMethodFromHandle(impl.MethodHandle, declaring.TypeHandle) ?? impl;
+						}
+						catch
+						{
+							canonical = impl;
+						}
+					}
+					yield return canonical;
 				}
 			}
 		}

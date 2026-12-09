@@ -91,6 +91,8 @@ namespace ONI_Together.Scripts.Buildings
 			base.OnForcedCleanUp();
 		}
 
+		public bool HasReceivedState { get; set; }
+
 		public bool IsFunctional { get; set; }
 
 		public bool IsOperational { get; set; } = true;

@@ -81,9 +81,12 @@ namespace ONI_Together.Patches.DuplicantActions
 				if (workable == null || workable.IsNullOrDestroyed())
 					return;
 
-				var workableId = workable.GetExistingNetIdentity();
-				if (workableId != null && workableId.NetId != 0)
-					PacketSender.SendToAllClients(WorkableProgressPacket.CreateHidden(workable), PacketSendMode.ReliableImmediate);
+				if (workable is not Edible && workable is not Pickupable)
+				{
+					var workableId = workable.GetExistingNetIdentity();
+					if (workableId != null && workableId.NetId != 0)
+						PacketSender.SendToAllClients(WorkableProgressPacket.CreateHidden(workable), PacketSendMode.ReliableImmediate);
+				}
 
 				if (workable.TryGetComponent<ComplexFabricator>(out var fabricator) && fabricator != null && !fabricator.IsNullOrDestroyed())
 				{

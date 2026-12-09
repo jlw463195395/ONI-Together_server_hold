@@ -515,6 +515,26 @@ namespace ONI_Together.Networking.OxySync.Components
             }
         }
 
+        private static bool ShouldSuppressHostPickupableSync(ISyncBehaviour behaviour)
+        {
+            var go = behaviour?.GameObject;
+            if (go == null)
+                return false;
+            if (!go.TryGetComponent<Pickupable>(out var pickupable))
+                return false;
+            if (go.GetComponent<MinionIdentity>() != null
+                || go.GetComponent<CreatureBrain>() != null
+                || go.GetComponent<Building>() != null)
+                return false;
+            // Clients destroy carried Pickupables inside duplicant storages (visualized via DuplicantCarryItemPacket)
+            // and never spawn unannounced internal splits; skip SyncVar spam for both.
+            if (pickupable.storage != null && pickupable.storage.GetComponent<MinionIdentity>() != null)
+                return true;
+            if (go.TryGetComponent<NetworkIdentity>(out var identity) && !identity.AnnouncedToClients)
+                return true;
+            return false;
+        }
+
         private void RecycleChangedByGroup()
         {
             if (_changedByGroup.Count == 0)
@@ -566,6 +586,9 @@ namespace ONI_Together.Networking.OxySync.Components
             {
                 return 0;
             }
+
+            if (ShouldSuppressHostPickupableSync(behaviour))
+                return 0;
 
             behaviour.RefreshSyncVars();
 
@@ -748,6 +771,7 @@ namespace ONI_Together.Networking.OxySync.Components
             foreach (var behaviour in behavioursInGroup)
             {
                 if (behaviour.IsDestroyed) continue;
+                if (ShouldSuppressHostPickupableSync(behaviour)) continue;
 
                 int netId = behaviour.NetId;
                 if (netId == 0) continue;
