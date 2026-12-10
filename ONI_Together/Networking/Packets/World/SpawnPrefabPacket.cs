@@ -183,9 +183,9 @@ public class SpawnPrefabPacket : IPacket
                     lookupName = lookupName.Split('|')[0];
 
                 if (!string.IsNullOrEmpty(lookupName))
-                    prefab = Assets.GetPrefab(new Tag(lookupName)) ?? Assets.GetPrefab(lookupName);
-                if (prefab == null)
-                    prefab = Assets.GetPrefab(new Tag(Hash));
+                    prefab = Assets.TryGetPrefab(new Tag(lookupName));
+                if (prefab == null && Hash != 0)
+                    prefab = Assets.TryGetPrefab(new Tag(Hash));
 
                 if (prefab == null)
                 {

@@ -127,9 +127,13 @@ namespace ONI_Together.Networking.Packets.Tools.Dig
                         }
                     }
                 }
-                Prioritizable prioritizable = game_object?.GetComponent<Prioritizable>();
-                // Inside the guard so PrioritizablePatch does not echo the priority back.
-                prioritizable?.SetMasterPriority(Priority);
+                if (game_object != null)
+                {
+                    Prioritizable prioritizable = game_object.GetComponent<Prioritizable>();
+                    // Inside the guard so PrioritizablePatch does not echo the priority back.
+                    if (prioritizable != null)
+                        prioritizable.SetMasterPriority(Priority);
+                }
             }
             finally
             {

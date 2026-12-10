@@ -240,8 +240,10 @@ namespace ONI_Together.Networking.Packets.World
 
         public void DisplayFX(GameObject pickupable, Storage storage)
         {
+            if (PopFXManager.Instance == null || ConsumedPrefabHash == 0)
+                return;
             Tag prefabTag = new Tag(ConsumedPrefabHash);
-            GameObject prefab = Assets.GetPrefab(prefabTag);
+            GameObject prefab = Assets.TryGetPrefab(prefabTag);
             if (prefab != null)
             {
                 LocString locString;

@@ -262,13 +262,17 @@ namespace ONI_Together.Networking.Synchronization
 	/// <summary>
 	/// Overrides the client's RationTracker calorie total with the host's authoritative kcal
 	/// so the top-left colony calories HUD always matches the host.
+	/// On .NET 10 CoreCLR (Moono), WorldResourceAmountTracker&lt;T&gt; shares native __Canon code
+	/// across reference-type subclasses (RationTracker and ElectrobankTracker), so both postfixes
+	/// must accept <c>object __instance</c> and guard <c>__instance is RationTracker</c>.
 	/// </summary>
 	[HarmonyPatch(typeof(WorldResourceAmountTracker<RationTracker>), nameof(WorldResourceAmountTracker<RationTracker>.CountAmount),
 		new[] { typeof(Dictionary<string, float>), typeof(WorldInventory), typeof(bool) })]
 	public static class RationTrackerCountAmountPatch
 	{
-		public static void Postfix(WorldInventory inventory, bool excludeUnreachable, ref float __result)
+		public static void Postfix(object __instance, WorldInventory inventory, bool excludeUnreachable, ref float __result)
 		{
+			if (!(__instance is RationTracker)) return;
 			if (!MultiplayerSession.InActiveSession || MultiplayerSession.IsHost || inventory == null) return;
 			if (!ResourceSyncer.TryGetHostKcal(inventory.worldId, out var kcal)) return;
 			__result = excludeUnreachable ? kcal.Available : kcal.Total;
@@ -280,8 +284,9 @@ namespace ONI_Together.Networking.Synchronization
 		new[] { ArgumentType.Normal, ArgumentType.Out, ArgumentType.Normal, ArgumentType.Normal })]
 	public static class RationTrackerCountAmountOutPatch
 	{
-		public static void Postfix(WorldInventory inventory, bool excludeUnreachable, ref float __result)
+		public static void Postfix(object __instance, WorldInventory inventory, bool excludeUnreachable, ref float __result)
 		{
+			if (!(__instance is RationTracker)) return;
 			if (!MultiplayerSession.InActiveSession || MultiplayerSession.IsHost || inventory == null) return;
 			if (!ResourceSyncer.TryGetHostKcal(inventory.worldId, out var kcal)) return;
 			__result = excludeUnreachable ? kcal.Available : kcal.Total;

@@ -499,7 +499,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			ReceptacleSideScreenSync.ToggleObjectPickerMethod?.Invoke(__instance, new object[] { false });
 
 			Tag requestedTag = targetReceptacle.requestedEntityTag;
-			var prefab = Assets.GetPrefab(requestedTag);
+			var prefab = requestedTag.IsValid ? Assets.TryGetPrefab(requestedTag) : null;
 			if (prefab != null)
 			{
 				ReceptacleSideScreenSync.ConfigureActiveEntityMethod?.Invoke(__instance, new object[] { requestedTag });

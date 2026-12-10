@@ -173,7 +173,7 @@ namespace ONI_Together.Networking.Packets.DuplicantActions
 			if (PopFXManager.Instance == null || ItemPrefabHash == 0)
 				return;
 
-			var prefab = Assets.GetPrefab(new Tag(ItemPrefabHash));
+			var prefab = Assets.TryGetPrefab(new Tag(ItemPrefabHash));
 			if (prefab == null)
 				return;
 

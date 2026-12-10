@@ -489,7 +489,7 @@ namespace ONI_Together.Networking.Synchronization
 			}
 			else
 			{
-				var prefab = Assets.GetPrefab(tag);
+				var prefab = Assets.TryGetPrefab(tag);
 				if (prefab == null) return null;
 				go = GameUtil.KInstantiate(prefab, position, Grid.SceneLayer.Ore);
 				if (go == null) return null;
