@@ -153,6 +153,12 @@ namespace ONI_Together.Networking.Packets.Core
 				ONI_Together.SharedUniverse.HomeClaimService.OnClientReady(SenderId);
 				ONI_Together.Commands.CommandHost.OnClientReady(SenderId);
 				ONI_Together.Rockets.RocketCraftStateSync.OnClientReady(SenderId);
+				ONI_Together.Networking.Packets.Bionics.BionicSyncManager.SendJoinSnapshot(SenderId);
+				ONI_Together.Networking.Packets.World.PrinterceptorSyncManager.SendJoinSnapshot(SenderId);
+				ONI_Together.Networking.Packets.World.ClusterHazardSyncManager.SendJoinSnapshot(SenderId);
+				ONI_Together.Networking.Packets.World.MutantPlantSyncManager.SendJoinSnapshot(SenderId);
+				ONI_Together.Networking.Packets.World.CritterScaleAndSicknessSyncManager.SendJoinSnapshot(SenderId);
+				ONI_Together.Networking.Packets.World.CosmeticsAndUserMenuSyncManager.SendJoinSnapshot(SenderId);
 			}
 
 			bool allReady = ReadyManager.IsEveryoneReady();

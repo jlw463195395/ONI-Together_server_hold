@@ -422,12 +422,10 @@ namespace ONI_Together.SharedUniverse
 				return;
 
 			string owner = ResolvePolicyOwnerForWorld(worldId);
-			bool fallbackAuto = SaveGame.Instance == null || SaveGame.Instance.enableAutoDisinfect;
-			int fallbackGerms = SaveGame.Instance != null ? SaveGame.Instance.minGermCountForDisinfect : PlayerDefaultsEntry.DefaultMinGermCount;
 
-			// Align missing-entry fallback with GetAdvancedPersonalPriorities (default false, never host's Game.advancedPersonalPriorities).
+			// Align missing-entry fallbacks with pure defaults so global SaveGame/Game values never bleed across owners.
 			_worldAdvancedCache[worldId] = Model.GetAdvancedPersonalPriorities(owner, false);
-			Model.GetAutoDisinfect(owner, out bool autoDis, out int minGerms, fallbackAuto, fallbackGerms);
+			Model.GetAutoDisinfect(owner, out bool autoDis, out int minGerms, true, PlayerDefaultsEntry.DefaultMinGermCount);
 			_worldAutoDisinfectCache[worldId] = autoDis;
 			_worldMinGermsCache[worldId] = minGerms;
 			_worldCachePopulated[worldId] = true;

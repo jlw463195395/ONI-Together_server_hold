@@ -37,10 +37,11 @@ namespace ONI_Together.Networking.Packets.Core
 
 			writer.Write(InnerPacketId);
 			writer.Write(SenderId);
-			writer.Write(InnerPacketData.Length);
-			writer.Write(InnerPacketData);
+			var data = InnerPacketData ?? System.Array.Empty<byte>();
+			writer.Write(data.Length);
+			writer.Write(data);
 		}
-		private const int MaxInnerPacketBytes = 4 * 1024 * 1024;
+		private const int MaxInnerPacketBytes = 8 * 1024 * 1024;
 
 		public void Deserialize(BinaryReader reader)
 		{
@@ -70,9 +71,17 @@ namespace ONI_Together.Networking.Packets.Core
 			if (InnerPacketData == null)
 				return;
 			var innerPacket = PacketRegistry.Create(InnerPacketId);
-			using var ms = new MemoryStream(InnerPacketData);
-			using var reader = new BinaryReader(ms, SafeUtf8);
-			innerPacket.Deserialize(reader);
+			try
+			{
+				using var ms = new MemoryStream(InnerPacketData);
+				using var reader = new BinaryReader(ms, SafeUtf8);
+				innerPacket.Deserialize(reader);
+			}
+			catch (System.Exception ex)
+			{
+				DebugConsole.LogWarning($"[HostBroadcastPacket] Failed to deserialize inner packet {InnerPacketId}: {ex.Message}");
+				return;
+			}
 			if (!PacketHandler.CanDispatch(innerPacket))
 				return;
 			if (DebugConsole.VerboseEnabled)

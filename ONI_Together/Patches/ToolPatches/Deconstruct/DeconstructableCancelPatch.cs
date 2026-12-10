@@ -37,7 +37,7 @@ namespace ONI_Together.Patches.ToolPatches.Deconstruct
 
 				var identity = __instance.GetComponent<NetworkIdentity>();
 				if (identity == null || identity.NetId == 0) return;
-				if (CommandGuards.Applying) return;
+				if (CommandGuards.Applying || CommandGuards.InLocalTool) return;
 				if (CommandClient.Routes)
 				{
 					BuildingActionCommandHandler.Send(__instance.gameObject, identity.NetId, BuildingActionKind.CancelDeconstruct);

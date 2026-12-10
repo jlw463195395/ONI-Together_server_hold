@@ -28,11 +28,13 @@ namespace ONI_Together.Networking.Packets.Social
             using var _ = Profiler.Scope();
 
             writer.Write(Name ?? string.Empty);
-            writer.Write(Blocks.Count);
-            foreach (ScheduleBlock block in Blocks)
+            int count = Blocks != null ? Blocks.Count : 0;
+            writer.Write(count);
+            for (int i = 0; i < count; i++)
             {
-                writer.Write(block.name ?? string.Empty);
-                writer.Write(block.GroupId ?? string.Empty);
+                ScheduleBlock block = Blocks[i];
+                writer.Write(block?.name ?? string.Empty);
+                writer.Write(block?.GroupId ?? string.Empty);
             }
             writer.Write(AlarmActivated);
             writer.Write(Duplicated);
@@ -99,23 +101,34 @@ namespace ONI_Together.Networking.Packets.Social
         {
             using var _ = Profiler.Scope();
 
-            var scheduleGroups = Db.Get().ScheduleGroups;
-            List<ScheduleGroup> groups = null;
+            var manager = ScheduleManager.Instance;
+            if (manager == null)
+                return;
+
+            // Construct Schedule directly from ScheduleBlock list rather than calling
+            // ScheduleManager.AddSchedule(List<ScheduleGroup>, ...), which expands each group
+            // by g.defaultSegments (exploding 24/72-block lists into 338-1000+ blocks and
+            // tripping Debug.Assert(blocks.Count == 24)).
+            List<ScheduleBlock> blocks;
             if (Blocks != null && Blocks.Count > 0)
             {
-                groups = new List<ScheduleGroup>(Blocks.Count);
+                blocks = new List<ScheduleBlock>(Blocks.Count);
                 for (int i = 0; i < Blocks.Count; i++)
                 {
-                    var group = scheduleGroups.Get(Blocks[i].GroupId) ?? scheduleGroups.Worktime;
-                    groups.Add(group);
+                    var b = Blocks[i];
+                    blocks.Add(new ScheduleBlock(b?.name ?? string.Empty, b?.GroupId ?? string.Empty));
                 }
             }
-
-            Schedule created = ScheduleManager.Instance.AddSchedule(groups ?? scheduleGroups.allGroups, Name, AlarmActivated);
-            if (created != null)
+            else
             {
-                created.isDefaultForBionics = IsDefaultForBionics;
+                blocks = Schedule.GetScheduleBlocksFromGroupDefaults(Db.Get().ScheduleGroups.allGroups);
             }
+
+            Schedule created = new Schedule(Name ?? string.Empty, blocks, AlarmActivated);
+            created.isDefaultForBionics = IsDefaultForBionics;
+            manager.schedules.Add(created);
+            ONI_Together.SharedUniverse.PlayerScheduleState.Instance?.OnScheduleAdded(created);
+            ONI_Together.SharedUniverse.PlayerScheduleState.RaiseSchedulesChanged();
         }
 
         private void DuplicateSchedule()

@@ -563,9 +563,10 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 				var container = JettisonLanderContainerField?.GetValue(jettison) as Storage;
 				var lander = container != null ? container.FindFirst(jettison.def.landerPrefabID) : null;
 				if (lander == null) return false;
-				JettisonLanderPlacedField?.SetValue(jettison, lander);
+				JettisonLanderPlacedField?.SetValue(jettison, true);
 				JettisonLanderCellField?.SetValue(jettison, packet.SliderIndex);
-				JettisonOpenMoveChoreMethod?.Invoke(jettison, null);
+				if (lander.GetComponent<MinionStorage>() != null && jettison.ChosenDuplicant != null)
+					JettisonOpenMoveChoreMethod?.Invoke(jettison, null);
 				jettison.sm.emptyCargo.Trigger(jettison);
 				return true;
 			}
@@ -620,7 +621,7 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 			for (int i = 0; i < components.Length; i++)
 			{
 				var ctrl = components[i];
-				if (ctrl == null || ctrl is SidescreenViewObjectButton || ctrl is TemporalTearOpener.Instance || ctrl is ClusterMapMeteorShower.Instance)
+				if (ctrl == null || ctrl is SidescreenViewObjectButton || ctrl is TemporalTearOpener.Instance)
 					continue;
 				if (!string.IsNullOrEmpty(expectedTypeFullName) && ctrl.GetType().FullName == expectedTypeFullName)
 				{
@@ -638,8 +639,7 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 				{
 					if (smis[i] is ISidescreenButtonControl ctrl
 						&& !(ctrl is SidescreenViewObjectButton)
-						&& !(ctrl is TemporalTearOpener.Instance)
-						&& !(ctrl is ClusterMapMeteorShower.Instance))
+						&& !(ctrl is TemporalTearOpener.Instance))
 					{
 						if (!string.IsNullOrEmpty(expectedTypeFullName) && ctrl.GetType().FullName == expectedTypeFullName)
 						{

@@ -40,6 +40,12 @@ namespace ONI_Together.Networking.Synchronization
             public string MassPhase, TemperaturePhase;
         }
 
+        private struct LiquidMotionState
+        {
+            public uint Hash;
+            public byte SuppressedCount;
+        }
+
         private sealed class ResyncState
         {
             public CellResyncPlanner Planner;
@@ -54,7 +60,7 @@ namespace ONI_Together.Networking.Synchronization
             public float NextRequestAt;
             public int LastWorld = int.MinValue;
             public readonly Dictionary<int, CellResyncErrors> Errors = new Dictionary<int, CellResyncErrors>();
-            public readonly Dictionary<int, uint> LastHostLiquidHash = new Dictionary<int, uint>();
+            public readonly Dictionary<int, LiquidMotionState> LastHostLiquidHash = new Dictionary<int, LiquidMotionState>();
             public readonly LatencyHistogram RttMs = new LatencyHistogram(2.0, 2500);
             public readonly LatencyHistogram MassScore = new LatencyHistogram(0.05, 400);
             public readonly LatencyHistogram TemperatureScore = new LatencyHistogram(0.05, 400);
@@ -199,16 +205,28 @@ namespace ONI_Together.Networking.Synchronization
                     if (chunk < 0 || chunk >= _map.Count || !s.RequestChunks.Contains(chunk)) { s.Stale++; continue; }
                     var clientDigest = reply.Digests[i];
                     var host = CellResyncGrid.Digest(reply.WorldId, chunk, HostBuilder);
-                    bool hostLiquidSettled = s.LastHostLiquidHash.TryGetValue(chunk, out uint prevLiquidHash) && prevLiquidHash == host.LiquidHash;
-                    s.LastHostLiquidHash[chunk] = host.LiquidHash;
+                    bool hadPrevLiquid = s.LastHostLiquidHash.TryGetValue(chunk, out var prevLiquid);
+                    bool hostLiquidMoving = hadPrevLiquid && prevLiquid.Hash != host.LiquidHash;
                     var reasons = CellResyncCompare.Classify(host, clientDigest, tolerances, out var errors);
-                    if ((reasons & CellResyncReason.Liquid) != 0
-                        && !hostLiquidSettled
-                        && !CellResyncCompare.PresenceDiffers(host.LiquidStrong, host.LiquidWeak, clientDigest.LiquidStrong, clientDigest.LiquidWeak))
+                    byte nextSuppressed = 0;
+                    if ((reasons & CellResyncReason.Liquid) != 0)
                     {
-                        // Host liquid is actively moving (waterfall/dripping): skip cell-level hash repair until settled.
-                        reasons &= ~CellResyncReason.Liquid;
+                        int liquidCellDelta = Math.Abs(host.LiquidCells - clientDigest.LiquidCells);
+                        if (hostLiquidMoving
+                            && prevLiquid.SuppressedCount < 3
+                            && liquidCellDelta <= 2
+                            && !CellResyncCompare.PresenceDiffers(host.LiquidStrong, host.LiquidWeak, clientDigest.LiquidStrong, clientDigest.LiquidWeak))
+                        {
+                            // Host liquid is actively moving (waterfall/dripping): suppress transient cell-level hash noise up to 3 rounds.
+                            reasons &= ~CellResyncReason.Liquid;
+                            nextSuppressed = (byte)(prevLiquid.SuppressedCount + 1);
+                        }
                     }
+                    s.LastHostLiquidHash[chunk] = new LiquidMotionState
+                    {
+                        Hash = host.LiquidHash,
+                        SuppressedCount = nextSuppressed,
+                    };
                     s.Compared++;
                     s.MassScore.Record(errors.MassScore);
                     s.TemperatureScore.Record(errors.TemperatureScore);
@@ -271,18 +289,22 @@ namespace ONI_Together.Networking.Synchronization
                     if (Grid.WorldIdx[cell] != repair.World) continue;
                     ushort element = Grid.ElementIdx[cell];
                     float mass = Grid.Mass[cell], temperature = Grid.Temperature[cell];
+                    byte diseaseIdx = Grid.DiseaseIdx[cell];
+                    int diseaseCount = Grid.DiseaseCount[cell];
                     RepairCells.Add(new CellResyncCell
                     {
                         Index = (byte)((y - y0) * EntityDigest.ChunkSize + (x - x0)),
                         Element = element,
                         Mass = mass,
                         Temperature = temperature,
-                        DiseaseIdx = Grid.DiseaseIdx[cell],
-                        DiseaseCount = Grid.DiseaseCount[cell],
+                        DiseaseIdx = diseaseIdx,
+                        DiseaseCount = diseaseCount,
                     });
                     client.Element[cell] = element;
                     client.Mass[cell] = mass;
                     client.Temperature[cell] = temperature;
+                    client.DiseaseIdx[cell] = diseaseIdx;
+                    client.DiseaseCount[cell] = diseaseCount;
                 }
             int attempt = s.Tracker.Repairs(repair.Chunk) + 1;
             var payload = CellResyncPayload.Encode(RepairCells);

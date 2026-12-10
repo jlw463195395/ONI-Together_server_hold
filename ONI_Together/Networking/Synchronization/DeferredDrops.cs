@@ -24,6 +24,13 @@ namespace ONI_Together.Networking.Synchronization
 		private const float WarnThrottleSeconds = 600f;
 		private static Runner _runner;
 
+		public static void ResetOnLevelLoad()
+		{
+			Queue.Clear();
+			Ready.Clear();
+			LastWarnedByCell.Clear();
+		}
+
 		/// <summary>True while a parked packet is dispatched again (it must not park itself a second time).</summary>
 		internal static bool Replaying { get; private set; }
 

@@ -46,6 +46,8 @@ namespace ONI_Together.Networking.Synchronization
             public ushort[] Element;
             public float[] Mass;
             public float[] Temperature;
+            public byte[] DiseaseIdx;
+            public int[] DiseaseCount;
             public CellChunkScheduler Scheduler;
             public ByteBudget Budget;
             public bool FromBaseline;
@@ -55,9 +57,9 @@ namespace ONI_Together.Networking.Synchronization
             public ResyncState Resync;
             public readonly List<WorldUpdatePacket.CellUpdate> Reliable = new List<WorldUpdatePacket.CellUpdate>();
             public readonly List<WorldUpdatePacket.CellUpdate> Unreliable = new List<WorldUpdatePacket.CellUpdate>();
-            public long Chunks0, Chunks1, Chunks2, Cells, ReliableUpdates, UnreliableUpdates, TemperatureOnly, Packets, EstimatedBytes, StarvedTicks, Ticks;
+            public long Chunks0, Chunks1, Chunks2, Cells, ReliableUpdates, UnreliableUpdates, TemperatureOnly, DiseaseOnly, Packets, EstimatedBytes, StarvedTicks, Ticks;
 
-            public void ResetCounters() => Chunks0 = Chunks1 = Chunks2 = Cells = ReliableUpdates = UnreliableUpdates = TemperatureOnly = Packets = EstimatedBytes = StarvedTicks = Ticks = 0;
+            public void ResetCounters() => Chunks0 = Chunks1 = Chunks2 = Cells = ReliableUpdates = UnreliableUpdates = TemperatureOnly = DiseaseOnly = Packets = EstimatedBytes = StarvedTicks = Ticks = 0;
         }
 
         private static readonly Dictionary<ulong, Client> Clients = new Dictionary<ulong, Client>();
@@ -74,6 +76,8 @@ namespace ONI_Together.Networking.Synchronization
             public ushort[] Element;
             public float[] Mass;
             public float[] Temperature;
+            public byte[] DiseaseIdx;
+            public int[] DiseaseCount;
             public float CapturedAt;
         }
 
@@ -159,18 +163,24 @@ namespace ONI_Together.Networking.Synchronization
                             Element = new ushort[count],
                             Mass = new float[count],
                             Temperature = new float[count],
+                            DiseaseIdx = new byte[count],
+                            DiseaseCount = new int[count],
                         };
                     }
                     Baselines.Add(slot);
                 }
-                if (slot.Element == null || slot.Element.Length != count)
+                if (slot.Element == null || slot.Element.Length != count
+                    || slot.DiseaseIdx == null || slot.DiseaseIdx.Length != count
+                    || slot.DiseaseCount == null || slot.DiseaseCount.Length != count)
                 {
                     slot.Element = new ushort[count];
                     slot.Mass = new float[count];
                     slot.Temperature = new float[count];
+                    slot.DiseaseIdx = new byte[count];
+                    slot.DiseaseCount = new int[count];
                 }
                 slot.PlayerId = playerId;
-                CopyGrid(slot.Element, slot.Mass, slot.Temperature);
+                CopyGrid(slot.Element, slot.Mass, slot.Temperature, slot.DiseaseIdx, slot.DiseaseCount);
                 slot.CapturedAt = now;
             }
             catch (Exception ex)
@@ -268,6 +278,10 @@ namespace ONI_Together.Networking.Synchronization
             int tickChunks = 0, tickBytes = 0;
             HighTickSettings.CellIntervals(Intervals);
             _scanThresholds = HighTickSettings.CellThresholds;
+            if (_scanThresholds.DiseaseMinCount <= 0)
+                _scanThresholds.DiseaseMinCount = CellDeltaThresholds.DefaultDiseaseMinCount;
+            if (_scanThresholds.DiseaseRelative <= 0f)
+                _scanThresholds.DiseaseRelative = CellDeltaThresholds.DefaultDiseaseRelative;
             int budget = HighTickSettings.CellBudgetBytesPerSecond;
             bool lan = NetworkConfig.IsLanConfig();
             foreach (var client in Clients.Values)
@@ -318,12 +332,16 @@ namespace ONI_Together.Networking.Synchronization
             if (baseline != null && baseline.PlayerId != 0
                 && baseline.Element != null && baseline.Element.Length == count
                 && baseline.Mass != null && baseline.Mass.Length == count
-                && baseline.Temperature != null && baseline.Temperature.Length == count)
+                && baseline.Temperature != null && baseline.Temperature.Length == count
+                && baseline.DiseaseIdx != null && baseline.DiseaseIdx.Length == count
+                && baseline.DiseaseCount != null && baseline.DiseaseCount.Length == count)
             {
-                // Player-tagged baseline was removed from Baselines: adopt its 5.2 MB LOH arrays zero-copy.
+                // Player-tagged baseline was removed from Baselines: adopt its LOH arrays zero-copy.
                 client.Element = baseline.Element;
                 client.Mass = baseline.Mass;
                 client.Temperature = baseline.Temperature;
+                client.DiseaseIdx = baseline.DiseaseIdx;
+                client.DiseaseCount = baseline.DiseaseCount;
                 client.FromBaseline = true;
             }
             else
@@ -331,16 +349,20 @@ namespace ONI_Together.Networking.Synchronization
                 client.Element = new ushort[count];
                 client.Mass = new float[count];
                 client.Temperature = new float[count];
-                if (baseline != null)
+                client.DiseaseIdx = new byte[count];
+                client.DiseaseCount = new int[count];
+                if (baseline != null && baseline.DiseaseIdx != null && baseline.DiseaseCount != null)
                 {
                     Array.Copy(baseline.Element, client.Element, count);
                     Array.Copy(baseline.Mass, client.Mass, count);
                     Array.Copy(baseline.Temperature, client.Temperature, count);
+                    Array.Copy(baseline.DiseaseIdx, client.DiseaseIdx, count);
+                    Array.Copy(baseline.DiseaseCount, client.DiseaseCount, count);
                     client.FromBaseline = true;
                 }
                 else
                 {
-                    CopyGrid(client.Element, client.Mass, client.Temperature);
+                    CopyGrid(client.Element, client.Mass, client.Temperature, client.DiseaseIdx, client.DiseaseCount);
                 }
             }
             client.Scheduler = new CellChunkScheduler(_map, now);
@@ -350,7 +372,7 @@ namespace ONI_Together.Networking.Synchronization
             return client;
         }
 
-        private static void CopyGrid(ushort[] element, float[] mass, float[] temperature)
+        private static void CopyGrid(ushort[] element, float[] mass, float[] temperature, byte[] diseaseIdx, int[] diseaseCount)
         {
             int count = Math.Min(element.Length, Grid.CellCount);
             for (int cell = 0; cell < count; cell++)
@@ -358,6 +380,8 @@ namespace ONI_Together.Networking.Synchronization
                 element[cell] = Grid.ElementIdx[cell];
                 mass[cell] = Grid.Mass[cell];
                 temperature[cell] = Grid.Temperature[cell];
+                diseaseIdx[cell] = Grid.DiseaseIdx[cell];
+                diseaseCount[cell] = Grid.DiseaseCount[cell];
             }
         }
 
@@ -392,22 +416,29 @@ namespace ONI_Together.Networking.Synchronization
                     ushort element = Grid.ElementIdx[cell];
                     float mass = Grid.Mass[cell];
                     float temperature = Grid.Temperature[cell];
+                    byte diseaseIdx = Grid.DiseaseIdx[cell];
+                    int diseaseCount = Grid.DiseaseCount[cell];
                     ushort oldElement = client.Element[cell];
                     float oldMass = client.Mass[cell];
-                    var delta = CellDeltaRules.Classify(oldElement, oldMass, client.Temperature[cell], element, mass, temperature, t);
+                    float oldTemp = client.Temperature[cell];
+                    var delta = CellDeltaRules.Classify(
+                        oldElement, oldMass, oldTemp, client.DiseaseIdx[cell], client.DiseaseCount[cell],
+                        element, mass, temperature, diseaseIdx, diseaseCount, t);
                     if (delta == CellDelta.None) continue;
 
                     client.Element[cell] = element;
                     client.Mass[cell] = mass;
                     client.Temperature[cell] = temperature;
+                    client.DiseaseIdx[cell] = diseaseIdx;
+                    client.DiseaseCount[cell] = diseaseCount;
                     var update = new WorldUpdatePacket.CellUpdate
                     {
                         Cell = cell,
                         ElementIdx = element,
                         Mass = mass,
                         Temperature = temperature,
-                        DiseaseIdx = Grid.DiseaseIdx[cell],
-                        DiseaseCount = Grid.DiseaseCount[cell],
+                        DiseaseIdx = diseaseIdx,
+                        DiseaseCount = diseaseCount,
                     };
                     if (delta == CellDelta.Reliable)
                     {
@@ -419,7 +450,13 @@ namespace ONI_Together.Networking.Synchronization
                         client.Unreliable.Add(update);
                         client.UnreliableUpdates++;
                         float massLimit = Math.Max(t.MassKg, t.MassRelative * Math.Max(mass, oldMass));
-                        if (Math.Abs(mass - oldMass) <= massLimit) client.TemperatureOnly++;
+                        if (Math.Abs(mass - oldMass) <= massLimit)
+                        {
+                            if (t.TemperatureK > 0f && mass > 0f && Math.Abs(temperature - oldTemp) > t.TemperatureK)
+                                client.TemperatureOnly++;
+                            else
+                                client.DiseaseOnly++;
+                        }
                     }
                     queued++;
                 }
@@ -480,6 +517,7 @@ namespace ONI_Together.Networking.Synchronization
                     ["reliableUpdates"] = c.ReliableUpdates,
                     ["unreliableUpdates"] = c.UnreliableUpdates,
                     ["temperatureOnly"] = c.TemperatureOnly,
+                    ["diseaseOnly"] = c.DiseaseOnly,
                     ["packets"] = c.Packets,
                     ["estimatedBytes"] = c.EstimatedBytes,
                     ["ticks"] = c.Ticks,

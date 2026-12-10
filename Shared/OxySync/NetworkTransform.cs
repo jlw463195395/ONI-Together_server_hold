@@ -65,6 +65,13 @@ namespace Shared.OxySync
         private double _clockOffsetMs;
         private double _jitterEstimateMs;
         private long _lastHostTimestamp;
+
+        // When the last position snapshot was actually accepted into the buffer.
+        // Staleness/resync requests must be based on this, not on "a packet arrived".
+        protected float _lastAcceptedSnapshotTime;
+
+        private const long REANCHOR_TOLERANCE_MS = 250L;
+        private const float SNAPSHOT_STALE_SECONDS = 0.25f;
         
         public int NetPositionHash { get; private set; }
         public int NetRotationHash { get; private set; }
@@ -87,17 +94,42 @@ namespace Shared.OxySync
             NetPositionHash = DeterministicHash.Hash32(nameof(_netPosition));
             NetRotationHash = DeterministicHash.Hash32(nameof(_netRotation));
             NetScaleHash = DeterministicHash.Hash32(nameof(_netScale));
+            _lastAcceptedSnapshotTime = Time.unscaledTime;
         }
 
         public override void ApplySyncVar(int fieldHash, object value, long timestamp)
         {
+            bool isTransformField = fieldHash == NetPositionHash || fieldHash == NetRotationHash || fieldHash == NetScaleHash;
+            if (isTransformField && useSnapshotInterpolation && timestamp != 0
+                && timestamp < _lastHostTimestamp && _lastHostTimestamp - timestamp < REANCHOR_TOLERANCE_MS)
+            {
+                // Reject < 250ms out-of-order UDP transform jitter BEFORE base.ApplySyncVar mutates
+                // _netPosition/_netRotation/_netScale so RecoverStaleSnapshotBuffer cannot later snap
+                // the entity backwards to an older packet.
+                Shared.Sync.EntitySyncCounters.OutOfOrderDrops++;
+                return;
+            }
+
             base.ApplySyncVar(fieldHash, value, timestamp);
-            _unansweredRequests = 0;
 
-            if (!useSnapshotInterpolation || timestamp == 0) return;
+            if (!useSnapshotInterpolation || timestamp == 0)
+            {
+                if (isTransformField)
+                {
+                    _lastAcceptedSnapshotTime = Time.unscaledTime;
+                    _unansweredRequests = 0;
+                }
+                return;
+            }
 
-            if (fieldHash == NetPositionHash || fieldHash == NetRotationHash || fieldHash == NetScaleHash)
-                AddSnapshot(timestamp, fieldHash == NetPositionHash);
+            if (isTransformField)
+            {
+                if (AddSnapshot(timestamp, fieldHash == NetPositionHash))
+                {
+                    _lastAcceptedSnapshotTime = Time.unscaledTime;
+                    _unansweredRequests = 0;
+                }
+            }
         }
 
         private static readonly double StopwatchTicksToMs = 1000.0 / System.Diagnostics.Stopwatch.Frequency;
@@ -130,15 +162,29 @@ namespace Shared.OxySync
             _interpolatedRotation = rotation;
             _interpolatedScale = scale;
             _lastHostTimestamp = 0;
+
+            // Playback uses the local Stopwatch while snapshots are stamped with the
+            // host's wall clock. A resync / re-anchor has to rebuild that mapping.
+            _hasClockOffset = false;
+            _clockOffsetMs = 0.0;
+            _jitterEstimateMs = 0.0;
         }
 
-        private void AddSnapshot(long hostTimestamp, bool isPosition)
+        private bool AddSnapshot(long hostTimestamp, bool isPosition)
         {
-            // Drop truly out-of-order UDP packets based on the host's own monotonic clock.
+            // hostTimestamp is DateTimeOffset.UtcNow on the host - a wall clock, not a
+            // monotonic clock. A backwards step >= REANCHOR_TOLERANCE_MS must re-anchor on
+            // this packet; rejecting forever would freeze the entity until the clock caught up.
             if (hostTimestamp < _lastHostTimestamp)
             {
-                Shared.Sync.EntitySyncCounters.OutOfOrderDrops++;
-                return;
+                if (_lastHostTimestamp - hostTimestamp < REANCHOR_TOLERANCE_MS)
+                {
+                    Shared.Sync.EntitySyncCounters.OutOfOrderDrops++;
+                    return false;
+                }
+
+                Shared.Sync.EntitySyncCounters.ClockResets++;
+                ResetSnapshots(_netPosition, _netRotation, _netScale);
             }
 
             // A jump (rocket doors and other NavTeleporters, a rocket interior world) is not interpolated across the map.
@@ -207,7 +253,7 @@ namespace Shared.OxySync
                         scale = _netScale,
                         cut = _snapshots[_snapshots.Count - 1].cut || cut,
                     };
-                    return;
+                    return true;
                 }
                 if (adjustedTimestamp <= prevTs)
                     adjustedTimestamp = prevTs + 1;
@@ -226,6 +272,8 @@ namespace Shared.OxySync
 
             while (_snapshots.Count > 16)
                 _snapshots.RemoveAt(0);
+
+            return true;
         }
 
         private void LateUpdate()
@@ -288,6 +336,9 @@ namespace Shared.OxySync
 
             if (syncPosition)
             {
+                if (useSnapshotInterpolation)
+                    RecoverStaleSnapshotBuffer();
+
                 Vector3 desired = useSnapshotInterpolation ? _interpolatedPosition : _netPosition;
                 Vector3 currentPos = coordinateSpace == CoordinateSpace.Local
                     ? target.localPosition
@@ -461,6 +512,29 @@ namespace Shared.OxySync
             }
         }
 
+        /// <summary>
+        /// Safety net for a poisoned snapshot buffer: if the host keeps sending accepted positions
+        /// while the snapshot buffer fell behind (e.g. across a clock step), re-anchor on _netPosition
+        /// instead of playing back a frozen snapshot forever.
+        /// </summary>
+        private void RecoverStaleSnapshotBuffer()
+        {
+            if (_snapshots == null || _snapshots.Count == 0)
+                return;
+
+            var last = _snapshots[_snapshots.Count - 1];
+            if (GetLocalTimeMs() - last.timestamp <= (long)(SNAPSHOT_STALE_SECONDS * 1000f))
+                return;
+
+            // No newer authoritative value either: the stream is genuinely quiet
+            // (idle entity or packet loss). Keep interpolating what we already have.
+            if ((_netPosition - last.position).sqrMagnitude <= POSITION_EPSILON_SQR)
+                return;
+
+            ResetSnapshots(_netPosition, _netRotation, _netScale);
+            _lastAcceptedSnapshotTime = Time.unscaledTime;
+        }
+
         private void PruneSnapshots(long now)
         {
             long cutoff = now - Math.Max(500L, (long)(SyncInterval * bufferTimeMultiplier * 4 * 1000));
@@ -509,6 +583,8 @@ namespace Shared.OxySync
             _netPosition = position;
             _netRotation = rotation;
             _netScale = scale;
+            ResetSnapshots(position, rotation, scale);
+            _lastAcceptedSnapshotTime = Time.unscaledTime;
             OnPositionReceived(position, rotation, scale);
         }
 

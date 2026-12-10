@@ -42,6 +42,11 @@ public class OxySyncChat : NetworkBehaviour
     
     public static IReadOnlyList<PendingMessage> ChatHistory => _chatHistory;
 
+    public static void ResetOnLevelLoad()
+    {
+        _chatHistory.Clear();
+    }
+
     public override void OnSpawn()
     {
         NetId = Shared.Helpers.DeterministicHash.Hash32(nameof(OxySyncChat));

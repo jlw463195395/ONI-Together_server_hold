@@ -76,10 +76,16 @@ namespace ONI_Together.Networking.Synchronization
 					}
 
 					var go = identity.gameObject;
-					bool isCritter = go.GetComponent<CreatureBrain>() != null
+					bool isRemovable = go.GetComponent<CreatureBrain>() != null
+						|| go.GetComponent<RemoteWorker>() != null
+						|| go.GetComponent<RemoteWorkerSM>() != null
+						|| go.GetComponent<RoverModifiers>() != null
 						|| (go.TryGetComponent<KPrefabID>(out var kpid) && kpid.HasTag(GameTags.Creature));
-					if (!isCritter)
+					if (!isRemovable)
 						continue;
+
+					if (go.TryGetComponent<RemoteWorkerSM>(out var rw) && rw.HomeDepot != null && rw.HomeDepot.RemoteWorker == rw)
+						rw.HomeDepot.RemoteWorker = null;
 
 					Util.KDestroyGameObject(go);
 					Applied++;

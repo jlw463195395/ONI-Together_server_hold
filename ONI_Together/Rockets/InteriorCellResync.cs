@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.IO;
 using ONI_Together.DebugTools;
 using ONI_Together.Misc;
+using ONI_Together.Misc.World;
 using ONI_Together.Networking;
 using ONI_Together.Networking.Packets.Architecture;
 using ONI_Together.Networking.Packets.World;
@@ -72,12 +73,82 @@ namespace ONI_Together.Rockets
 				DebugConsole.Log($"[Rockets] Queued the cells of interior w{worldId} ({repairs} chunk repairs) for {requester}");
 				return;
 			}
-			int chunksX = (world.WorldSize.x + ChunkSize - 1) / ChunkSize;
-			int chunksY = (world.WorldSize.y + ChunkSize - 1) / ChunkSize;
-			var chunks = Utils.CollectChunks(world.WorldOffset.x, world.WorldOffset.y, ChunkSize, chunksX, chunksY);
+			var chunks = CollectInteriorChunks(world, worldId);
+			if (chunks.Count == 0)
+				return;
 			PacketSender.SendToPlayer(requester, new WorldDataPacket { Chunks = chunks });
 			Served++;
 			DebugConsole.Log($"[Rockets] Sent the cells of interior w{worldId} ({chunks.Count} chunks) to {requester}");
+		}
+
+		private static List<ChunkData> CollectInteriorChunks(WorldContainer world, int worldId)
+		{
+			var chunks = new List<ChunkData>();
+			int gridW = Grid.WidthInCells;
+			int gridH = Grid.HeightInCells;
+			if (gridW <= 0 || gridH <= 0)
+				return chunks;
+
+			int startX = Mathf.Max(0, world.WorldOffset.x);
+			int startY = Mathf.Max(0, world.WorldOffset.y);
+			int endX = Mathf.Min(gridW, world.WorldOffset.x + world.WorldSize.x);
+			int endY = Mathf.Min(gridH, world.WorldOffset.y + world.WorldSize.y);
+			if (endX <= startX || endY <= startY)
+				return chunks;
+
+			for (int y0 = startY; y0 < endY; y0 += ChunkSize)
+			{
+				int h = Mathf.Min(ChunkSize, endY - y0);
+				for (int x0 = startX; x0 < endX; x0 += ChunkSize)
+				{
+					int w = Mathf.Min(ChunkSize, endX - x0);
+					int len = w * h;
+					var chunk = new ChunkData
+					{
+						TileX = x0,
+						TileY = y0,
+						Width = w,
+						Height = h,
+						Tiles = new ushort[len],
+						Temperatures = new float[len],
+						Masses = new float[len],
+						DiseaseIdx = new byte[len],
+						DiseaseCount = new int[len],
+					};
+
+					bool anyInWorld = false;
+					for (int j = 0; j < h; j++)
+					{
+						int y = y0 + j;
+						int row = y * gridW;
+						int chunkRow = j * w;
+						for (int i = 0; i < w; i++)
+						{
+							int x = x0 + i;
+							int idx = chunkRow + i;
+							int cell = row + x;
+							if (!Grid.IsValidCell(cell) || Grid.WorldIdx[cell] != worldId)
+							{
+								// ChunkData.Apply skips cells with negative mass, preventing any bleed into adjacent worlds.
+								chunk.Masses[idx] = -1f;
+								continue;
+							}
+
+							anyInWorld = true;
+							chunk.Tiles[idx] = Grid.ElementIdx[cell];
+							chunk.Temperatures[idx] = Grid.Temperature[cell];
+							chunk.Masses[idx] = Grid.Mass[cell];
+							chunk.DiseaseIdx[idx] = Grid.DiseaseIdx[cell];
+							chunk.DiseaseCount[idx] = Grid.DiseaseCount[cell];
+						}
+					}
+
+					if (anyInWorld)
+						chunks.Add(chunk);
+				}
+			}
+
+			return chunks;
 		}
 	}
 

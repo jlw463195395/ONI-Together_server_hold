@@ -41,6 +41,7 @@ namespace ONI_Together.Networking.Transport.Steam
         private const int STEAM_SEND_BUFFER_BYTES = 4 * 1024 * 1024;
         private const int STEAM_SEND_RATE_MIN = 512 * 1024;
         private const int STEAM_SEND_RATE_MAX = 4 * 1024 * 1024;
+        private static int _connectGeneration = 0;
 
         public override void Prepare()
         {
@@ -64,14 +65,17 @@ namespace ONI_Together.Networking.Transport.Steam
             var identity = new SteamNetworkingIdentity();
             identity.SetSteamID64(hostSteamId);
 
+            int initialTimeoutMs = (GameClient.IsWaitingForHostReload ? 2 : Configuration.Instance.Client.TimeoutSeconds) * 1000;
+            int connectedTimeoutMs = Configuration.Instance.Client.TimeoutSeconds * 1000;
+
             var options = new SteamNetworkingConfigValue_t[5];
             options[0].m_eValue = ESteamNetworkingConfigValue.k_ESteamNetworkingConfig_TimeoutInitial;
             options[0].m_eDataType = ESteamNetworkingConfigDataType.k_ESteamNetworkingConfig_Int32;
-            options[0].m_val.m_int32 = Configuration.Instance.Client.TimeoutSeconds * 1000;
+            options[0].m_val.m_int32 = initialTimeoutMs;
 
             options[1].m_eValue = ESteamNetworkingConfigValue.k_ESteamNetworkingConfig_TimeoutConnected;
             options[1].m_eDataType = ESteamNetworkingConfigDataType.k_ESteamNetworkingConfig_Int32;
-            options[1].m_val.m_int32 = Configuration.Instance.Client.TimeoutSeconds * 1000;
+            options[1].m_val.m_int32 = connectedTimeoutMs;
 
             options[2].m_eValue = ESteamNetworkingConfigValue.k_ESteamNetworkingConfig_SendBufferSize;
             options[2].m_eDataType = ESteamNetworkingConfigDataType.k_ESteamNetworkingConfig_Int32;
@@ -87,6 +91,30 @@ namespace ONI_Together.Networking.Transport.Steam
 
             Connection = SteamNetworkingSockets.ConnectP2P(ref identity, 0, options.Length, options);
             DebugConsole.Log($"[GameClient] ConnectP2P returned handle: {Connection.Value.m_HSteamNetConnection}");
+
+            if (GameClient.IsWaitingForHostReload && Connection.HasValue)
+            {
+                int gen = ++_connectGeneration;
+                CoroutineRunner.RunOne(FastReloadTimeoutCoroutine(Connection.Value, gen));
+            }
+        }
+
+        private static System.Collections.IEnumerator FastReloadTimeoutCoroutine(HSteamNetConnection pendingConn, int generation)
+        {
+            yield return new WaitForSecondsRealtime(2f);
+
+            if (generation != _connectGeneration || !GameClient.IsWaitingForHostReload)
+                yield break;
+
+            if (GameClient.State == ClientState.Connecting
+                && Connection.HasValue
+                && Connection.Value.m_HSteamNetConnection == pendingConn.m_HSteamNetConnection)
+            {
+                DebugConsole.Log("[GameClient] Host reload ConnectP2P attempt timed out after 2s; resetting for next retry.");
+                Connection = null;
+                try { SteamNetworkingSockets.CloseConnection(pendingConn, 0, "Host reload fast retry timeout", false); } catch { }
+                NetworkConfig.TransportClient?.OnClientDisconnected?.Invoke();
+            }
         }
 
         public override void Disconnect()
@@ -299,13 +327,20 @@ namespace ONI_Together.Networking.Transport.Steam
                 Connection = null;
                 try { SteamNetworkingSockets.CloseConnection(conn, 0, reason, false); } catch { }
             }
-            NetworkConfig.TransportClient?.OnClientDisconnected?.Invoke();
 
-            // If we're intentionally disconnecting for world loading, don't show error or return to title
-            // We will reconnect automatically after the world finishes loading via ReconnectFromCache()
+            // If we're intentionally disconnecting for world loading, do NOT overwrite LoadingWorld state,
+            // don't show error, and don't return to title. We will reconnect automatically after world load.
             if (GameClient.State == ClientState.LoadingWorld)
             {
                 DebugConsole.Log("[GameClient] Ignoring disconnect callback - world is loading, will reconnect after.");
+                return;
+            }
+
+            NetworkConfig.TransportClient?.OnClientDisconnected?.Invoke();
+
+            if (GameClient.IsWaitingForHostReload)
+            {
+                DebugConsole.Log("[GameClient] Ignoring disconnect callback - waiting for host reload.");
                 return;
             }
 

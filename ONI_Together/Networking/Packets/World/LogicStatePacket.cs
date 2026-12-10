@@ -11,6 +11,9 @@ namespace ONI_Together.Networking.Packets.World
 {
     public class LogicStatePacket : IPacket
     {
+        private const int MaxOptBlobBytes = 512 * 1024;
+        private const int MaxOptEntries = 256;
+
         public int NetId;
         public int Cell;
         public Variant Value;
@@ -28,11 +31,15 @@ namespace ONI_Together.Networking.Packets.World
 
             using var optMs = new MemoryStream();
             using var optBw = new BinaryWriter(optMs);
-            optBw.Write(OptionalValues.Count);
-            foreach (var kvp in OptionalValues)
+            int optCount = OptionalValues != null ? OptionalValues.Count : 0;
+            optBw.Write(optCount);
+            if (OptionalValues != null)
             {
-                optBw.Write(kvp.Key);
-                kvp.Value.Write(optBw);
+                foreach (var kvp in OptionalValues)
+                {
+                    optBw.Write(kvp.Key ?? string.Empty);
+                    kvp.Value.Write(optBw);
+                }
             }
             writer.Write((int)optMs.Length);
             writer.Write(optMs.GetBuffer(), 0, (int)optMs.Length);
@@ -48,9 +55,16 @@ namespace ONI_Together.Networking.Packets.World
             IsActive = reader.ReadBoolean();
 
             int optLen = reader.ReadInt32();
+            if (optLen < 0 || optLen > MaxOptBlobBytes)
+                throw new InvalidDataException($"[LogicStatePacket] Invalid optional blob length: {optLen}");
             byte[] optBlob = reader.ReadBytes(optLen);
-            using var optBr = new BinaryReader(new MemoryStream(optBlob));
+            if (optBlob.Length != optLen)
+                throw new EndOfStreamException($"[LogicStatePacket] Truncated optional blob: expected {optLen}, got {optBlob.Length}");
+            using var optMs = new MemoryStream(optBlob);
+            using var optBr = new BinaryReader(optMs);
             int length = optBr.ReadInt32();
+            if (length < 0 || length > MaxOptEntries)
+                throw new InvalidDataException($"[LogicStatePacket] Invalid optional entries count: {length}");
             OptionalValues = new Dictionary<string, Variant>(length);
             for (int i = 0; i < length; i++)
             {

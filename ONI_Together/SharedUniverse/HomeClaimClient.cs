@@ -25,6 +25,14 @@ namespace ONI_Together.SharedUniverse
 		private static int _pickerRequestId;
 		private static readonly AutoClaimSpec? Auto = ReadAutoClaim();
 
+		public static void ResetOnLevelLoad()
+		{
+			_state = null;
+			_autoAttempts = 0;
+			_hintShown = false;
+			_pickerRequestId = 0;
+		}
+
 		private static double Now => Time.realtimeSinceStartup;
 
 		internal static ClaimClientState State => _state ??= new ClaimClientState(LocalPlayerKey.Get());

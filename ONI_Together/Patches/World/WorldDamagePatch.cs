@@ -4,6 +4,7 @@ using ONI_Together.Networking;
 using ONI_Together.Networking.Components;
 using ONI_Together.Networking.Packets.World;
 using System;
+using System.Collections.Generic;
 using Shared.Profiling;
 using UnityEngine;
 
@@ -12,6 +13,19 @@ namespace ONI_Together.Patches.World
 	[HarmonyPatch(typeof(WorldDamage), nameof(WorldDamage.OnDigComplete))]
 	public static class WorldDamagePatch
 	{
+		private static readonly HashSet<int> PendingBackwallDigCells = new HashSet<int>();
+
+		public static void ResetOnLevelLoad()
+		{
+			PendingBackwallDigCells.Clear();
+		}
+
+		internal static void NoteHostBackwallDig(int cell)
+		{
+			if (Grid.IsValidCell(cell))
+				PendingBackwallDigCells.Add(cell);
+		}
+
 		[HarmonyPrefix]
 		public static bool Prefix(int cell, float mass, float temperature, ushort element_idx, byte disease_idx, int disease_count)
 		{
@@ -46,6 +60,7 @@ namespace ONI_Together.Patches.World
 			// Broadcast the cell destruction authoritatively from the C++ Sim completion callback BEFORE
 			// the resource drop packet so non-Diggable destruction (overpressure, AutoMiner, meteors) and
 			// Diggable.OnStopWork races open the cell on clients immediately instead of timing out in DeferredDrops.
+			bool isBackwall = PendingBackwallDigCells.Remove(cell);
 			if (MultiplayerSession.IsHost && MultiplayerSession.InActiveSession && Grid.IsValidCell(cell))
 			{
 				PacketSender.SendToAllClients(new DigCompletePacket
@@ -55,7 +70,8 @@ namespace ONI_Together.Patches.World
 					Temperature = temperature,
 					ElementIdx = element_idx,
 					DiseaseIdx = disease_idx,
-					DiseaseCount = disease_count
+					DiseaseCount = disease_count,
+					Backwall = isBackwall
 				});
 			}
 
@@ -148,6 +164,57 @@ namespace ONI_Together.Patches.World
 				return;
 
 			CachedPlaySound(worldDamage, element, position);
+		}
+	}
+
+	/// <summary>
+	/// Host: records cells where a DLC5 natural backwall dig was queued so the subsequent
+	/// C++ Sim WorldDamage.OnDigComplete callback tags DigCompletePacket.Backwall = true.
+	/// </summary>
+	[HarmonyPatch(typeof(SimMessages), nameof(SimMessages.Dig), new[] { typeof(int), typeof(int), typeof(bool), typeof(bool) })]
+	internal static class SimMessages_Dig_BackwallTrackPatch
+	{
+		private static void Postfix(int gameCell, bool skipEvent, bool backwall)
+		{
+			if (backwall && !skipEvent && MultiplayerSession.IsHostInSession)
+				WorldDamagePatch.NoteHostBackwallDig(gameCell);
+		}
+	}
+
+	/// <summary>
+	/// Host: mirrors DLC5 natural backwall phase transitions / direct data updates to clients.
+	/// </summary>
+	[HarmonyPatch(typeof(SimMessages), nameof(SimMessages.SetBackwallData), new[] { typeof(int), typeof(ushort), typeof(float), typeof(float) })]
+	internal static class SimMessages_SetBackwallData_HostSyncPatch
+	{
+		private static void Postfix(int cell, ushort elemIdx, float mass, float temperature)
+		{
+			if (!MultiplayerSession.IsHostInSession || BackwallSyncPacket.IsApplying || !Grid.IsValidCell(cell))
+				return;
+
+			PacketSender.SendToAllClients(new BackwallSyncPacket
+			{
+				Cell = cell,
+				ElementIdx = elemIdx,
+				Mass = mass,
+				Temperature = temperature
+			});
+		}
+	}
+
+	/// <summary>
+	/// Client: keeps BackwallManager's live sim data pointers updated while suppressing local
+	/// backwall phase transitions that would call SimMessages.SetBackwallData / AddRemoveSubstance
+	/// or spawn ghost debris via Substance.SpawnResource.
+	/// </summary>
+	[HarmonyPatch(typeof(BackwallManager), nameof(BackwallManager.UpdateFromSim))]
+	internal static class BackwallManager_UpdateFromSim_ClientPatch
+	{
+		private static unsafe bool Prefix(Sim.GameDataUpdate* data)
+		{
+			if (MultiplayerSession.InActiveSession && MultiplayerSession.IsClient && data != null)
+				data->numBackwallShouldTransitionInfos = 0;
+			return true;
 		}
 	}
 }

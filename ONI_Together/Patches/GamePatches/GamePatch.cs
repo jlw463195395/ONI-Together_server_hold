@@ -52,6 +52,27 @@ namespace ONI_Together.Patches.GamePatches
             ONI_Together.Commands.CommandClient.ResetOnLevelLoad();
             ONI_Together.Patches.World.SideScreen.PlayerControlledTogglePatchState.HadPendingToggle.Clear();
             ONI_Together.Networking.OxySync.Components.PlantBranchSync.ResetOnLevelLoad();
+            InstantiationBatcher.ResetOnLevelLoad();
+            WorldUpdateBatcher.ResetOnLevelLoad();
+            WorldViewRegistry.ResetOnLevelLoad();
+            HomeClaimClient.ResetOnLevelLoad();
+            StatusBroadcaster.ResetOnLevelLoad();
+            ONI_Together.Patches.Duplicant.SendWhenRegistered.ResetOnLevelLoad();
+            DeferredDrops.ResetOnLevelLoad();
+            ONI_Together.Patches.World.Buildings.ComplexFabricator_Patches.ResetOnLevelLoad();
+            ONI_Together.Networking.OxySync.Components.OxySyncChat.ResetOnLevelLoad();
+            ReceptacleOccupantPacket.ResetOnLevelLoad();
+            ONI_Together.Networking.Packets.World.Buildings.RequestOperationalStatePacket.ResetOnLevelLoad();
+            ONI_Together.Patches.Duplicant.EffectsPatch.ResetOnLevelLoad();
+            ONI_Together.Patches.Navigation.NavigatorExtensions.ResetOnLevelLoad();
+            NavigatorPathPacket.ResetOnLevelLoad();
+            ONI_Together.Patches.World.WorldDamagePatch.ResetOnLevelLoad();
+            ONI_Together.Networking.Packets.Bionics.BionicSyncManager.ResetOnLevelLoad();
+            ONI_Together.Networking.Packets.World.PrinterceptorSyncManager.ResetOnLevelLoad();
+            ONI_Together.Networking.Packets.World.ClusterHazardSyncManager.ResetOnLevelLoad();
+            ONI_Together.Networking.Packets.World.MutantPlantSyncManager.ResetOnLevelLoad();
+            ONI_Together.Networking.Packets.World.CritterScaleAndSicknessSyncManager.ResetOnLevelLoad();
+            ONI_Together.Networking.Packets.World.CosmeticsAndUserMenuSyncManager.ResetOnLevelLoad();
 		}
     }
 

@@ -34,7 +34,12 @@ namespace ONI_Together.Patches.ToolPatches
 				{
 					upPos = __instance.SnapToLine(upPos);
 				}
-				PacketSender.SendToAllOtherPeers(new DisconnectPacket() { downPos = downPos, upPos = upPos});
+				PacketSender.SendToAllOtherPeers(new DisconnectPacket()
+				{
+					downPos = downPos,
+					upPos = upPos,
+					SingleDisconnectMode = __instance.singleDisconnectMode
+				});
 			}
         }
 	}

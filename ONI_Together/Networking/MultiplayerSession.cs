@@ -113,6 +113,27 @@ namespace ONI_Together.Networking
 			ONI_Together.Commands.CommandHost.ResetOnLevelLoad();
 			ONI_Together.Commands.CommandClient.ResetOnLevelLoad();
 			ONI_Together.Patches.World.SideScreen.PlayerControlledTogglePatchState.HadPendingToggle.Clear();
+			ONI_Together.Misc.World.InstantiationBatcher.ResetOnLevelLoad();
+			ONI_Together.Misc.World.WorldUpdateBatcher.ResetOnLevelLoad();
+			ONI_Together.Networking.Synchronization.WorldViewRegistry.ResetOnLevelLoad();
+			ONI_Together.SharedUniverse.HomeClaimClient.ResetOnLevelLoad();
+			ONI_Together.Networking.Components.StatusBroadcaster.ResetOnLevelLoad();
+			ONI_Together.Patches.Duplicant.SendWhenRegistered.ResetOnLevelLoad();
+			ONI_Together.Networking.Synchronization.DeferredDrops.ResetOnLevelLoad();
+			ONI_Together.Patches.World.Buildings.ComplexFabricator_Patches.ResetOnLevelLoad();
+			ONI_Together.Networking.OxySync.Components.OxySyncChat.ResetOnLevelLoad();
+			ONI_Together.Networking.Packets.World.ReceptacleOccupantPacket.ResetOnLevelLoad();
+			ONI_Together.Networking.Packets.World.Buildings.RequestOperationalStatePacket.ResetOnLevelLoad();
+			ONI_Together.Patches.Duplicant.EffectsPatch.ResetOnLevelLoad();
+			ONI_Together.Patches.Navigation.NavigatorExtensions.ResetOnLevelLoad();
+			ONI_Together.Networking.Packets.Core.NavigatorPathPacket.ResetOnLevelLoad();
+			ONI_Together.Patches.World.WorldDamagePatch.ResetOnLevelLoad();
+			ONI_Together.Networking.Packets.Bionics.BionicSyncManager.ResetOnLevelLoad();
+			ONI_Together.Networking.Packets.World.PrinterceptorSyncManager.ResetOnLevelLoad();
+			ONI_Together.Networking.Packets.World.ClusterHazardSyncManager.ResetOnLevelLoad();
+			ONI_Together.Networking.Packets.World.MutantPlantSyncManager.ResetOnLevelLoad();
+			ONI_Together.Networking.Packets.World.CritterScaleAndSicknessSyncManager.ResetOnLevelLoad();
+			ONI_Together.Networking.Packets.World.CosmeticsAndUserMenuSyncManager.ResetOnLevelLoad();
 
 			IsQuitting = false;
 
@@ -156,6 +177,7 @@ namespace ONI_Together.Networking
 			ONI_Together.Networking.Packets.Core.ChunkedPacket.ForgetPlayer(id);
 			ONI_Together.Networking.Components.DuplicantChoreBroadcaster.ForgetPlayer(id);
 			ONI_Together.Networking.Synchronization.CellDeltaSyncer.ForgetPlayer(id);
+			ONI_Together.Networking.Components.ConduitFlowSyncer.ForgetPlayer(id);
 			SaveFileTransferManager.ForgetPlayer(id);
 			ONI_Together.Networking.Packets.World.SyncProgressPacket.RemoveClientProgress(id);
 			return ConnectedPlayers.Remove(id);

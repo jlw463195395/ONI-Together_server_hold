@@ -26,6 +26,11 @@ namespace ONI_Together.Networking.Packets.World.Buildings
 
 		private static Game _subscribedGame;
 
+		public static void ResetOnLevelLoad()
+		{
+			_subscribedGame = null;
+		}
+
 		/// <summary>
 		/// Client: one request for every building once the client is in game, instead of one per
 		/// building while the world loads (thousands of packets, or none when it is not connected yet).

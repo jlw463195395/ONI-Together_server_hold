@@ -19,6 +19,43 @@ namespace ONI_Together.SharedUniverse
 				ResearchScope.Exit();
 		}
 
+		internal struct SavedDisplayScope
+		{
+			public bool Swapped;
+			public TechInstance Previous;
+		}
+
+		internal static void OpenDisplayScope(Research research, out SavedDisplayScope saved)
+		{
+			saved = default;
+			var state = PlayerResearchState.Instance;
+			if (state == null || research == null || !state.IsPerPlayer)
+				return;
+			saved = new SavedDisplayScope
+			{
+				Swapped = true,
+				Previous = research.activeResearch,
+			};
+			research.activeResearch = state.ActiveInstanceOf(state.DisplayOwner());
+		}
+
+		internal static void CloseDisplayScope(Research research, SavedDisplayScope saved)
+		{
+			if (saved.Swapped && research != null)
+				research.activeResearch = saved.Previous;
+		}
+
+		internal static GameObject ResolveScopeTarget(object data)
+		{
+			if (data is Component comp && comp != null)
+				return comp.gameObject;
+			if (data is GameObject go && go != null)
+				return go;
+			if (data is StateMachine.Instance smi && smi.gameObject != null)
+				return smi.gameObject;
+			return ClusterManager.Instance?.activeWorld?.gameObject;
+		}
+
 		// ---- station scopes ---------------------------------------------------------------------------
 
 		[HarmonyPatch(typeof(ResearchCenter), "ConvertMassToResearchPoints")]
@@ -82,6 +119,89 @@ namespace ONI_Together.SharedUniverse
 		{
 			public static void Prefix(NuclearResearchCenter.StatesInstance smi, out bool __state) => Open(smi?.master, out __state);
 			public static void Finalizer(bool __state) => Close(__state);
+		}
+
+		[HarmonyPatch(typeof(NuclearResearchCenter.StatesInstance), "CanPreemptCB")]
+		internal static class NuclearStatesInstance_CanPreemptCB_Patch
+		{
+			public static void Prefix(Chore.Precondition.Context context, out bool __state)
+			{
+				var go = context.chore != null ? context.chore.gameObject : null;
+				__state = go != null && ResearchScope.Enter(go);
+			}
+
+			public static void Finalizer(bool __state) => Close(__state);
+		}
+
+		[HarmonyPatch(typeof(ResearchSideScreen), "RefreshDisplayState")]
+		internal static class ResearchSideScreen_RefreshDisplayState_Patch
+		{
+			public static void Prefix(ResearchSideScreen __instance, out bool __state)
+			{
+				var go = SelectTool.Instance?.selected?.gameObject ?? __instance?.target ?? ClusterManager.Instance?.activeWorld?.gameObject;
+				__state = go != null && ResearchScope.Enter(go);
+			}
+
+			public static void Finalizer(bool __state) => Close(__state);
+		}
+
+		[HarmonyPatch(typeof(Database.BuildingStatusItems), "CreateStatusItems")]
+		internal static class BuildingStatusItems_Researching_ScopePatch
+		{
+			public static void Postfix(Database.BuildingStatusItems __instance)
+			{
+				var item = __instance?.ComplexFabricatorResearching;
+				if (item?.resolveStringCallback == null)
+					return;
+				var original = item.resolveStringCallback;
+				item.resolveStringCallback = (str, data) =>
+				{
+					var go = ResolveScopeTarget(data);
+					bool scoped = go != null && ResearchScope.Enter(go);
+					try { return original(str, data); }
+					finally { Close(scoped); }
+				};
+			}
+		}
+
+		[HarmonyPatch(typeof(Database.DuplicantStatusItems), "CreateStatusItems")]
+		internal static class DuplicantStatusItems_Researching_ScopePatch
+		{
+			public static void Postfix(Database.DuplicantStatusItems __instance)
+			{
+				var item = __instance?.Researching;
+				if (item?.resolveStringCallback == null)
+					return;
+				var original = item.resolveStringCallback;
+				item.resolveStringCallback = (str, data) =>
+				{
+					var go = ResolveScopeTarget(data);
+					bool scoped = go != null && ResearchScope.Enter(go);
+					try { return original(str, data); }
+					finally { Close(scoped); }
+				};
+			}
+		}
+
+		[HarmonyPatch(typeof(Research), "CheckResearchBuildings")]
+		internal static class Research_CheckResearchBuildings_ScopePatch
+		{
+			public static void Prefix(Research __instance, out SavedDisplayScope __state) => OpenDisplayScope(__instance, out __state);
+			public static void Finalizer(Research __instance, SavedDisplayScope __state) => CloseDisplayScope(__instance, __state);
+		}
+
+		[HarmonyPatch(typeof(Research), nameof(Research.GetMissingResearchBuildingName))]
+		internal static class Research_GetMissingResearchBuildingName_ScopePatch
+		{
+			public static void Prefix(Research __instance, out SavedDisplayScope __state) => OpenDisplayScope(__instance, out __state);
+			public static void Finalizer(Research __instance, SavedDisplayScope __state) => CloseDisplayScope(__instance, __state);
+		}
+
+		[HarmonyPatch(typeof(Research), "UpdateResearcherRoleNotification")]
+		internal static class Research_UpdateResearcherRoleNotification_ScopePatch
+		{
+			public static void Prefix(Research __instance, out SavedDisplayScope __state) => OpenDisplayScope(__instance, out __state);
+			public static void Finalizer(Research __instance, SavedDisplayScope __state) => CloseDisplayScope(__instance, __state);
 		}
 
 		/// <summary>A data bank (orbital research) adds its point where it appears.</summary>

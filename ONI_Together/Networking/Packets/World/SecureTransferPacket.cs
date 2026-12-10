@@ -13,6 +13,8 @@ namespace ONI_Together.Networking.Packets.World
     /// </summary>
     public class SecureTransferPacket : IPacket, IPriorityPacket, IAllowedWithoutWorldPacket
     {
+        private const int MaxPayloadBytes = 2 * 1024 * 1024;
+
         public int SequenceNumber;           // Packet order (0, 1, 2, 3...)
         public string TransferId;            // Transfer session ID (e.g., "Before_Reactor_Active")
         public byte[] PayloadBytes;          // SaveFileChunkPacket manually serialized to bytes
@@ -22,9 +24,10 @@ namespace ONI_Together.Networking.Packets.World
             using var _ = Profiler.Scope();
 
             writer.Write(SequenceNumber);
-            writer.Write(TransferId);
-            writer.Write(PayloadBytes.Length);
-            writer.Write(PayloadBytes);
+            writer.Write(TransferId ?? string.Empty);
+            var payload = PayloadBytes ?? Array.Empty<byte>();
+            writer.Write(payload.Length);
+            writer.Write(payload);
         }
 
         public void Deserialize(BinaryReader reader)
@@ -34,7 +37,11 @@ namespace ONI_Together.Networking.Packets.World
             SequenceNumber = reader.ReadInt32();
             TransferId = reader.ReadString();
             int payloadLength = reader.ReadInt32();
+            if (payloadLength < 0 || payloadLength > MaxPayloadBytes)
+                throw new InvalidDataException($"[SecureTransferPacket] Invalid payload length: {payloadLength}");
             PayloadBytes = reader.ReadBytes(payloadLength);
+            if (PayloadBytes.Length != payloadLength)
+                throw new EndOfStreamException($"[SecureTransferPacket] Truncated payload: expected {payloadLength}, got {PayloadBytes.Length}");
         }
 
         public void OnDispatched()
@@ -43,7 +50,10 @@ namespace ONI_Together.Networking.Packets.World
 
             if (MultiplayerSession.IsHost)
                 return;
-            if (ONI_Together.Misc.Utils.IsInGame() && !GameClient.IsHardSyncInProgress)
+            if (ONI_Together.Misc.Utils.IsInGame()
+                && !GameClient.IsHardSyncInProgress
+                && !GameClient.IsWaitingForHostReload
+                && !SaveChunkAssembler.IsExpectingTransfer)
                 return;
 
             try
@@ -58,7 +68,7 @@ namespace ONI_Together.Networking.Packets.World
                 SendChunkAck(SequenceNumber, TransferId);
 
                 // Data is verified intact - proceed with normal processing
-                SaveChunkAssembler.ReceiveChunk(reconstructedChunk);
+                SaveChunkAssembler.ReceiveChunk(reconstructedChunk, TransferId);
             }
             catch (Exception ex)
             {
@@ -88,6 +98,10 @@ namespace ONI_Together.Networking.Packets.World
                 chunk.Offset = reader.ReadInt32();        // Needs exactly 4 bytes
                 chunk.TotalSize = reader.ReadInt32();     // Needs exactly 4 bytes
                 int chunkLength = reader.ReadInt32();     // Needs exactly 4 bytes
+                if (chunkLength < 0 || chunkLength > MaxPayloadBytes)
+                {
+                    throw new InvalidDataException($"Invalid chunk length {chunkLength}");
+                }
                 chunk.Chunk = reader.ReadBytes(chunkLength); // Needs exactly chunkLength bytes
 
                 // Verify we read the expected amount
@@ -110,11 +124,12 @@ namespace ONI_Together.Networking.Packets.World
             using (var ms = new MemoryStream())
             using (var writer = new BinaryWriter(ms))
             {
-                writer.Write(packet.FileName);
+                writer.Write(packet.FileName ?? string.Empty);
                 writer.Write(packet.Offset);
                 writer.Write(packet.TotalSize);
-                writer.Write(packet.Chunk.Length);
-                writer.Write(packet.Chunk);
+                var chunkData = packet.Chunk ?? Array.Empty<byte>();
+                writer.Write(chunkData.Length);
+                writer.Write(chunkData);
                 return ms.ToArray();
             }
         }

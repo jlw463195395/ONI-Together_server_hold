@@ -5,6 +5,9 @@ namespace ONI_Together.Misc.World
 {
 	public class ChunkData
 	{
+		private const int MaxChunkDimension = 512;
+		private const int MaxChunkCells = 65536;
+
 		public int TileX, TileY, Width, Height;
 		public ushort[] Tiles;
 		public float[] Temperatures, Masses;
@@ -36,6 +39,10 @@ namespace ONI_Together.Misc.World
 			TileX = r.ReadInt32(); TileY = r.ReadInt32();
 			Width = r.ReadInt32(); Height = r.ReadInt32();
 			int len = r.ReadInt32();
+			if (Width < 0 || Height < 0 || Width > MaxChunkDimension || Height > MaxChunkDimension)
+				throw new InvalidDataException($"[ChunkData] Invalid dimensions: {Width}x{Height}");
+			if (len < 0 || len > MaxChunkCells || (long)Width * Height != len)
+				throw new InvalidDataException($"[ChunkData] Invalid cell count {len} for {Width}x{Height}");
 			Tiles = new ushort[len];
 			Temperatures = new float[len];
 			Masses = new float[len];
@@ -55,10 +62,20 @@ namespace ONI_Together.Misc.World
 		{
 			using var _ = Profiler.Scope();
 
+			if (Width <= 0 || Height <= 0 || Tiles == null || Temperatures == null || Masses == null || DiseaseIdx == null || DiseaseCount == null)
+				return;
+
+			long expectedLen = (long)Width * Height;
+			if (expectedLen > Tiles.Length
+				|| expectedLen > Temperatures.Length
+				|| expectedLen > Masses.Length
+				|| expectedLen > DiseaseIdx.Length
+				|| expectedLen > DiseaseCount.Length)
+				return;
+
 			// Minimum simulation temperature - cells with mass must have temperature above this
 			const float SIM_MIN_TEMPERATURE = 1f; // 1 Kelvin
 
-			int len = Width * Height;
 			for (int i = 0; i < Width; i++)
 				for (int j = 0; j < Height; j++)
 				{

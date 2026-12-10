@@ -1,16 +1,16 @@
-using System.Collections.Generic;
-using System.Reflection.Emit;
 using HarmonyLib;
 using JetBrains.Annotations;
 
 namespace ONI_Together.Patches.DevTool;
 
-[HarmonyPatch(typeof(KImGuiUtil), nameof(KImGuiUtil.SetKAssertCB))]
+// Patch managed KImGuiUtil.KAssertHandler (RVA != 0) instead of native P/Invoke KImGuiUtil.SetKAssertCB (RVA = 0),
+// which risks body-less method detour crashes under Moono .NET 10 CoreCLR.
+[HarmonyPatch(typeof(KImGuiUtil), nameof(KImGuiUtil.KAssertHandler))]
 public static class ImGuiPatch
 {
     [UsedImplicitly]
-    public static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> orig)
+    public static bool Prefix()
     {
-        return new[] { new CodeInstruction(OpCodes.Ret) };
+        return false;
     }
 }

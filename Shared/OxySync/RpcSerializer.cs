@@ -11,6 +11,10 @@ namespace Shared.OxySync
 {
     public static class RpcSerializer
     {
+        public const int MaxRecursionDepth = 16;
+        public const int MaxByteArrayBytes = 8 * 1024 * 1024;
+        public const int MaxCollectionElements = 4096;
+
         private enum ArgType : byte
         {
             Int, Float, Bool, Byte, Long, Double, String,
@@ -78,7 +82,7 @@ namespace Shared.OxySync
 
             for (int i = 0; i < args.Length; i++)
             {
-                WriteArg(writer, args[i], argTypes[i]);
+                WriteArg(writer, args[i], argTypes[i], 0);
             }
 
             return ms.ToArray();
@@ -92,14 +96,17 @@ namespace Shared.OxySync
             var result = new object[argTypes.Length];
             for (int i = 0; i < argTypes.Length; i++)
             {
-                result[i] = ReadArg(reader, argTypes[i]);
+                result[i] = ReadArg(reader, argTypes[i], 0);
             }
 
             return result;
         }
 
-        private static void WriteArg(BinaryWriter writer, object value, Type type)
+        private static void WriteArg(BinaryWriter writer, object value, Type type, int depth)
         {
+            if (depth > MaxRecursionDepth)
+                throw new InvalidDataException($"RPC argument nesting depth exceeds {MaxRecursionDepth}.");
+
             if (type.IsEnum)
             {
                 writer.Write((byte)ArgType.Int);
@@ -113,7 +120,7 @@ namespace Shared.OxySync
                 bool hasValue = value != null;
                 writer.Write(hasValue);
                 if (hasValue)
-                    WriteArg(writer, value, Nullable.GetUnderlyingType(type));
+                    WriteArg(writer, value, Nullable.GetUnderlyingType(type), depth + 1);
                 return;
             }
 
@@ -122,12 +129,14 @@ namespace Shared.OxySync
                 writer.Write((byte)ArgType.Array);
                 var arr = (Array)value;
                 int len = arr?.Length ?? 0;
+                if (len > MaxCollectionElements)
+                    throw new InvalidDataException($"RPC array length {len} exceeds {MaxCollectionElements}.");
                 writer.Write(len);
                 if (arr != null)
                 {
                     var elementType = type.GetElementType();
                     for (int i = 0; i < len; i++)
-                        WriteCollectionElement(writer, arr.GetValue(i), elementType);
+                        WriteCollectionElement(writer, arr.GetValue(i), elementType, depth + 1);
                 }
                 return;
             }
@@ -155,11 +164,13 @@ namespace Shared.OxySync
                     if (def == typeof(Stack<>) && objs != null)
                         Array.Reverse(objs);
                     int count = objs?.Length ?? 0;
+                    if (count > MaxCollectionElements)
+                        throw new InvalidDataException($"RPC collection count {count} exceeds {MaxCollectionElements}.");
                     writer.Write(count);
                     if (objs != null)
                     {
                         for (int i = 0; i < count; i++)
-                            WriteCollectionElement(writer, objs[i], elementType);
+                            WriteCollectionElement(writer, objs[i], elementType, depth + 1);
                     }
                     return;
                 }
@@ -169,6 +180,8 @@ namespace Shared.OxySync
                     writer.Write((byte)ArgType.Dict);
                     var dict = (IDictionary)value;
                     int count = dict?.Count ?? 0;
+                    if (count > MaxCollectionElements)
+                        throw new InvalidDataException($"RPC dictionary count {count} exceeds {MaxCollectionElements}.");
                     writer.Write(count);
                     if (dict != null)
                     {
@@ -176,8 +189,8 @@ namespace Shared.OxySync
                         var valueType = type.GetGenericArguments()[1];
                         foreach (DictionaryEntry entry in dict)
                         {
-                            WriteCollectionElement(writer, entry.Key, keyType);
-                            WriteCollectionElement(writer, entry.Value, valueType);
+                            WriteCollectionElement(writer, entry.Key, keyType, depth + 1);
+                            WriteCollectionElement(writer, entry.Value, valueType, depth + 1);
                         }
                     }
                     return;
@@ -221,6 +234,8 @@ namespace Shared.OxySync
                     break;
                 case ArgType.ByteArray:
                     var ba = (byte[])value ?? Array.Empty<byte>();
+                    if (ba.Length > MaxByteArrayBytes)
+                        throw new InvalidDataException($"RPC byte array length {ba.Length} exceeds {MaxByteArrayBytes}.");
                     writer.Write(ba.Length);
                     writer.Write(ba);
                     break;
@@ -233,8 +248,19 @@ namespace Shared.OxySync
             }
         }
 
-        private static object ReadArg(BinaryReader reader, Type type)
+        private static int ReadBoundedCount(BinaryReader reader, int maximum, string label)
         {
+            int count = reader.ReadInt32();
+            if (count < 0 || count > maximum)
+                throw new InvalidDataException($"Invalid RPC {label} count: {count} (max {maximum}).");
+            return count;
+        }
+
+        private static object ReadArg(BinaryReader reader, Type type, int depth)
+        {
+            if (depth > MaxRecursionDepth)
+                throw new InvalidDataException($"RPC argument nesting depth exceeds {MaxRecursionDepth}.");
+
             ArgType tag = (ArgType)reader.ReadByte();
 
             switch (tag)
@@ -263,38 +289,44 @@ namespace Shared.OxySync
                 case ArgType.Quaternion:
                     return new Quaternion(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
                 case ArgType.ByteArray:
-                    return reader.ReadBytes(reader.ReadInt32());
+                {
+                    int byteLen = ReadBoundedCount(reader, MaxByteArrayBytes, "byte[]");
+                    byte[] bytes = reader.ReadBytes(byteLen);
+                    if (bytes.Length != byteLen)
+                        throw new EndOfStreamException($"RPC byte[] truncated: expected {byteLen}, got {bytes.Length}.");
+                    return bytes;
+                }
 
                 case ArgType.Array:
                 {
-                    int len = reader.ReadInt32();
+                    int len = ReadBoundedCount(reader, MaxCollectionElements, "array");
                     var elementType = type.GetElementType();
                     var arr = Array.CreateInstance(elementType, len);
                     for (int i = 0; i < len; i++)
-                        arr.SetValue(ReadCollectionElement(reader, elementType), i);
+                        arr.SetValue(ReadCollectionElement(reader, elementType, depth + 1), i);
                     return arr;
                 }
 
                 case ArgType.List:
                 {
-                    int count = reader.ReadInt32();
+                    int count = ReadBoundedCount(reader, MaxCollectionElements, "list");
                     var elementType = type.GetGenericArguments()[0];
                     var list = (IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(elementType));
                     for (int i = 0; i < count; i++)
-                        list.Add(ReadCollectionElement(reader, elementType));
+                        list.Add(ReadCollectionElement(reader, elementType, depth + 1));
                     return list;
                 }
 
                 case ArgType.Dict:
                 {
-                    int count = reader.ReadInt32();
+                    int count = ReadBoundedCount(reader, MaxCollectionElements, "dictionary");
                     var keyType = type.GetGenericArguments()[0];
                     var valueType = type.GetGenericArguments()[1];
                     var dict = (IDictionary)Activator.CreateInstance(typeof(Dictionary<,>).MakeGenericType(keyType, valueType));
                     for (int i = 0; i < count; i++)
                     {
-                        var key = ReadCollectionElement(reader, keyType);
-                        var val = ReadCollectionElement(reader, valueType);
+                        var key = ReadCollectionElement(reader, keyType, depth + 1);
+                        var val = ReadCollectionElement(reader, valueType, depth + 1);
                         dict.Add(key, val);
                     }
                     return dict;
@@ -302,37 +334,37 @@ namespace Shared.OxySync
 
                 case ArgType.HashSet:
                 {
-                    int count = reader.ReadInt32();
+                    int count = ReadBoundedCount(reader, MaxCollectionElements, "hashset");
                     var elementType = type.GetGenericArguments()[0];
                     var hashSetType = typeof(HashSet<>).MakeGenericType(elementType);
                     var hashSet = Activator.CreateInstance(hashSetType);
                     var addMethod = hashSetType.GetMethod("Add");
                     for (int i = 0; i < count; i++)
-                        addMethod.Invoke(hashSet, new[] { ReadCollectionElement(reader, elementType) });
+                        addMethod.Invoke(hashSet, new[] { ReadCollectionElement(reader, elementType, depth + 1) });
                     return hashSet;
                 }
 
                 case ArgType.Queue:
                 {
-                    int count = reader.ReadInt32();
+                    int count = ReadBoundedCount(reader, MaxCollectionElements, "queue");
                     var elementType = type.GetGenericArguments()[0];
                     var queueType = typeof(Queue<>).MakeGenericType(elementType);
                     var queue = Activator.CreateInstance(queueType);
                     var enqueueMethod = queueType.GetMethod("Enqueue");
                     for (int i = 0; i < count; i++)
-                        enqueueMethod.Invoke(queue, new[] { ReadCollectionElement(reader, elementType) });
+                        enqueueMethod.Invoke(queue, new[] { ReadCollectionElement(reader, elementType, depth + 1) });
                     return queue;
                 }
 
                 case ArgType.Stack:
                 {
-                    int count = reader.ReadInt32();
+                    int count = ReadBoundedCount(reader, MaxCollectionElements, "stack");
                     var elementType = type.GetGenericArguments()[0];
                     var stackType = typeof(Stack<>).MakeGenericType(elementType);
                     var stack = Activator.CreateInstance(stackType);
                     var pushMethod = stackType.GetMethod("Push");
                     for (int i = 0; i < count; i++)
-                        pushMethod.Invoke(stack, new[] { ReadCollectionElement(reader, elementType) });
+                        pushMethod.Invoke(stack, new[] { ReadCollectionElement(reader, elementType, depth + 1) });
                     return stack;
                 }
 
@@ -340,7 +372,7 @@ namespace Shared.OxySync
                 {
                     bool hasValue = reader.ReadBoolean();
                     if (!hasValue) return null;
-                    return ReadArg(reader, Nullable.GetUnderlyingType(type));
+                    return ReadArg(reader, Nullable.GetUnderlyingType(type), depth + 1);
                 }
 
                 case ArgType.HashedString:
@@ -354,7 +386,7 @@ namespace Shared.OxySync
             }
         }
 
-        private static void WriteCollectionElement(BinaryWriter writer, object value, Type elementType)
+        private static void WriteCollectionElement(BinaryWriter writer, object value, Type elementType, int depth)
         {
             bool needsNullPrefix = !elementType.IsValueType ||
                 (elementType.IsGenericType && elementType.GetGenericTypeDefinition() == typeof(Nullable<>));
@@ -366,10 +398,10 @@ namespace Shared.OxySync
                 if (!notNull) return;
             }
 
-            WriteArg(writer, value, elementType);
+            WriteArg(writer, value, elementType, depth);
         }
 
-        private static object ReadCollectionElement(BinaryReader reader, Type elementType)
+        private static object ReadCollectionElement(BinaryReader reader, Type elementType, int depth)
         {
             bool needsNullPrefix = !elementType.IsValueType ||
                 (elementType.IsGenericType && elementType.GetGenericTypeDefinition() == typeof(Nullable<>));
@@ -380,7 +412,7 @@ namespace Shared.OxySync
                 if (!notNull) return null;
             }
 
-            return ReadArg(reader, elementType);
+            return ReadArg(reader, elementType, depth);
         }
         
         public static string CompressString(string text) => Shared.Helpers.GZipStringCodec.CompressString(text);

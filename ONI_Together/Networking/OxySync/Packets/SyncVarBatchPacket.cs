@@ -10,6 +10,8 @@ namespace ONI_Together.Networking.OxySync.Packets
 {
     public class SyncVarBatchPacket : IPacket
     {
+        private const int MaxSyncVarsPerBatch = 1024;
+
         public int NetId;
         public int BehaviourId;
         public int Count;
@@ -56,6 +58,8 @@ namespace ONI_Together.Networking.OxySync.Packets
             BehaviourId = reader.ReadInt32();
             Timestamp = reader.ReadInt64();
             Count = reader.ReadInt32();
+            if (Count < 0 || Count > MaxSyncVarsPerBatch)
+                throw new InvalidDataException($"[SyncVarBatchPacket] Invalid SyncVar count: {Count}");
             FieldHashes = new int[Count];
             Values = new Variant[Count];
             for (int i = 0; i < Count; i++)

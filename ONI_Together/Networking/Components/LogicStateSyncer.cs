@@ -29,8 +29,11 @@ namespace ONI_Together.Networking.Components
         private readonly Dictionary<int, float> _lastPacketTime = new();
         private float _clientRequestTimer;
 
-        // Viewport scratch buffer
+        // Viewport & tick scratch buffers (reused across ticks to avoid GC allocations)
+        private static readonly Dictionary<string, Variant> EmptyOptional = new();
         private readonly HashSet<ulong> _viewportScratch = new();
+        private readonly List<int> _toRemoveScratch = new();
+        private readonly Dictionary<string, Variant> _optionalScratch = new(8);
 
         private class BuildingEntry
         {
@@ -38,6 +41,22 @@ namespace ONI_Together.Networking.Components
             public Variant lastValue;
             public bool lastActive;
             public Dictionary<string, Variant> lastOptional;
+
+            // Cached component references populated once at Register() to avoid 12x GetComponent per building per tick.
+            public Switch sw;
+            public Operational op;
+            public LogicGate gate;
+            public LogicGateFilter filter;
+            public LogicGateBuffer buffer;
+            public LogicCounter counter;
+            public LogicMemory memory;
+            public LogicTimerSensor timer;
+            public LogicRibbonReader ribbonReader;
+            public LogicRibbonWriter ribbonWriter;
+            public Automatable automatable;
+            public LogicBroadcastReceiver receiver;
+            public LogicPorts logicPorts;
+            public bool hasAny;
         }
 
         private static readonly FieldInfo LogicGateOutputTwoSenderField = AccessTools.Field(typeof(LogicGate), "outputTwoSender");
@@ -61,6 +80,8 @@ namespace ONI_Together.Networking.Components
             inst._lastPacketTime.Clear();
             inst._lastRequestTime.Clear();
             inst._viewportScratch.Clear();
+            inst._toRemoveScratch.Clear();
+            inst._optionalScratch.Clear();
             inst._initialized = false;
             inst._timer = 0f;
             inst._clientRequestTimer = 0f;
@@ -105,8 +126,8 @@ namespace ONI_Together.Networking.Components
 
             if (_tracked.Count == 0) return;
 
-            // Collect all cells for viewport culling in one batch
-            var toRemove = new List<int>();
+            // Collect dead entries in a reused scratch buffer to avoid per-tick allocations.
+            _toRemoveScratch.Clear();
 
             foreach (var kvp in _tracked)
             {
@@ -115,23 +136,23 @@ namespace ONI_Together.Networking.Components
 
                 if (entry.go.IsNullOrDestroyed())
                 {
-                    toRemove.Add(netId);
+                    _toRemoveScratch.Add(netId);
                     continue;
                 }
 
-                if (!SampleBuilding(entry.go, out var value, out var active, out var optional))
+                if (!SampleBuilding(entry, out var value, out var active, _optionalScratch))
                     continue;
 
                 bool changed = LogicStatePacket.VariantValueChanged(value, entry.lastValue)
                     || active != entry.lastActive
-                    || LogicStatePacket.OptionalValuesChanged(optional, entry.lastOptional);
+                    || LogicStatePacket.OptionalValuesChanged(_optionalScratch, entry.lastOptional);
 
                 if (!changed)
                     continue;
 
                 entry.lastValue = value;
                 entry.lastActive = active;
-                entry.lastOptional = optional;
+                CopyOptionalInto(ref entry.lastOptional, _optionalScratch);
 
                 int cell = Grid.PosToCell(entry.go);
 
@@ -141,7 +162,7 @@ namespace ONI_Together.Networking.Components
                     Cell = cell,
                     Value = value,
                     IsActive = active,
-                    OptionalValues = optional,
+                    OptionalValues = CloneOptional(_optionalScratch),
                 };
 
                 if (WorldStateSyncer.Instance != null)
@@ -156,8 +177,14 @@ namespace ONI_Together.Networking.Components
                 }
             }
 
-            foreach (int netId in toRemove)
+            for (int i = 0; i < _toRemoveScratch.Count; i++)
+            {
+                int netId = _toRemoveScratch[i];
                 _tracked.Remove(netId);
+                _lastPacketTime.Remove(netId);
+                _lastRequestTime.Remove(netId);
+            }
+            _toRemoveScratch.Clear();
         }
 
         private readonly Dictionary<int, float> _lastRequestTime = new Dictionary<int, float>();
@@ -231,7 +258,7 @@ namespace ONI_Together.Networking.Components
             if (entry.go.IsNullOrDestroyed())
                 return;
 
-            if (!SampleBuilding(entry.go, out var value, out var active, out var optional))
+            if (!SampleBuilding(entry, out var value, out var active, _optionalScratch))
                 return;
 
             int cell = Grid.PosToCell(entry.go);
@@ -242,7 +269,7 @@ namespace ONI_Together.Networking.Components
                 Cell = cell,
                 Value = value,
                 IsActive = active,
-                OptionalValues = optional,
+                OptionalValues = CloneOptional(_optionalScratch),
             }, PacketSendMode.ReliableImmediate);
         }
 
@@ -257,12 +284,34 @@ namespace ONI_Together.Networking.Components
             int netId = identity.NetId;
             if (_tracked.ContainsKey(netId)) return;
 
+            var sw = go.GetComponent<Switch>();
+            var gate = go.GetComponent<LogicGate>();
+            var memory = go.GetComponent<LogicMemory>();
+            var ribbonReader = go.GetComponent<LogicRibbonReader>();
+            var ribbonWriter = go.GetComponent<LogicRibbonWriter>();
+            var automatable = go.GetComponent<Automatable>();
+            var receiver = go.GetComponent<LogicBroadcastReceiver>();
+
             _tracked[netId] = new BuildingEntry
             {
                 go = go,
                 lastValue = default,
                 lastActive = false,
                 lastOptional = null,
+                sw = sw,
+                op = sw != null ? go.GetComponent<Operational>() : null,
+                gate = gate,
+                filter = gate != null ? go.GetComponent<LogicGateFilter>() : null,
+                buffer = gate != null ? go.GetComponent<LogicGateBuffer>() : null,
+                counter = go.GetComponent<LogicCounter>(),
+                memory = memory,
+                timer = go.GetComponent<LogicTimerSensor>(),
+                ribbonReader = ribbonReader,
+                ribbonWriter = ribbonWriter,
+                automatable = automatable,
+                receiver = receiver,
+                logicPorts = receiver != null ? go.GetComponent<LogicPorts>() : null,
+                hasAny = sw != null || gate != null || memory != null || ribbonReader != null || ribbonWriter != null || automatable != null || receiver != null,
             };
         }
 
@@ -277,6 +326,7 @@ namespace ONI_Together.Networking.Components
             if (identity != null && _tracked.Remove(identity.NetId))
             {
                 _lastPacketTime.Remove(identity.NetId);
+                _lastRequestTime.Remove(identity.NetId);
                 return;
             }
 
@@ -297,112 +347,126 @@ namespace ONI_Together.Networking.Components
             {
                 _tracked.Remove(trackedNetId);
                 _lastPacketTime.Remove(trackedNetId);
+                _lastRequestTime.Remove(trackedNetId);
             }
         }
 
-        private bool SampleBuilding(GameObject go, out Variant value, out bool active, out Dictionary<string, Variant> optional)
+        private static void CopyOptionalInto(ref Dictionary<string, Variant> dest, Dictionary<string, Variant> src)
+        {
+            if (src.Count == 0)
+            {
+                if (dest == null)
+                    dest = EmptyOptional;
+                else if (!ReferenceEquals(dest, EmptyOptional))
+                    dest.Clear();
+                return;
+            }
+            if (dest == null || ReferenceEquals(dest, EmptyOptional))
+                dest = new Dictionary<string, Variant>(src.Count);
+            else
+                dest.Clear();
+            foreach (var kvp in src)
+                dest[kvp.Key] = kvp.Value;
+        }
+
+        private static Dictionary<string, Variant> CloneOptional(Dictionary<string, Variant> src)
+        {
+            if (src.Count == 0)
+                return EmptyOptional;
+            var copy = new Dictionary<string, Variant>(src.Count);
+            foreach (var kvp in src)
+                copy[kvp.Key] = kvp.Value;
+            return copy;
+        }
+
+        private static bool SampleBuilding(BuildingEntry entry, out Variant value, out bool active, Dictionary<string, Variant> optional)
         {
             value = default;
             active = false;
-            optional = new Dictionary<string, Variant>();
+            optional.Clear();
+
+            if (!entry.hasAny)
+                return false;
 
             // Switch subclasses: sensors, LogicSwitch, LogicCounter, LogicHammer, TimerSensor, TimeOfDaySensor
-            var sw = go.GetComponent<Switch>();
-            if (sw != null)
+            if (entry.sw != null)
             {
-                value = (Variant)(sw.IsSwitchedOn ? 1 : 0);
-                var op = go.GetComponent<Operational>();
-                active = op != null && op.IsActive;
+                value = (Variant)(entry.sw.IsSwitchedOn ? 1 : 0);
+                active = entry.op != null && entry.op.IsActive;
             }
 
             // LogicGate (base gates: AND, OR, NOT, XOR, multiplexer, demux)
-            var gate = go.GetComponent<LogicGate>();
-            if (gate != null)
+            if (entry.gate != null)
             {
                 // output values are already serialized bits of gate logic
-                optional["out1"] = gate.outputValueOne;
-                optional["out2"] = gate.outputValueTwo;
-                optional["out3"] = gate.outputValueThree;
-                optional["out4"] = gate.outputValueFour;
+                optional["out1"] = entry.gate.outputValueOne;
+                optional["out2"] = entry.gate.outputValueTwo;
+                optional["out3"] = entry.gate.outputValueThree;
+                optional["out4"] = entry.gate.outputValueFour;
 
                 // LogicGateFilter specific
-                var filter = go.GetComponent<LogicGateFilter>();
-                if (filter != null)
+                if (entry.filter != null)
                 {
-                    optional["ticksRemaining"] = filter.delayTicksRemaining;
-                    optional["wasNegative"] = filter.input_was_previously_negative ? 1 : 0;
+                    optional["ticksRemaining"] = entry.filter.delayTicksRemaining;
+                    optional["wasNegative"] = entry.filter.input_was_previously_negative ? 1 : 0;
                 }
 
                 // LogicGateBuffer specific
-                var buffer = go.GetComponent<LogicGateBuffer>();
-                if (buffer != null)
+                if (entry.buffer != null)
                 {
-                    optional["ticksRemaining"] = buffer.delayTicksRemaining;
-                    optional["wasPositive"] = buffer.input_was_previously_positive ? 1 : 0;
+                    optional["ticksRemaining"] = entry.buffer.delayTicksRemaining;
+                    optional["wasPositive"] = entry.buffer.input_was_previously_positive ? 1 : 0;
                 }
             }
 
             // LogicCounter extends Switch, but has extra state beyond switchedOn
-            var counter = go.GetComponent<LogicCounter>();
-            if (counter != null)
+            if (entry.counter != null)
             {
-                optional["currentCount"] = counter.currentCount;
-                optional["wasResetting"] = counter.wasResetting ? 1 : 0;
-                optional["wasIncrementing"] = counter.wasIncrementing ? 1 : 0;
-                optional["receivedFirstSignal"] = counter.receivedFirstSignal ? 1 : 0;
+                optional["currentCount"] = entry.counter.currentCount;
+                optional["wasResetting"] = entry.counter.wasResetting ? 1 : 0;
+                optional["wasIncrementing"] = entry.counter.wasIncrementing ? 1 : 0;
+                optional["receivedFirstSignal"] = entry.counter.receivedFirstSignal ? 1 : 0;
             }
 
             // LogicMemory
-            var memory = go.GetComponent<LogicMemory>();
-            if (memory != null)
+            if (entry.memory != null)
             {
-                value = (Variant)(memory.value != 0 ? 1 : 0);
+                value = (Variant)(entry.memory.value != 0 ? 1 : 0);
             }
 
             // LogicTimerSensor extends Switch, extra time tracking
-            var timer = go.GetComponent<LogicTimerSensor>();
-            if (timer != null)
+            if (entry.timer != null)
             {
-                optional["timeElapsed"] = timer.timeElapsedInCurrentState;
+                optional["timeElapsed"] = entry.timer.timeElapsedInCurrentState;
             }
 
             // LogicRibbonReader
-            var ribbonReader = go.GetComponent<LogicRibbonReader>();
-            if (ribbonReader != null)
+            if (entry.ribbonReader != null)
             {
-                value = (Variant)ribbonReader.selectedBit;
-                optional["currentValue"] = ribbonReader.currentValue;
+                value = (Variant)entry.ribbonReader.selectedBit;
+                optional["currentValue"] = entry.ribbonReader.currentValue;
                 optional["type"] = "reader";
             }
 
             // LogicRibbonWriter
-            var ribbonWriter = go.GetComponent<LogicRibbonWriter>();
-            if (ribbonWriter != null)
+            if (entry.ribbonWriter != null)
             {
-                value = (Variant)ribbonWriter.selectedBit;
-                optional["currentValue"] = ribbonWriter.currentValue;
+                value = (Variant)entry.ribbonWriter.selectedBit;
+                optional["currentValue"] = entry.ribbonWriter.currentValue;
                 optional["type"] = "writer";
             }
 
             // Automatable
-            var automatable = go.GetComponent<Automatable>();
-            if (automatable != null)
+            if (entry.automatable != null)
             {
-                value = (Variant)(automatable.GetAutomationOnly() ? 1 : 0);
+                value = (Variant)(entry.automatable.GetAutomationOnly() ? 1 : 0);
             }
 
             // LogicBroadcastReceiver (interplanetary automation)
-            var receiver = go.GetComponent<LogicBroadcastReceiver>();
-            if (receiver != null)
+            if (entry.receiver != null && entry.logicPorts != null)
             {
-                var lp = go.GetComponent<LogicPorts>();
-                if (lp != null)
-                    optional["rxSignal"] = lp.GetOutputValue(receiver.PORT_ID);
+                optional["rxSignal"] = entry.logicPorts.GetOutputValue(entry.receiver.PORT_ID);
             }
-
-            // If we found nothing, skip this building
-            if (sw == null && gate == null && memory == null && ribbonReader == null && ribbonWriter == null && automatable == null && receiver == null)
-                return false;
 
             return true;
         }

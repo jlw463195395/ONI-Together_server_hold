@@ -146,6 +146,9 @@ namespace ONI_Together.Networking.Packets.Tools.Build
 
         private GameObject HandleReplacementQueued(BuildingDef def, Vector3 pos, List<Tag> selected_elements)
         {
+            if (InstantBuild)
+                return null;
+
             GameObject replacementCandidate = def.GetReplacementCandidate(Cell);
             if (replacementCandidate == null || def.IsReplacementLayerOccupied(Cell))
                 return null;
@@ -245,6 +248,7 @@ namespace ONI_Together.Networking.Packets.Tools.Build
                         !def.IsValidPlaceLocation(visualizer, pos, Orientation, replace_tile: true, out _))
                         return null;
 
+                    ONI_Together.Commands.SitePlacer.DestroyReplacementCandidates(def, Cell, Orientation, replacementCandidate);
                     float temp = Mathf.Min(def.Temperature, ElementLoader.GetMinMeltingPointAmongElements(selected_elements) - 10f);
                     return def.Build(Cell, Orientation, null, selected_elements, temp, SafeFacade, playsound: false, GameClock.Instance.GetTime());
                 }

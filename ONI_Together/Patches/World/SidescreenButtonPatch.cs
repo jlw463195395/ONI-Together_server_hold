@@ -116,8 +116,7 @@ namespace ONI_Together.Patches.World
 					typeof(ISidescreenButtonControl),
 					nameof(ISidescreenButtonControl.OnSidescreenButtonPressed),
 					t => t == typeof(SidescreenViewObjectButton)
-						|| t == typeof(TemporalTearOpener.Instance)
-						|| t == typeof(ClusterMapMeteorShower.Instance));
+						|| t == typeof(TemporalTearOpener.Instance));
 			}
 
 			public static bool Prefix(object __instance)

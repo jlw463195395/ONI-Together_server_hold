@@ -34,10 +34,10 @@ namespace ONI_Together.Networking.Packets.DuplicantActions
             using var _ = Profiler.Scope();
 
             writer.Write((int)RowType);
-            writer.Write(ConsumableID);
+            writer.Write(ConsumableID ?? string.Empty);
             writer.Write((int)NewValue);
 
-            if (RowType == TableRow.RowType.Minion)
+            if (RowType == TableRow.RowType.Minion || RowType == TableRow.RowType.StoredMinon)
                 writer.Write(NetId);
         }
 
@@ -46,10 +46,10 @@ namespace ONI_Together.Networking.Packets.DuplicantActions
             using var _ = Profiler.Scope();
 
             RowType      = (TableRow.RowType)reader.ReadInt32();
-            ConsumableID = reader.ReadString();
+            ConsumableID = reader.ReadString() ?? string.Empty;
             NewValue     = (TableScreen.ResultValues)reader.ReadInt32();
 
-            if (RowType == TableRow.RowType.Minion)
+            if (RowType == TableRow.RowType.Minion || RowType == TableRow.RowType.StoredMinon)
                 NetId = reader.ReadInt32();
         }
 
@@ -83,16 +83,41 @@ namespace ONI_Together.Networking.Packets.DuplicantActions
                         break;
                     }
                     case TableRow.RowType.Minion:
+                    case TableRow.RowType.StoredMinon:
                     {
                         NetworkIdentity identity;
                         if (!NetworkIdentityRegistry.TryGet(NetId, out identity) || identity == null)
                             return;
 
-                        ConsumableConsumer component   = identity.GetComponent<ConsumableConsumer>();
-                        bool               can_consume = NewValue is TableScreen.ResultValues.True or TableScreen.ResultValues.ConditionalGroup;
+                        var targetGo = identity.gameObject;
+                        var proxy = identity.GetComponent<MinionAssignablesProxy>();
+                        if (proxy != null)
+                        {
+                            var resolved = proxy.GetTargetGameObject();
+                            if (resolved != null)
+                                targetGo = resolved;
+                        }
 
-                        component?.SetPermitted(ConsumableID, can_consume);
-                        appliedVisible = TableOwnerUi.IsMinionVisible(identity.gameObject);
+                        bool can_consume = NewValue is TableScreen.ResultValues.True or TableScreen.ResultValues.ConditionalGroup;
+                        ConsumableConsumer component = targetGo.GetComponent<ConsumableConsumer>();
+                        if (component != null)
+                        {
+                            component.SetPermitted(ConsumableID, can_consume);
+                        }
+                        else
+                        {
+                            var stored = targetGo.GetComponent<StoredMinionIdentity>();
+                            if (stored != null && stored.forbiddenTagSet != null)
+                            {
+                                Tag tag = ConsumableID.ToTag();
+                                if (can_consume)
+                                    stored.forbiddenTagSet.Remove(tag);
+                                else
+                                    stored.forbiddenTagSet.Add(tag);
+                            }
+                        }
+
+                        appliedVisible = TableOwnerUi.IsMinionVisible(targetGo);
                         break;
                     }
                 }

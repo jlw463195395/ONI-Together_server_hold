@@ -16,12 +16,47 @@ namespace ONI_Together.Networking.Packets.Tools
 {
 	internal class DisconnectPacket : DragToolPacket
 	{
+		public bool SingleDisconnectMode;
+
 		public DisconnectPacket() : base()
 		{
 			using var _ = Profiler.Scope();
 
 			ToolInstance = DisconnectTool.Instance;
 			ToolMode = DragToolMode.OnDragComplete;
+		}
+
+		public override void Serialize(BinaryWriter writer)
+		{
+			base.Serialize(writer);
+			writer.Write(SingleDisconnectMode);
+		}
+
+		public override void Deserialize(BinaryReader reader)
+		{
+			base.Deserialize(reader);
+			SingleDisconnectMode = reader.ReadBoolean();
+		}
+
+		public override void OnDispatched()
+		{
+			var tool = DisconnectTool.Instance;
+			if (tool == null)
+			{
+				base.OnDispatched();
+				return;
+			}
+
+			bool prevMode = tool.singleDisconnectMode;
+			tool.singleDisconnectMode = SingleDisconnectMode;
+			try
+			{
+				base.OnDispatched();
+			}
+			finally
+			{
+				tool.singleDisconnectMode = prevMode;
+			}
 		}
 	}
 }

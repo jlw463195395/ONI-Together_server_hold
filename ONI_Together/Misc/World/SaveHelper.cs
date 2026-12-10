@@ -103,6 +103,7 @@ public static class SaveHelper
 		ReadyManager.SendReadyStatusPacket(ClientReadyState.Loading);
 
 		GameClient.SetState(ClientState.LoadingWorld);
+		SaveChunkAssembler.IsExpectingTransfer = false;
 		GameClient.CacheCurrentServer();
 		GameClient.Disconnect();
 		PacketHandler.readyToProcess = false;
@@ -172,7 +173,7 @@ public static class SaveHelper
 			App.LoadScene("frontend");
 		}
 
-		yield return new WaitForSeconds(5);
+		yield return new WaitForSecondsRealtime(5);
 
 		try
 		{
@@ -494,6 +495,7 @@ public static class SaveHelper
 		ReadyManager.SendReadyStatusPacket(ClientReadyState.Loading);
 
 		GameClient.SetState(ClientState.LoadingWorld);
+		SaveChunkAssembler.IsExpectingTransfer = false;
 		GameClient.CacheCurrentServer();
 		GameClient.Disconnect();
 		PacketHandler.readyToProcess = false;

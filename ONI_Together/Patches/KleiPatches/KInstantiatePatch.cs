@@ -15,19 +15,6 @@ using UnityEngine;
 		})]
 public static class KInstantiatePatch
 {
-	public static bool Prefix(GameObject original, Vector3 position, Quaternion rotation, GameObject parent, string name, bool initialize_id, int gameLayer)
-	{
-		using var _ = Profiler.Scope();
-
-		if (MultiplayerSession.IsClient)
-		{
-			//DebugConsole.Log($"[MP] Blocked KInstantiate on client for prefab '{original?.name}'");
-			return true; // Prevent instantiation
-		}
-
-		return true; // Allow host to instantiate
-	}
-
 	// Queue instantiation into batcher on host
 	public static void Postfix(GameObject __result, GameObject original, Vector3 position, Quaternion rotation, GameObject parent, string name, bool initialize_id, int gameLayer)
 	{

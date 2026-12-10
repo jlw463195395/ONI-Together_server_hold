@@ -151,6 +151,8 @@ namespace ONI_Together.Networking
 			using var _ = Profiler.Scope();
 
 			MultiplayerSession.InActiveSession = false;
+			if (!IsWaitingForHostReload)
+				ONI_Together.Misc.World.SaveChunkAssembler.IsExpectingTransfer = false;
 			MP_Timer.Instance?.Abort();
 			SetState(ClientState.Disconnected);
 			NetworkConfig.TransportClient?.Disconnect();
@@ -308,6 +310,7 @@ namespace ONI_Together.Networking
 			if (IsWaitingForHostReload)
 			{
 				DebugConsole.Log("[GameClient] Reconnected after host Quick SL reload - requesting rolled-back save file");
+				ONI_Together.Misc.World.SaveChunkAssembler.IsExpectingTransfer = true;
 				IsWaitingForHostReload = false;
 				_cachedConnectionInfo = null;
 				PacketHandler.readyToProcess = true;
@@ -351,6 +354,7 @@ namespace ONI_Together.Networking
 				if (!IsHardSyncInProgress)
 				{
 					DebugConsole.Log("[GameClient] Requesting save file from host");
+					ONI_Together.Misc.World.SaveChunkAssembler.IsExpectingTransfer = true;
 					var packet = new SaveFileRequestPacket
 					{
 						Requester = MultiplayerSession.LocalUserID
@@ -380,6 +384,7 @@ namespace ONI_Together.Networking
 					IsHardSyncInProgress = false;
 					DebugConsole.Log("[GameClient] Cleared HardSyncInProgress flag");
 				}
+				ONI_Together.Misc.World.SaveChunkAssembler.IsExpectingTransfer = false;
 
 				Game.Instance?.Trigger(MP_HASHES.GameClient_OnConnectedInGame);
 				ReadyManager.SendReadyStatusPacket(ClientReadyState.Ready);
@@ -541,7 +546,7 @@ namespace ONI_Together.Networking
 				|| reason == STRINGS.UI.MP_OVERLAY.CLIENT.STEAMWORKS.LOCAL_PROBLEM
 				|| reason == STRINGS.UI.MP_OVERLAY.CLIENT.LITENETLIB.CONNECTION_TIMED_OUT;
 
-			if (isTransientDrop && Utils.IsInGame() && !MultiplayerSession.IsHost && _reconnectAttempt < 3)
+			if (isTransientDrop && Utils.IsInGame() && !MultiplayerSession.IsHost && _reconnectAttempt < MAX_RECONNECT_ATTEMPTS)
 			{
 				CoroutineRunner.RunOne(AutoReconnectCoroutine());
 				yield break;

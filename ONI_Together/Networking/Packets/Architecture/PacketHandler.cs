@@ -66,6 +66,13 @@ namespace ONI_Together.Networking.Packets.Architecture
 
 		private static bool TryDeserializePacket(byte[] data, out int type, out IPacket packet)
 		{
+			if (data == null || data.Length < 4)
+			{
+				type = 0;
+				packet = null;
+				return false;
+			}
+
 			if (data.Length <= MaxPooledBytes && _tlsReadDepth < MaxPooledDepth)
 			{
 				int slot = _tlsReadDepth++;
@@ -119,6 +126,9 @@ namespace ONI_Together.Networking.Packets.Architecture
 		public static void HandleIncoming(byte[] data)
 		{
 			using var _ = Profiler.Scope();
+
+			if (data == null || data.Length < 4)
+				return;
 
 			NetStats.RecordReceived(data);
 

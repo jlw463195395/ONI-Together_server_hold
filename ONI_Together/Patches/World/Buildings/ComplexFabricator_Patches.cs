@@ -13,6 +13,11 @@ namespace ONI_Together.Patches.World.Buildings
 		private const float SEND_INTERVAL = 0.5f;
 		private static readonly Dictionary<int, float> _nextSendTime = new();
 
+		public static void ResetOnLevelLoad()
+		{
+			_nextSendTime.Clear();
+		}
+
 		[HarmonyPatch(typeof(ComplexFabricatorWorkable), "OnStartWork")]
 		public static class ComplexFabricatorWorkable_OnStartWork_Patch
 		{

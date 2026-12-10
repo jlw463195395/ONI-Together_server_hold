@@ -27,7 +27,7 @@ namespace ONI_Together.Networking.Packets.Animation
 			if (startedWorking)
 			{
 				WorkableNetId = workable.GetNetId();
-				WorkableType = workable.GetType().AssemblyQualifiedName;
+				WorkableType = ONI_Together.Networking.Packets.Events.PortableTypeName.Encode(workable.GetType());
 			}
 		}
 
@@ -44,7 +44,7 @@ namespace ONI_Together.Networking.Packets.Animation
 			if (StartingToWork)
 			{
 				writer.Write(WorkableNetId);
-				writer.Write(WorkableType);
+				writer.Write(WorkableType ?? string.Empty);
 			}
 		}
 		public void Deserialize(BinaryReader reader)
@@ -107,7 +107,7 @@ namespace ONI_Together.Networking.Packets.Animation
 
 			workableGO = protoWorkable.gameObject;
 
-			var workableType = AccessTools.TypeByName(WorkableType);
+			var workableType = ONI_Together.Networking.Packets.Events.PortableTypeName.Resolve(WorkableType);
 			if (workableType == null)
 			{
 				if (logFailure)

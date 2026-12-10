@@ -12,6 +12,12 @@ namespace ONI_Together.Networking.Components
         public static readonly HashSet<int> SubscribedNetIds = new();
         public static readonly HashSet<int> PendingImmediate = new();
 
+        public static void ResetOnLevelLoad()
+        {
+            SubscribedNetIds.Clear();
+            PendingImmediate.Clear();
+        }
+
         private const float SoftSyncInterval = 0.5f;
         private const float HardSyncInterval = 5f;
 

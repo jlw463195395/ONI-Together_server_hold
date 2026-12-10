@@ -43,6 +43,9 @@ public class CopySettingsToolPacket : IPacket
     {
         using var _ = Profiler.Scope();
 
+        if (!Grid.IsValidCell(Cell))
+            return;
+
         NetworkIdentity identity;
         if (!NetworkIdentityRegistry.TryGet(NetID, out identity) 
             || identity.gameObject == null 
@@ -54,21 +57,23 @@ public class CopySettingsToolPacket : IPacket
         if (targetId == null)
             return;
 
-        // On clients, suppress BuildingConfigPacket echo-back while applying a remote copy.
-        // On host, let ApplyCopy broadcast authoritative config/receptacle changes to all clients.
+        // CopySettingsToolPatch sends via SendToAllOtherPeers -> HostBroadcastPacket (which relays this packet to
+        // other clients before Host runs OnDispatched, covering unhooked CopySettings handlers). On clients, suppress
+        // BuildingConfigPacket echo-back while applying a remote copy; on host, let ApplyCopy emit authoritative updates.
         bool suppressEcho = !MultiplayerSession.IsHost;
         bool wasApplying = BuildingConfigPacket.IsApplyingPacket;
         if (suppressEcho)
             BuildingConfigPacket.IsApplyingPacket = true;
         try
         {
-            CopyBuildingSettings.ApplyCopy(targetId, identity.gameObject, sourceId, sourceSettings);
+            using (ONI_Together.Commands.ToolScopes.ActiveWorldOf(Cell))
+                CopyBuildingSettings.ApplyCopy(targetId, identity.gameObject, sourceId, sourceSettings);
         }
         finally
         {
             if (suppressEcho)
                 BuildingConfigPacket.IsApplyingPacket = wasApplying;
         }
-        Game.Instance.userMenu.Refresh(targetId.gameObject);
+        Game.Instance?.userMenu?.Refresh(targetId.gameObject);
     }
 }

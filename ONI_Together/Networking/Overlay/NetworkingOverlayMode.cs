@@ -65,7 +65,15 @@ namespace ONI_Together.Networking.Overlay
 
 		private UniformGrid<NetworkIdentity> partition;
 		private readonly HybridListHashSet<NetworkIdentity> layerTargets = new HybridListHashSet<NetworkIdentity>();
+		private readonly List<NetworkIdentity> layerTargetsToRemove = new List<NetworkIdentity>();
 		private readonly HashSet<NetworkIdentity> intersecting = new HashSet<NetworkIdentity>();
+		private readonly List<OverlayModes.ColorHighlightCondition> _highlights = new List<OverlayModes.ColorHighlightCondition>(1);
+		private readonly Dictionary<int, string> _groupLabelTextCache = new Dictionary<int, string>();
+		private OverlayModes.ColorHighlightCondition _objectHighlightCondition;
+		private Color _highlightGreen;
+		private Color _highlightYellow;
+		private Color _highlightRed;
+		private static bool _warnedResetFailure;
 
 		private int targetLayer;
 		private int cameraLayerMask;
@@ -73,7 +81,10 @@ namespace ONI_Together.Networking.Overlay
 
 		private NetIdActivityTracker tracker;
 
-		private static Color[] _cellInViewport;
+		// volatile for GlobalJobManager worker-thread visibility in GetCellColor
+		private static volatile Color[] _cellInViewport;
+		private static int _paintedMinX, _paintedMinY, _paintedMaxX, _paintedMaxY;
+		private static bool _hasPaintedViewport;
 
 		private bool showObjects = true;
 		private bool showViewports = true;
@@ -134,6 +145,8 @@ namespace ONI_Together.Networking.Overlay
 			partition = OverlayModes.Mode.PopulatePartition<NetworkIdentity>(new HashSet<Tag>());
 			if (_cellInViewport == null || _cellInViewport.Length != Grid.CellCount)
 				_cellInViewport = new Color[Grid.CellCount];
+			_hasPaintedViewport = false;
+			_objectHighlightCondition = new OverlayModes.ColorHighlightCondition(GetObjectHighlightColor, IsNonNullTarget);
 			CameraController.Instance.ToggleColouredOverlayView(true);
 			Camera.main.cullingMask |= cameraLayerMask;
 			SelectTool.Instance.SetLayerMask(selectionMask);
@@ -175,6 +188,8 @@ namespace ONI_Together.Networking.Overlay
 			_syncIcons.Clear();
 
 			DisableHighlightTypeOverlay(layerTargets);
+			ClearPaintedViewport();
+			_groupLabelTextCache.Clear();
 			CameraController.Instance.ToggleColouredOverlayView(false);
 			Camera.main.cullingMask &= ~cameraLayerMask;
 			SelectTool.Instance.ClearLayerMask();
@@ -190,6 +205,8 @@ namespace ONI_Together.Networking.Overlay
 		public override void Update()
 		{
 			Grid.GetVisibleExtents(out var min, out var max);
+			var viewExtents = new Extents(min, max);
+			bool fogOfWar = PropertyTextures.IsFogOfWarEnabled;
 
 			intersecting.Clear();
 			if (partition != null)
@@ -206,42 +223,30 @@ namespace ONI_Together.Networking.Overlay
 			{
 				if (identity == null || identity.NetId == 0) continue;
 				if (layerTargets.Contains(identity)) continue;
+				if (!ShouldShowObject(identity)) continue;
 
-				int cell = Grid.PosToCell(identity.transform.GetPosition());
-				if (cell < 0 || cell >= Grid.CellCount) continue;
-				Grid.CellToXY(cell, out int cx, out int cy);
-				if (cx < min.x || cx > max.x || cy < min.y || cy > max.y) continue;
-
-				if (ShouldShowObject(identity))
+				// Same visibility rule vanilla uses for its own overlays: inside the camera
+				// extents, in the active world, and not hidden by fog of war. The old cell-range
+				// check alone let fog-covered identities into layerTargets, where they were
+				// immediately classified as offscreen and sent through ResetDisplayValues.
+				if (IsVisibleInActiveWorld(identity, viewExtents, fogOfWar, out _))
 					layerTargets.Add(identity);
 			}
 
-			var highlights = new List<OverlayModes.ColorHighlightCondition>();
+			_highlights.Clear();
 			if (showObjects)
 			{
-				var green = GlobalAssets.Instance.colorSet.cropGrown;
-				var yellow = GlobalAssets.Instance.colorSet.cropGrowing;
-				var red = GlobalAssets.Instance.colorSet.cropHalted;
-
-				highlights.Add(new OverlayModes.ColorHighlightCondition(
-					(kmb) =>
-					{
-						var ni = kmb as NetworkIdentity;
-						if (ni == null || tracker == null) return Color.gray;
-						float bps = tracker.GetBytesPerSecond(ni.NetId);
-						if (bps < 1f) return Color.gray;
-						float t = Mathf.Clamp01(bps / HIGH_ACTIVITY_THRESHOLD);
-						if (t < 0.5f)
-							return Color.Lerp(green, yellow, t * 2f);
-						return Color.Lerp(yellow, red, (t - 0.5f) * 2f);
-					},
-					(kmb) => kmb != null
-				));
+				_highlightGreen = GlobalAssets.Instance.colorSet.cropGrown;
+				_highlightYellow = GlobalAssets.Instance.colorSet.cropGrowing;
+				_highlightRed = GlobalAssets.Instance.colorSet.cropHalted;
+				_highlights.Add(_objectHighlightCondition);
 			}
 
-			RemoveOffscreenAndUpdateHighlights(min, max, layerTargets,
-				highlights.ToArray(), OverlayModes.BringToFrontLayerSetting.Constant, targetLayer);
-			
+			// Replaces OverlayModes.Mode.RemoveOffscreenAndUpdateHighlights: the vanilla reset
+			// path assumes every animated target is a prefab root with a KPrefabID, which a
+			// NetworkIdentity is not guaranteed to be.
+			UpdateHighlightsAndRemoveOffscreen(viewExtents, fogOfWar, _highlights);
+
 			UpdateViewportOverlay(min, max);
 			// Disabled: active syncing icons on networked objects
 			//UpdateSyncIcons();
@@ -265,29 +270,154 @@ namespace ONI_Together.Networking.Overlay
 			}
 		}
 
+		private Color GetObjectHighlightColor(KMonoBehaviour kmb)
+		{
+			var ni = kmb as NetworkIdentity;
+			if (ni == null || tracker == null) return Color.gray;
+			float bps = tracker.GetBytesPerSecond(ni.NetId);
+			if (bps < 1f) return Color.gray;
+			float t = Mathf.Clamp01(bps / HIGH_ACTIVITY_THRESHOLD);
+			if (t < 0.5f)
+				return Color.Lerp(_highlightGreen, _highlightYellow, t * 2f);
+			return Color.Lerp(_highlightYellow, _highlightRed, (t - 0.5f) * 2f);
+		}
+
+		private static bool IsNonNullTarget(KMonoBehaviour kmb) => kmb != null;
+
+		private static bool IsVisibleInActiveWorld(NetworkIdentity identity, Extents viewExtents, bool fogOfWar, out int cell)
+		{
+			cell = Grid.InvalidCell;
+			if (identity == null)
+				return false;
+
+			var gridPos = Grid.PosToXY(identity.transform.GetPosition());
+			if (!IsGridPositionVisibleInActiveWorld(viewExtents, gridPos, out cell))
+				return false;
+
+			if (fogOfWar && Grid.Visible[cell] <= 0)
+				return false;
+
+			return true;
+		}
+
+		private void UpdateHighlightsAndRemoveOffscreen(Extents viewExtents, bool fogOfWar, List<OverlayModes.ColorHighlightCondition> highlights)
+		{
+			layerTargetsToRemove.Clear();
+
+			foreach (var identity in layerTargets.AsList())
+			{
+				if (Util.IsDestroyed(identity))
+				{
+					layerTargetsToRemove.Add(identity);
+					continue;
+				}
+
+				bool visible = IsVisibleInActiveWorld(identity, viewExtents, fogOfWar, out _);
+				if (!visible)
+					layerTargetsToRemove.Add(identity);
+
+				if (identity.TryGetComponent<KBatchedAnimController>(out var controller))
+				{
+					if (visible)
+						ApplyHighlight(identity, controller, highlights);
+					else
+						SafeResetDisplayValues(controller);
+				}
+			}
+
+			// Always evict offscreen targets, even if one of them misbehaved above.
+			if (layerTargetsToRemove.Count > 0)
+				layerTargets.Remove(layerTargetsToRemove);
+		}
+
+		private void ApplyHighlight(NetworkIdentity identity, KBatchedAnimController controller, List<OverlayModes.ColorHighlightCondition> highlights)
+		{
+			Color32 highlightColour = Color.clear;
+			for (int i = 0; i < highlights.Count; i++)
+			{
+				var condition = highlights[i];
+				if (condition.highlight_condition(identity))
+				{
+					highlightColour = condition.highlight_color(identity);
+					break;
+				}
+			}
+
+			controller.SetLayer(targetLayer);
+			controller.HighlightColour = highlightColour;
+		}
+
+		private static void SafeResetDisplayValues(KBatchedAnimController controller)
+		{
+			if (controller == null)
+				return;
+
+			try
+			{
+				controller.SetLayer(0);
+				controller.HighlightColour = Color.clear;
+				controller.TintColour = Color.white;
+
+				// OverlayModes.Mode.ResetDisplayValues ends in
+				// controller.GetComponent<KPrefabID>().defaultLayer and throws when the
+				// animated target is not a prefab root. NetworkIdentity is attached to plenty
+				// of objects that are not (Workable helpers, proxies, API-added identities),
+				// so fall back to the default layer instead of crashing on every frame.
+				var prefabId = controller.GetComponent<KPrefabID>();
+				controller.SetLayer(prefabId != null ? prefabId.defaultLayer : 0);
+			}
+			catch (Exception e)
+			{
+				if (!_warnedResetFailure)
+				{
+					_warnedResetFailure = true;
+					DebugConsole.LogWarning($"[NetworkingOverlayMode] Failed to reset overlay display values on {controller.name}: {e}");
+				}
+			}
+		}
+
 		private void UpdateViewportOverlay(Vector2I min, Vector2I max)
 		{
+			var cellArr = _cellInViewport;
 			if (!showViewports || !MultiplayerSession.IsHost || WorldStateSyncer.Instance == null)
 			{
-				if (_cellInViewport != null)
-					Array.Clear(_cellInViewport, 0, _cellInViewport.Length);
+				if (cellArr != null)
+					Array.Clear(cellArr, 0, cellArr.Length);
+				_hasPaintedViewport = false;
 				return;
 			}
 
-			if (_cellInViewport == null || _cellInViewport.Length != Grid.CellCount)
-				_cellInViewport = new Color[Grid.CellCount];
+			if (cellArr == null || cellArr.Length != Grid.CellCount)
+			{
+				cellArr = new Color[Grid.CellCount];
+				_cellInViewport = cellArr;
+			}
 
 			var viewports = WorldStateSyncer.Instance.ClientViewports;
+			ClearPaintedViewport();
 			if (viewports.Count == 0)
 				return;
 
-			for (int y = min.y; y <= max.y; y++)
+			// Grid.GetVisibleExtents returns raw camera bounds and does not clamp to the grid:
+			// at map edges and when zoomed out min can be negative and max can be past the
+			// grid. Unclamped values made XYToCell produce out-of-range indices.
+			int minX = Math.Max(0, min.x);
+			int minY = Math.Max(0, min.y);
+			int maxX = Math.Min(Grid.WidthInCells - 1, max.x);
+			int maxY = Math.Min(Grid.HeightInCells - 1, max.y);
+			if (minX > maxX || minY > maxY)
+				return;
+
+			for (int y = minY; y <= maxY; y++)
 			{
-				for (int x = min.x; x <= max.x; x++)
+				for (int x = minX; x <= maxX; x++)
 				{
 					int cell = Grid.XYToCell(x, y);
-					_cellInViewport[cell] = Color.clear;
-					if (!Grid.IsValidCell(cell) || Grid.Solid[cell])
+					if (!Grid.IsValidCell(cell) || (uint)cell >= (uint)cellArr.Length)
+						continue;
+
+					cellArr[cell] = Color.clear;
+					if (Grid.Solid[cell])
 						continue;
 
 					Color accumulated = Color.black;
@@ -310,9 +440,34 @@ namespace ONI_Together.Networking.Overlay
 					}
 
 					if (count > 0)
-						_cellInViewport[cell] = accumulated / count;
+						cellArr[cell] = accumulated / count;
 				}
 			}
+
+			_paintedMinX = minX;
+			_paintedMinY = minY;
+			_paintedMaxX = maxX;
+			_paintedMaxY = maxY;
+			_hasPaintedViewport = true;
+		}
+
+		private static void ClearPaintedViewport()
+		{
+			var cellArr = _cellInViewport;
+			if (!_hasPaintedViewport || cellArr == null)
+				return;
+
+			for (int y = _paintedMinY; y <= _paintedMaxY; y++)
+			{
+				for (int x = _paintedMinX; x <= _paintedMaxX; x++)
+				{
+					int cell = Grid.XYToCell(x, y);
+					if (Grid.IsValidCell(cell) && (uint)cell < (uint)cellArr.Length)
+						cellArr[cell] = Color.clear;
+				}
+			}
+
+			_hasPaintedViewport = false;
 		}
 
 		private bool ShouldShowObject(NetworkIdentity identity)
@@ -586,7 +741,12 @@ namespace ONI_Together.Networking.Overlay
 					var tmp = _groupLabels[idx++];
 					tmp.gameObject.SetActive(true);
 					tmp.transform.position = _groupLabelCamera.ScreenToWorldPoint(screenPos);
-					tmp.text = $"Interest Group:\n{WorldChunkHelper.DescribeGroup(groupId)}"; // : {OxySyncManager.GetBehaviourCountInGroup(groupId)}
+					if (!_groupLabelTextCache.TryGetValue(groupId, out string labelText))
+					{
+						labelText = $"Interest Group:\n{WorldChunkHelper.DescribeGroup(groupId)}";
+						_groupLabelTextCache[groupId] = labelText;
+					}
+					tmp.text = labelText; // : {OxySyncManager.GetBehaviourCountInGroup(groupId)}
 				}
 			}
 			for (int i = idx; i < _groupLabels.Count; i++)
@@ -612,7 +772,10 @@ namespace ONI_Together.Networking.Overlay
 			if (!Grid.IsVisible(cell))
 				return Color.black;
 
-			Color viewportColor = _cellInViewport != null ? _cellInViewport[cell] : Color.clear;
+			var cellInViewport = _cellInViewport;
+			Color viewportColor = cellInViewport != null && (uint)cell < (uint)cellInViewport.Length
+				? cellInViewport[cell]
+				: Color.clear;
 			bool inViewport = viewportColor.a > 0f;
 
 			Color result = Color.black;

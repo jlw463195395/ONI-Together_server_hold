@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using Klei.AI;
 using UnityEngine;
@@ -8,11 +9,26 @@ namespace Shared.OxySync
     public static class FrozenStateMachineTracker
     {
         private static readonly ConditionalWeakTable<StateMachine.Instance, object> _frozen = new();
+        private static readonly HashSet<Type> _notifiedTypes = new();
+
+        /// <summary>
+        /// Registered by ONI_Together during Harmony patch preparation so each closed concrete
+        /// StateMachine.Instance subclass has its non-abstract GoTo(StateMachine.BaseState) patched lazily once.
+        /// </summary>
+        public static Action<Type> OnFrozenType;
 
         public static void Freeze(StateMachine.Instance instance)
         {
             if (instance == null) return;
             _frozen.GetValue(instance, _ => null);
+
+            var handler = OnFrozenType;
+            if (handler != null)
+            {
+                var smiType = instance.GetType();
+                if (_notifiedTypes.Add(smiType))
+                    handler(smiType);
+            }
         }
 
         public static void Unfreeze(StateMachine.Instance instance)

@@ -107,8 +107,11 @@ namespace ONI_Together.Commands
 		/// </summary>
 		private static bool IsUprootTheHostMakes(int cell)
 		{
+			// Only swallow UprootPlant during DigTool drag when the cell is actually solid (DigCommandHandler will
+			// accept the dig entry and carry uproot=true). Open-cell plants must route through SettingCommandHandler
+			// because DigTool.PlaceDig refuses non-solid cells.
 			if (DigCommandHandler.InLocalDrag)
-				return true;
+				return Grid.IsValidCell(cell) && Grid.Solid[cell] && !Grid.Foundation[cell];
 			if (!Grid.IsValidCell(cell))
 				return false;
 			HashedString buildUproot = Db.Get().ChoreTypes.BuildUproot.IdHash;

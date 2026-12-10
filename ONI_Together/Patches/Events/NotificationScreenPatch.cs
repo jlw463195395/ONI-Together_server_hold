@@ -257,6 +257,91 @@ namespace ONI_Together.Patches.Events
 		}
 	}
 
+	/// <summary>
+	/// Scope AlertStateManager's audio cues and Vignette.Instance.Reset() to the locally viewed world
+	/// so Player B entering/clearing Red or Yellow Alert on Asteroid 2 cannot blast alert sirens or
+	/// wipe Player A's active alert vignette on Asteroid 1.
+	/// </summary>
+	[HarmonyPatch(typeof(AlertStateManager), nameof(AlertStateManager.InitializeStates))]
+	public static class AlertStateManager_InitializeStates_Patch
+	{
+		public static void Postfix(AlertStateManager __instance)
+		{
+			if (__instance == null)
+				return;
+
+			GuardActions(
+				__instance.on?.exitActions,
+				name => name == "VignetteOff",
+				smi =>
+				{
+					if (!MultiplayerSession.InActiveSession)
+						return true;
+					var cm = ClusterManager.Instance;
+					if (cm == null || smi == null)
+						return true;
+					return smi.GetMyWorldId() == cm.activeWorldId;
+				});
+
+			System.Func<string, bool> isAlertSound = name =>
+				name == "SoundsOnRedAlert" || name == "SoundsOffRedAlert" || name == "SoundsOnYellowAlert" || name == "SoundsOffYellowAlert";
+			System.Func<AlertStateManager.Instance, bool> allowSound = smi =>
+			{
+				if (!MultiplayerSession.InActiveSession)
+					return true;
+				var cm = ClusterManager.Instance;
+				if (cm == null || smi == null)
+					return true;
+				int worldId = smi.GetMyWorldId();
+				return worldId == cm.activeWorldId && !PerPlayerOwnership.IsOtherPlayersHome(worldId);
+			};
+
+			GuardActions(__instance.on?.red?.enterActions, isAlertSound, allowSound);
+			GuardActions(__instance.on?.red?.exitActions, isAlertSound, allowSound);
+			GuardActions(__instance.on?.yellow?.enterActions, isAlertSound, allowSound);
+			GuardActions(__instance.on?.yellow?.exitActions, isAlertSound, allowSound);
+		}
+
+		private static void GuardActions(
+			List<StateMachine.Action> actions,
+			System.Func<string, bool> nameMatch,
+			System.Func<AlertStateManager.Instance, bool> allow)
+		{
+			if (actions == null)
+				return;
+			for (int i = 0; i < actions.Count; i++)
+			{
+				var action = actions[i];
+				if (!nameMatch(action.name))
+					continue;
+				if (action.callback is AlertStateManager.State.Callback original)
+				{
+					AlertStateManager.State.Callback wrapped = smi =>
+					{
+						if (allow(smi))
+							original(smi);
+					};
+					action.callback = wrapped;
+					actions[i] = action;
+				}
+			}
+		}
+	}
+
+	[HarmonyPatch(typeof(Vignette), nameof(Vignette.Refresh))]
+	public static class Vignette_Refresh_Patch
+	{
+		public static bool Prefix(Vignette __instance)
+		{
+			if (__instance == null || !MultiplayerSession.InActiveSession || ClusterManager.Instance == null)
+				return true;
+			if (!PerPlayerOwnership.IsOtherPlayersHome(ClusterManager.Instance.activeWorldId))
+				return true;
+			__instance.Reset();
+			return false;
+		}
+	}
+
 	[HarmonyPatch(typeof(ColonyDiagnosticScreen.DiagnosticRow), "CheckAllowVisualNotification")]
 	public static class ColonyDiagnosticRow_VisualNotification_Patch
 	{

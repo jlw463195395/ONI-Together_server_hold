@@ -149,12 +149,21 @@ namespace ONI_Together.Rockets
 
 		// --- flight: travel, arrival, fuel, world damage ---
 
+		private static bool IsClientBlockedHazardTraveler(ClusterTraveler traveler) =>
+			MultiplayerSession.IsClient
+			&& !ONI_Together.Networking.Packets.World.ClusterMapHazardPacket.IsApplying
+			&& traveler != null
+			&& (traveler.GetSMI<ClusterMapMeteorShower.Instance>() != null
+				|| traveler.GetSMI<ClusterMapLargeImpactor.Instance>() != null
+				|| traveler.GetSMI<ClusterMapLongRangeMissile.StatesInstance>() != null);
+
 		/// <summary>Hex travel (speed x local frame time) is the host's; clients get the hex and interpolate the progress.</summary>
 		[HarmonyPatch(typeof(ClusterTraveler), nameof(ClusterTraveler.Sim200ms))]
 		internal static class ClusterTraveler_Sim200ms_Patch
 		{
 			public static bool Prefix(ClusterTraveler __instance) =>
-				HostOnly() || (__instance.GetComponent<Clustercraft>() == null && __instance.GetComponent<RailGunPayload>() == null);
+				!IsClientBlockedHazardTraveler(__instance)
+				&& (HostOnly() || (__instance.GetComponent<Clustercraft>() == null && __instance.GetComponent<RailGunPayload>() == null));
 		}
 
 		/// <summary>
@@ -165,7 +174,8 @@ namespace ONI_Together.Rockets
 		internal static class ClusterTraveler_RevalidatePath_Patch
 		{
 			public static bool Prefix(ClusterTraveler __instance) =>
-				HostOnly() || (__instance.GetComponent<Clustercraft>() == null && __instance.GetComponent<RailGunPayload>() == null);
+				!IsClientBlockedHazardTraveler(__instance)
+				&& (HostOnly() || (__instance.GetComponent<Clustercraft>() == null && __instance.GetComponent<RailGunPayload>() == null));
 		}
 
 		/// <summary>The engine's exhaust (SimMessages.EmitMass, heat, pad germs) during launch and landing: cells come from the host.</summary>

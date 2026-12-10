@@ -12,6 +12,42 @@ namespace ONI_Together.Networking.Packets.Core
 {
 	public class NavigatorPathPacket : IPacket
 	{
+		private const int MaxCompressedBytes = 64 * 1024;
+		private const int MaxDecompressedBytes = 256 * 1024;
+		private const int MaxPathNodes = 16384;
+
+		private sealed class ActiveNavCleanup
+		{
+			public int ReachedHandle = -1;
+			public int FailedHandle = -1;
+			public GameObject DummyTarget;
+		}
+
+		private static readonly Dictionary<Navigator, ActiveNavCleanup> _activeCleanups = new Dictionary<Navigator, ActiveNavCleanup>();
+
+		public static void ResetOnLevelLoad()
+		{
+			_activeCleanups.Clear();
+		}
+
+		private static void CleanupActiveNavigation(Navigator navigator)
+		{
+			if (navigator == null)
+				return;
+
+			if (_activeCleanups.TryGetValue(navigator, out var active))
+			{
+				_activeCleanups.Remove(navigator);
+				if (active.ReachedHandle >= 0)
+					navigator.Unsubscribe(active.ReachedHandle);
+				if (active.FailedHandle >= 0)
+					navigator.Unsubscribe(active.FailedHandle);
+				if (active.DummyTarget != null)
+					Object.Destroy(active.DummyTarget);
+				navigator.SetCanAdvance(false);
+			}
+		}
+
 		public int NetId;
 
 		public struct PathStep
@@ -79,19 +115,36 @@ namespace ONI_Together.Networking.Packets.Core
 			using var _ = Profiler.Scope();
 
 			int compressedLength = reader.ReadInt32();
+			if (compressedLength < 0 || compressedLength > MaxCompressedBytes)
+				throw new InvalidDataException($"[NavigatorPathPacket] Invalid compressed length: {compressedLength}");
+
 			byte[] compressedBytes = reader.ReadBytes(compressedLength);
+			if (compressedBytes.Length != compressedLength)
+				throw new EndOfStreamException($"[NavigatorPathPacket] Truncated compressed payload: expected {compressedLength}, got {compressedBytes.Length}");
 
 			using (var compressed = new MemoryStream(compressedBytes))
 			using (var gzip = new GZipStream(compressed, CompressionMode.Decompress))
 			using (var decompressed = new MemoryStream())
 			{
-				gzip.CopyTo(decompressed);
+				byte[] buffer = new byte[4096];
+				int totalBytes = 0;
+				int read;
+				while ((read = gzip.Read(buffer, 0, buffer.Length)) > 0)
+				{
+					totalBytes += read;
+					if (totalBytes > MaxDecompressedBytes)
+						throw new InvalidDataException($"[NavigatorPathPacket] Decompressed payload exceeds {MaxDecompressedBytes} bytes.");
+					decompressed.Write(buffer, 0, read);
+				}
+
 				decompressed.Position = 0;
 
 				using (var tempReader = new BinaryReader(decompressed))
 				{
 					NetId = tempReader.ReadInt32();
 					int count = tempReader.ReadInt32();
+					if (count < 0 || count > MaxPathNodes)
+						throw new InvalidDataException($"[NavigatorPathPacket] Invalid path node count: {count}");
 
 					Steps.Clear();
 					for (int i = 0; i < count; i++)
@@ -109,6 +162,12 @@ namespace ONI_Together.Networking.Packets.Core
 
 			if (!PassesPreliminaryChecks(out var entity, out var navigator))
 				return;
+
+			if (Steps.Count == 0)
+				return;
+
+			// Unsubscribe any previous navigation handlers & destroy stale dummy target before re-subscribing
+			CleanupActiveNavigation(navigator);
 
 			var newPath = new PathFinder.Path
 			{
@@ -138,19 +197,18 @@ namespace ONI_Together.Networking.Packets.Core
 
 			var targetBehaviour = dummyTarget.AddComponent<KMonoBehaviour>();
 
-			System.Action cleanup = () =>
+			var active = new ActiveNavCleanup { DummyTarget = dummyTarget };
+			int capturedNetId = NetId;
+			System.Action<object> onComplete = _ =>
 			{
-				if (dummyTarget != null)
-				{
-					Object.Destroy(dummyTarget);
-					DebugConsole.Log($"[NavigatorPathPacket] Cleaned up dummy target for NetId {NetId}");
-					navigator.SetCanAdvance(false);
-				}
+				CleanupActiveNavigation(navigator);
+				DebugConsole.Log($"[NavigatorPathPacket] Cleaned up dummy target for NetId {capturedNetId}");
 			};
 
-			// Inject callback into navigator events
-			navigator.Subscribe((int)GameHashes.DestinationReached, (data) => cleanup.Invoke());
-			navigator.Subscribe((int)GameHashes.NavigationFailed, (data) => cleanup.Invoke());
+			// Store handles so we always unsubscribe on completion or replacement (no lambda leak per packet)
+			active.ReachedHandle = navigator.Subscribe((int)GameHashes.DestinationReached, onComplete);
+			active.FailedHandle = navigator.Subscribe((int)GameHashes.NavigationFailed, onComplete);
+			_activeCleanups[navigator] = active;
 
 			// Trigger movement
 			bool result = navigator.ClientGoTo(targetBehaviour, new CellOffset[] { CellOffset.none });
@@ -158,7 +216,7 @@ namespace ONI_Together.Networking.Packets.Core
 			if (!result)
 			{
 				DebugConsole.LogWarning($"[NavigatorPathPacket] ClientGoTo failed for {NetId}");
-				Object.Destroy(dummyTarget); // immediate fallback cleanup
+				CleanupActiveNavigation(navigator);
 			}
 
 			DebugConsole.Log($"[NavigatorPathPacket] Path with {Steps.Count} nodes applied to NetId {NetId}");

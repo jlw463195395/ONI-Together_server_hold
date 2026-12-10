@@ -131,7 +131,27 @@ namespace ONI_Together.Networking
 		//   12 unsynced SideScreens/UserMenus, ResearchCompletePacket GetOrAdd, GlobalChoreProvider Enable Proximity, Bionic 72-block schedules,
 		//   DisinfectThresholdDiagram CanEditOwner guard, RailGun/Module ClusterDestinationSelector + RailGunPayload + SelfDestruct/ModuleFlightUtility/
 		//   RocketRestriction/ClusterLocationFilter/AutoRocketUtility, IME Escape guard, SelectToolPatch Texture2D cache).
-		public const int CurrentProtocolVersion = 26;
+		// Version 27 (Full /swarm audit: P26 regression fixes + upstream 0.8.2 ports + full U60/4-mod/Moono hardening + Wave C):
+		// - Fixes all P26 regressions (lazy concrete GoTo(BaseState) freeze avoiding abstract RVA=0 crash, Steamworks LoadingWorld
+		//   disconnect order, Quick-SL SaveChunkAssembler.IsExpectingTransfer & TransferId, CargoLanderCell bool/null fix,
+		//   ScheduleAddPacket direct 24/72-block construction, RocketInteriorSync Grid.FreeGridSpace, VineBranch/SeaTreeBranch
+		//   parent linking, RemoteWorker NetId/HomeDepot, critter death sync, HEP cleanup & spawner visuals, read-only meters).
+		// - Ports actionable upstream 0.8.2 fixes (474b6c75 NetworkingOverlayMode crashes + volatile worker safety, 97c046cd stale
+		//   dupe position sync with <250ms out-of-order snap fix, a9f268b2 throttled absent-effect removal + critter Effects.Remove).
+		// - Hardens Moono .NET 10 / Harmony / Wire (U60 Navigator IReadOnlyList<CellOffset> + targetOffsetsBuffer, ImGui managed
+		//   KAssertHandler prefix, PortableTypeName replacing AssemblyQualifiedName, bounded deserialization & null-string guards,
+		//   HardSync/SaveHelper deadlock fixes, 15+ level-load static resets).
+		// - Full U60 client sim lockdown + DLC5 Backwall sync + P2 upgrades (duplicant respiration/CO2/bubbles, building/critter/food
+		//   sim & drop guards, DigCompletePacket.Backwall + BackwallSyncPacket, CellDeltaSyncer germs, InteriorCellResync bounds,
+		//   CellResyncHost thin-liquid cap, per-client ConduitFlowSyncer shadows, Storage.TryTransferPartialChunkByMerge, zero-GC LogicStateSyncer).
+		// - Shared Universe, Commands & 4-Mod interop (DGSM2 HomeCrewScreen NRE + direct edit sync, ConsumablesTableScreen __runOriginal +
+		//   StoredMinon, CryoTank/AutoRocket defaults, LogicAlarm/AlertStateManager isolation, PlayerResearch/WorldImmigration scoping,
+		//   UtilityBuildCommandHandler connection bitmask fixing Blueprints utilities, instant replacement cleanup, DeconstructableCancelPatch,
+		//   TimerSensorPatches, BetterInfoCards priority).
+		// - Wave C full systems (DLC3 Bionics & Electrobanks, DLC4 HijackedHeadquarters/Printerceptor + Demolior/MeteorShower/MissileLauncher,
+		//   MutantPlant & PlantSubSpeciesCatalog, critter scales/shearing, Sicknesses, MinionResume, ClusterTelescope, LoreBearer,
+		//   PixelPack/Monument/PajamaDispenser/CopyCosmeticsTool, Story Traits, and all 11 remaining UserMenus).
+		public const int CurrentProtocolVersion = 27;
 
 		private static int? _packetFingerprint;
 		private static string _modVersion;

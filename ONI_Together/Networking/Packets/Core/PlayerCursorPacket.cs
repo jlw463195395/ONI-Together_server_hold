@@ -17,6 +17,8 @@ namespace ONI_Together.Networking.Packets.Core
 {
 	public class PlayerCursorPacket : IPacket
 	{
+		private const int MaxUtilityPathPoints = 4096;
+
 		public ulong PlayerID;
 		public string PlayerName;
 		public Vector3 Position;
@@ -48,7 +50,7 @@ namespace ONI_Together.Networking.Packets.Core
 		    using var _ = Profiler.Scope();
 
 		    writer.Write(PlayerID);
-		    writer.Write(PlayerName);
+		    writer.Write(PlayerName ?? string.Empty);
 		    writer.Write(Position);
 		    writer.Write(Color);
 
@@ -77,7 +79,7 @@ namespace ONI_Together.Networking.Packets.Core
 		    writer.Write(viewMin);
 		    writer.Write(viewMax);
 
-		    writer.Write(BuildingPrefabId);
+		    writer.Write(BuildingPrefabId ?? string.Empty);
 
 		    if (Dragging)
 		    {
@@ -90,8 +92,9 @@ namespace ONI_Together.Networking.Packets.Core
 
 		    if (HasUtilityPath)
 		    {
-		        writer.Write(UtilityPathData.Length);
-		        for (int i = 0; i < UtilityPathData.Length; i++)
+		        int pathLen = UtilityPathData != null ? UtilityPathData.Length : 0;
+		        writer.Write(pathLen);
+		        for (int i = 0; i < pathLen; i++)
 		            writer.Write(UtilityPathData[i]);
 		    }
 		}
@@ -139,6 +142,8 @@ namespace ONI_Together.Networking.Packets.Core
 		    if (HasUtilityPath)
 		    {
 		        int count = reader.ReadInt32();
+		        if (count < 0 || count > MaxUtilityPathPoints)
+		            throw new InvalidDataException($"[PlayerCursorPacket] Invalid UtilityPathData count: {count}");
 		        UtilityPathData = new uint[count];
 		        for (int i = 0; i < count; i++)
 		            UtilityPathData[i] = reader.ReadUInt32();
@@ -162,8 +167,12 @@ namespace ONI_Together.Networking.Packets.Core
 				cursor.SetColor(Color);
 				cursor.SetVisibility(true);
 				if (cursor.InterpCoroutine != null)
+				{
 					cursor.StopCoroutine(cursor.InterpCoroutine);
-				cursor.InterpCoroutine = cursor.StartCoroutine(InterpolateCursorPosition(cursor, cursor.transform, Position));
+					cursor.InterpCoroutine = null;
+				}
+				var driver = cursor.GetComponent<CursorSmoothDriver>() ?? cursor.gameObject.AddComponent<CursorSmoothDriver>();
+				driver.SetTarget(cursor, this);
 			}
 			else
 			{
@@ -210,41 +219,92 @@ namespace ONI_Together.Networking.Packets.Core
 			}
 		}
 
-		private IEnumerator InterpolateCursorPosition(PlayerCursor cursor, Transform target, Vector3 targetPos)
+		/// <summary>
+		/// Drives per-frame smooth cursor interpolation without allocating/restarting a Coroutine
+		/// on every incoming cursor packet (10-30 Hz per peer).
+		/// </summary>
+		private sealed class CursorSmoothDriver : MonoBehaviour
 		{
-			using var _ = Profiler.Scope();
+			private PlayerCursor _cursor;
+			private ulong _playerId;
+			private Vector3 _startPos;
+			private Vector3 _targetPos;
+			private float _duration;
+			private float _elapsed;
+			private bool _active;
 
-			Vector3 start = target.position;
-			float duration = CursorManager.SendInterval;
-			float elapsed = 0f;
+			private string _buildingPrefabId;
+			private Orientation _buildingOrientation;
+			private Color _color;
+			private bool _buildingAllowed;
+			private Vector3 _areaDownPos;
+			private bool _dragging;
+			private DragTool.Mode _dragMode;
+			private Vector2 _lengthLimit;
+			private bool _hasBrushPreview;
+			private byte _brushRadius;
+			private uint[] _utilityPathData;
 
-			while (elapsed < duration)
+			public void SetTarget(PlayerCursor cursor, PlayerCursorPacket packet)
 			{
-				elapsed += Time.unscaledDeltaTime;
-				float t = elapsed / duration;
-				target.position = Vector3.Lerp(start, targetPos, t);
-				UpdateVisualizers(cursor, target.position);
-				yield return null;
+				_cursor = cursor;
+				_playerId = packet.PlayerID;
+				_startPos = cursor.transform.position;
+				_targetPos = packet.Position;
+				_duration = CursorManager.SendInterval;
+				_elapsed = 0f;
+
+				_buildingPrefabId = packet.BuildingPrefabId;
+				_buildingOrientation = packet.BuildingOrientation;
+				_color = packet.Color;
+				_buildingAllowed = packet.BuildingAllowed;
+				_areaDownPos = packet.AreaDownPos;
+				_dragging = packet.Dragging;
+				_dragMode = packet.DragMode;
+				_lengthLimit = packet.LengthLimit;
+				_hasBrushPreview = packet.HasBrushPreview;
+				_brushRadius = packet.BrushRadius;
+				_utilityPathData = packet.UtilityPathData;
+				_active = true;
 			}
 
-			target.position = targetPos;
-			UpdateVisualizers(cursor, target.position);
-		}
-
-		private void UpdateVisualizers(PlayerCursor cursor, Vector3 position)
-		{
-			cursor.buildingVisualiser.UpdateVisualizer(BuildingPrefabId, position, BuildingOrientation, Color, BuildingAllowed);
-			cursor.areaVisualizer.UpdateArea(Color, AreaDownPos, position, Dragging, DragMode, LengthLimit, HasBrushPreview, BrushRadius);
-			cursor.utilityVisualizer.UpdatePath(BuildingPrefabId, UtilityPathData, Color);
-
-			// Dynamically adjust the player's chunk subscriptions based off their active viewport world
-			if (MultiplayerSession.IsHost)
+			private void Update()
 			{
-				int currentWorld = ResolveViewportWorldId(PlayerID, cursor);
-				if (currentWorld >= 0 && currentWorld != cursor.InterestGroup)
+				if (!_active || _cursor == null)
+					return;
+
+				using var _ = Profiler.Scope();
+
+				_elapsed += Time.unscaledDeltaTime;
+				if (_duration > 0f && _elapsed < _duration)
 				{
-					cursor.InterestGroup = currentWorld;
-					UpdateChunkSubscriptions(PlayerID, cursor, currentWorld);
+					float t = _elapsed / _duration;
+					_cursor.transform.position = Vector3.Lerp(_startPos, _targetPos, t);
+				}
+				else
+				{
+					_cursor.transform.position = _targetPos;
+					_active = false;
+				}
+
+				ApplyVisualizers(_cursor, _cursor.transform.position);
+			}
+
+			private void ApplyVisualizers(PlayerCursor cursor, Vector3 position)
+			{
+				cursor.buildingVisualiser.UpdateVisualizer(_buildingPrefabId, position, _buildingOrientation, _color, _buildingAllowed);
+				cursor.areaVisualizer.UpdateArea(_color, _areaDownPos, position, _dragging, _dragMode, _lengthLimit, _hasBrushPreview, _brushRadius);
+				cursor.utilityVisualizer.UpdatePath(_buildingPrefabId, _utilityPathData, _color);
+
+				// Dynamically adjust the player's chunk subscriptions based off their active viewport world
+				if (MultiplayerSession.IsHost)
+				{
+					int currentWorld = ResolveViewportWorldId(_playerId, cursor);
+					if (currentWorld >= 0 && currentWorld != cursor.InterestGroup)
+					{
+						cursor.InterestGroup = currentWorld;
+						UpdateChunkSubscriptions(_playerId, cursor, currentWorld);
+					}
 				}
 			}
 		}
@@ -285,7 +345,7 @@ namespace ONI_Together.Networking.Packets.Core
 			return cursor.GetMyWorldId();
 		}
 
-		private void UpdateChunkSubscriptions(ulong playerId, PlayerCursor cursor, int worldId)
+		private static void UpdateChunkSubscriptions(ulong playerId, PlayerCursor cursor, int worldId)
 		{
 			int minX = cursor.ViewMinX;
 			int minY = cursor.ViewMinY;

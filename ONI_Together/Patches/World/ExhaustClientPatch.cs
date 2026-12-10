@@ -95,23 +95,52 @@ namespace ONI_Together.Patches.World
 	/// pipes are synced by ConduitFlowSyncer and storages by StorageSyncer/StorageReconciler.
 	/// Exhaust (Gas/Liquid Vents) keeps ConduitConsumer enabled so ExhaustClientPatch can drive vent animations.
 	/// </summary>
-	[HarmonyPatch(typeof(ConduitDispenser), "Dispense")]
+	[HarmonyPatch(typeof(ConduitDispenser), "Dispense", new[] { typeof(float) })]
 	internal static class ConduitDispenser_ReservoirClientPatch
 	{
 		private static bool Prefix(ConduitDispenser __instance)
 		{
-			return !MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient;
+			if (!MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient)
+				return true;
+
+			if (__instance != null)
+			{
+				if (__instance.operational != null)
+					__instance.operational.SetFlag(ConduitDispenser.outputConduitFlag, __instance.IsConnected);
+				__instance.empty = __instance.storage == null || __instance.storage.items.Count == 0;
+				var flow = __instance.GetConduitManager();
+				if (flow != null && Grid.IsValidCell(__instance.utilityCell))
+				{
+					var contents = flow.GetContents(__instance.utilityCell);
+					float maxMass = __instance.conduitType == ConduitType.Gas ? 1f : 10f;
+					__instance.blocked = contents.mass >= maxMass;
+				}
+			}
+
+			return false;
 		}
 	}
 
-	[HarmonyPatch(typeof(ConduitConsumer), "Consume")]
+	[HarmonyPatch(typeof(ConduitConsumer), "Consume", new[] { typeof(float), typeof(ConduitFlow) })]
 	internal static class ConduitConsumer_ReservoirClientPatch
 	{
-		private static bool Prefix(ConduitConsumer __instance)
+		private static bool Prefix(ConduitConsumer __instance, ConduitFlow conduit_mgr)
 		{
 			if (!MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient)
 				return true;
-			return __instance != null && __instance.GetComponent<Exhaust>() != null;
+			if (__instance != null && __instance.GetComponent<Exhaust>() != null)
+				return true;
+
+			if (__instance != null && conduit_mgr != null)
+			{
+				if (__instance.building != null && __instance.building.Def != null && __instance.building.Def.CanMove)
+					__instance.utilityCell = __instance.GetInputCell(conduit_mgr.conduitType);
+				bool connected = __instance.IsConnected;
+				__instance.IsSatisfied = connected && Grid.IsValidCell(__instance.utilityCell) && conduit_mgr.GetContents(__instance.utilityCell).mass > 0f;
+				__instance.consumedLastTick = false;
+			}
+
+			return false;
 		}
 	}
 }

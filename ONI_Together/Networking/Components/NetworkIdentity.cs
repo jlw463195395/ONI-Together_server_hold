@@ -76,9 +76,14 @@ namespace ONI_Together.Networking.Components
 						NetId = detId;
 					}
 				}
-				else if (TryGetComponent<MinionIdentity>(out var minionComp) || (TryGetComponent<KPrefabID>(out var kpid) && (kpid.HasTag(GameTags.BaseMinion) || kpid.HasTag(GameTags.Creature))) || TryGetComponent<CreatureBrain>(out var brainComp))
+				else if (TryGetComponent<MinionIdentity>(out var minionComp)
+					|| (TryGetComponent<KPrefabID>(out var kpid) && (kpid.HasTag(GameTags.BaseMinion) || kpid.HasTag(GameTags.Creature)))
+					|| TryGetComponent<CreatureBrain>(out var brainComp)
+					|| GetComponent<RemoteWorker>() != null
+					|| GetComponent<RemoteWorkerSM>() != null
+					|| GetComponent<RoverModifiers>() != null)
 				{
-					// Minions and Creatures must ALWAYS receive unique random NetIds to prevent collisions/overwrites!
+					// Minions, Creatures, RemoteWorkers, and Rovers must ALWAYS receive unique random NetIds to prevent collisions/overwrites!
 					NetId = 0;
 				}
 				else if(TryGetComponent<Workable>(out var workable))
@@ -175,7 +180,11 @@ namespace ONI_Together.Networking.Components
 				&& !App.IsExiting
 				&& !Game.IsQuitting()
 				&& !GameServerHardSync.IsHardSyncInProgress
-				&& (GetComponent<CreatureBrain>() != null || (TryGetComponent<KPrefabID>(out var kpid) && kpid.HasTag(GameTags.Creature))))
+				&& (GetComponent<CreatureBrain>() != null
+					|| GetComponent<RemoteWorker>() != null
+					|| GetComponent<RemoteWorkerSM>() != null
+					|| GetComponent<RoverModifiers>() != null
+					|| (TryGetComponent<KPrefabID>(out var kpid) && kpid.HasTag(GameTags.Creature))))
 			{
 				ONI_Together.Networking.Synchronization.CritterRemovalSync.QueueHostRemoval(NetId);
 			}

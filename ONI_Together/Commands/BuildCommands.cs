@@ -211,6 +211,7 @@ namespace ONI_Together.Commands
 				if (!def.IsValidBuildLocation(preview, pos, order.Orientation, replace_tile: true)
 					|| !def.IsValidPlaceLocation(preview, pos, order.Orientation, replace_tile: true, out _))
 					return null;
+				DestroyReplacementCandidates(def, cell, order.Orientation, candidate);
 				float temperature = Mathf.Min(def.Temperature, ElementLoader.GetMinMeltingPointAmongElements(elements) - 10f);
 				return def.Build(cell, order.Orientation, null, elements, temperature, targetFacade, playsound: false, GameClock.Instance.GetTime());
 			}
@@ -218,6 +219,51 @@ namespace ONI_Together.Commands
 			if (site != null)
 				Grid.Objects[cell, (int)def.ReplacementLayer] = site;
 			return site;
+		}
+
+		/// <summary>
+		/// Cleans up existing tile(s) and their SimCellOccupier before an instant replacement build,
+		/// mirroring U60 BuildTool.InstantBuildReplace without leaking duplicate tiles or wiping
+		/// the replacement tile's Grid.Foundation / Grid.Objects entries on end-of-frame destroy.
+		/// </summary>
+		internal static void DestroyReplacementCandidates(BuildingDef def, int cell, Orientation orientation, GameObject primaryCandidate)
+		{
+			if (def != null && def.PlacementOffsets != null && def.PlacementOffsets.Length > 1)
+			{
+				def.RunOnArea(cell, orientation, offsetCell =>
+				{
+					if (offsetCell == cell)
+						return;
+					var neighbor = def.GetReplacementCandidate(offsetCell);
+					if (neighbor != null && neighbor != primaryCandidate)
+						DestroySingleReplacementCandidate(neighbor, def);
+				});
+			}
+
+			if (primaryCandidate != null)
+				DestroySingleReplacementCandidate(primaryCandidate, def);
+		}
+
+		private static void DestroySingleReplacementCandidate(GameObject candidate, BuildingDef replacementDef)
+		{
+			if (candidate == null)
+				return;
+
+			var complete = candidate.GetComponent<BuildingComplete>();
+			if (complete != null && replacementDef != null)
+			{
+				// Marks WasReplaced() true so BuildingComplete.OnCleanUp skips clearing Grid.Foundation/ObjectLayer
+				// for the replacement tile that is synchronously built right after this call.
+				complete.replacingTileLayer = replacementDef.TileLayer != ObjectLayer.NumLayers
+					? replacementDef.TileLayer
+					: replacementDef.ObjectLayer;
+			}
+
+			var sco = candidate.GetComponent<SimCellOccupier>();
+			if (sco != null)
+				sco.DestroySelf(null);
+
+			Object.Destroy(candidate);
 		}
 
 		/// <summary>
@@ -379,8 +425,29 @@ namespace ONI_Together.Commands
 	{
 		public override PlayerCommandKind Kind => PlayerCommandKind.Build;
 
-		public static byte[] Core(BuildingDef def, int cell, Orientation? orientation = null) =>
-			new byte[] { SitePlacer.State(def, cell, def.ObjectLayer, orientation, out _) };
+		public static byte[] Core(BuildingDef def, int cell, Orientation? orientation = null)
+		{
+			byte state = SitePlacer.State(def, cell, def.ObjectLayer, orientation, out var found);
+			if (state != 2 || found == null)
+				return new byte[] { state };
+
+			// Include completed building's primary element & facade hash so same-prefab instant replacements
+			// (e.g. Sandstone Tile -> Granite Tile or facade swap) produce a distinct Core and forward to 3rd clients.
+			var pe = found.GetComponent<PrimaryElement>();
+			int elemHash = pe != null && pe.Element != null
+				? Shared.Helpers.DeterministicHash.Hash32(pe.Element.tag.Name ?? string.Empty)
+				: 0;
+			string facade = found.TryGetComponent<BuildingFacade>(out var bf) && !string.IsNullOrEmpty(bf.CurrentFacade)
+				? bf.CurrentFacade
+				: "DEFAULT_FACADE";
+			int facadeHash = Shared.Helpers.DeterministicHash.Hash32(facade);
+			return Blob.Of(w =>
+			{
+				w.Write(state);
+				w.Write(elemHash);
+				w.Write(facadeHash);
+			});
+		}
 
 		private static bool TryOrder(byte[] data, out SiteOrder order, out BuildingDef def)
 		{
@@ -433,9 +500,10 @@ namespace ONI_Together.Commands
 			if (!TryOrder(data, out var order, out var def))
 				return;
 			byte want = state != null && state.Length > 0 ? state[0] : (byte)0;
-			byte have = SitePlacer.State(def, cell, def.ObjectLayer, order.Orientation, out var found);
-			if (want == have)
+			byte[] haveCore = Core(def, cell, order.Orientation);
+			if (Blob.Equal(haveCore, state))
 				return;
+			byte have = SitePlacer.State(def, cell, def.ObjectLayer, order.Orientation, out var found);
 			switch (want)
 			{
 				case 0:
@@ -452,9 +520,10 @@ namespace ONI_Together.Commands
 					}
 					break;
 				case 2:
-					// Finished on the host: BuildCompletePacket and the entity reconciliation bring the building.
 					if (have == 1)
 						SitePlacer.CancelSite(found);
+					if (order.Instant && (have != 2 || !Blob.Equal(haveCore, state)))
+						SitePlacer.Place(def, cell, order, out _, out _);
 					break;
 			}
 		}
@@ -476,7 +545,27 @@ namespace ONI_Together.Commands
 
 		public static byte[] Header(UtilityBuildPacket packet) => Blob.Of(packet.Serialize);
 
-		public static byte[] Core(BuildingDef def, int cell) => new byte[] { SitePlacer.State(def, cell, def.TileLayer, out _) };
+		public static byte[] Core(BuildingDef def, int cell)
+		{
+			byte state = SitePlacer.State(def, cell, def.TileLayer, out _);
+			byte conn = ConnectionMask(def, cell);
+			return new byte[] { state, conn };
+		}
+
+		private static IUtilityNetworkMgr NetworkMgrOf(BuildingDef def)
+		{
+			if (def?.BuildingComplete == null)
+				return null;
+			return def.BuildingComplete.GetComponent<IHaveUtilityNetworkMgr>()?.GetNetworkManager();
+		}
+
+		private static byte ConnectionMask(BuildingDef def, int cell)
+		{
+			if (!Grid.IsValidCell(cell))
+				return 0;
+			var mgr = NetworkMgrOf(def);
+			return mgr != null ? (byte)mgr.GetConnections(cell, is_physical_building: false) : (byte)0;
+		}
 
 		private static UtilityBuildPacket Packet(byte[] header)
 		{
@@ -607,33 +696,75 @@ namespace ONI_Together.Commands
 		public void ConvergeBatch(byte[] header, List<ConvergeItem> items)
 		{
 			var def = Def(header);
-			if (def == null)
+			if (def == null || items == null || items.Count == 0)
 				return;
-			var add = new List<int>();
+
+			var replay = new List<int>(items.Count);
+			bool needsReplay = false;
 			foreach (var item in items)
 			{
-				if (!Grid.IsValidCell(item.Cell) || add.Contains(item.Cell))
+				if (!Grid.IsValidCell(item.Cell))
 					continue;
 				byte want = item.State != null && item.State.Length > 0 ? item.State[0] : (byte)0;
+				byte wantConn = item.State != null && item.State.Length > 1 ? item.State[1] : (byte)0;
 				byte have = SitePlacer.State(def, item.Cell, def.TileLayer, out var found);
-				if (want == have)
-					continue;
-				if (have == 1 && want != 1)
+				byte haveConn = ConnectionMask(def, item.Cell);
+
+				if (have == 1 && want == 0)
+				{
 					SitePlacer.CancelSite(found);
-				else if (want == 1 && have == 0)
-					add.Add(item.Cell);
+					continue;
+				}
+
+				if (want != 0)
+				{
+					// Preserve non-consecutive return edges (e.g. Blueprints star paths [A, B, A, C, A])
+					// while avoiding consecutive duplicate cells.
+					if (replay.Count == 0 || replay[replay.Count - 1] != item.Cell)
+						replay.Add(item.Cell);
+
+					if ((want == 1 && have == 0) || (want == 2 && have == 0) || (item.State.Length > 1 && wantConn != haveConn))
+						needsReplay = true;
+				}
 			}
-			if (add.Count == 0)
-				return;
-			var packet = Packet(header);
-			packet.PathChunks = EncodePath(add);
-			if (packet.PathChunks.Length == 0)
+
+			if (needsReplay && replay.Count > 0)
 			{
-				Unresolved += add.Count;
-				return;
+				var packet = Packet(header);
+				packet.PathChunks = EncodePath(replay);
+				if (packet.PathChunks.Length == 0)
+				{
+					Unresolved += replay.Count;
+				}
+				else
+				{
+					using (ToolScopes.ActiveWorldOf(replay[0]))
+						packet.OnDispatched();
+				}
 			}
-			using (ToolScopes.ActiveWorldOf(add[0]))
-				packet.OnDispatched();
+
+			// Reconcile exact connection bitmasks for any cell whose connections still differ from host Core
+			// (e.g., pure connection edits or edge removal).
+			var mgr = NetworkMgrOf(def);
+			if (mgr != null)
+			{
+				foreach (var item in items)
+				{
+					if (!Grid.IsValidCell(item.Cell) || item.State == null || item.State.Length < 2 || item.State[0] == 0)
+						continue;
+					byte wantConn = item.State[1];
+					byte haveConn = (byte)mgr.GetConnections(item.Cell, is_physical_building: false);
+					if (wantConn == haveConn)
+						continue;
+					mgr.SetConnections((UtilityConnections)wantConn, item.Cell, is_physical_building: false);
+					var go = Grid.Objects[item.Cell, (int)def.TileLayer];
+					if (go != null && go.TryGetComponent<KAnimGraphTileVisualizer>(out var vis))
+					{
+						vis.UpdateConnections((UtilityConnections)wantConn);
+						vis.Refresh();
+					}
+				}
+			}
 		}
 	}
 }

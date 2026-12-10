@@ -148,12 +148,16 @@ namespace ONI_Together.Commands
 			}
 			using (ToolScopes.Filters(DigTool.Instance, Filters(header)))
 			{
+				bool uproot = false;
+				PrioritySetting priority = default;
+				bool hasData = data != null && data.Length > 0;
+				if (hasData)
+					ReadData(data, out _, out priority, out uproot);
+				if (uproot)
+					InterfaceTool.ActiveConfig?.DigAction?.Uproot(cell);
 				var go = DigTool.PlaceDig(cell, 0);
-				if (go != null && data != null && data.Length > 0)
-				{
-					ReadData(data, out _, out var priority);
+				if (go != null && hasData)
 					go.GetComponent<Prioritizable>()?.SetMasterPriority(priority);
-				}
 			}
 		}
 

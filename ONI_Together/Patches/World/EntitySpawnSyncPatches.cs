@@ -519,7 +519,208 @@ namespace ONI_Together.Patches.World
 			static bool Prefix() => !MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient;
 		}
 
+		[HarmonyPatch(typeof(RemoteWorkerSM), nameof(RemoteWorkerSM.OnSpawn))]
+		internal static class RemoteWorkerSM_OnSpawn_SyncPatch
+		{
+			static void Prefix(RemoteWorkerSM __instance)
+			{
+				if (!MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient || __instance == null || __instance.HomeDepot != null)
+					return;
+
+				RemoteWorkerDock dock = FindDockForWorker(__instance);
+				if (dock != null)
+				{
+					dock.RemoteWorker = __instance;
+					__instance.HomeDepot = dock;
+				}
+			}
+
+			static void Postfix(RemoteWorkerSM __instance)
+			{
+				if (!MultiplayerSession.IsHostInSession || __instance == null || Game.Instance == null || !Game.Instance.isSpawned)
+					return;
+				if (__instance.TryGetComponent<NetworkIdentity>(out var existing) && existing.AnnouncedToClients)
+					return;
+				SpawnUtils.BroadcastSpawn(__instance.gameObject, __instance.gameObject.activeSelf);
+			}
+
+			private static RemoteWorkerDock FindDockForWorker(RemoteWorkerSM worker)
+			{
+				int cell = Grid.PosToCell(worker.gameObject);
+				if (Grid.IsValidCell(cell))
+				{
+					var buildingGo = Grid.Objects[cell, (int)ObjectLayer.Building];
+					var directDock = buildingGo != null ? buildingGo.GetComponent<RemoteWorkerDock>() : null;
+					if (directDock != null)
+						return directDock;
+				}
+
+				int worldId = worker.gameObject.GetMyWorldId();
+				var docks = global::Components.RemoteWorkerDocks?.GetItems(worldId);
+				if (docks == null)
+					return null;
+
+				RemoteWorkerDock best = null;
+				float bestDistSq = 9f; // within 3 tiles of dock
+				Vector3 pos = worker.transform.position;
+				for (int i = 0; i < docks.Count; i++)
+				{
+					var cand = docks[i];
+					if (cand == null)
+						continue;
+					if (cand.RemoteWorker != null && cand.RemoteWorker != worker)
+						continue;
+					float distSq = (cand.transform.position - pos).sqrMagnitude;
+					if (distSq < bestDistSq)
+					{
+						bestDistSq = distSq;
+						best = cand;
+					}
+				}
+				return best;
+			}
+		}
+
 		// DLC4 Ovagro Vines & DLC5 Sea Trees / Underwater Vents
+		[HarmonyPatch(typeof(VineBranch.Instance), nameof(VineBranch.Instance.SpawnHarvestedFruit))]
+		internal static class VineBranch_SpawnHarvestedFruit_ClientPatch
+		{
+			static bool Prefix() => !MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient;
+		}
+
+		[HarmonyPatch(typeof(VineBranch.Instance), nameof(VineBranch.Instance.StartSM))]
+		internal static class VineBranch_StartSM_ClientLink_Patch
+		{
+			static void Prefix(VineBranch.Instance __instance)
+			{
+				if (!MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient || __instance == null)
+					return;
+				if (__instance.sm.Mother.Get(__instance) != null)
+					return;
+
+				int cell = Grid.PosToCell(__instance.gameObject);
+				if (!Grid.IsValidCell(cell))
+					return;
+
+				// Check left/right first for VineMother (which grows left/right branches), then all 4 neighbors for parent VineBranch.
+				int left = Grid.CellLeft(cell);
+				int right = Grid.CellRight(cell);
+				int above = Grid.CellAbove(cell);
+				int below = Grid.CellBelow(cell);
+				int[] cardinal = { left, right, below, above };
+
+				for (int i = 0; i < 2; i++)
+				{
+					var mother = FindSmiAtCell<VineMother.Instance>(cardinal[i]);
+					if (mother == null)
+						continue;
+					__instance.SetupRootInformation(mother);
+					int motherCell = Grid.PosToCell(mother.gameObject);
+					if (cell == Grid.CellLeft(motherCell) && mother.LeftBranch == null)
+						mother.sm.LeftBranch.Set(__instance.gameObject, mother, false);
+					else if (cell == Grid.CellRight(motherCell) && mother.RightBranch == null)
+						mother.sm.RightBranch.Set(__instance.gameObject, mother, false);
+					return;
+				}
+
+				for (int i = 0; i < cardinal.Length; i++)
+				{
+					var parentBranch = FindSmiAtCell<VineBranch.Instance>(cardinal[i]);
+					if (parentBranch == null || parentBranch == __instance || parentBranch.sm.Mother.Get(parentBranch) == null)
+						continue;
+					if (parentBranch.sm.Branch.Get(parentBranch) != null)
+						continue;
+					__instance.SetupRootInformation(parentBranch);
+					parentBranch.sm.Branch.Set(__instance.gameObject, parentBranch, false);
+					return;
+				}
+			}
+		}
+
+		[HarmonyPatch(typeof(VineBranch.Instance), nameof(VineBranch.Instance.DestroySelf))]
+		internal static class VineBranch_DestroySelf_ClientGuard_Patch
+		{
+			static bool Prefix(VineBranch.Instance __instance)
+			{
+				// Prevent unlinked client-spawned VineBranch from immediately destroying itself when Mother has not linked yet.
+				if (MultiplayerSession.InActiveSession && MultiplayerSession.IsClient && __instance != null
+					&& __instance.sm.Mother.Get(__instance) == null
+					&& !__instance.sm.MarkedForDeath.Get(__instance))
+				{
+					return false;
+				}
+				return true;
+			}
+		}
+
+		[HarmonyPatch(typeof(SeaTreeBranch.Instance), nameof(SeaTreeBranch.Instance.StartSM))]
+		internal static class SeaTreeBranch_StartSM_ClientLink_Patch
+		{
+			static void Prefix(SeaTreeBranch.Instance __instance)
+			{
+				if (!MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient || __instance == null)
+					return;
+				if (__instance.sm.Root.Get(__instance) != null)
+					return;
+
+				int cell = Grid.PosToCell(__instance.gameObject);
+				if (!Grid.IsValidCell(cell))
+					return;
+
+				// SeaTreeRoot grows upward from cell below; subsequent branches attach to prior branches in cardinal neighbors.
+				int[] neighbors = { Grid.CellBelow(cell), Grid.CellLeft(cell), Grid.CellRight(cell), Grid.CellAbove(cell) };
+				for (int i = 0; i < neighbors.Length; i++)
+				{
+					var root = FindSmiAtCell<SeaTreeRoot.Instance>(neighbors[i]);
+					if (root == null)
+						continue;
+					__instance.SetupRootInformation(root);
+					if (root.Branch == null)
+						root.sm.Branch.Set(__instance.gameObject, root, false);
+					return;
+				}
+
+				for (int i = 0; i < neighbors.Length; i++)
+				{
+					var prevBranch = FindSmiAtCell<SeaTreeBranch.Instance>(neighbors[i]);
+					if (prevBranch == null || prevBranch == __instance || prevBranch.sm.Root.Get(prevBranch) == null)
+						continue;
+					if (prevBranch.sm.Branch.Get(prevBranch) != null)
+						continue;
+					__instance.SetupFromPreviousBranchInformation(prevBranch);
+					prevBranch.sm.Branch.Set(__instance.gameObject, prevBranch, false);
+					return;
+				}
+			}
+		}
+
+		[HarmonyPatch(typeof(SeaTreeBranch.Instance), nameof(SeaTreeBranch.Instance.DestroySelf))]
+		internal static class SeaTreeBranch_DestroySelf_ClientGuard_Patch
+		{
+			static bool Prefix(SeaTreeBranch.Instance __instance)
+			{
+				// Prevent unlinked client-spawned SeaTreeBranch from immediately dying in earlyDeathHandler before Root links.
+				if (MultiplayerSession.InActiveSession && MultiplayerSession.IsClient && __instance != null
+					&& __instance.sm.Root.Get(__instance) == null
+					&& !__instance.sm.MarkedForDeath.Get(__instance))
+				{
+					return false;
+				}
+				return true;
+			}
+		}
+
+		private static T FindSmiAtCell<T>(int cell) where T : StateMachine.Instance
+		{
+			if (!Grid.IsValidCell(cell))
+				return null;
+			var go = Grid.Objects[cell, (int)ObjectLayer.Building];
+			var smi = go != null ? go.GetSMI<T>() : null;
+			if (smi != null)
+				return smi;
+			var plantGo = Grid.Objects[cell, (int)ObjectLayer.Plants];
+			return plantGo != null ? plantGo.GetSMI<T>() : null;
+		}
 		[HarmonyPatch(typeof(VineMother.Instance), nameof(VineMother.Instance.AttemptToSpawnBranches))]
 		internal static class VineMother_AttemptToSpawnBranches_Patch
 		{

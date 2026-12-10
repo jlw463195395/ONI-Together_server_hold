@@ -171,8 +171,8 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 			var manualGenerator = go.GetComponent<ManualGenerator>();
 			if (manualGenerator != null && hash == Shared.Helpers.DeterministicHash.Hash32("ManualGeneratorThreshold"))
 			{
-				Traverse.Create(manualGenerator).Field("refillPercent").SetValue(packet.Value);
-				//DebugConsole.Log($"[MiscBuildingHandler] Set ManualGenerator refillPercent={packet.Value} on {go.name}");
+				Traverse.Create(manualGenerator).Field("batteryRefillPercent").SetValue(packet.Value);
+				//DebugConsole.Log($"[MiscBuildingHandler] Set ManualGenerator batteryRefillPercent={packet.Value} on {go.name}");
 				return true;
 			}
 

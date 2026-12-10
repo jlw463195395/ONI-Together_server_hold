@@ -116,6 +116,10 @@ namespace ONI_Together.SharedUniverse
 				Attach(new PLabel("Hint") { Text = string.Format(CREW.HINT, homeName), TextStyle = PUITuning.Fonts.TextLightStyle, TextAlignment = TextAnchor.MiddleCenter }
 					.Build(), panel);
 
+				// Mods such as DGSM2 expect a child named "Content" on CharacterSelectionController subclasses.
+				var contentStub = PUIElements.CreateUI(panel, "Content", false);
+				contentStub.AddComponent<LayoutElement>().ignoreLayout = true;
+
 				var cards = PUIElements.CreateUI(panel, "Cards", false);
 				screen._layoutNote = CopyCardLayout(ImmigrantScreen.instance.containerParent, cards);
 
@@ -134,6 +138,7 @@ namespace ONI_Together.SharedUniverse
 				screen.containerPrefab = prefab;
 				screen.containerParent = cards;
 				screen.proceedButton = screen.ConfirmButtonObject.GetComponent<KButton>();
+				ONI_Together.Patches.GamePatches.ImmigrantScreenPatch.EnsureDgsmIntegration();
 				Instance = screen;
 				root.SetActive(true);
 				// Unity logs exceptions thrown in Awake instead of passing them on; a screen without cards is useless.

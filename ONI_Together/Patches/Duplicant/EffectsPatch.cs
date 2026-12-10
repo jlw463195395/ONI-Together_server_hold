@@ -12,10 +12,15 @@ using Shared.Profiling;
 
 namespace ONI_Together.Patches.Duplicant
 {
-	internal class EffectsPatch
+	public class EffectsPatch
 	{
 		private static bool TogglingEffectFromPacket = false;
 		private static readonly HashedString RecTimeEffectHash = new HashedString("RecTimeEffect");
+
+		public static void ResetOnLevelLoad()
+		{
+			Effects_Remove_Patch.ClearCache();
+		}
 
 		public static void AddEffect(Effects minionEffects, string effectId, bool shouldSave)
 		{
@@ -93,6 +98,32 @@ namespace ONI_Together.Patches.Duplicant
 		[HarmonyPatch(typeof(Effects), nameof(Effects.Remove), [typeof(HashedString)])]
 		public class Effects_Remove_Patch
 		{
+			// Klei calls Effects.Remove every frame for effects a duplicant does not have.
+			// Removals of active effects go out immediately; removals of absent effects are throttled
+			// to once per 8s per (effects instance, effect hash) so stray client-only effects clear out
+			// without causing packet storms.
+			private const float AbsentRemoveInterval = 8f;
+			private static readonly Dictionary<(int, int), float> lastAbsentRemove = new Dictionary<(int, int), float>();
+
+			public static void ClearCache()
+			{
+				lastAbsentRemove.Clear();
+			}
+
+			private static bool ShouldSendRemove(Effects effects, HashedString effectId)
+			{
+				if (effects.HasEffect(effectId))
+					return true;
+
+				var key = (effects.GetInstanceID(), effectId.HashValue);
+				float now = UnityEngine.Time.unscaledTime;
+				if (lastAbsentRemove.TryGetValue(key, out float last) && now - last < AbsentRemoveInterval)
+					return false;
+
+				lastAbsentRemove[key] = now;
+				return true;
+			}
+
 			public static bool Prefix(Effects __instance, HashedString effect_id)
 			{
 				using var _ = Profiler.Scope();
@@ -100,17 +131,18 @@ namespace ONI_Together.Patches.Duplicant
 				if (!MultiplayerSession.InActiveSession) return true;
 				if (effect_id == RecTimeEffectHash)
 					return true;
-				if (MultiplayerSession.IsClient && !TogglingEffectFromPacket)
-					return false;
 
+				// Only duplicants (BaseMinion) are synced by EffectsPatch; never suppress client
+				// removal on critters/non-minions (otherwise Overcrowded/Confined freeze permanently).
 				if (!__instance.HasTag(GameTags.BaseMinion))
 					return true;
 				if (__instance.TryGetComponent<MinionIdentity>(out var minion) && !minion.addToIdentityList)
 					return true;
 
-				// Klei calls Effects.Remove even when the minion does not have the effect;
-				// skip broadcasting no-op removals to save bandwidth.
-				if (MultiplayerSession.IsHost && __instance.GetNetId() != 0 && __instance.HasEffect(effect_id))
+				if (MultiplayerSession.IsClient && !TogglingEffectFromPacket)
+					return false;
+
+				if (MultiplayerSession.IsHost && __instance.GetNetId() != 0 && ShouldSendRemove(__instance, effect_id))
 					PacketSender.SendToAllClients(new ToggleEffectPacket(__instance, effect_id));
 
 				return true;

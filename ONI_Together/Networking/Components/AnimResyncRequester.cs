@@ -24,6 +24,9 @@ namespace ONI_Together.Networking.Components
 		public static AnimResyncRequester Instance { get; private set; }
 
 		private bool _subscribed;
+		private Game _subscribedGame;
+		private int _connectedHandle = -1;
+		private int _initHandle = -1;
 		private bool _initialRequestSent;
 		private float _nextInitialRequestTime = float.MaxValue;
 		private float _lastRetryTime;
@@ -34,15 +37,31 @@ namespace ONI_Together.Networking.Components
 
 		private void OnDestroy()
 		{
+			UnsubscribeFromGame();
 			if (Instance == this)
 				Instance = null;
+		}
+
+		private void UnsubscribeFromGame()
+		{
+			if (_subscribedGame != null)
+			{
+				if (_connectedHandle != -1)
+					_subscribedGame.Unsubscribe(ref _connectedHandle);
+				if (_initHandle != -1)
+					_subscribedGame.Unsubscribe(ref _initHandle);
+				_subscribedGame = null;
+			}
+			_connectedHandle = -1;
+			_initHandle = -1;
+			_subscribed = false;
 		}
 
 		public static void ResetOnLevelLoad()
 		{
 			var inst = Instance;
 			if (inst == null) return;
-			inst._subscribed = false;
+			inst.UnsubscribeFromGame();
 			inst._initialRequestSent = false;
 			inst._nextInitialRequestTime = float.MaxValue;
 			inst._retryInterval = RetryIntervalBase;
@@ -91,8 +110,12 @@ namespace ONI_Together.Networking.Components
 		{
 			using var _ = Profiler.Scope();
 
-			Game.Instance.Subscribe(MP_HASHES.GameClient_OnConnectedInGame, ScheduleInitialRequest);
-			Game.Instance.Subscribe(MP_HASHES.OnMultiplayerGameSessionInitialized, ScheduleInitialRequest);
+			UnsubscribeFromGame();
+			_subscribedGame = Game.Instance;
+			if (_subscribedGame == null)
+				return;
+			_connectedHandle = _subscribedGame.Subscribe(MP_HASHES.GameClient_OnConnectedInGame, ScheduleInitialRequest);
+			_initHandle = _subscribedGame.Subscribe(MP_HASHES.OnMultiplayerGameSessionInitialized, ScheduleInitialRequest);
 			_subscribed = true;
 		}
 

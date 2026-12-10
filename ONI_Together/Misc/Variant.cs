@@ -14,7 +14,8 @@ namespace ONI_Together.Misc
     public struct Variant
     {
         public const int MaxBinaryBytes = 8 * 1024 * 1024;
-        public const int MaxArrayElements = 65536;
+        public const int MaxArrayElements = 4096;
+        public const int MaxNestingDepth = 16;
 
         public enum TypeCode : byte { Float, Int, Byte, String, Boolean, Vector3, Vector2, ByteArray, Quaternion, HashedString, KAnimHashedString, Short, UShort, UInt, Long, Double, SByte, Char, Color, VariantArray, IntArray, FloatArray, DoubleArray, ULong, Decimal, Null }
 
@@ -38,15 +39,20 @@ namespace ONI_Together.Misc
         public float[] FloatArray;
         public double[] DoubleArray;
 
-        public void Write(BinaryWriter writer)
+        public void Write(BinaryWriter writer) => Write(writer, 0);
+
+        private void Write(BinaryWriter writer, int depth)
         {
+            if (depth > MaxNestingDepth)
+                throw new InvalidDataException($"Variant nesting depth exceeds {MaxNestingDepth}.");
+
             writer.Write((byte)Type);
             switch (Type)
             {
                 case TypeCode.Float: writer.Write(Float); break;
                 case TypeCode.Int: writer.Write(Int); break;
                 case TypeCode.Byte: writer.Write(Byte); break;
-                case TypeCode.String: writer.Write(String); break;
+                case TypeCode.String: writer.Write(String ?? string.Empty); break;
                 case TypeCode.Boolean: writer.Write(Boolean); break;
                 case TypeCode.Vector3: writer.Write(Vector3); break;
                 case TypeCode.Vector2: writer.Write(Vector2); break;
@@ -75,7 +81,7 @@ namespace ONI_Together.Misc
                     var variants = VariantArray ?? Array.Empty<Variant>();
                     WriteArrayCount(writer, variants.Length);
                     for (int i = 0; i < variants.Length; i++)
-                        variants[i].Write(writer);
+                        variants[i].Write(writer, depth + 1);
                     break;
                 case TypeCode.IntArray:
                     var ints = IntArray ?? Array.Empty<int>();
@@ -97,8 +103,13 @@ namespace ONI_Together.Misc
             }
         }
 
-        public static Variant Read(BinaryReader reader)
+        public static Variant Read(BinaryReader reader) => Read(reader, 0);
+
+        private static Variant Read(BinaryReader reader, int depth)
         {
+            if (depth > MaxNestingDepth)
+                throw new InvalidDataException($"Variant nesting depth exceeds {MaxNestingDepth}.");
+
             var v = new Variant { Type = (TypeCode)reader.ReadByte() };
             switch (v.Type)
             {
@@ -134,7 +145,7 @@ namespace ONI_Together.Misc
                     var count = ReadLength(reader, MaxArrayElements, "Variant array");
                     v.VariantArray = new Variant[count];
                     for (int i = 0; i < count; i++)
-                        v.VariantArray[i] = Read(reader);
+                        v.VariantArray[i] = Read(reader, depth + 1);
                     break;
                 case TypeCode.IntArray:
                     count = ReadLength(reader, MaxArrayElements, "Variant int array");

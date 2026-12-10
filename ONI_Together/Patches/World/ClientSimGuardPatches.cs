@@ -2,13 +2,12 @@ using HarmonyLib;
 using ONI_Together.Networking;
 using Shared.Profiling;
 using System;
-using System.Collections.Generic;
-using System.Reflection;
+using UnityEngine;
 
 namespace ONI_Together.Patches.World
 {
 	/// <summary>
-	/// Protocol 26 master client-simulation guards: prevents clients from mutating world cells,
+	/// Protocol 26/27 master client-simulation guards: prevents clients from mutating world cells,
 	/// building storages, solid rails, or radbolt payloads locally while the host owns cell/storage/entity sync.
 	/// </summary>
 	internal static class ClientSimGuardPatches
@@ -55,26 +54,62 @@ namespace ONI_Together.Patches.World
 			private static bool Prefix() => !IsClientInSession();
 		}
 
-		[HarmonyPatch]
+		// Block only the 1-arg TryEmit(PrimaryElement) so 0-arg TryEmit() still updates plasticMeter via UpdatePercentDone.
+		[HarmonyPatch(typeof(Polymerizer), "TryEmit", new[] { typeof(PrimaryElement) })]
 		internal static class Polymerizer_TryEmit_ClientPatch
 		{
-			private static IEnumerable<MethodBase> TargetMethods()
-			{
-				var m0 = AccessTools.Method(typeof(Polymerizer), "TryEmit", Type.EmptyTypes);
-				if (m0 != null) yield return m0;
-				var m1 = AccessTools.Method(typeof(Polymerizer), "TryEmit", new[] { typeof(PrimaryElement) });
-				if (m1 != null) yield return m1;
-			}
-
 			private static bool Prefix() => !IsClientInSession();
 		}
 
 		// --- Conduit phase damage, Thermo Aquatuner/Regulator & pipe spill protection ---
 
-		[HarmonyPatch(typeof(AirConditioner), "UpdateState")]
+		[HarmonyPatch(typeof(AirConditioner), "UpdateState", new[] { typeof(float) })]
 		internal static class AirConditioner_UpdateState_ClientPatch
 		{
-			private static bool Prefix() => !IsClientInSession();
+			private static bool Prefix(AirConditioner __instance)
+			{
+				if (!IsClientInSession())
+					return true;
+
+				if (__instance == null || !__instance.structureTemperature.IsValid())
+					return false;
+
+				// Preserve read-only visual tinting, heat FX, and status item updates without mutating
+				// conduit flow, storage mass, or structure temperature on clients.
+				if (__instance.isLiquidConditioner && __instance.controller != null)
+				{
+					Element tintElement = null;
+					if (__instance.storage != null && __instance.storage.items != null)
+					{
+						for (int i = 0; i < __instance.storage.items.Count; i++)
+						{
+							var item = __instance.storage.items[i];
+							if (item != null && item.TryGetComponent<PrimaryElement>(out var pe) && pe.Mass > 0f && pe.Element != null && pe.Element.IsLiquid)
+							{
+								tintElement = pe.Element;
+								break;
+							}
+						}
+					}
+					if (tintElement == null && Game.Instance?.liquidConduitFlow != null && Grid.IsValidCell(__instance.cooledAirOutputCell))
+					{
+						var contents = Game.Instance.liquidConduitFlow.GetContents(__instance.cooledAirOutputCell);
+						if (contents.mass > 0f)
+							tintElement = ElementLoader.FindElementByHash(contents.element);
+					}
+					if (tintElement != null && __instance.lastElement != tintElement.id)
+					{
+						GameUtil.TintLiquidSymbolOnBuilding("liquid", __instance.controller, tintElement);
+						__instance.lastElement = tintElement.id;
+					}
+				}
+
+				if (__instance.heatEffect != null)
+					__instance.heatEffect.SetHeatBeingProducedValue(__instance.operational != null && __instance.operational.IsActive ? 1f : 0f);
+
+				__instance.UpdateStatus();
+				return false;
+			}
 		}
 
 		[HarmonyPatch(typeof(ConduitTemperatureManager), nameof(ConduitTemperatureManager.Sim200ms))]
@@ -115,19 +150,90 @@ namespace ONI_Together.Patches.World
 			private static bool Prefix() => !IsClientInSession();
 		}
 
-		[HarmonyPatch(typeof(SteamTurbine), nameof(SteamTurbine.EnergySim200ms))]
+		[HarmonyPatch(typeof(SteamTurbine), nameof(SteamTurbine.EnergySim200ms), new[] { typeof(float) })]
 		internal static class SteamTurbine_EnergySim200ms_ClientPatch
 		{
-			private static bool Prefix(SteamTurbine __instance)
+			private static bool Prefix(SteamTurbine __instance, float dt)
 			{
 				if (!IsClientInSession())
 					return true;
-				if (__instance != null)
-				{
-					__instance.CheckConnectionStatus();
+				if (__instance == null)
+					return false;
+
+				__instance.CheckConnectionStatus();
+				if (__instance.operational != null)
 					__instance.operational.SetFlag(Generator.wireConnectedFlag, __instance.CircuitID != ushort.MaxValue);
+
+				// Keep meter fill & red-to-green tint alive on clients purely read-only from synced Grid steam cells
+				// without mutating storage, StructureTemperatures, or calling GenerateJoules.
+				if (__instance.meter != null)
+				{
+					if (__instance.operational == null || !__instance.operational.IsOperational)
+					{
+						__instance.meter.SetPositionPercent(0f);
+						__instance.meter.SetSymbolTint(SteamTurbine.TINT_SYMBOL, Color.red);
+					}
+					else
+					{
+						float estimatedWatts = EstimateSteamTurbineWatts(__instance, dt);
+						if (Game.Instance?.accumulators != null && __instance.accumulator.IsValid())
+						{
+							Game.Instance.accumulators.Accumulate(__instance.accumulator, estimatedWatts * dt);
+							float avgRate = Game.Instance.accumulators.GetAverageRate(__instance.accumulator);
+							float ratio = __instance.WattageRating > 0f ? Mathf.Clamp01(avgRate / __instance.WattageRating) : 0f;
+							__instance.meter.SetPositionPercent(ratio);
+							__instance.meter.SetSymbolTint(SteamTurbine.TINT_SYMBOL, Color.Lerp(Color.red, Color.green, ratio));
+						}
+						else
+						{
+							float ratio = __instance.WattageRating > 0f ? Mathf.Clamp01(estimatedWatts / __instance.WattageRating) : 0f;
+							__instance.meter.SetPositionPercent(ratio);
+							__instance.meter.SetSymbolTint(SteamTurbine.TINT_SYMBOL, Color.Lerp(Color.red, Color.green, ratio));
+						}
+					}
 				}
+
 				return false;
+			}
+
+			private static float EstimateSteamTurbineWatts(SteamTurbine turbine, float dt)
+			{
+				var srcCells = turbine.srcCells;
+				if (srcCells == null || srcCells.Length == 0 || dt <= 0f)
+					return 0f;
+
+				float totalMass = 0f;
+				float weightedTemp = 0f;
+				int activePorts = 0;
+				for (int i = 0; i < srcCells.Length; i++)
+				{
+					int cell = srcCells[i];
+					if (!Grid.IsValidCell(cell) || Grid.Solid[cell])
+						continue;
+					activePorts++;
+					var elem = Grid.Element[cell];
+					if (elem == null || elem.id != turbine.srcElem)
+						continue;
+					float m = Grid.Mass[cell];
+					if (m <= 0f)
+						continue;
+					totalMass += m;
+					weightedTemp += m * Grid.Temperature[cell];
+				}
+
+				if (activePorts == 0 || totalMass <= 0f)
+					return 0f;
+
+				float avgTemp = weightedTemp / totalMass;
+				if (avgTemp < turbine.minActiveTemperature)
+					return 0f;
+
+				float denom = Mathf.Max(1f, turbine.idealSourceElementTemperature - turbine.outputElementTemperature);
+				float tempFactor = Mathf.Clamp01((avgTemp - turbine.outputElementTemperature) / denom);
+				float portRatio = (float)activePorts / srcCells.Length;
+				float maxPumpMass = turbine.pumpKGRate * portRatio * dt;
+				float massFactor = maxPumpMass > 0f ? Mathf.Clamp01(totalMass / maxPumpMass) : 0f;
+				return Mathf.Clamp(turbine.WattageRating * tempFactor * portRatio * massFactor, 0f, turbine.WattageRating);
 			}
 		}
 
@@ -195,13 +301,20 @@ namespace ONI_Together.Patches.World
 			private static bool Prefix() => !IsClientInSession();
 		}
 
-		[HarmonyPatch(typeof(SolidConduitDispenser), nameof(SolidConduitDispenser.ConduitUpdate))]
+		[HarmonyPatch(typeof(SolidConduitDispenser), nameof(SolidConduitDispenser.ConduitUpdate), new[] { typeof(float) })]
 		internal static class SolidConduitDispenser_ConduitUpdate_ClientPatch
 		{
-			private static bool Prefix() => !IsClientInSession();
+			private static bool Prefix(SolidConduitDispenser __instance)
+			{
+				if (!IsClientInSession())
+					return true;
+				if (__instance != null && __instance.operational != null)
+					__instance.operational.SetFlag(SolidConduitDispenser.outputConduitFlag, __instance.IsConnected);
+				return false;
+			}
 		}
 
-		[HarmonyPatch(typeof(SolidConduitConsumer), nameof(SolidConduitConsumer.ConduitUpdate))]
+		[HarmonyPatch(typeof(SolidConduitConsumer), nameof(SolidConduitConsumer.ConduitUpdate), new[] { typeof(float) })]
 		internal static class SolidConduitConsumer_ConduitUpdate_ClientPatch
 		{
 			private static bool Prefix() => !IsClientInSession();
@@ -210,10 +323,23 @@ namespace ONI_Together.Patches.World
 		[HarmonyPatch(typeof(SolidConduitDropper), "Update")]
 		internal static class SolidConduitDropper_Update_ClientPatch
 		{
-			private static bool Prefix() => !IsClientInSession();
+			private static bool Prefix(SolidConduitDropper __instance)
+			{
+				if (!IsClientInSession())
+					return true;
+				// Keep Conveyor Chute open/closed & consuming animations alive while blocking Storage.DropAll.
+				if (__instance != null && __instance.smi != null)
+				{
+					if (__instance.consumer != null)
+						__instance.smi.sm.consuming.Set(__instance.consumer.IsConsuming, __instance.smi, false);
+					if (__instance.operational != null)
+						__instance.smi.sm.isclosed.Set(!__instance.operational.IsOperational, __instance.smi, false);
+				}
+				return false;
+			}
 		}
 
-		[HarmonyPatch(typeof(SolidConduitBridge), nameof(SolidConduitBridge.ConduitUpdate))]
+		[HarmonyPatch(typeof(SolidConduitBridge), nameof(SolidConduitBridge.ConduitUpdate), new[] { typeof(float) })]
 		internal static class SolidConduitBridge_ConduitUpdate_ClientPatch
 		{
 			private static bool Prefix() => !IsClientInSession();
@@ -221,8 +347,22 @@ namespace ONI_Together.Patches.World
 
 		// --- High Energy Particles (Radbolts): block client Nuclear Fallout & local damage/generation ---
 
-		[HarmonyPatch(typeof(HighEnergyParticle.States), nameof(HighEnergyParticle.States.EmitRemainingPayload))]
+		[HarmonyPatch(typeof(HighEnergyParticle.States), nameof(HighEnergyParticle.States.EmitRemainingPayload), new[] { typeof(HighEnergyParticle.StatesInstance) })]
 		internal static class HighEnergyParticle_EmitRemainingPayload_ClientPatch
+		{
+			private static bool Prefix(HighEnergyParticle.StatesInstance smi)
+			{
+				if (!IsClientInSession())
+					return true;
+				// Destroy the local particle GameObject cleanly without emitting Nuclear Fallout or RadiationPoisoning.
+				if (smi != null && smi.master != null && smi.master.gameObject != null)
+					Util.KDestroyGameObject(smi.master.gameObject);
+				return false;
+			}
+		}
+
+		[HarmonyPatch(typeof(HighEnergyParticle), nameof(HighEnergyParticle.MovingUpdate), new[] { typeof(float) })]
+		internal static class HighEnergyParticle_MovingUpdate_ClientPatch
 		{
 			private static bool Prefix() => !IsClientInSession();
 		}
@@ -233,13 +373,31 @@ namespace ONI_Together.Patches.World
 			private static bool Prefix() => !IsClientInSession();
 		}
 
-		[HarmonyPatch(typeof(HighEnergyParticleSpawner), "LauncherUpdate")]
+		[HarmonyPatch(typeof(HighEnergyParticleSpawner), "LauncherUpdate", new[] { typeof(float) })]
 		internal static class HighEnergyParticleSpawner_LauncherUpdate_ClientPatch
 		{
 			private static bool Prefix() => !IsClientInSession();
 		}
 
-		[HarmonyPatch(typeof(HEPBattery), nameof(HEPBattery.LauncherUpdate))]
+		[HarmonyPatch(typeof(HighEnergyParticleRedirector), "LaunchParticle")]
+		internal static class HighEnergyParticleRedirector_LaunchParticle_ClientPatch
+		{
+			private static bool Prefix() => !IsClientInSession();
+		}
+
+		[HarmonyPatch(typeof(ManualHighEnergyParticleSpawner), nameof(ManualHighEnergyParticleSpawner.LauncherUpdate))]
+		internal static class ManualHighEnergyParticleSpawner_LauncherUpdate_ClientPatch
+		{
+			private static bool Prefix() => !IsClientInSession();
+		}
+
+		[HarmonyPatch(typeof(DevHEPSpawner), nameof(DevHEPSpawner.LauncherUpdate), new[] { typeof(float) })]
+		internal static class DevHEPSpawner_LauncherUpdate_ClientPatch
+		{
+			private static bool Prefix() => !IsClientInSession();
+		}
+
+		[HarmonyPatch(typeof(HEPBattery), nameof(HEPBattery.LauncherUpdate), new[] { typeof(HEPBattery.Instance), typeof(float) })]
 		internal static class HEPBattery_LauncherUpdate_ClientPatch
 		{
 			private static bool Prefix() => !IsClientInSession();

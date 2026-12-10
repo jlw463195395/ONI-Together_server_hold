@@ -8,6 +8,7 @@ using ONI_Together.SharedUniverse;
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using Shared.Profiling;
 using UnityEngine;
 
@@ -286,6 +287,158 @@ namespace ONI_Together.Patches.GamePatches
 		}
 
 		private static int _applyGeneration;
+		private static bool _dgsmIntegrationAttempted;
+		private static bool _inDgsmPresetLoad;
+		private static FieldInfo _dgsmCharacterHelperDupField;
+
+		/// <summary>
+		/// Optional runtime-discovered interop hooks for DGSM2 (Workshop 1838445101):
+		/// 1. Skip DGSM's CharacterSelectionController_InitializeContainers.Prefix on HomeCrewScreen (avoids NRE &amp; crew-count override).
+		/// 2. Broadcast ImmigrantScreen option edits made via DGSM's CharacterHelper / DuplicantManager.Load.
+		/// 3. Suppress DGSM's bonus Bionic upgrade spawn on multiplayer clients.
+		/// </summary>
+		public static void EnsureDgsmIntegration()
+		{
+			InitializeDgsmIntegration(MultiplayerMod.Harmony);
+		}
+
+		public static void InitializeDgsmIntegration(Harmony harmony)
+		{
+			if (_dgsmIntegrationAttempted || harmony == null)
+				return;
+			_dgsmIntegrationAttempted = true;
+
+			try
+			{
+				Assembly dgsmAsm = null;
+				foreach (var asm in System.AppDomain.CurrentDomain.GetAssemblies())
+				{
+					if (string.Equals(asm.GetName().Name, "DGSM", System.StringComparison.OrdinalIgnoreCase))
+					{
+						dgsmAsm = asm;
+						break;
+					}
+				}
+				if (dgsmAsm == null)
+					return;
+
+				const BindingFlags AnyStatic = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+				const BindingFlags AnyInstance = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+				int patched = 0;
+
+				var initContainersType = dgsmAsm.GetType("Ony.OxygenNotIncluded.DGSM2.CharacterSelectionController_InitializeContainers");
+				var initPrefix = initContainersType?.GetMethod("Prefix", AnyStatic);
+				if (initPrefix != null)
+				{
+					harmony.Patch(initPrefix, prefix: new HarmonyMethod(typeof(ImmigrantScreenPatch), nameof(DgsmInitializeContainersPrefix)));
+					patched++;
+				}
+
+				var bionicType = dgsmAsm.GetType("Ony.OxygenNotIncluded.DGSM2.BionicUpgradesMonitor_SpawnAndInstallInitialUpgrade");
+				var bionicPostfix = bionicType?.GetMethod("Postfix", AnyStatic);
+				if (bionicPostfix != null)
+				{
+					harmony.Patch(bionicPostfix, prefix: new HarmonyMethod(typeof(ImmigrantScreenPatch), nameof(DgsmBionicUpgradePrefix)));
+					patched++;
+				}
+
+				var helperType = dgsmAsm.GetType("Ony.OxygenNotIncluded.DGSM2.CharacterHelper");
+				if (helperType != null)
+				{
+					_dgsmCharacterHelperDupField = helperType.GetField("_dup", AnyInstance);
+					var updateVisuals = helperType.GetMethod("UpdateVisuals", AnyInstance, null, System.Type.EmptyTypes, null);
+					if (updateVisuals != null)
+					{
+						harmony.Patch(updateVisuals, postfix: new HarmonyMethod(typeof(ImmigrantScreenPatch), nameof(DgsmCharacterEditedPostfix)));
+						patched++;
+					}
+					var onEdit = helperType.GetMethod("OnEditDuplicant", AnyInstance, null, System.Type.EmptyTypes, null);
+					if (onEdit != null)
+					{
+						harmony.Patch(onEdit, postfix: new HarmonyMethod(typeof(ImmigrantScreenPatch), nameof(DgsmCharacterEditedPostfix)));
+						patched++;
+					}
+				}
+
+				var dupMgrType = dgsmAsm.GetType("Ony.OxygenNotIncluded.DGSM2.DuplicantManager");
+				var loadMethod = dupMgrType?.GetMethod("Load", AnyStatic, null, new[] { typeof(string) }, null);
+				if (loadMethod != null)
+				{
+					harmony.Patch(
+						loadMethod,
+						prefix: new HarmonyMethod(typeof(ImmigrantScreenPatch), nameof(DgsmPresetLoadPrefix)),
+						finalizer: new HarmonyMethod(typeof(ImmigrantScreenPatch), nameof(DgsmPresetLoadFinalizer)));
+					patched++;
+				}
+
+				DebugConsole.Log($"[ImmigrantScreen] DGSM2 integration installed ({patched} hooks).");
+			}
+			catch (System.Exception ex)
+			{
+				DebugConsole.LogWarning($"[ImmigrantScreen] DGSM2 integration skipped: {ex.Message}");
+			}
+		}
+
+		// Positional __0 binds to DGSM's static Prefix(CharacterSelectionController __instance, ...) first arg safely.
+		private static bool DgsmInitializeContainersPrefix(CharacterSelectionController __0, ref bool __result)
+		{
+			if (__0 is HomeCrewScreen)
+			{
+				__result = true;
+				return false;
+			}
+			return true;
+		}
+
+		private static bool DgsmBionicUpgradePrefix()
+		{
+			return !MultiplayerSession.IsClient;
+		}
+
+		private static void DgsmPresetLoadPrefix()
+		{
+			_inDgsmPresetLoad = true;
+		}
+
+		private static System.Exception DgsmPresetLoadFinalizer(System.Exception __exception, bool __result)
+		{
+			_inDgsmPresetLoad = false;
+			if (__exception == null && __result)
+				BroadcastDgsmOptionsIfChanged();
+			return __exception;
+		}
+
+		private static void DgsmCharacterEditedPostfix(object __instance)
+		{
+			if (_inDgsmPresetLoad || __instance == null)
+				return;
+
+			var screen = ImmigrantScreen.instance;
+			if (screen == null || !screen.gameObject.activeInHierarchy || screen.Telepad == null || screen.containers == null)
+				return;
+
+			var dup = _dgsmCharacterHelperDupField?.GetValue(__instance) as CharacterContainer;
+			if (dup == null && __instance is Component comp)
+				dup = comp.GetComponent<CharacterContainer>();
+			if (dup != null && !screen.containers.Contains(dup))
+				return;
+
+			BroadcastDgsmOptionsIfChanged();
+		}
+
+		private static void BroadcastDgsmOptionsIfChanged()
+		{
+			var screen = ImmigrantScreen.instance;
+			if (screen == null || !screen.gameObject.activeInHierarchy || screen.Telepad == null)
+				return;
+
+			int world = screen.Telepad.GetMyWorldId();
+			var locked = GetOptions(world);
+			if (locked != null && ScreenMatchesOptions(screen, locked))
+				return;
+
+			BroadcastReshuffledOptions();
+		}
 
 		static IEnumerator SetMinionDelayed(CharacterContainer container, MinionStartingStats stats, int generation)
 		{
@@ -446,6 +599,7 @@ namespace ONI_Together.Patches.GamePatches
 		{
 			using var _ = Profiler.Scope();
 
+			ImmigrantScreenPatch.EnsureDgsmIntegration();
 			if (telepad == null || __instance.Telepad == null || !WorldImmigration.IsPerWorld) return;
 			if (__instance.Telepad.GetMyWorldId() == telepad.GetMyWorldId()) return;
 

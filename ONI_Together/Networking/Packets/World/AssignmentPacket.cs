@@ -39,8 +39,8 @@ namespace ONI_Together.Networking.Packets.World
 			BuildingNetId = reader.ReadInt32();
 			Cell = reader.ReadInt32();
 			AssigneeNetId = reader.ReadInt32();
-			GroupId = reader.ReadString();
-			SlotInstanceId = reader.ReadString();
+			GroupId = reader.ReadString() ?? "";
+			SlotInstanceId = reader.ReadString() ?? "";
 		}
 
 		public void OnDispatched()
@@ -148,13 +148,13 @@ namespace ONI_Together.Networking.Packets.World
 				AssignableSlotInstance slotInstance = FindSlotInstance(ownables, SlotInstanceId);
 				if (proxy != null)
 				{
-					assignable.Assign(proxy, slotInstance);
+					AssignWithRefresh(assignable, proxy, slotInstance);
 					DebugConsole.Log($"[AssignmentPacket] Assigned {assignable.name} to {minionIdentity.name} via proxy (slot='{SlotInstanceId}')");
 					return;
 				}
 
 				// Try direct assignment if proxy not found
-				assignable.Assign(minionIdentity, slotInstance);
+				AssignWithRefresh(assignable, minionIdentity, slotInstance);
 				DebugConsole.Log($"[AssignmentPacket] Assigned {assignable.name} to {minionIdentity.name} (slot='{SlotInstanceId}')");
 				return;
 			}
@@ -163,12 +163,28 @@ namespace ONI_Together.Networking.Packets.World
 			var storedIdentity = dupeIdentity.gameObject.GetComponent<StoredMinionIdentity>();
 			if (storedIdentity != null)
 			{
-				assignable.Assign(storedIdentity, FindSlotInstance(storedIdentity.GetSoleOwner(), SlotInstanceId));
+				AssignWithRefresh(assignable, storedIdentity, FindSlotInstance(storedIdentity.GetSoleOwner(), SlotInstanceId));
 				DebugConsole.Log($"[AssignmentPacket] Assigned {assignable.name} to stored minion (slot='{SlotInstanceId}')");
 				return;
 			}
 
 			DebugConsole.LogWarning($"[AssignmentPacket] Could not find assignable identity on NetId {AssigneeNetId}");
+		}
+
+		private static void AssignWithRefresh(Assignable assignable, IAssignableIdentity identity, AssignableSlotInstance slotInstance)
+		{
+			if (slotInstance == null)
+			{
+				assignable.Assign(identity);
+				return;
+			}
+
+			assignable.Assign(identity, slotInstance);
+			if (assignable is BionicUpgradeComponent buc)
+			{
+				buc.Trigger(1980521255, null);
+				buc.RefreshStatusItem(null);
+			}
 		}
 
 		private static AssignableSlotInstance FindSlotInstance(Ownables ownables, string slotInstanceId)

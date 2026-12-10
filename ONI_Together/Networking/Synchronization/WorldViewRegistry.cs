@@ -57,6 +57,13 @@ namespace ONI_Together.Networking.Synchronization
         /// <summary>Host: the player left (MultiplayerSession.RemoveConnectedPlayer). LAN ids are reused.</summary>
         public static void Forget(ulong playerId) => Reported.Remove(playerId);
 
+        public static void ResetOnLevelLoad()
+        {
+            Reported.Clear();
+            _lastSentWorld = int.MinValue;
+            _lastSentAt = 0f;
+        }
+
         /// <summary>Client, every frame in a session (WorldStateSyncer.Update).</summary>
         public static void ClientTick()
         {

@@ -52,12 +52,18 @@ namespace ONI_Together.SharedUniverse
 		/// <summary>Opens a scope for <paramref name="worldId"/> when per-world mode runs; returns the value for <see cref="ExitScope"/>.</summary>
 		public static int EnterIfPerWorld(int worldId) => IsPerWorld ? EnterScope(worldId) : NoScope;
 
-		/// <summary>Like <see cref="EnterIfPerWorld"/>, but a world without a timer reads as global UI (active or start world).</summary>
+		/// <summary>
+		/// Opens a scope for a Printerceptor (<c>HijackedHeadquarters</c>): preserves any explicit caller scope
+		/// (e.g., requesting player's home world), otherwise uses <paramref name="worldId"/> directly so an
+		/// unclaimed outer asteroid never falls back to <c>-1</c> and consumes the host's <c>activeWorldId</c> pod.
+		/// </summary>
 		public static int EnterIfTracked(int worldId)
 		{
-			if (!TryGet(out var state))
+			if (!TryGet(out _))
 				return NoScope;
-			return EnterScope(state.Model.IsTracked(worldId) ? worldId : -1);
+			if (_scopeWorld >= 0)
+				return EnterScope(_scopeWorld);
+			return EnterScope(worldId);
 		}
 
 		/// <summary>
@@ -347,6 +353,46 @@ namespace ONI_Together.SharedUniverse
 			}
 
 			public static void Finalizer(int __state) => WorldImmigration.ExitScope(__state);
+		}
+
+		/// <summary>Scope the skill-points-available badge on TelepadSideScreen to the selected pod's world.</summary>
+		[HarmonyPatch(typeof(TelepadSideScreen), "UpdateSkills")]
+		internal static class TelepadSideScreen_UpdateSkills_Scope
+		{
+			public static bool Prefix(TelepadSideScreen __instance)
+			{
+				if (__instance == null || __instance.skillPointsAvailable == null)
+					return true;
+				if (!MultiplayerSession.InActiveSession && !WorldImmigration.IsPerWorld)
+					return true;
+				var pad = __instance.targetTelepad;
+				int targetWorld = pad != null
+					? PerPlayerOwnership.HomeWorldOf(pad.GetMyWorldId())
+					: (ClusterManager.Instance != null ? PerPlayerOwnership.HomeWorldOf(ClusterManager.Instance.activeWorldId) : -1);
+				if (targetWorld < 0)
+					return true;
+
+				bool hasSkillPoints = false;
+				var resumes = global::Components.MinionResumes;
+				if (resumes != null)
+				{
+					for (int i = 0; i < resumes.Count; i++)
+					{
+						var resume = resumes[i];
+						if (resume == null || resume.HasTag(GameTags.Dead))
+							continue;
+						if (PerPlayerOwnership.HomeWorldOf(resume.gameObject.GetMyWorldId()) != targetWorld)
+							continue;
+						if (resume.TotalSkillPointsGained - resume.SkillsMastered > 0)
+						{
+							hasSkillPoints = true;
+							break;
+						}
+					}
+				}
+				__instance.skillPointsAvailable.gameObject.SetActive(hasSkillPoints);
+				return false;
+			}
 		}
 	}
 }

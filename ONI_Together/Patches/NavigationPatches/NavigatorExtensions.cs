@@ -11,11 +11,16 @@ namespace ONI_Together.Patches.Navigation
 		private static readonly FieldInfo tacticField =
 				typeof(Navigator).GetField("tactic", BindingFlags.NonPublic | BindingFlags.Instance);
 
-		private static readonly FieldInfo targetOffsetsField =
-				typeof(Navigator).GetField("<targetOffsets>k__BackingField", BindingFlags.NonPublic | BindingFlags.Instance);
+		private static readonly FieldInfo targetOffsetsBufferField =
+				typeof(Navigator).GetField("targetOffsetsBuffer", BindingFlags.NonPublic | BindingFlags.Instance);
 
 		private static readonly MethodInfo clearReservedCellMethod =
 				typeof(Navigator).GetMethod("ClearReservedCell", BindingFlags.NonPublic | BindingFlags.Instance);
+
+		public static void ResetOnLevelLoad()
+		{
+			canAdvanceMap.Clear();
+		}
 
 		public static bool GetCanAdvance(this Navigator navigator)
 		{
@@ -56,7 +61,17 @@ namespace ONI_Together.Patches.Navigation
 
 			tacticField?.SetValue(navigator, tactic);
 			navigator.target = target;
-			targetOffsetsField?.SetValue(navigator, offsets);
+			if (targetOffsetsBufferField?.GetValue(navigator) is List<CellOffset> buffer)
+			{
+				buffer.Clear();
+				if (offsets != null)
+					buffer.AddRange(offsets);
+			}
+			else if (targetOffsetsBufferField != null)
+			{
+				var list = offsets != null ? new List<CellOffset>(offsets) : new List<CellOffset>();
+				targetOffsetsBufferField.SetValue(navigator, list);
+			}
 			clearReservedCellMethod?.Invoke(navigator, null);
 
 			navigator.SetCanAdvance(true);

@@ -102,6 +102,11 @@ namespace ONI_Together.Networking.Packets.World
 			return true;
 		}
 
+		internal static void ResetOnLevelLoad()
+		{
+			_subscribedGame = null;
+		}
+
 		internal static void RequestAllWhenInGame()
 		{
 			var game = Game.Instance;

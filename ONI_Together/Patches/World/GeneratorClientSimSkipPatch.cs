@@ -60,20 +60,9 @@ namespace ONI_Together.Patches.World
             public static bool Prefix() => !SkipOnClient();
         }
 
-        [HarmonyPatch(typeof(SolarPanel), nameof(SolarPanel.EnergySim200ms), typeof(float))]
-        public static class SolarPanel_EnergySim200ms_Patch
-        {
-            public static bool Prefix(SolarPanel __instance)
-            {
-                if (!SkipOnClient()) return true;
-                if (__instance != null)
-                {
-                    __instance.CheckConnectionStatus();
-                    __instance.operational.SetFlag(Generator.wireConnectedFlag, __instance.CircuitID != ushort.MaxValue);
-                }
-                return false;
-            }
-        }
+        // SolarPanel.EnergySim200ms mutates no world cells or storage, and Generator.GenerateJoules is
+        // already blocked above. Letting SolarPanel.EnergySim200ms run keeps its meter and wattage
+        // status item live on clients.
 
         [HarmonyPatch(typeof(ManualGenerator), nameof(ManualGenerator.EnergySim200ms), typeof(float))]
         public static class ManualGenerator_EnergySim200ms_Patch

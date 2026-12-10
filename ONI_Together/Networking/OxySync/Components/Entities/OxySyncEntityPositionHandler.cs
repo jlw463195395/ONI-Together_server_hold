@@ -31,7 +31,6 @@ namespace ONI_Together.Networking.OxySync.Components
         private const float HEARTBEAT_INTERVAL = 1f;
         // A visual event is never held back longer than this, whatever the buffer estimate says.
         private const long MAX_VISUAL_DELAY_MS = 600;
-        private float _lastSyncReceivedTime;
         private float _lastHeartbeatTime;
         private Vector3 _lastPosition;
 
@@ -74,7 +73,7 @@ namespace ONI_Together.Networking.OxySync.Components
                 InterestGroup = -1;
             }
             _lastHeartbeatTime = Time.unscaledTime;
-            _lastSyncReceivedTime = Time.unscaledTime;
+            _lastAcceptedSnapshotTime = Time.unscaledTime;
             _lastPosition = transform.position;
             _shownFlipX = _netFlipX;
             _shownFlipY = _netFlipY;
@@ -132,7 +131,6 @@ namespace ONI_Together.Networking.OxySync.Components
             {
                 _applyingTimestamp = 0;
             }
-            _lastSyncReceivedTime = Time.unscaledTime;
 
             if (fieldHash == FlipXHash || fieldHash == FlipYHash)
             {
@@ -220,7 +218,7 @@ namespace ONI_Together.Networking.OxySync.Components
 
         protected override bool ShouldRequestPosition()
         {
-            if (Time.unscaledTime - _lastSyncReceivedTime <= STALE_THRESHOLD)
+            if (Time.unscaledTime - _lastAcceptedSnapshotTime <= STALE_THRESHOLD)
                 return false;
             if (!WorldStateSyncer.TryGetLocalViewport(out var viewport, 0))
                 return false;
@@ -277,7 +275,7 @@ namespace ONI_Together.Networking.OxySync.Components
             if (navigator != null)
                 navigator.SetCurrentNavType(navType);
 
-            _lastSyncReceivedTime = Time.unscaledTime;
+            _lastAcceptedSnapshotTime = Time.unscaledTime;
             _lastRequestTime = Time.unscaledTime;
         }
 

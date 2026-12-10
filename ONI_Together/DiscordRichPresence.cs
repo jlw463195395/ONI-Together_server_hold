@@ -64,15 +64,37 @@ namespace ONI_Together
             if (Game.Instance != null)
             {
                 _hasRecordedStartTime = true;
-                Game.Instance.OnSpawnComplete += RefreshAstroid;
-                _activeWorldChangedHandle = Game.Instance.Subscribe((int) GameHashes.ActiveWorldChanged, OnActiveWorldChanged);
+                EnsureGameSubscribed();
             }
 
             App.OnPostLoadScene += OnSceneLoaded;
         }
 
+        private Game _subscribedGame;
+
+        private void EnsureGameSubscribed()
+        {
+            var game = Game.Instance;
+            if (game == _subscribedGame)
+                return;
+            if (_subscribedGame != null)
+            {
+                _subscribedGame.OnSpawnComplete -= RefreshAstroid;
+                if (_activeWorldChangedHandle != -1)
+                    _subscribedGame.Unsubscribe(ref _activeWorldChangedHandle);
+                _subscribedGame = null;
+            }
+            if (game != null)
+            {
+                _subscribedGame = game;
+                game.OnSpawnComplete += RefreshAstroid;
+                _activeWorldChangedHandle = game.Subscribe((int) GameHashes.ActiveWorldChanged, OnActiveWorldChanged);
+            }
+        }
+
         private void OnSceneLoaded()
         {
+            EnsureGameSubscribed();
             if (Game.Instance != null && !_hasRecordedStartTime)
             {
                 _sessionStartTime = System.DateTime.UtcNow;

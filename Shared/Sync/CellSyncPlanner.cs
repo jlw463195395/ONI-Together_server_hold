@@ -8,12 +8,19 @@ namespace Shared.Sync
     /// <summary>When a cell differs enough from what a client was last sent to be sent again.</summary>
     public struct CellDeltaThresholds
     {
+        public const int DefaultDiseaseMinCount = 500;
+        public const float DefaultDiseaseRelative = 0.20f;
+
         /// <summary>Absolute mass floor in kg (the legacy scan's 10 g).</summary>
         public float MassKg;
         /// <summary>Share of the cell's mass that also counts as noise (0 = absolute floor only, as the legacy scan).</summary>
         public float MassRelative;
         /// <summary>Kelvin; 0 = a change of temperature alone is never sent (legacy).</summary>
         public float TemperatureK;
+        /// <summary>Absolute germ count floor; 0 (with DiseaseRelative=0) = disease-only changes are ignored.</summary>
+        public int DiseaseMinCount;
+        /// <summary>Relative germ count threshold (0.20 = 20% of max(old, new)).</summary>
+        public float DiseaseRelative;
 
         public static CellDeltaThresholds Legacy => new CellDeltaThresholds { MassKg = 0.01f };
     }
@@ -32,6 +39,31 @@ namespace Shared.Sync
             if (Math.Abs(mass - shadowMass) > massLimit) return CellDelta.Unreliable;
             if (t.TemperatureK > 0f && mass > 0f && Math.Abs(temperature - shadowTemperature) > t.TemperatureK)
                 return CellDelta.Unreliable;
+            return CellDelta.None;
+        }
+
+        /// <summary>
+        /// Extends <see cref="Classify(ushort,float,float,ushort,float,float,in CellDeltaThresholds)"/> with germ delta
+        /// classification: disease index changes, 0 &lt;-&gt; nonzero transitions, or count deltas exceeding
+        /// max(DiseaseMinCount, DiseaseRelative * max(old, new)) emit an unreliable cell update.
+        /// </summary>
+        public static CellDelta Classify(
+            ushort shadowElement, float shadowMass, float shadowTemperature, byte shadowDiseaseIdx, int shadowDiseaseCount,
+            ushort element, float mass, float temperature, byte diseaseIdx, int diseaseCount,
+            in CellDeltaThresholds t)
+        {
+            var baseDelta = Classify(shadowElement, shadowMass, shadowTemperature, element, mass, temperature, t);
+            if (baseDelta != CellDelta.None) return baseDelta;
+            if (t.DiseaseMinCount <= 0 && t.DiseaseRelative <= 0f) return CellDelta.None;
+
+            int oldCount = shadowDiseaseIdx == byte.MaxValue ? 0 : Math.Max(0, shadowDiseaseCount);
+            int newCount = diseaseIdx == byte.MaxValue ? 0 : Math.Max(0, diseaseCount);
+            if (oldCount == 0 && newCount == 0) return CellDelta.None;
+            if ((oldCount == 0) != (newCount == 0)) return CellDelta.Unreliable;
+            if (diseaseIdx != shadowDiseaseIdx) return CellDelta.Unreliable;
+
+            float diseaseLimit = Math.Max(t.DiseaseMinCount, t.DiseaseRelative * Math.Max(oldCount, newCount));
+            if (Math.Abs(newCount - oldCount) > diseaseLimit) return CellDelta.Unreliable;
             return CellDelta.None;
         }
     }

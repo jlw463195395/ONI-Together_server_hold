@@ -77,6 +77,11 @@ namespace ONI_Together.Patches.Duplicant
 		private const int MaxFrames = 600;
 		private static readonly HashSet<(int, string)> Pending = new HashSet<(int, string)>();
 
+		public static void ResetOnLevelLoad()
+		{
+			Pending.Clear();
+		}
+
 		public static void Schedule(NetworkIdentity identity, string key, System.Action send)
 		{
 			if (identity == null || Game.Instance == null) return;

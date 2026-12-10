@@ -17,7 +17,7 @@ namespace ONI_Together.Networking.Packets.World
 		{
 			if (type == null) return string.Empty;
 			if (!TypeNameCache.TryGetValue(type, out string name))
-				TypeNameCache[type] = name = type.AssemblyQualifiedName ?? string.Empty;
+				TypeNameCache[type] = name = ONI_Together.Networking.Packets.Events.PortableTypeName.Encode(type);
 			return name;
 		}
 
@@ -169,7 +169,7 @@ namespace ONI_Together.Networking.Packets.World
 			Workable workable = null;
 			if (!string.IsNullOrEmpty(TargetTypeName))
 			{
-				var workableType = AccessTools.TypeByName(TargetTypeName);
+				var workableType = ONI_Together.Networking.Packets.Events.PortableTypeName.Resolve(TargetTypeName);
 				if (workableType == null)
 					return false;
 

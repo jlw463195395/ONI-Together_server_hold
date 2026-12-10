@@ -33,13 +33,20 @@ namespace ONI_Together.Networking.Packets.Tools.Sandbox
         {
             using var _ = Profiler.Scope();
 
-            ApplySandboxMode(Enabled);
-            DebugConsole.Log($"[SandboxModePacket] Sandbox mode synchronized: Enabled={Enabled}");
-
             if (MultiplayerSession.IsHost)
             {
-                PacketSender.SendToAllClients(this);
+                // Only the host is authoritative over sandbox mode; reject client toggle requests
+                // and re-sync the host's authoritative state back to the sender.
+                bool hostEnabled = SaveGame.Instance != null && SaveGame.Instance.sandboxEnabled;
+                DebugConsole.LogWarning($"[SandboxModePacket] Rejected client sandbox toggle request (requested={Enabled}, host={hostEnabled})");
+                ulong sender = NetStats.CurrentRxPeer;
+                if (sender != 0 && sender != MultiplayerSession.HostUserID)
+                    PacketSender.SendToPlayer(sender, new SandboxModePacket(hostEnabled));
+                return;
             }
+
+            ApplySandboxMode(Enabled);
+            DebugConsole.Log($"[SandboxModePacket] Sandbox mode synchronized: Enabled={Enabled}");
         }
 
         public static void ApplySandboxMode(bool enabled)
@@ -53,18 +60,7 @@ namespace ONI_Together.Networking.Packets.Tools.Sandbox
             {
                 try
                 {
-                    var m = Game.Instance.GetType().GetMethod("SetSandboxModeActive", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
-                    if (m != null) m.Invoke(Game.Instance, new object[] { enabled });
-                    else
-                    {
-                        var prop = Game.Instance.GetType().GetProperty("SandboxModeActive", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
-                        if (prop != null && prop.CanWrite) prop.SetValue(Game.Instance, enabled);
-                        else
-                        {
-                            var f = Game.Instance.GetType().GetField("sandboxModeActive", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
-                            if (f != null) f.SetValue(Game.Instance, enabled);
-                        }
-                    }
+                    Game.Instance.SandboxModeActive = enabled;
                 } catch { }
             }
 
@@ -73,23 +69,15 @@ namespace ONI_Together.Networking.Packets.Tools.Sandbox
                 SandboxToolParameterMenu.instance.gameObject.SetActive(enabled);
             }
 
-            // Fix client sandbox button not appearing - TopLeftControlScreen holds the actual toggle
+            // Refresh TopLeftControlScreen sandbox toggle state using U60's UpdateSandboxToggleState()
             try
             {
                 var topLeft = UnityEngine.Object.FindFirstObjectByType<TopLeftControlScreen>();
-                if (topLeft != null && topLeft.sandboxToggle != null)
+                if (topLeft != null)
                 {
-                    topLeft.sandboxToggle.gameObject.SetActive(enabled);
-                    try
-                    {
-                        var m = topLeft.GetType().GetMethod("RefreshTitleBar", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
-                        if (m != null) m.Invoke(topLeft, null);
-                    } catch { }
-                }
-                else if (topLeft != null)
-                {
-                    var t = topLeft.transform.Find("SandboxToggle") ?? topLeft.transform.Find("sandboxToggle");
-                    if (t != null) t.gameObject.SetActive(enabled);
+                    if (topLeft.sandboxToggle != null)
+                        topLeft.sandboxToggle.gameObject.SetActive(enabled);
+                    topLeft.UpdateSandboxToggleState();
                 }
             } catch { }
 

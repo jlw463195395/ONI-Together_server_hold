@@ -197,44 +197,59 @@ namespace ONI_Together.SharedUniverse
 		}
 
 		// POI / auto-pilot spawners call Immigration.ApplyDefaultPersonalPriorities BEFORE positioning
-		// the newly spawned minion away from (0,0,0); scope the spawner's own world owner around them.
+		// the newly spawned minion away from (0,0,0); scope the spawner's own world owner and mark
+		// _deliverDepth around them so newly created minions also inherit per-player forbidden consumables.
 		[HarmonyPatch(typeof(CryoTank), nameof(CryoTank.DropContents))]
 		internal static class CryoTank_DropContents_OwnerScope_Patch
 		{
-			public static void Prefix(CryoTank __instance, out (bool Pushed, string Prev) __state)
+			public static void Prefix(CryoTank __instance, out (bool PushedOwner, string Prev, bool PushedDeliver) __state)
 			{
 				__state = default;
+				_deliverDepth++;
+				__state.PushedDeliver = true;
 				if (!PlayerDefaultsState.Active || __instance == null)
 					return;
 				string owner = PerPlayerOwnership.OwnerOf(__instance.gameObject);
 				if (!string.IsNullOrEmpty(owner))
-					__state = (true, PlayerDefaultsState.BeginApplyForOwner(owner));
+				{
+					__state.PushedOwner = true;
+					__state.Prev = PlayerDefaultsState.BeginApplyForOwner(owner);
+				}
 			}
 
-			public static void Finalizer((bool Pushed, string Prev) __state)
+			public static void Finalizer((bool PushedOwner, string Prev, bool PushedDeliver) __state)
 			{
-				if (__state.Pushed)
+				if (__state.PushedOwner)
 					PlayerDefaultsState.EndApplyForOwner(__state.Prev);
+				if (__state.PushedDeliver && _deliverDepth > 0)
+					_deliverDepth--;
 			}
 		}
 
 		[HarmonyPatch(typeof(AutoRocketUtility), nameof(AutoRocketUtility.AddPilot))]
 		internal static class AutoRocketUtility_AddPilot_OwnerScope_Patch
 		{
-			public static void Prefix(RocketControlStation station, out (bool Pushed, string Prev) __state)
+			public static void Prefix(RocketControlStation station, out (bool PushedOwner, string Prev, bool PushedDeliver) __state)
 			{
 				__state = default;
+				_deliverDepth++;
+				__state.PushedDeliver = true;
 				if (!PlayerDefaultsState.Active || station == null)
 					return;
 				string owner = PerPlayerOwnership.OwnerOf(station.gameObject);
 				if (!string.IsNullOrEmpty(owner))
-					__state = (true, PlayerDefaultsState.BeginApplyForOwner(owner));
+				{
+					__state.PushedOwner = true;
+					__state.Prev = PlayerDefaultsState.BeginApplyForOwner(owner);
+				}
 			}
 
-			public static void Finalizer((bool Pushed, string Prev) __state)
+			public static void Finalizer((bool PushedOwner, string Prev, bool PushedDeliver) __state)
 			{
-				if (__state.Pushed)
+				if (__state.PushedOwner)
 					PlayerDefaultsState.EndApplyForOwner(__state.Prev);
+				if (__state.PushedDeliver && _deliverDepth > 0)
+					_deliverDepth--;
 			}
 		}
 
@@ -709,68 +724,146 @@ namespace ONI_Together.SharedUniverse
 			public static void Postfix(DisinfectThresholdDiagram __instance)
 			{
 				_activeDisinfectDiagram = __instance;
+				if (__instance?.toolTip != null)
+				{
+					var originalTooltip = __instance.toolTip.OnToolTip;
+					__instance.toolTip.OnToolTip = () =>
+					{
+						var state = PlayerDefaultsState.Instance;
+						if (state == null || !state.IsPerPlayer)
+							return originalTooltip != null ? originalTooltip() : string.Empty;
+						string owner = ActiveWorldAutoDisinfectOwner();
+						if (string.IsNullOrEmpty(owner))
+							return originalTooltip != null ? originalTooltip() : string.Empty;
+						state.GetAutoDisinfect(owner, out bool enabled, out int minGerms);
+						__instance.toolTip.ClearMultiStringTooltip();
+						if (enabled)
+						{
+							__instance.toolTip.AddMultiStringTooltip(
+								global::STRINGS.UI.OVERLAYS.DISEASE.DISINFECT_THRESHOLD_DIAGRAM.TOOLTIP.ToString()
+									.Replace("{NumberOfGerms}", minGerms.ToString()),
+								null);
+						}
+						else
+						{
+							__instance.toolTip.AddMultiStringTooltip(
+								global::STRINGS.UI.OVERLAYS.DISEASE.DISINFECT_THRESHOLD_DIAGRAM.TOOLTIP_DISABLED.ToString(),
+								null);
+						}
+						return string.Empty;
+					};
+				}
 				SyncDisinfectDiagramFromState(__instance);
+			}
+		}
+
+		[HarmonyPatch(typeof(DisinfectThresholdDiagram), "ReceiveValueFromSlider")]
+		internal static class DisinfectThresholdDiagram_ReceiveValueFromSlider_Patch
+		{
+			public static bool Prefix(DisinfectThresholdDiagram __instance, float new_value)
+			{
+				var state = PlayerDefaultsState.Instance;
+				if (state == null || !state.IsPerPlayer)
+					return true;
+				if (_updatingDisinfectUi)
+					return false;
+				string owner = ActiveWorldAutoDisinfectOwner();
+				if (string.IsNullOrEmpty(owner))
+					return true;
+				if (!TableOwnerUi.CanEditOwner(owner))
+				{
+					SyncDisinfectDiagramFromState(__instance);
+					return false;
+				}
+				int previewGerms = Mathf.RoundToInt(new_value) * 1000;
+				__instance?.inputField?.SetDisplayValue(previewGerms.ToString());
+				return false;
 			}
 		}
 
 		[HarmonyPatch(typeof(DisinfectThresholdDiagram), "OnReleaseHandle")]
 		internal static class DisinfectThresholdDiagram_OnReleaseHandle_Patch
 		{
-			public static void Postfix(DisinfectThresholdDiagram __instance)
+			public static bool Prefix(DisinfectThresholdDiagram __instance)
 			{
 				var state = PlayerDefaultsState.Instance;
-				if (_updatingDisinfectUi || state == null || !state.IsPerPlayer || __instance?.slider == null)
-					return;
+				if (state == null || !state.IsPerPlayer || __instance?.slider == null)
+					return true;
+				if (_updatingDisinfectUi)
+					return false;
 				string owner = ActiveWorldAutoDisinfectOwner();
-				if (string.IsNullOrEmpty(owner)) return;
+				if (string.IsNullOrEmpty(owner))
+					return true;
 				if (!TableOwnerUi.CanEditOwner(owner))
 				{
 					SyncDisinfectDiagramFromState(__instance);
-					return;
+					return false;
 				}
 				int newGerms = Mathf.RoundToInt(__instance.slider.value) * 1000;
+				__instance.inputField?.SetDisplayValue(newGerms.ToString());
 				state.GetAutoDisinfect(owner, out bool enabled, out _);
 				state.SetAutoDisinfect(owner, enabled, newGerms);
+				return false;
 			}
 		}
 
 		[HarmonyPatch(typeof(DisinfectThresholdDiagram), "ReceiveValueFromInput")]
 		internal static class DisinfectThresholdDiagram_ReceiveValueFromInput_Patch
 		{
-			public static void Postfix(DisinfectThresholdDiagram __instance, float new_value)
+			public static bool Prefix(DisinfectThresholdDiagram __instance, float new_value)
 			{
 				var state = PlayerDefaultsState.Instance;
-				if (_updatingDisinfectUi || state == null || !state.IsPerPlayer)
-					return;
+				if (state == null || !state.IsPerPlayer)
+					return true;
+				if (_updatingDisinfectUi)
+					return false;
 				string owner = ActiveWorldAutoDisinfectOwner();
-				if (string.IsNullOrEmpty(owner)) return;
+				if (string.IsNullOrEmpty(owner))
+					return true;
 				if (!TableOwnerUi.CanEditOwner(owner))
 				{
 					SyncDisinfectDiagramFromState(__instance);
-					return;
+					return false;
+				}
+				_updatingDisinfectUi = true;
+				try
+				{
+					if (__instance?.slider != null)
+						__instance.slider.value = new_value / 1000f;
+				}
+				finally
+				{
+					_updatingDisinfectUi = false;
 				}
 				state.GetAutoDisinfect(owner, out bool enabled, out _);
 				state.SetAutoDisinfect(owner, enabled, (int)new_value);
+				return false;
 			}
 		}
 
 		[HarmonyPatch(typeof(DisinfectThresholdDiagram), "OnClickToggle")]
 		internal static class DisinfectThresholdDiagram_OnClickToggle_Patch
 		{
-			public static void Postfix(DisinfectThresholdDiagram __instance, bool new_value)
+			public static bool Prefix(DisinfectThresholdDiagram __instance, bool new_value)
 			{
 				var state = PlayerDefaultsState.Instance;
-				if (_updatingDisinfectUi || state == null || !state.IsPerPlayer)
-					return;
+				if (state == null || !state.IsPerPlayer)
+					return true;
+				if (_updatingDisinfectUi)
+					return false;
 				string owner = ActiveWorldAutoDisinfectOwner();
-				if (string.IsNullOrEmpty(owner)) return;
+				if (string.IsNullOrEmpty(owner))
+					return true;
 				if (!TableOwnerUi.CanEditOwner(owner))
 				{
 					SyncDisinfectDiagramFromState(__instance);
-					return;
+					return false;
 				}
+				if (__instance?.disabledImage != null)
+					__instance.disabledImage.gameObject.SetActive(!new_value);
 				state.GetAutoDisinfect(owner, out _, out int minGerms);
 				state.SetAutoDisinfect(owner, new_value, minGerms);
+				return false;
 			}
 		}
 
@@ -803,16 +896,27 @@ namespace ONI_Together.SharedUniverse
 				__state = default;
 				if (!MultiplayerSession.InActiveSession || __instance == null)
 					return;
-				if (!PerPlayerOwnership.IsOtherPlayersHome(__instance.gameObject.GetMyWorldId()))
+
+				bool isDedicatedHost = SharedUniverseSettings.IsDedicatedServer && MultiplayerSession.IsHost;
+				bool isOtherHome = PerPlayerOwnership.IsOtherPlayersHome(__instance.gameObject.GetMyWorldId());
+
+				// In multiplayer sessions (including Dedicated Server), never allow a LogicAlarm to pause the
+				// entire shared simulation for everyone; also suppress camera zoom for other players' homes / headless host.
+				bool suppressPause = __instance.pauseOnNotify;
+				bool suppressZoom = __instance.zoomOnNotify && (isOtherHome || isDedicatedHost);
+				if (!suppressPause && !suppressZoom)
 					return;
+
 				__state = new SavedAlarmFlags
 				{
 					Suppressed = true,
 					OldPause = __instance.pauseOnNotify,
 					OldZoom = __instance.zoomOnNotify,
 				};
-				__instance.pauseOnNotify = false;
-				__instance.zoomOnNotify = false;
+				if (suppressPause)
+					__instance.pauseOnNotify = false;
+				if (suppressZoom)
+					__instance.zoomOnNotify = false;
 			}
 
 			public static void Finalizer(LogicAlarm __instance, SavedAlarmFlags __state)

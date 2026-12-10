@@ -23,8 +23,8 @@ namespace ONI_Together.Patches.Navigation
 	}
 
 	[HarmonyPatch(typeof(Navigator), nameof(Navigator.GoTo), new[] {
-		typeof(KMonoBehaviour), typeof(CellOffset[]), typeof(NavTactic)
-})]
+		typeof(KMonoBehaviour), typeof(System.Collections.Generic.IReadOnlyList<CellOffset>), typeof(NavTactic)
+	})]
 	public static class Navigator_GoTo_Target_Patch
 	{
 		static bool Prefix(Navigator __instance)

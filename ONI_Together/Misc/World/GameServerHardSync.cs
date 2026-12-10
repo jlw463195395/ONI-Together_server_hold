@@ -85,12 +85,25 @@ namespace ONI_Together.Networking
 				return;
 			}
 
+			int remoteClientCount = 0;
+			foreach (var player in MultiplayerSession.ConnectedPlayers)
+			{
+				if (player.Key != MultiplayerSession.HostUserID)
+					remoteClientCount++;
+			}
+
+			if (remoteClientCount <= 0)
+			{
+				DebugConsole.Log("[HardSync] No remote clients connected; skipping hard sync.");
+				return;
+			}
+
 			ResetCycleCounter();
 
 			ONI_Together.ServerMode.MultiplayerPauseHold.Acquire(Shared.ServerMode.PauseHoldReason.HardSync, "hard sync"); // Pause the game
 			MultiplayerOverlay.Show(STRINGS.UI.MP_OVERLAY.SYNC.HARDSYNC_INPROGRESS);
 
-            numberOfClientsAtTimeOfSync = MultiplayerSession.ConnectedPlayers.Count;
+            numberOfClientsAtTimeOfSync = remoteClientCount;
 			var packet = new HardSyncPacket();
 			PacketSender.SendToAllClients(packet);
 
@@ -103,7 +116,7 @@ namespace ONI_Together.Networking
 			DebugConsole.Log($"[HardSync] Starting hard sync for {numberOfClientsAtTimeOfSync} client(s)...");
 			int generation = ++_generation;
 			_unreadySince.Clear();
-			CoroutineRunner.RunOne(HardSyncCoroutine(consumeDailyUse));
+			CoroutineRunner.RunOne(HardSyncCoroutine(generation, consumeDailyUse));
 			CoroutineRunner.RunOne(ReadyWatchdog(generation));
 		}
 
@@ -156,20 +169,45 @@ namespace ONI_Together.Networking
 			}
 		}
 
-		private static IEnumerator HardSyncCoroutine(bool consumeDailyUse = false)
+		private static IEnumerator HardSyncCoroutine(int generation, bool consumeDailyUse = false)
 		{
 			using var _ = Profiler.Scope();
 
 			hardSyncInProgress = true;
 
-            ReadyManager.MarkAllAsUnready();
-            int fileSize = SaveFileRequestPacket.SendSaveFileToAll();
-            ReadyManager.RefreshScreen(); // Bring up ready screen for host
+			int fileSize = 0;
+			try
+			{
+				ReadyManager.MarkAllAsUnready();
+				fileSize = SaveFileRequestPacket.SendSaveFileToAll();
+			}
+			catch (System.Exception ex)
+			{
+				DebugConsole.LogError($"[HardSync] Failed to send save file for hard sync: {ex}");
+				fileSize = 0;
+			}
+
+			if (fileSize <= 0)
+			{
+				DebugConsole.LogWarning("[HardSync] Hard sync aborted (0 remote clients or save failed); releasing HardSync pause hold and overlay.");
+				_generation++;
+				hardSyncInProgress = false;
+				_unreadySince.Clear();
+				ONI_Together.ServerMode.MultiplayerPauseHold.Release(Shared.ServerMode.PauseHoldReason.HardSync, "hard sync aborted");
+				MultiplayerOverlay.Close();
+				ReadyManager.RefreshReadyState();
+				yield break;
+			}
+
+			ReadyManager.RefreshScreen(); // Bring up ready screen for host
 
 			int chunkSize = SaveHelper.SAVEFILE_CHUNKSIZE_KB * 1024;
 			int chunkCount = Mathf.CeilToInt(fileSize / (float)chunkSize);
 			float estimatedTransferDuration = chunkCount * SaveFileRequestPacket.SAVE_DATA_SEND_DELAY;
 			yield return new WaitForSecondsRealtime(estimatedTransferDuration * numberOfClientsAtTimeOfSync);
+
+			if (generation != _generation)
+				yield break;
 
 			hardSyncDoneThisCycle = consumeDailyUse;
             hardSyncInProgress = false;

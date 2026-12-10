@@ -10,6 +10,8 @@ namespace ONI_Together.Networking.OxySync.Packets
 {
     public class CommandPacket : IPacket
     {
+        private const int MaxArgsBytes = 4 * 1024 * 1024;
+
         public int NetId;
         public int BehaviourId;
         public int MethodHash;
@@ -25,8 +27,9 @@ namespace ONI_Together.Networking.OxySync.Packets
             writer.Write(NetId);
             writer.Write(BehaviourId);
             writer.Write(MethodHash);
-            writer.Write(Args.Length);
-            writer.Write(Args);
+            var args = Args ?? System.Array.Empty<byte>();
+            writer.Write(args.Length);
+            writer.Write(args);
         }
 
         public void Deserialize(BinaryReader reader)
@@ -35,7 +38,11 @@ namespace ONI_Together.Networking.OxySync.Packets
             BehaviourId = reader.ReadInt32();
             MethodHash = reader.ReadInt32();
             int len = reader.ReadInt32();
+            if (len < 0 || len > MaxArgsBytes)
+                throw new InvalidDataException($"[CommandPacket] Invalid args length: {len}");
             Args = reader.ReadBytes(len);
+            if (Args.Length != len)
+                throw new EndOfStreamException($"[CommandPacket] Truncated args: expected {len}, got {Args.Length}");
         }
 
         public void OnDispatched()

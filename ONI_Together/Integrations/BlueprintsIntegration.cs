@@ -9,6 +9,8 @@ using ONI_Together.Networking;
 using ONI_Together.Networking.Components;
 using ONI_Together.Networking.Packets.Tools.Build;
 using ONI_Together.Networking.Packets.Tools.Dig;
+using ONI_Together.Networking.Packets.Tools.Sandbox;
+using ONI_Together.Patches.GamePatches;
 using UnityEngine;
 
 namespace ONI_Together.Integrations
@@ -35,6 +37,9 @@ namespace ONI_Together.Integrations
 
 		public static void Initialize(Harmony harmony)
 		{
+			// Ensure optional DGSM2 integration initializes at OnAllModsLoaded even when Blueprints is absent.
+			ImmigrantScreenPatch.InitializeDgsmIntegration(harmony);
+
 			if (_initialized || harmony == null)
 				return;
 
@@ -106,7 +111,10 @@ namespace ONI_Together.Integrations
 					var m = digVisual.GetMethod("TryUse", AnyInstance, null, new[] { typeof(int) }, null);
 					if (m != null)
 					{
-						harmony.Patch(m, postfix: new HarmonyMethod(typeof(BlueprintsIntegration), nameof(DigVisualTryUsePostfix)));
+						harmony.Patch(
+							m,
+							prefix: new HarmonyMethod(typeof(BlueprintsIntegration), nameof(DigVisualTryUsePrefix)),
+							postfix: new HarmonyMethod(typeof(BlueprintsIntegration), nameof(DigVisualTryUsePostfix)));
 						patched++;
 					}
 				}
@@ -152,7 +160,51 @@ namespace ONI_Together.Integrations
 		private static void TileVisualTryUsePostfix(object __instance, int cellParam, bool __result)
 		{
 			if (!__result) return;
-			SyncBuildingOrTile(_tileConfigField?.GetValue(__instance), cellParam);
+			var cfg = _tileConfigField?.GetValue(__instance);
+			ApplyLocalTilePriority(cfg, cellParam);
+			SyncBuildingOrTile(cfg, cellParam);
+		}
+
+		// Blueprints.TileVisual.TryUse does not set Prioritizable.SetMasterPriority locally (unlike BuildingVisual/UtilityVisual/DigVisual),
+		// causing local client tile sites to diverge from the ToolScopes.CurrentToolPriority() synced to the host.
+		private static void ApplyLocalTilePriority(object cfg, int cell)
+		{
+			try
+			{
+				if (cfg == null || IsInstantBuild() || !Grid.IsValidCell(cell))
+					return;
+				var def = _cfgDefProp?.GetValue(cfg) as BuildingDef;
+				if (def == null)
+					return;
+				GameObject placed = null;
+				if (def.ReplacementLayer != ObjectLayer.NumLayers)
+				{
+					var rep = Grid.Objects[cell, (int)def.ReplacementLayer];
+					if (rep != null && rep.GetComponent<Constructable>() != null)
+						placed = rep;
+				}
+				if (placed == null && def.TileLayer != ObjectLayer.NumLayers)
+				{
+					var tile = Grid.Objects[cell, (int)def.TileLayer];
+					if (tile != null && tile.GetComponent<Constructable>() != null)
+						placed = tile;
+				}
+				if (placed == null)
+				{
+					var obj = Grid.Objects[cell, (int)def.ObjectLayer];
+					if (obj != null && obj.GetComponent<Constructable>() != null)
+						placed = obj;
+				}
+				if (placed != null && placed.TryGetComponent<Prioritizable>(out var prioritizable))
+				{
+					using (CommandGuards.Apply())
+						prioritizable.SetMasterPriority(ToolScopes.CurrentToolPriority());
+				}
+			}
+			catch (Exception ex)
+			{
+				DebugConsole.LogWarning($"[BlueprintsIntegration] ApplyLocalTilePriority failed at cell {cell}: {ex.Message}");
+			}
 		}
 
 		private static void SyncBuildingOrTile(object cfg, int cell)
@@ -265,11 +317,42 @@ namespace ONI_Together.Integrations
 			path.Add(new BaseUtilityBuildTool.PathNode { cell = cell, valid = true });
 		}
 
+		private static bool DigVisualTryUsePrefix(int cellParam, ref bool __result)
+		{
+			try
+			{
+				if (!MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient || CommandGuards.Applying || !IsInstantBuild())
+					return true;
+
+				// Prevent clients from locally running WorldDamage.Instance.DestroyCell out-of-sync with the host.
+				if (SaveGame.Instance != null && SaveGame.Instance.sandboxEnabled && Grid.IsValidCell(cellParam) && Grid.Solid[cellParam])
+				{
+					PacketSender.SendToAllOtherPeers(SandboxToolPacket.Capture(SandboxToolAction.Destroy, cellParam, 0));
+					__result = true;
+				}
+				else
+				{
+					__result = false;
+				}
+				return false;
+			}
+			catch (Exception ex)
+			{
+				DebugConsole.LogWarning($"[BlueprintsIntegration] DigVisualTryUsePrefix failed at cell {cellParam}: {ex.Message}");
+				return true;
+			}
+		}
+
 		private static void DigVisualTryUsePostfix(int cellParam, bool __result)
 		{
 			try
 			{
 				if (!__result || !MultiplayerSession.InActiveSession || DiggablePacket.ProcessingIncoming || CommandGuards.Applying || !Grid.IsValidCell(cellParam))
+					return;
+
+				// Instant-build dig destroys cells directly via WorldDamage.DestroyCell (host broadcasts DigCompletePacket;
+				// clients route via DigVisualTryUsePrefix). Never send a normal DigPlacer order for instant digs.
+				if (IsInstantBuild())
 					return;
 
 				if (MultiplayerSession.IsClient)

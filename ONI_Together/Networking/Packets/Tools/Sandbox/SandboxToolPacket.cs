@@ -122,13 +122,23 @@ namespace ONI_Together.Networking.Packets.Tools.Sandbox
         {
             using var _ = Profiler.Scope();
 
+            if (SaveGame.Instance == null || !SaveGame.Instance.sandboxEnabled)
+            {
+                if (MultiplayerSession.IsHost)
+                    DebugConsole.LogWarning($"[SandboxTool] Rejected {Action} at cell {Cell}: sandbox mode is disabled.");
+                return;
+            }
+
             if (!Grid.IsValidCell(Cell) || SandboxToolParameterMenu.instance?.settings == null)
                 return;
 
             ProcessingIncoming = true;
             try
             {
-                ExecuteNativeTool();
+                using (ONI_Together.Commands.ToolScopes.ActiveWorldOf(Cell))
+                {
+                    ExecuteNativeTool();
+                }
             }
             catch (Exception exception)
             {

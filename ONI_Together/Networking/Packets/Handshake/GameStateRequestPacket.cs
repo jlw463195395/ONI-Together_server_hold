@@ -19,6 +19,9 @@ namespace ONI_Together.Networking.Packets.Handshake
 			ClientId = steamID;
 		}
 
+		private const int MaxDlcCount = 128;
+		private const int MaxModCount = 4096;
+
 		public ulong ClientId;
 		public HashSet<string> ActiveDlcIds = [];
 		public List<ulong> ActiveModIds = [];
@@ -48,15 +51,21 @@ namespace ONI_Together.Networking.Packets.Handshake
 			using var _ = Profiler.Scope();
 
 			writer.Write(ClientId);
-			writer.Write(ActiveDlcIds.Count);
-			foreach (var id in ActiveDlcIds)
+			writer.Write(ActiveDlcIds != null ? ActiveDlcIds.Count : 0);
+			if (ActiveDlcIds != null)
 			{
-				writer.Write(id);
+				foreach (var id in ActiveDlcIds)
+				{
+					writer.Write(id ?? string.Empty);
+				}
 			}
-			writer.Write(ActiveModIds.Count);
-			foreach (var id in ActiveModIds)
+			writer.Write(ActiveModIds != null ? ActiveModIds.Count : 0);
+			if (ActiveModIds != null)
 			{
-				writer.Write(id);
+				foreach (var id in ActiveModIds)
+				{
+					writer.Write(id);
+				}
 			}
 
 			writer.Write(ProtocolVersion);
@@ -74,6 +83,8 @@ namespace ONI_Together.Networking.Packets.Handshake
 
 			ClientId = reader.ReadUInt64();
 			int count = reader.ReadInt32();
+			if (count < 0 || count > MaxDlcCount)
+				throw new InvalidDataException($"[GameStateRequestPacket] Invalid DLC count: {count}");
 			ActiveDlcIds = new HashSet<string>(count);
 			for (int i = 0; i < count; i++)
 			{
@@ -81,6 +92,8 @@ namespace ONI_Together.Networking.Packets.Handshake
 			}
 
 			count = reader.ReadInt32();
+			if (count < 0 || count > MaxModCount)
+				throw new InvalidDataException($"[GameStateRequestPacket] Invalid mod count: {count}");
 			ActiveModIds = new List<ulong>(count);
 			for (int i = 0; i < count; i++)
 			{

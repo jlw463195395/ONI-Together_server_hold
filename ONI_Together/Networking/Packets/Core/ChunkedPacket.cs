@@ -10,6 +10,7 @@ namespace ONI_Together.Networking.Packets.Core
 	{
 		private const int MaxTotalChunks = 4096;
 		private const int MaxChunkBytes = 512 * 1024;
+		private const long MaxReassembledBytes = 64L * 1024 * 1024;
 		private const float StaleTimeoutSeconds = 15f;
 		private const float EvictIntervalSeconds = 5f;
 
@@ -22,6 +23,7 @@ namespace ONI_Together.Networking.Packets.Core
 		{
 			public byte[][] Chunks;
 			public int ReceivedCount;
+			public long AccumulatedBytes;
 			public float LastTouched;
 		}
 
@@ -56,8 +58,9 @@ namespace ONI_Together.Networking.Packets.Core
 			writer.Write(SequenceId);
 			writer.Write(ChunkIndex);
 			writer.Write(TotalChunks);
-			writer.Write(ChunkData.Length);
-			writer.Write(ChunkData);
+			var data = ChunkData ?? System.Array.Empty<byte>();
+			writer.Write(data.Length);
+			writer.Write(data);
 		}
 
 		public void Deserialize(BinaryReader reader)
@@ -106,7 +109,20 @@ namespace ONI_Together.Networking.Packets.Core
 			}
 
 			if (entry.Chunks[ChunkIndex] == null)
+			{
 				entry.ReceivedCount++;
+				entry.AccumulatedBytes += ChunkData.Length;
+			}
+			else
+			{
+				entry.AccumulatedBytes += ChunkData.Length - entry.Chunks[ChunkIndex].Length;
+			}
+			if (entry.AccumulatedBytes > MaxReassembledBytes)
+			{
+				_pendingChunks.Remove(key);
+				DebugConsole.LogWarning($"[ChunkedPacket] Dropping oversized chunked assembly ({entry.AccumulatedBytes} bytes > {MaxReassembledBytes}) from peer {key.CurrentRxPeer}");
+				return;
+			}
 			entry.Chunks[ChunkIndex] = ChunkData;
 			entry.LastTouched = now;
 
@@ -115,12 +131,21 @@ namespace ONI_Together.Networking.Packets.Core
 
 			_pendingChunks.Remove(key);
 
-			int totalSize = 0;
+			long totalSize = 0;
 			var chunks = entry.Chunks;
 			for (int i = 0; i < chunks.Length; i++)
+			{
+				if (chunks[i] == null)
+					return;
 				totalSize += chunks[i].Length;
+				if (totalSize > MaxReassembledBytes)
+				{
+					DebugConsole.LogWarning($"[ChunkedPacket] Dropping oversized reassembled packet ({totalSize} bytes > {MaxReassembledBytes}) from peer {key.CurrentRxPeer}");
+					return;
+				}
+			}
 
-			byte[] fullData = new byte[totalSize];
+			byte[] fullData = new byte[(int)totalSize];
 			int offset = 0;
 			for (int i = 0; i < chunks.Length; i++)
 			{

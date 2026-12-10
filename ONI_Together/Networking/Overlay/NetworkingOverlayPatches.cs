@@ -301,6 +301,7 @@ namespace ONI_Together.Networking.Overlay
 		[HarmonyPatch(typeof(HoverTextDrawer), nameof(HoverTextDrawer.EndDrawing))]
 		public static class HoverTextDrawer_EndDrawing_Patch
 		{
+			[HarmonyPriority(Priority.High)]
 			internal static void Prefix(HoverTextDrawer __instance)
 			{
 				var simView = SimDebugView.Instance;

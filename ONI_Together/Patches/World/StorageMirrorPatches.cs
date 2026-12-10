@@ -1,6 +1,8 @@
 using HarmonyLib;
 using ONI_Together.DebugTools;
 using ONI_Together.Networking;
+using ONI_Together.Networking.Components;
+using ONI_Together.Networking.Packets.World;
 using ONI_Together.Networking.Synchronization;
 using System.Collections.Generic;
 using System.Reflection;
@@ -15,6 +17,44 @@ namespace ONI_Together.Patches.World
 	[HarmonyPatch]
 	internal static class StorageMirrorPatches
 	{
+		private static readonly List<Storage> StorageIndexScratch = new List<Storage>(4);
+
+		private static byte ResolveStorageIndex(Storage storage)
+		{
+			if (storage == null || storage.gameObject == null) return 0;
+			StorageIndexScratch.Clear();
+			storage.gameObject.GetComponents(StorageIndexScratch);
+			int idx = StorageIndexScratch.IndexOf(storage);
+			StorageIndexScratch.Clear();
+			return idx > 0 && idx <= byte.MaxValue ? (byte)idx : (byte)0;
+		}
+
+		private static void BroadcastMergedItemState(Storage storage, GameObject itemGo, PrimaryElement pe, bool hidePopups)
+		{
+			if (storage == null || itemGo == null || pe == null || pe.Mass <= 0f) return;
+			if (storage.GetComponent<MinionIdentity>() != null) return;
+			var storageIdentity = storage.GetExistingNetIdentity() ?? storage.GetNetIdentity();
+			if (storageIdentity == null || storageIdentity.NetId == 0) return;
+			var itemIdentity = itemGo.GetExistingNetIdentity();
+			if (itemIdentity == null || itemIdentity.NetId == 0) return;
+
+			PacketSender.SendToAllClients(new StorageItemPacket
+			{
+				NetId = itemIdentity.NetId,
+				StorageNetId = storageIdentity.NetId,
+				StorageIndex = ResolveStorageIndex(storage),
+				FxPrefix = Storage.FXPrefix.Delivered,
+				DoDiseaseTransfer = false,
+				ConsumedPrefabHash = hidePopups ? 0 : itemGo.PrefabID().GetHashCode(),
+				ConsumedAmount = pe.Mass,
+				CanCreateOnClient = false,
+				IsElement = true,
+				Temperature = pe.Temperature,
+				DiseaseIndex = pe.DiseaseIdx,
+				DiseaseCount = pe.DiseaseCount,
+			});
+		}
+
 		[HarmonyPatch(typeof(Storage), "OnSpawn")]
 		[HarmonyPostfix]
 		private static void Spawned(Storage __instance)
@@ -59,6 +99,70 @@ namespace ONI_Together.Patches.World
 		private static void Removed(Storage __instance)
 		{
 			if (MultiplayerSession.IsHostInSession && __instance != null) EntityReconciler.MarkChanged(Grid.PosToCell(__instance));
+		}
+
+		/// <summary>
+		/// Storage.TryTransferPartialChunkByMerge mutates source and destination stored chunks in place,
+		/// bypassing Store/Remove/EntitySplitter.Split. Block locally on clients; on host mark both
+		/// storage cells dirty in EntityReconciler and push updated mass/temp/disease immediately.
+		/// </summary>
+		[HarmonyPatch(typeof(Storage), "TryTransferPartialChunkByMerge",
+			new[] { typeof(Storage), typeof(GameObject), typeof(PrimaryElement), typeof(float), typeof(bool), typeof(bool) })]
+		[HarmonyPrefix]
+		private static bool TryTransferPartialChunkByMergePrefix(ref bool __result)
+		{
+			if (MultiplayerSession.IsClient
+				&& MultiplayerSession.InActiveSession
+				&& StorageReconciler.BlockLocalCreation
+				&& StorageReconciler.Applying <= 0)
+			{
+				__result = false;
+				return false;
+			}
+			return true;
+		}
+
+		[HarmonyPatch(typeof(Storage), "TryTransferPartialChunkByMerge",
+			new[] { typeof(Storage), typeof(GameObject), typeof(PrimaryElement), typeof(float), typeof(bool), typeof(bool) })]
+		[HarmonyPostfix]
+		private static void TryTransferPartialChunkByMergePostfix(
+			Storage __instance,
+			Storage dest_storage,
+			GameObject source_go,
+			PrimaryElement source_pe,
+			bool hide_popups,
+			bool __result)
+		{
+			if (!MultiplayerSession.IsHostInSession || !__result)
+				return;
+
+			if (__instance != null)
+				EntityReconciler.MarkChanged(Grid.PosToCell(__instance));
+			if (dest_storage != null)
+				EntityReconciler.MarkChanged(Grid.PosToCell(dest_storage));
+
+			if (ONI_Together.SharedUniverse.PodMailService.MovingItems > 0)
+				return;
+
+			// Sync the reduced source chunk silently (no spurious "+delivered" PopFX).
+			if (__instance != null && source_go != null && !source_go.IsNullOrDestroyed() && source_pe != null)
+				BroadcastMergedItemState(__instance, source_go, source_pe, hidePopups: true);
+
+			// Sync the absorbing destination chunk in dest_storage.
+			if (dest_storage != null && source_pe != null && dest_storage.items != null)
+			{
+				SimHashes elementId = source_pe.ElementID;
+				for (int i = 0; i < dest_storage.items.Count; i++)
+				{
+					var destGo = dest_storage.items[i];
+					if (destGo == null || destGo.IsNullOrDestroyed()) continue;
+					if (destGo.TryGetComponent<PrimaryElement>(out var destPe) && destPe.ElementID == elementId)
+					{
+						BroadcastMergedItemState(dest_storage, destGo, destPe, hide_popups);
+						break;
+					}
+				}
+			}
 		}
 
 		/// <summary>

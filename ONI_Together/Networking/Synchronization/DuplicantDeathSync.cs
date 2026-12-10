@@ -18,6 +18,9 @@ namespace ONI_Together.Networking.Synchronization
 
 		private static float _nextRoster;
 		private static GameObject _runner;
+		private static bool _applyingFromHost;
+
+		internal static bool IsApplyingFromHost => _applyingFromHost;
 
 		internal static string Describe() =>
 			$"sent={Sent} roster={RosterSent} applied={Applied} skipped={Skipped} missing={Missing} blocked={Blocked}";
@@ -34,7 +37,13 @@ namespace ONI_Together.Networking.Synchronization
 		{
 			try
 			{
-				if (!MultiplayerSession.IsHostInSession || smi == null || !smi.IsDuplicant)
+				if (!MultiplayerSession.IsHostInSession || smi == null)
+					return;
+
+				bool isDuplicant = smi.IsDuplicant;
+				bool isCritter = !isDuplicant && smi.gameObject != null
+					&& (smi.gameObject.GetComponent<CreatureBrain>() != null || smi.gameObject.HasTag(GameTags.Creature));
+				if (!isDuplicant && !isCritter)
 					return;
 
 				var identity = smi.gameObject.GetExistingNetIdentity();
@@ -124,11 +133,13 @@ namespace ONI_Together.Networking.Synchronization
 					}
 
 					var go = identity.gameObject;
-					if (go.GetComponent<MinionIdentity>() == null)
+					bool isMinion = go.GetComponent<MinionIdentity>() != null;
+					bool isCritter = !isMinion && (go.GetComponent<CreatureBrain>() != null || go.HasTag(GameTags.Creature));
+					if (!isMinion && !isCritter)
 						continue;
 
 					var smi = go.GetSMI<DeathMonitor.Instance>();
-					if (smi == null || smi.IsDead())
+					if (smi == null)
 					{
 						Skipped++;
 						continue;
@@ -137,8 +148,35 @@ namespace ONI_Together.Networking.Synchronization
 					var death = (!string.IsNullOrEmpty(deathId) ? Db.Get().Deaths.TryGet(deathId) : null)
 						?? Db.Get().Deaths.Generic;
 
-					smi.sm.death.Set(death, smi, true);
-					smi.GoTo(smi.sm.die);
+					if (isMinion || smi.IsDuplicant)
+					{
+						if (smi.IsDead())
+						{
+							Skipped++;
+							continue;
+						}
+						smi.sm.death.Set(death, smi, true);
+						smi.GoTo(smi.sm.die);
+					}
+					else
+					{
+						if (go.HasTag(GameTags.Dead) || smi.IsInsideState(smi.sm.dead_creature))
+						{
+							Skipped++;
+							continue;
+						}
+						_applyingFromHost = true;
+						try
+						{
+							smi.Kill(death);
+							smi.GoTo(smi.sm.dead_creature);
+						}
+						finally
+						{
+							_applyingFromHost = false;
+						}
+					}
+
 					Applied++;
 					DebugConsole.Log($"[DuplicantDeathSync] Applied death to {go.GetProperName()} netId={netId} ({death.Id})");
 				}
@@ -166,7 +204,7 @@ namespace ONI_Together.Networking.Synchronization
 		[HarmonyPrefix]
 		private static bool PrefixKill(DeathMonitor.Instance __instance)
 		{
-			if (MultiplayerSession.IsClient && MultiplayerSession.InActiveSession && __instance != null)
+			if (MultiplayerSession.IsClient && MultiplayerSession.InActiveSession && !DuplicantDeathSync.IsApplyingFromHost && __instance != null)
 			{
 				DuplicantDeathSync.Blocked++;
 				return false;
@@ -174,11 +212,22 @@ namespace ONI_Together.Networking.Synchronization
 			return true;
 		}
 
+		// Critters transition dying_creature -> dead_creature and never invoke ApplyDeath; broadcast critter
+		// death from host Kill() so clients transition to dead_creature instead of standing alive forever.
+		[HarmonyPatch(typeof(DeathMonitor.Instance), nameof(DeathMonitor.Instance.Kill))]
+		[HarmonyPostfix]
+		private static void PostfixKill(DeathMonitor.Instance __instance)
+		{
+			if (__instance != null && !__instance.IsDuplicant)
+				DuplicantDeathSync.OnDeathApplied(__instance);
+		}
+
 		[HarmonyPatch(typeof(DeathMonitor.Instance), nameof(DeathMonitor.Instance.ApplyDeath))]
 		[HarmonyPostfix]
 		private static void PostfixApplyDeath(DeathMonitor.Instance __instance)
 		{
-			DuplicantDeathSync.OnDeathApplied(__instance);
+			if (__instance != null && __instance.IsDuplicant)
+				DuplicantDeathSync.OnDeathApplied(__instance);
 		}
 	}
 }

@@ -256,8 +256,15 @@ namespace ONI_Together.Commands
 						continue;
 					var def = Assets.GetBuildingDef(order.PrefabId);
 					// One site can be listed for several layers or cells; SitePlacer also refuses a second placement this frame.
-					if (def != null && Grid.IsValidCell(origin) && SitePlacer.State(def, origin, def.ObjectLayer, order.Orientation, out _) == 0)
-						SitePlacer.Place(def, origin, order, out _, out _);
+					if (def != null && Grid.IsValidCell(origin))
+					{
+						bool isReplacement = def.ReplacementLayer != ObjectLayer.NumLayers && layer == (int)def.ReplacementLayer;
+						bool canRestore = isReplacement
+							? Grid.Objects[origin, (int)def.ReplacementLayer] == null
+							: SitePlacer.State(def, origin, def.ObjectLayer, order.Orientation, out _) == 0;
+						if (canRestore)
+							SitePlacer.Place(def, origin, order, out _, out _);
+					}
 				}
 			}
 
@@ -287,9 +294,36 @@ namespace ONI_Together.Commands
 		{
 			if (go == null)
 				return;
+			int cell = Grid.PosToCell(go);
 			var building = go.GetComponent<Building>();
 			var layer = building != null && building.Def != null ? building.Def.ObjectLayer : ObjectLayer.Building;
-			CommandClient.SendNow(PlayerCommandKind.BuildingAction, System.Array.Empty<byte>(), Grid.PosToCell(go), Data(netId, action, layer));
+			if (Grid.IsValidCell(cell) && building != null && building.Def != null)
+			{
+				var def = building.Def;
+				if (def.ReplacementLayer != ObjectLayer.NumLayers && Grid.Objects[cell, (int)def.ReplacementLayer] == go)
+				{
+					layer = def.ReplacementLayer;
+				}
+				else if (Grid.Objects[cell, (int)layer] != go)
+				{
+					for (int l = 0; l < CellMasks.Layers; l++)
+					{
+						if (Grid.Objects[cell, l] == go)
+						{
+							layer = (ObjectLayer)l;
+							break;
+						}
+					}
+					if (Grid.Objects[cell, (int)layer] != go && SitePlacer.IsBridgeRule(def.BuildLocationRule))
+					{
+						if (def.BuildLocationRule == BuildLocationRule.WireBridge || def.BuildLocationRule == BuildLocationRule.HighWattBridgeTile)
+							layer = ObjectLayer.WireConnectors;
+						else if (def.BuildLocationRule == BuildLocationRule.Conduit && def.InputConduitType != ConduitType.None)
+							layer = Grid.GetObjectLayerForConduitType(def.InputConduitType);
+					}
+				}
+			}
+			CommandClient.SendNow(PlayerCommandKind.BuildingAction, System.Array.Empty<byte>(), cell, Data(netId, action, layer));
 		}
 
 		public static byte[] Data(int netId, BuildingActionKind action, ObjectLayer layer)
@@ -310,14 +344,28 @@ namespace ONI_Together.Commands
 			layer = reader.ReadInt32();
 		}
 
-		/// <summary>The object by NetId, else whatever sits on its layer at the cell.</summary>
+		/// <summary>The object by NetId, else whatever sits on its layer at the cell (with 4-neighbor fallback for bridges).</summary>
 		private static GameObject Find(int cell, byte[] data)
 		{
 			ReadData(data, out int netId, out _, out int layer);
 			if (netId != 0 && NetworkIdentityRegistry.TryGetGameObject(netId, out var go) && go != null)
 				return go;
-			if (Grid.IsValidCell(cell) && layer >= 0 && layer < CellMasks.Layers)
-				return Grid.Objects[cell, layer];
+			if (!Grid.IsValidCell(cell) || layer < 0 || layer >= CellMasks.Layers)
+				return null;
+			var direct = Grid.Objects[cell, layer];
+			if (direct != null)
+				return direct;
+			// 3x1 bridges do not occupy their middle origin cell; probe the 4 cardinal port cells matching this origin.
+			int[] neighbors = { Grid.CellLeft(cell), Grid.CellRight(cell), Grid.CellAbove(cell), Grid.CellBelow(cell) };
+			for (int i = 0; i < neighbors.Length; i++)
+			{
+				int n = neighbors[i];
+				if (!Grid.IsValidCell(n))
+					continue;
+				var cand = Grid.Objects[n, layer];
+				if (cand != null && Grid.PosToCell(cand) == cell)
+					return cand;
+			}
 			return null;
 		}
 

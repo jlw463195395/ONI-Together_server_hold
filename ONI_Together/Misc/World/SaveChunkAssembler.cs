@@ -13,9 +13,11 @@ namespace ONI_Together.Misc.World
 	public static class SaveChunkAssembler
 	{
 		public static bool isDownloading = false;
+		public static bool IsExpectingTransfer = false;
 
 		private class InProgressSave
 		{
+			public string TransferId;
 			public byte[] Data;
 			public int TotalSize;
 			public int ChunkSize;
@@ -26,10 +28,11 @@ namespace ONI_Together.Misc.World
 			public int MissingChunkRequestCount = 0;
 			public int LastReportedProgress = -1;  // Last percentage sent to host
 
-			public InProgressSave(int totalSize, int chunkSize)
+			public InProgressSave(int totalSize, int chunkSize, string transferId)
 			{
 				using var _ = Profiler.Scope();
 
+				TransferId = transferId;
 				TotalSize = totalSize;
 				ChunkSize = chunkSize;
 				TotalChunks = (int)Math.Ceiling((double)totalSize / chunkSize);
@@ -93,9 +96,15 @@ namespace ONI_Together.Misc.World
 		{
 			InProgress.Clear();
 			isDownloading = false;
+			IsExpectingTransfer = false;
 		}
 
 		public static void ReceiveChunk(SaveFileChunkPacket chunk)
+		{
+			ReceiveChunk(chunk, null);
+		}
+
+		public static void ReceiveChunk(SaveFileChunkPacket chunk, string transferId)
 		{
 			using var _ = Profiler.Scope();
 
@@ -107,7 +116,11 @@ namespace ONI_Together.Misc.World
 				return;
 			}
 
-			if (!InProgress.TryGetValue(chunk.FileName, out var save) || save.TotalSize != chunk.TotalSize)
+			bool needNew = !InProgress.TryGetValue(chunk.FileName, out var save)
+				|| save.TotalSize != chunk.TotalSize
+				|| (!string.IsNullOrEmpty(transferId) && !string.Equals(save.TransferId, transferId, StringComparison.Ordinal));
+
+			if (needNew)
 			{
 				// Use the fixed protocol chunk size so an out-of-order short final chunk never corrupts TotalChunks/chunkIndex.
 				int defaultChunkSize = SaveHelper.SAVEFILE_CHUNKSIZE_KB * 1024;
@@ -116,9 +129,9 @@ namespace ONI_Together.Misc.World
 					: (chunk.TotalSize > defaultChunkSize ? defaultChunkSize : chunk.Chunk.Length);
 				if (chunkSize <= 0)
 					chunkSize = defaultChunkSize;
-				save = new InProgressSave(chunk.TotalSize, chunkSize);
+				save = new InProgressSave(chunk.TotalSize, chunkSize, transferId);
 				InProgress[chunk.FileName] = save;
-				DebugConsole.Log($"[ChunkAssembler] Starting download of '{chunk.FileName}' ({Utils.FormatBytes(chunk.TotalSize)}) in {save.TotalChunks} chunks (chunkSize={chunkSize})");
+				DebugConsole.Log($"[ChunkAssembler] Starting download of '{chunk.FileName}' ({Utils.FormatBytes(chunk.TotalSize)}) in {save.TotalChunks} chunks (chunkSize={chunkSize}, transferId={transferId ?? "none"})");
 
 				// Send initial progress (0%) to host
 				SendProgressToHost(chunk.FileName, 0, save.TotalChunks, 0);
@@ -197,6 +210,7 @@ namespace ONI_Together.Misc.World
 
 				InProgress.Remove(chunk.FileName);
 				isDownloading = false;
+				IsExpectingTransfer = false;
 
 				var fullSave = new WorldSave(chunk.FileName, save.Data);
 				CoroutineRunner.RunOne(DelayedLoad(fullSave));

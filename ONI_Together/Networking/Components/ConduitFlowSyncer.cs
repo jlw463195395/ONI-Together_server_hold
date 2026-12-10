@@ -52,25 +52,82 @@ namespace ONI_Together.Networking.Components
 		private bool _initialized;
 		private float _initializationTime;
 
-		// Shadow grids: track last-broadcast state per cell, per conduit type,
-		// so delta ticks only send actual changes. Sized to Grid.CellCount on
-		// first use. Force-refresh ticks ignore these and emit everything.
-		private int[] _shadowGasElement;
-		private float[] _shadowGasMass;
-		private float[] _shadowGasTemp;
-		private byte[] _shadowGasDirection;
-		private int[] _shadowLiquidElement;
-		private float[] _shadowLiquidMass;
-		private float[] _shadowLiquidTemp;
-		private byte[] _shadowLiquidDirection;
+		// Dense pipe-cell slot map: maps only cells that actually have gas or liquid pipes
+		// into compact indices [0.._pipeSlotCount), keeping per-client shadows ~200 KB instead of ~5 MB.
+		private sealed class ClientConduitShadow
+		{
+			public int[] GasElement;
+			public float[] GasMass;
+			public float[] GasTemp;
+			public byte[] GasDirection;
+			public int[] LiquidElement;
+			public float[] LiquidMass;
+			public float[] LiquidTemp;
+			public byte[] LiquidDirection;
+
+			public ClientConduitShadow(int capacity)
+			{
+				Allocate(capacity);
+			}
+
+			private void Allocate(int capacity)
+			{
+				GasElement = new int[capacity];
+				GasMass = new float[capacity];
+				GasTemp = new float[capacity];
+				GasDirection = new byte[capacity];
+				LiquidElement = new int[capacity];
+				LiquidMass = new float[capacity];
+				LiquidTemp = new float[capacity];
+				LiquidDirection = new byte[capacity];
+			}
+
+			public void EnsureCapacity(int minCapacity)
+			{
+				if (GasElement.Length >= minCapacity)
+					return;
+				int newCap = GasElement.Length;
+				while (newCap < minCapacity)
+					newCap *= 2;
+				Array.Resize(ref GasElement, newCap);
+				Array.Resize(ref GasMass, newCap);
+				Array.Resize(ref GasTemp, newCap);
+				Array.Resize(ref GasDirection, newCap);
+				Array.Resize(ref LiquidElement, newCap);
+				Array.Resize(ref LiquidMass, newCap);
+				Array.Resize(ref LiquidTemp, newCap);
+				Array.Resize(ref LiquidDirection, newCap);
+			}
+		}
+
+		private const int INITIAL_PIPE_SLOT_CAPACITY = 256;
+		private int[] _cellToPipeSlot;
+		private int _pipeSlotCount;
+		private int _pipeSlotCapacity;
+		private readonly Dictionary<ulong, ClientConduitShadow> _clientShadows = new Dictionary<ulong, ClientConduitShadow>();
+		private readonly List<ulong> _stalePlayersScratch = new List<ulong>();
 
 		// Fast-path state: separate per-cell immediate emit timestamps for gas and liquid
-		// conduits (both conduit layers can coexist on the same cell), plus an accumulator
+		// conduits (both conduit layers can coexist on the same cell), plus per-client queues
 		// that LateUpdate flushes once per frame to coalesce bursts into Reliable packets.
 		private float[] _lastImmediateEmitGas;
 		private float[] _lastImmediateEmitLiquid;
 		private int _forceRefreshCounter;
-		private readonly List<ConduitCellUpdate> _pendingImmediate = new List<ConduitCellUpdate>(64);
+		private readonly Dictionary<ulong, List<ConduitCellUpdate>> _pendingImmediateByClient = new Dictionary<ulong, List<ConduitCellUpdate>>();
+		private readonly Stack<List<ConduitCellUpdate>> _immediateListPool = new Stack<List<ConduitCellUpdate>>();
+
+		public static void ForgetPlayer(ulong playerId)
+		{
+			var inst = Instance;
+			if (inst == null) return;
+			inst._clientShadows.Remove(playerId);
+			if (inst._pendingImmediateByClient.TryGetValue(playerId, out var list))
+			{
+				list.Clear();
+				inst._immediateListPool.Push(list);
+				inst._pendingImmediateByClient.Remove(playerId);
+			}
+		}
 
 		public static void ResetOnLevelLoad()
 		{
@@ -80,19 +137,68 @@ namespace ONI_Together.Networking.Components
 			inst._lastSyncTime = 0f;
 			inst._lastForceRefresh = 0f;
 			inst._forceRefreshCounter = 0;
-			inst._shadowGasElement = null;
-			inst._shadowGasMass = null;
-			inst._shadowGasTemp = null;
-			inst._shadowGasDirection = null;
-			inst._shadowLiquidElement = null;
-			inst._shadowLiquidMass = null;
-			inst._shadowLiquidTemp = null;
-			inst._shadowLiquidDirection = null;
+			inst._cellToPipeSlot = null;
+			inst._pipeSlotCount = 0;
+			inst._pipeSlotCapacity = 0;
+			inst._clientShadows.Clear();
+			inst._stalePlayersScratch.Clear();
 			inst._lastImmediateEmitGas = null;
 			inst._lastImmediateEmitLiquid = null;
 			inst._visitStamp = null;
 			inst._visitGen = 0;
-			inst._pendingImmediate.Clear();
+			foreach (var list in inst._pendingImmediateByClient.Values)
+			{
+				list.Clear();
+				inst._immediateListPool.Push(list);
+			}
+			inst._pendingImmediateByClient.Clear();
+		}
+
+		private int GetOrAssignPipeSlot(int cell)
+		{
+			int slot = _cellToPipeSlot[cell];
+			if (slot >= 0)
+				return slot;
+
+			slot = _pipeSlotCount++;
+			_cellToPipeSlot[cell] = slot;
+			if (slot >= _pipeSlotCapacity)
+			{
+				int newCap = Math.Max(INITIAL_PIPE_SLOT_CAPACITY, _pipeSlotCapacity * 2);
+				while (newCap <= slot)
+					newCap *= 2;
+				_pipeSlotCapacity = newCap;
+			}
+			return slot;
+		}
+
+		private ClientConduitShadow GetOrCreateClientShadow(ulong playerId)
+		{
+			int cap = Math.Max(INITIAL_PIPE_SLOT_CAPACITY, _pipeSlotCapacity);
+			if (!_clientShadows.TryGetValue(playerId, out var shadow))
+			{
+				shadow = new ClientConduitShadow(cap);
+				_clientShadows[playerId] = shadow;
+			}
+			else if (shadow.GasElement.Length < cap)
+			{
+				shadow.EnsureCapacity(cap);
+			}
+			return shadow;
+		}
+
+		private void PruneDisconnectedShadows()
+		{
+			if (_clientShadows.Count == 0) return;
+			_stalePlayersScratch.Clear();
+			foreach (ulong playerId in _clientShadows.Keys)
+			{
+				if (!MultiplayerSession.ConnectedPlayers.TryGetValue(playerId, out var player) || player.Connection == null)
+					_stalePlayersScratch.Add(playerId);
+			}
+			for (int i = 0; i < _stalePlayersScratch.Count; i++)
+				ForgetPlayer(_stalePlayersScratch[i]);
+			_stalePlayersScratch.Clear();
 		}
 
 		// Reusable scratch HashSet so the per-cell visibility check does not
@@ -159,26 +265,24 @@ namespace ONI_Together.Networking.Components
 			var ws = WorldStateSyncer.Instance;
 			if (ws == null) return;
 
-			// Lazy-init or re-allocate shadow arrays if Grid.CellCount changed after a save reload.
-			if (_shadowGasElement == null || _shadowGasElement.Length != Grid.CellCount)
+			// Lazy-init or re-allocate dense pipe slot map if Grid.CellCount changed after a save reload.
+			if (_cellToPipeSlot == null || _cellToPipeSlot.Length != Grid.CellCount)
 			{
-				_shadowGasElement = new int[Grid.CellCount];
-				_shadowGasMass = new float[Grid.CellCount];
-				_shadowGasTemp = new float[Grid.CellCount];
-				_shadowGasDirection = new byte[Grid.CellCount];
-				_shadowLiquidElement = new int[Grid.CellCount];
-				_shadowLiquidMass = new float[Grid.CellCount];
-				_shadowLiquidTemp = new float[Grid.CellCount];
-				_shadowLiquidDirection = new byte[Grid.CellCount];
-				_lastImmediateEmitGas = new float[Grid.CellCount];
-				_lastImmediateEmitLiquid = new float[Grid.CellCount];
-				_visitStamp = new int[Grid.CellCount];
+				int count = Grid.CellCount;
+				_cellToPipeSlot = new int[count];
+				for (int i = 0; i < count; i++)
+					_cellToPipeSlot[i] = -1;
+				_pipeSlotCount = 0;
+				_pipeSlotCapacity = INITIAL_PIPE_SLOT_CAPACITY;
+				_clientShadows.Clear();
+				_lastImmediateEmitGas = new float[count];
+				_lastImmediateEmitLiquid = new float[count];
+				_visitStamp = new int[count];
 				_visitGen = 0;
-				PrimeShadow(gasFlow, (int)ObjectLayer.GasConduit, _shadowGasElement, _shadowGasMass, _shadowGasTemp, _shadowGasDirection);
-				PrimeShadow(liquidFlow, (int)ObjectLayer.LiquidConduit, _shadowLiquidElement, _shadowLiquidMass, _shadowLiquidTemp, _shadowLiquidDirection);
 				_lastForceRefresh = Time.unscaledTime;
-				return;
 			}
+
+			PruneDisconnectedShadows();
 
 			bool forceRefresh = (Time.unscaledTime - _lastForceRefresh) >= FORCE_REFRESH_INTERVAL;
 			bool includeEmptyOnForce = false;
@@ -245,21 +349,45 @@ namespace ONI_Together.Networking.Components
 						if (_recipientScratch.Count == 0) continue;
 						pipeCellsVisible++;
 
-						_cellUpdateScratch.Clear();
-						if (hasGas)
-							MaybeQueueCell(gasFlow, cell, ConduitContentsPacket.CONDUIT_GAS,
-								_shadowGasElement, _shadowGasMass, _shadowGasTemp, _shadowGasDirection,
-								_cellUpdateScratch, forceRefresh, includeEmptyOnForce);
-						if (hasLiquid)
-							MaybeQueueCell(liquidFlow, cell, ConduitContentsPacket.CONDUIT_LIQUID,
-								_shadowLiquidElement, _shadowLiquidMass, _shadowLiquidTemp, _shadowLiquidDirection,
-								_cellUpdateScratch, forceRefresh, includeEmptyOnForce);
+						int slot = GetOrAssignPipeSlot(cell);
 
-						if (_cellUpdateScratch.Count == 0)
-							continue;
+						ConduitFlow.ConduitContents gasContents = default;
+						ConduitFlow.ConduitFlowInfo gasFlowInfo = ConduitFlow.ConduitFlowInfo.DEFAULT;
+						if (hasGas)
+						{
+							gasContents = gasFlow.GetContents(cell);
+							var conduit = gasFlow.GetConduit(cell);
+							if (conduit.idx != -1)
+								gasFlowInfo = conduit.GetLastFlowInfo(gasFlow);
+						}
+
+						ConduitFlow.ConduitContents liquidContents = default;
+						ConduitFlow.ConduitFlowInfo liquidFlowInfo = ConduitFlow.ConduitFlowInfo.DEFAULT;
+						if (hasLiquid)
+						{
+							liquidContents = liquidFlow.GetContents(cell);
+							var conduit = liquidFlow.GetConduit(cell);
+							if (conduit.idx != -1)
+								liquidFlowInfo = conduit.GetLastFlowInfo(liquidFlow);
+						}
 
 						foreach (ulong playerId in _recipientScratch)
 						{
+							var shadow = GetOrCreateClientShadow(playerId);
+							_cellUpdateScratch.Clear();
+
+							if (hasGas)
+								MaybeQueueSlot(cell, slot, ConduitContentsPacket.CONDUIT_GAS, gasContents, gasFlowInfo,
+									shadow.GasElement, shadow.GasMass, shadow.GasTemp, shadow.GasDirection,
+									_cellUpdateScratch, forceRefresh, includeEmptyOnForce);
+							if (hasLiquid)
+								MaybeQueueSlot(cell, slot, ConduitContentsPacket.CONDUIT_LIQUID, liquidContents, liquidFlowInfo,
+									shadow.LiquidElement, shadow.LiquidMass, shadow.LiquidTemp, shadow.LiquidDirection,
+									_cellUpdateScratch, forceRefresh, includeEmptyOnForce);
+
+							if (_cellUpdateScratch.Count == 0)
+								continue;
+
 							if (!_perClientPackets.TryGetValue(playerId, out var clientPacket))
 							{
 								clientPacket = new ConduitContentsPacket();
@@ -292,7 +420,7 @@ namespace ONI_Together.Networking.Components
 			if (++_ticksSinceLog >= LOG_EVERY_N_TICKS && totalSent > 0)
 			{
 				_ticksSinceLog = 0;
-				DebugConsole.Log($"[ConduitFlowSyncer] tick: pipes scanned={pipeCellsScanned}, visible={pipeCellsVisible}, updates sent={totalSent}, force={forceRefresh}");
+				DebugConsole.Log($"[ConduitFlowSyncer] tick: pipes scanned={pipeCellsScanned}, visible={pipeCellsVisible}, slots={_pipeSlotCount}, clients={_clientShadows.Count}, updates sent={totalSent}, force={forceRefresh}");
 			}
 		}
 
@@ -302,56 +430,36 @@ namespace ONI_Together.Networking.Components
 		private readonly List<ConduitCellUpdate> _cellUpdateScratch = new List<ConduitCellUpdate>(2);
 		private readonly Dictionary<ulong, ConduitContentsPacket> _perClientPackets = new Dictionary<ulong, ConduitContentsPacket>();
 
-		private static void PrimeShadow(ConduitFlow flow, int objectLayer, int[] shadowEl, float[] shadowMass, float[] shadowTemp, byte[] shadowDirection)
-		{
-			if (flow == null) return;
-			for (int cell = 0; cell < Grid.CellCount; cell++)
-			{
-				if (Grid.Objects[cell, objectLayer] == null) continue;
-				var c = flow.GetContents(cell);
-				shadowEl[cell] = (int)c.element;
-				shadowMass[cell] = c.mass;
-				shadowTemp[cell] = c.temperature;
-				var conduit = flow.GetConduit(cell);
-				if (conduit.idx != -1)
-					shadowDirection[cell] = (byte)conduit.GetLastFlowInfo(flow).direction;
-			}
-		}
-
-		// Emit the cell's contents if it changed since last broadcast, or
-		// unconditionally during a force-refresh tick (catches packet drops).
-		private static void MaybeQueueCell(ConduitFlow flow, int cell, byte conduitType,
+		// Emit the cell's contents for a specific client if it changed since that client's last shadow,
+		// or unconditionally during a force-refresh tick (catches packet drops).
+		private static void MaybeQueueSlot(int cell, int slot, byte conduitType,
+			in ConduitFlow.ConduitContents c, in ConduitFlow.ConduitFlowInfo flowInfo,
 			int[] shadowEl, float[] shadowMass, float[] shadowTemp, byte[] shadowDirection,
 			List<ConduitCellUpdate> updates, bool forceRefresh, bool includeEmptyOnForce)
 		{
-			var c = flow.GetContents(cell);
 			int el = (int)c.element;
-			var conduit = flow.GetConduit(cell);
-			var flowInfo = conduit.idx != -1
-				? conduit.GetLastFlowInfo(flow)
-				: ConduitFlow.ConduitFlowInfo.DEFAULT;
 			byte direction = (byte)flowInfo.direction;
 
 			if (!forceRefresh)
 			{
 				bool changed =
-					el != shadowEl[cell]
-					|| Mathf.Abs(c.mass - shadowMass[cell]) > MASS_THRESHOLD
-					|| Mathf.Abs(c.temperature - shadowTemp[cell]) > TEMP_THRESHOLD
-					|| direction != shadowDirection[cell];
+					el != shadowEl[slot]
+					|| Mathf.Abs(c.mass - shadowMass[slot]) > MASS_THRESHOLD
+					|| Mathf.Abs(c.temperature - shadowTemp[slot]) > TEMP_THRESHOLD
+					|| direction != shadowDirection[slot];
 				if (!changed) return;
 			}
-			else if (!includeEmptyOnForce && c.mass <= 0f && shadowEl[cell] == 0 && shadowMass[cell] <= 0f)
+			else if (!includeEmptyOnForce && c.mass <= 0f && shadowEl[slot] == 0 && shadowMass[slot] <= 0f)
 			{
 				// Skip re-asserting still-empty cells on ordinary force ticks, but sweep them every 3rd force tick
 				// (~13.5s) so a dropped non-empty -> empty packet cannot leave a ghost blob in a client's pipe forever.
 				return;
 			}
 
-			shadowEl[cell] = el;
-			shadowMass[cell] = c.mass;
-			shadowTemp[cell] = c.temperature;
-			shadowDirection[cell] = direction;
+			shadowEl[slot] = el;
+			shadowMass[slot] = c.mass;
+			shadowTemp[slot] = c.temperature;
+			shadowDirection[slot] = direction;
 
 			updates.Add(new ConduitCellUpdate
 			{
@@ -429,10 +537,9 @@ namespace ONI_Together.Networking.Components
 		}
 
 		// Event-driven fast path: called from the AddElement Harmony Postfix
-		// when a cell transitions empty → non-empty on the host. Per-cell rate
-		// limit + end-of-frame coalescing keep steady-state flow on the sweep
-		// (invariant #2 floor) while letting valve-open and pipe-connect
-		// moments land within one Steam P2P RTT.
+		// when a cell transitions empty → non-empty on the host. Scoped to
+		// clients currently viewing the cell so off-screen bursts do not waste
+		// bandwidth or corrupt other clients' per-client shadows.
 		public void EnqueueImmediate(int cell, byte conduitType, ConduitFlow.ConduitContents c)
 		{
 			try
@@ -440,34 +547,25 @@ namespace ONI_Together.Networking.Components
 				if (!MultiplayerSession.IsHost) return;
 				if (MultiplayerSession.ConnectedPlayers.Count == 0) return;
 				if (!_initialized || Time.unscaledTime - _initializationTime < INITIAL_DELAY) return;
+				if (_cellToPipeSlot == null || !Grid.IsValidCell(cell) || cell >= _cellToPipeSlot.Length) return;
+
 				float[] emitTimes = conduitType == ConduitContentsPacket.CONDUIT_GAS
 					? _lastImmediateEmitGas
 					: _lastImmediateEmitLiquid;
-				if (emitTimes == null || !Grid.IsValidCell(cell) || cell >= emitTimes.Length) return;
+				if (emitTimes == null || cell >= emitTimes.Length) return;
+
+				var ws = WorldStateSyncer.Instance;
+				if (ws == null) return;
+				ws.GetClientsViewingCell(cell, _recipientScratch, 2);
+				if (_recipientScratch.Count == 0) return;
 
 				float now = Time.unscaledTime;
 				if (now - emitTimes[cell] < IMMEDIATE_RATE_LIMIT) return;
 				emitTimes[cell] = now;
 
-				// Keep the sweep's shadow in lockstep so the next 1.5 s tick
-				// doesn't re-broadcast the same state.
+				int slot = GetOrAssignPipeSlot(cell);
 				int el = (int)c.element;
-				if (conduitType == ConduitContentsPacket.CONDUIT_GAS)
-				{
-					_shadowGasElement[cell] = el;
-					_shadowGasMass[cell] = c.mass;
-					_shadowGasTemp[cell] = c.temperature;
-					_shadowGasDirection[cell] = (byte)ConduitFlow.FlowDirections.None;
-				}
-				else
-				{
-					_shadowLiquidElement[cell] = el;
-					_shadowLiquidMass[cell] = c.mass;
-					_shadowLiquidTemp[cell] = c.temperature;
-					_shadowLiquidDirection[cell] = (byte)ConduitFlow.FlowDirections.None;
-				}
-
-				_pendingImmediate.Add(new ConduitCellUpdate
+				var update = new ConduitCellUpdate
 				{
 					Cell = cell,
 					ConduitType = conduitType,
@@ -477,9 +575,37 @@ namespace ONI_Together.Networking.Components
 					DiseaseIdx = c.diseaseIdx,
 					DiseaseCount = c.diseaseCount,
 					FlowDirection = (byte)ConduitFlow.FlowDirections.None,
-					FlowElement = (int)c.element,
+					FlowElement = el,
 					FlowMass = 0f,
-				});
+				};
+
+				foreach (ulong playerId in _recipientScratch)
+				{
+					// Keep only each recipient's shadow in lockstep so other clients still get the
+					// current state when they pan to this cell later.
+					var shadow = GetOrCreateClientShadow(playerId);
+					if (conduitType == ConduitContentsPacket.CONDUIT_GAS)
+					{
+						shadow.GasElement[slot] = el;
+						shadow.GasMass[slot] = c.mass;
+						shadow.GasTemp[slot] = c.temperature;
+						shadow.GasDirection[slot] = (byte)ConduitFlow.FlowDirections.None;
+					}
+					else
+					{
+						shadow.LiquidElement[slot] = el;
+						shadow.LiquidMass[slot] = c.mass;
+						shadow.LiquidTemp[slot] = c.temperature;
+						shadow.LiquidDirection[slot] = (byte)ConduitFlow.FlowDirections.None;
+					}
+
+					if (!_pendingImmediateByClient.TryGetValue(playerId, out var list))
+					{
+						list = _immediateListPool.Count > 0 ? _immediateListPool.Pop() : new List<ConduitCellUpdate>(16);
+						_pendingImmediateByClient[playerId] = list;
+					}
+					list.Add(update);
+				}
 			}
 			catch (Exception ex)
 			{
@@ -488,31 +614,44 @@ namespace ONI_Together.Networking.Components
 		}
 
 		// End-of-frame flush: coalesces every empty→non-empty event accumulated
-		// this frame into a single Reliable packet. Avoids fan-out under bursts
-		// (e.g. a reservoir dumping into 50+ cells in one Sim200ms tick).
+		// this frame per viewing client into MTU-safe Reliable packets.
 		private void LateUpdate()
 		{
-			if (_pendingImmediate.Count == 0) return;
-			if (!MultiplayerSession.IsHost) return;
+			if (_pendingImmediateByClient.Count == 0) return;
+			if (!MultiplayerSession.IsHost)
+			{
+				foreach (var list in _pendingImmediateByClient.Values)
+				{
+					list.Clear();
+					_immediateListPool.Push(list);
+				}
+				_pendingImmediateByClient.Clear();
+				return;
+			}
 
 			try
 			{
-				if (_pendingImmediate.Count <= MAX_UPDATES_PER_PACKET)
+				foreach (var kvp in _pendingImmediateByClient)
 				{
-					var packet = new ConduitContentsPacket();
-					packet.Updates.AddRange(_pendingImmediate);
-					PacketSender.SendToAllClients(packet, PacketSendMode.Reliable);
-				}
-				else
-				{
-					// Honour the MTU cap even on bursts. Split into multiple
-					// Reliable packets rather than one oversize fragmented one.
-					for (int i = 0; i < _pendingImmediate.Count; i += MAX_UPDATES_PER_PACKET)
+					ulong playerId = kvp.Key;
+					var list = kvp.Value;
+					if (list.Count == 0) continue;
+
+					if (list.Count <= MAX_UPDATES_PER_PACKET)
 					{
 						var packet = new ConduitContentsPacket();
-						int end = System.Math.Min(i + MAX_UPDATES_PER_PACKET, _pendingImmediate.Count);
-						for (int j = i; j < end; j++) packet.Updates.Add(_pendingImmediate[j]);
-						PacketSender.SendToAllClients(packet, PacketSendMode.Reliable);
+						packet.Updates.AddRange(list);
+						PacketSender.SendToPlayer(playerId, packet, PacketSendMode.Reliable);
+					}
+					else
+					{
+						for (int i = 0; i < list.Count; i += MAX_UPDATES_PER_PACKET)
+						{
+							var packet = new ConduitContentsPacket();
+							int end = Math.Min(i + MAX_UPDATES_PER_PACKET, list.Count);
+							for (int j = i; j < end; j++) packet.Updates.Add(list[j]);
+							PacketSender.SendToPlayer(playerId, packet, PacketSendMode.Reliable);
+						}
 					}
 				}
 			}
@@ -522,7 +661,12 @@ namespace ONI_Together.Networking.Components
 			}
 			finally
 			{
-				_pendingImmediate.Clear();
+				foreach (var list in _pendingImmediateByClient.Values)
+				{
+					list.Clear();
+					_immediateListPool.Push(list);
+				}
+				_pendingImmediateByClient.Clear();
 			}
 		}
 	}

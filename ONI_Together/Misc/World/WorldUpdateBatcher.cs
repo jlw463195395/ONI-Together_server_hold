@@ -15,6 +15,16 @@ namespace ONI_Together.Misc.World
 		private static float flushTimer = 0f;
 		private const float FlushInterval = 10f; // Seconds
 
+		public static void ResetOnLevelLoad()
+		{
+			lock (pendingUpdates)
+			{
+				pendingUpdates.Clear();
+				pendingReliableUpdates.Clear();
+			}
+			flushTimer = 0f;
+		}
+
 		// Conservative per-packet caps so Deflate-compressed UDP unreliable payloads stay under Steam MTU (~1200B)
 		private const int MAX_UNRELIABLE_UPDATES_STEAM = 60;
 		private const int MAX_UNRELIABLE_UPDATES_LAN = 32;

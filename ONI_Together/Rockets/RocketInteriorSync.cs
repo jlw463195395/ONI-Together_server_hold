@@ -404,10 +404,17 @@ namespace ONI_Together.Rockets
 							: ClusterManager.Instance.GetStartWorld().id;
 						ClusterManager.Instance.SetActiveWorld(fallbackWorldId);
 					}
+					Vector2I size = world.WorldSize;
+					Vector2I offset = world.WorldOffset;
+					WorldInventory inventory = world.GetComponent<WorldInventory>();
 					DeleteBuildingsWithoutRefund(world);
 					world.CancelChores();
 					ClusterManager.Instance.UnregisterWorldContainer(world);
+					if (inventory != null && inventory.gameObject != world.gameObject)
+						Util.KDestroyGameObject(inventory.gameObject);
 					Util.KDestroyGameObject(world.gameObject);
+					if (size.x > 0 && size.y > 0)
+						Grid.FreeGridSpace(size, offset);
 				}
 				catch (System.Exception ex)
 				{
