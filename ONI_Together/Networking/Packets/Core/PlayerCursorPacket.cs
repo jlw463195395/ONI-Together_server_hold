@@ -160,6 +160,11 @@ namespace ONI_Together.Networking.Packets.Core
 			if (PlayerID == MultiplayerSession.LocalUserID)
 				return;
 
+			// Ignore trailing cursor packets queued before OnPeerDisconnected removed this client;
+			// otherwise we would recreate a zombie cursor and re-subscribe the dead peer to chunks.
+			if (MultiplayerSession.IsHost && (!MultiplayerSession.ConnectedPlayers.TryGetValue(PlayerID, out var senderPlayer) || senderPlayer?.Connection == null))
+				return;
+
 			if (MultiplayerSession.TryGetCursorObject(PlayerID, out PlayerCursor cursor))
 			{
 				cursor.SetPlayerName(PlayerName);

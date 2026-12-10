@@ -610,7 +610,17 @@ namespace ONI_Together.Patches.World.SideScreen
 		[HarmonyPatch(typeof(LonelyMinionHouse.Instance), "SpawnMinion")]
 		public static class LonelyMinionHouse_SpawnMinion_Patch
 		{
-			static bool Prefix() => !MultiplayerSession.IsClient;
+			static bool Prefix()
+			{
+				if (!MultiplayerSession.IsClient)
+					return true;
+				// StartSM() calls SpawnMinion() on every save load to create the NPC LonelyMinion
+				// inside the shipping container (which is not serialized in .sav files). Allow that
+				// branch on clients and only suppress the post-completion recruitable duplicant spawn
+				// in OnCompleteStorySequence(), which the host spawns and replicates.
+				return StoryManager.Instance == null
+					|| !StoryManager.Instance.IsStoryComplete(Db.Get().Stories.LonelyMinion);
+			}
 		}
 
 		[HarmonyPatch(typeof(LonelyMinion.Instance), nameof(LonelyMinion.Instance.Drop))]

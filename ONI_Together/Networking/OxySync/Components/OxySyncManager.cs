@@ -778,6 +778,8 @@ namespace ONI_Together.Networking.OxySync.Components
         {
             if (Instance == null) return;
             if (!MultiplayerSession.IsHost) return;
+            if (!MultiplayerSession.ConnectedPlayers.TryGetValue(playerId, out var targetPlayer) || targetPlayer?.Connection == null)
+                return;
 
             if (!Instance._behavioursByGroup.TryGetValue(groupId, out var behavioursInGroup))
                 return;

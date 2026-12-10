@@ -31,6 +31,8 @@ namespace ONI_Together.Networking.OxySync.Packets
             using var _ = Profiler.Scope();
 
             if (!MultiplayerSession.IsHost) return;
+            if (Subscribe && (!MultiplayerSession.ConnectedPlayers.TryGetValue(SenderId, out var sender) || sender?.Connection == null))
+                return;
 
             if (Subscribe)
             {

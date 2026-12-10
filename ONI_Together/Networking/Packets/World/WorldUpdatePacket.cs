@@ -223,7 +223,10 @@ namespace ONI_Together.Networking.Packets.World
 				if (restoreTileProps)
 				{
 					SimMessages.SetCellProperties(u.Cell, (byte)occupier.GetSimCellProperties());
-					if (occupier.primaryElement != null && temperature > 0f)
+					// SimMessages.ModifyCell above already updated the sim cell temperature; calling
+					// PrimaryElement.Temperature setter while SimCellOccupier.OnSetTemperature is bound
+					// does nothing except spam "Only set a tile's temperature during initialization".
+					if (occupier.primaryElement != null && occupier.primaryElement.setTemperatureCallback == null && temperature > 0f)
 						occupier.primaryElement.Temperature = temperature;
 				}
 				else if (isDoorCell && u.ElementIdx < ElementLoader.elements.Count && ElementLoader.elements[u.ElementIdx].IsSolid)
