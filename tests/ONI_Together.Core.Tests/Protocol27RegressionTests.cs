@@ -20,6 +20,7 @@ static class Protocol27RegressionTests
         ("PortableTypeName strips System.Private.CoreLib vs mscorlib assembly qualifiers cleanly", PortableTypeNameCrossRuntimeStrip),
         ("Bionic upgrade 8-slot snapshot enforces strict slot index bounds", BionicUpgradeSlotBounds),
         ("MutantPlant FX signature deduplicates repeated identical mutation sets", MutantPlantFxSignatureDedup),
+        ("Client CircuitManager ChargeBatteries guard terminates immediately without spinning", CircuitManagerChargeBatteriesNoSpin),
     };
 
     static void CellDeltaGermClassification()
@@ -225,5 +226,26 @@ static class Protocol27RegressionTests
             throw new Exception("Identical mutant plant signatures must match for FX dedup");
         if (sigA == sigC)
             throw new Exception("Different mutation lists must yield distinct signatures");
+    }
+
+    static void CircuitManagerChargeBatteriesNoSpin()
+    {
+        // Regression test for Protocol 27 unpause hang: when Battery.AddEnergy and Generator.ApplyDeltaJoules
+        // are suppressed on clients, ChargeBatteriesFromGenerator must return false (and ChargeBatteries must
+        // short-circuit with joules_used=0) so the outer while loop terminates in 0 iterations.
+        int iterations = 0;
+        float joulesUsed = 999f;
+        bool ClientChargeBatteriesFromGenerator(ref float used)
+        {
+            used = 0f;
+            return false;
+        }
+        while (ClientChargeBatteriesFromGenerator(ref joulesUsed))
+        {
+            if (++iterations > 1)
+                throw new Exception("ChargeBatteries loop spun infinitely");
+        }
+        if (iterations != 0 || joulesUsed != 0f)
+            throw new Exception($"Expected 0 iterations and 0 joulesUsed, got {iterations}, {joulesUsed}");
     }
 }

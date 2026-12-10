@@ -35,6 +35,8 @@ namespace ONI_Together.Patches.OxySync
     {
         private static readonly HashSet<Type> _patchedTypes = new HashSet<Type>();
         private static readonly HashSet<MethodBase> _patchedMethods = new HashSet<MethodBase>();
+        private static readonly HashSet<Type> _patchedCoreClrGenericDefs = new HashSet<Type>();
+        private static readonly bool _isCoreClr = Type.GetType("Mono.Runtime") == null;
         private static readonly MethodInfo _prefixMethod =
             typeof(StateMachineGoToBaseStateFreeze_Patch).GetMethod(
                 nameof(PrefixGoToBaseState),
@@ -56,8 +58,27 @@ namespace ONI_Together.Patches.OxySync
 
             if (method == null || method.IsAbstract || method.ContainsGenericParameters)
                 return;
-            if (method.DeclaringType != null && method.DeclaringType.ContainsGenericParameters)
-                return;
+            if (method.DeclaringType != null)
+            {
+                if (method.DeclaringType.ContainsGenericParameters)
+                    return;
+                // Harmony requires the method reflected from its DeclaringType (e.g. GenericInstance<...>),
+                // not the derived StatesInstance subclass.
+                if (method.ReflectedType != method.DeclaringType)
+                {
+                    method = method.DeclaringType.GetMethod(
+                        nameof(StateMachine.Instance.GoTo),
+                        BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly,
+                        null,
+                        new[] { typeof(StateMachine.BaseState) },
+                        null) ?? method;
+                }
+                // On CoreCLR (.NET 10 / Moono), all reference-type instantiations of StateMachine`4+GenericInstance
+                // share one __Canon native body; patch the generic definition once to avoid duplicate detours.
+                if (_isCoreClr && method.DeclaringType.IsGenericType
+                    && !_patchedCoreClrGenericDefs.Add(method.DeclaringType.GetGenericTypeDefinition()))
+                    return;
+            }
             if (!_patchedMethods.Add(method))
                 return;
 

@@ -105,6 +105,33 @@ namespace ONI_Together.Patches.World
             public static bool Prefix() => !SkipOnClient();
         }
 
+        // CircuitManager.ChargeBatteries loops while (ChargeBatteriesFromGenerator(...)) until
+        // generator.JoulesAvailable drains or batteries fill. Because Battery.AddEnergy and
+        // Generator.ApplyDeltaJoules are skipped on clients, letting ChargeBatteries run causes
+        // a 100% CPU infinite loop on the first unpaused Sim200msLast frame on clients.
+        [HarmonyPatch(typeof(CircuitManager), "ChargeBatteries")]
+        public static class CircuitManager_ChargeBatteries_Patch
+        {
+            public static bool Prefix(ref float joules_used)
+            {
+                if (!SkipOnClient()) return true;
+                joules_used = 0f;
+                return false;
+            }
+        }
+
+        [HarmonyPatch(typeof(CircuitManager), "ChargeBatteriesFromGenerator")]
+        public static class CircuitManager_ChargeBatteriesFromGenerator_Patch
+        {
+            public static bool Prefix(ref float joules_used, ref bool __result)
+            {
+                if (!SkipOnClient()) return true;
+                joules_used = 0f;
+                __result = false;
+                return false;
+            }
+        }
+
         // Prevent phantom wire/ribbon overload warnings and spark schedules on clients (host sends BuildingHP & notifications).
         [HarmonyPatch(typeof(ElectricalUtilityNetwork), nameof(ElectricalUtilityNetwork.UpdateOverloadTime))]
         public static class ElectricalUtilityNetwork_UpdateOverloadTime_Patch
