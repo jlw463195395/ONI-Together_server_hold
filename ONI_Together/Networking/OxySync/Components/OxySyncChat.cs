@@ -187,8 +187,11 @@ public class OxySyncChat : NetworkBehaviour
         // Only add messages to the chatbox if they don't already exist. Protects against retransmissions duplicating messages
         if (!_timestampCache.Contains(timestamp))
         {
+            var chatUi = UnityChatBoxUI.Instance;
+            if (chatUi == null)
+                return;
             string timestampString = DateTimeOffset.FromUnixTimeMilliseconds(timestamp).DateTime.ToString("HH:mm", CultureInfo.InvariantCulture);
-            UnityChatBoxUI.Instance.SendNewChatMessage(sender, timestampString, message, color);
+            chatUi.SendNewChatMessage(sender, timestampString, message, color);
             _timestampCache.Add(timestamp);
             if (_timestampCache.Count > MAX_CHAT_HISTORY)
                 _timestampCache.RemoveAt(0);

@@ -35,7 +35,6 @@ namespace ONI_Together.Networking.Packets.Architecture
 		/// </summary>
 		public static bool ShouldDispatchWithoutWorld(IPacket packet)
 		{
-			if (MultiplayerSession.IsHost) return true;
 			if (HasReadyWorld()) return true;
 			return packet is IAllowedWithoutWorldPacket || packet is IModApiPacket;
 		}
@@ -157,7 +156,7 @@ namespace ONI_Together.Networking.Packets.Architecture
 			if (tracker != null)
 			{
 				int netId = NetIdActivityTracker.GetNetIdFromPacket(packet);
-				if (netId > 0)
+				if (netId != 0)
 					tracker.RecordActivity(netId, data.Length);
 			}
 		}

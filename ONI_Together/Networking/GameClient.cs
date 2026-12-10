@@ -151,7 +151,9 @@ namespace ONI_Together.Networking
 			using var _ = Profiler.Scope();
 
 			MultiplayerSession.InActiveSession = false;
-			NetworkConfig.TransportClient.Disconnect();
+			MP_Timer.Instance?.Abort();
+			SetState(ClientState.Disconnected);
+			NetworkConfig.TransportClient?.Disconnect();
 		}
 
 		public static void ReconnectToSession()

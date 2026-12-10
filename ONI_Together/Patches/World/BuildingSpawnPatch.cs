@@ -45,7 +45,17 @@ namespace ONI_Together.Patches.World
             typeof(RailGun),
             typeof(IHighEnergyParticleDirection),
             typeof(ILogicRibbonBitSelector),
-            typeof(FewOptionSideScreen.IFewOptionSideScreen)
+            typeof(FewOptionSideScreen.IFewOptionSideScreen),
+            typeof(ITurboModeControl),
+            typeof(RemoteWorkerDock),
+            typeof(LaunchConditionManager),
+            typeof(SpiceGrinderWorkable),
+            typeof(Tinkerable),
+            typeof(TravelTubeEntrance),
+            typeof(RocketControlStation),
+            typeof(LogicClusterLocationSensor),
+            typeof(ClusterDestinationSelector),
+            typeof(LaunchPad)
         };
 
         public static void Postfix(Building __instance)

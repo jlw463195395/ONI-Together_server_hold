@@ -91,18 +91,16 @@ namespace ONI_Together.Patches.World
 	}
 
 	/// <summary>
-	/// GasReservoir / LiquidReservoir storages are host-authoritative via StorageSyncer + StorageReconciler
-	/// (and pipes via ConduitFlowSyncer). Running local ConduitDispenser.Dispense on clients drained idle
-	/// or off-screen reservoirs to 0 kg while StorageLocalChunkPatch blocked local refills.
+	/// Client conduit consumers/dispensers must not drain building storages or pipe networks locally:
+	/// pipes are synced by ConduitFlowSyncer and storages by StorageSyncer/StorageReconciler.
+	/// Exhaust (Gas/Liquid Vents) keeps ConduitConsumer enabled so ExhaustClientPatch can drive vent animations.
 	/// </summary>
 	[HarmonyPatch(typeof(ConduitDispenser), "Dispense")]
 	internal static class ConduitDispenser_ReservoirClientPatch
 	{
 		private static bool Prefix(ConduitDispenser __instance)
 		{
-			if (!MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient)
-				return true;
-			return __instance == null || __instance.GetComponent<Reservoir>() == null;
+			return !MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient;
 		}
 	}
 
@@ -113,7 +111,7 @@ namespace ONI_Together.Patches.World
 		{
 			if (!MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient)
 				return true;
-			return __instance == null || __instance.GetComponent<Reservoir>() == null;
+			return __instance != null && __instance.GetComponent<Exhaust>() != null;
 		}
 	}
 }

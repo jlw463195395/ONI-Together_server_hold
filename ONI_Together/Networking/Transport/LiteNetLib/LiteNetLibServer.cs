@@ -210,6 +210,8 @@ namespace ONI_Together.Networking.Transport.Lan
             if (!started)
             {
                 DebugConsole.LogError("[LiteNetLibServer] Failed to start server on port " + port);
+                _server = null;
+                _listener = null;
                 OnError?.Invoke();
                 return;
             }

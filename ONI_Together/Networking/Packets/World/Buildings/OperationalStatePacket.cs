@@ -29,10 +29,11 @@ namespace ONI_Together.Networking.Packets.World.Buildings
 			IsOperational = o.IsOperational;
 			IsFunctional = o.IsFunctional;
 			IsActive = o.IsActive;
+			IsPowered = o.GetFlag(EnergyConsumer.PoweredFlag);
 		}
 
 		public int NetId;
-		public bool IsActive, IsOperational, IsFunctional;
+		public bool IsActive, IsOperational, IsFunctional, IsPowered;
 		public void Deserialize(BinaryReader reader)
 		{
 			using var _ = Profiler.Scope();
@@ -41,6 +42,7 @@ namespace ONI_Together.Networking.Packets.World.Buildings
 			IsOperational = reader.ReadBoolean();
 			IsFunctional = reader.ReadBoolean();
 			IsActive = reader.ReadBoolean();
+			IsPowered = reader.ReadBoolean();
 		}
 
 		public void Serialize(BinaryWriter writer)
@@ -51,6 +53,7 @@ namespace ONI_Together.Networking.Packets.World.Buildings
 			writer.Write(IsOperational);
 			writer.Write(IsFunctional);
 			writer.Write(IsActive);
+			writer.Write(IsPowered);
 		}
 
 		public void OnDispatched()
@@ -70,6 +73,7 @@ namespace ONI_Together.Networking.Packets.World.Buildings
 			client.IsFunctional = IsFunctional;
 			client.IsOperational = IsOperational;
 			client.IsActive = IsActive;
+			client.IsPowered = IsPowered;
 
 			if (opChanged && entity.TryGetComponent<SingleEntityReceptacle>(out var receptacle) && receptacle != null)
 			{

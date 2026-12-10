@@ -156,9 +156,10 @@ namespace ONI_Together.Networking
             if (MultiplayerSession.IsHost)
                 GameServer.Shutdown();
 
-            if (MultiplayerSession.IsClient)
+            if (!MultiplayerSession.IsHost && (MultiplayerSession.InActiveSession || GameClient.State != States.ClientState.Disconnected || (TransportClient?.IsConnected ?? false)))
                 GameClient.Disconnect();
 
+            GameServerHardSync.Reset();
             NetworkIdentityRegistry.Clear();
             MultiplayerSession.Clear();
 

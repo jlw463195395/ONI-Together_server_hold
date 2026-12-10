@@ -38,17 +38,22 @@ namespace ONI_Together.Patches.Critters
 
 				if (!MultiplayerSession.IsHostInSession || inst == null)
 					return;
-
-				var identity = inst.AddOrGet<NetworkIdentity>();
-				identity.RegisterIdentity();
-				if (identity.NetId == 0)
+				if (Game.Instance == null || !Game.Instance.isSpawned || GameServerHardSync.IsHardSyncInProgress || SpawnPrefabPacket.ProcessingIncoming)
 					return;
 
-				// Could probably be replaced by SpawnUtils.KNetInstantiate
+				var identity = inst.AddOrGet<NetworkIdentity>();
+				if (identity.NetId == 0)
+					identity.RegisterIdentity();
+				if (identity.NetId == 0 || identity.AnnouncedToClients)
+					return;
+
+				identity.AnnouncedToClients = true;
+				var prefabTag = inst.PrefabID();
 				PacketSender.SendToAllClients(new SpawnPrefabPacket(
 					identity.NetId,
-					inst.PrefabID().GetHashCode(),
-					inst.transform.position));
+					prefabTag.GetHashCode(),
+					inst.transform.position,
+					prefabTag.Name));
 			}
 		}
 

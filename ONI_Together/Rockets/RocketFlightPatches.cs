@@ -153,7 +153,8 @@ namespace ONI_Together.Rockets
 		[HarmonyPatch(typeof(ClusterTraveler), nameof(ClusterTraveler.Sim200ms))]
 		internal static class ClusterTraveler_Sim200ms_Patch
 		{
-			public static bool Prefix(ClusterTraveler __instance) => HostOnly() || __instance.GetComponent<Clustercraft>() == null;
+			public static bool Prefix(ClusterTraveler __instance) =>
+				HostOnly() || (__instance.GetComponent<Clustercraft>() == null && __instance.GetComponent<RailGunPayload>() == null);
 		}
 
 		/// <summary>
@@ -163,7 +164,8 @@ namespace ONI_Together.Rockets
 		[HarmonyPatch(typeof(ClusterTraveler), nameof(ClusterTraveler.RevalidatePath))]
 		internal static class ClusterTraveler_RevalidatePath_Patch
 		{
-			public static bool Prefix(ClusterTraveler __instance) => HostOnly() || __instance.GetComponent<Clustercraft>() == null;
+			public static bool Prefix(ClusterTraveler __instance) =>
+				HostOnly() || (__instance.GetComponent<Clustercraft>() == null && __instance.GetComponent<RailGunPayload>() == null);
 		}
 
 		/// <summary>The engine's exhaust (SimMessages.EmitMass, heat, pad germs) during launch and landing: cells come from the host.</summary>

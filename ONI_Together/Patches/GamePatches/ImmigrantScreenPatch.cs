@@ -680,8 +680,10 @@ namespace ONI_Together.Patches.GamePatches
 			return true;
 		}
 
-		public static void Postfix()
+		public static void Postfix(bool __runOriginal)
 		{
+			if (!__runOriginal)
+				return;
 			using var _ = Profiler.Scope();
 			ImmigrantScreenPatch.BroadcastReshuffledOptions();
 		}

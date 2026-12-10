@@ -405,6 +405,27 @@ namespace ONI_Together.SharedUniverse
 			}
 		}
 
+		// GlobalChoreProvider.CollectChores calls base.CollectChores first (whose Finalizer would clear
+		// _activeCollectWorldId) and then runs GlobalJobManager.Run for all FetchChores. Wrapping the
+		// derived override keeps the volatile consumer/world context live across all FetchChore workers.
+		[HarmonyPatch(typeof(GlobalChoreProvider), nameof(GlobalChoreProvider.CollectChores))]
+		internal static class GlobalChoreProvider_CollectChores_SnapshotPatch
+		{
+			public static void Prefix(ChoreConsumerState consumer_state, out (ChoreConsumerState PrevConsumer, int PrevWorld) __state)
+			{
+				__state = (_activeCollectConsumer, _activeCollectWorldId);
+				PlayerDefaultsState.Instance?.EnsureSnapshotReadyOnMainThread();
+				_activeCollectConsumer = consumer_state;
+				_activeCollectWorldId = consumer_state?.gameObject != null ? consumer_state.gameObject.GetMyWorldId() : -1;
+			}
+
+			public static void Finalizer((ChoreConsumerState PrevConsumer, int PrevWorld) __state)
+			{
+				_activeCollectConsumer = __state.PrevConsumer;
+				_activeCollectWorldId = __state.PrevWorld;
+			}
+		}
+
 		[HarmonyPatch(typeof(Chore.Precondition.Context), nameof(Chore.Precondition.Context.SetPriority))]
 		internal static class ChoreContext_SetPriority_Patch
 		{
@@ -702,6 +723,11 @@ namespace ONI_Together.SharedUniverse
 					return;
 				string owner = ActiveWorldAutoDisinfectOwner();
 				if (string.IsNullOrEmpty(owner)) return;
+				if (!TableOwnerUi.CanEditOwner(owner))
+				{
+					SyncDisinfectDiagramFromState(__instance);
+					return;
+				}
 				int newGerms = Mathf.RoundToInt(__instance.slider.value) * 1000;
 				state.GetAutoDisinfect(owner, out bool enabled, out _);
 				state.SetAutoDisinfect(owner, enabled, newGerms);
@@ -711,13 +737,18 @@ namespace ONI_Together.SharedUniverse
 		[HarmonyPatch(typeof(DisinfectThresholdDiagram), "ReceiveValueFromInput")]
 		internal static class DisinfectThresholdDiagram_ReceiveValueFromInput_Patch
 		{
-			public static void Postfix(float new_value)
+			public static void Postfix(DisinfectThresholdDiagram __instance, float new_value)
 			{
 				var state = PlayerDefaultsState.Instance;
 				if (_updatingDisinfectUi || state == null || !state.IsPerPlayer)
 					return;
 				string owner = ActiveWorldAutoDisinfectOwner();
 				if (string.IsNullOrEmpty(owner)) return;
+				if (!TableOwnerUi.CanEditOwner(owner))
+				{
+					SyncDisinfectDiagramFromState(__instance);
+					return;
+				}
 				state.GetAutoDisinfect(owner, out bool enabled, out _);
 				state.SetAutoDisinfect(owner, enabled, (int)new_value);
 			}
@@ -726,13 +757,18 @@ namespace ONI_Together.SharedUniverse
 		[HarmonyPatch(typeof(DisinfectThresholdDiagram), "OnClickToggle")]
 		internal static class DisinfectThresholdDiagram_OnClickToggle_Patch
 		{
-			public static void Postfix(bool new_value)
+			public static void Postfix(DisinfectThresholdDiagram __instance, bool new_value)
 			{
 				var state = PlayerDefaultsState.Instance;
 				if (_updatingDisinfectUi || state == null || !state.IsPerPlayer)
 					return;
 				string owner = ActiveWorldAutoDisinfectOwner();
 				if (string.IsNullOrEmpty(owner)) return;
+				if (!TableOwnerUi.CanEditOwner(owner))
+				{
+					SyncDisinfectDiagramFromState(__instance);
+					return;
+				}
 				state.GetAutoDisinfect(owner, out _, out int minGerms);
 				state.SetAutoDisinfect(owner, new_value, minGerms);
 			}

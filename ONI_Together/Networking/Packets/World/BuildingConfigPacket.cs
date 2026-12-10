@@ -344,21 +344,22 @@ namespace ONI_Together.Networking.Packets.World
             using var _ = Profiler.Scope();
             if (go == null) return;
 
-            if (Time.unscaledTime - _lastRefreshTime < REFRESH_COOLDOWN) return;
-            _lastRefreshTime = Time.unscaledTime;
-
             try
             {
                 if (Utils.IsAnyTextInputFocused()) return;
-                // Refresh ReceptacleSideScreen (Incubator / Planter / Pedestal) in-place without
-                // Select(null)/Select(selectable) teardown which flickers and resets the picker.
+
+                // Only consume the refresh cooldown when the target is actually open/selected so
+                // background BuildingHP/StateMachine packets cannot starve the active SideScreen.
                 if (ONI_Together.Patches.World.SideScreen.ReceptacleSideScreenSync.TryRefreshOpenSideScreen(go))
                     return;
-                if (go.TryGetComponent<KSelectable>(out var selectable) && SelectTool.Instance != null && SelectTool.Instance.selected == selectable)
-                {
-                    SelectTool.Instance.Select(null, true);
-                    SelectTool.Instance.Select(selectable, true);
-                }
+                if (!go.TryGetComponent<KSelectable>(out var selectable) || SelectTool.Instance == null || SelectTool.Instance.selected != selectable)
+                    return;
+
+                if (Time.unscaledTime - _lastRefreshTime < REFRESH_COOLDOWN) return;
+                _lastRefreshTime = Time.unscaledTime;
+
+                SelectTool.Instance.Select(null, true);
+                SelectTool.Instance.Select(selectable, true);
             }
             catch (System.Exception e)
             {

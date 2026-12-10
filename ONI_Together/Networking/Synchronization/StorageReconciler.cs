@@ -124,7 +124,7 @@ namespace ONI_Together.Networking.Synchronization
 			pe = null;
 			if (go == null || go.IsNullOrDestroyed()) return false;
 			if (!go.TryGetComponent(out kpid) || !go.TryGetComponent(out pe) || !StorageDigest.Counts(pe.Mass)) return false;
-			if (go.GetComponent<CreatureBrain>() != null || go.GetComponent<MinionIdentity>() != null || go.GetComponent<Health>() != null) return false;
+			if (go.GetComponent<CreatureBrain>() != null || go.GetComponent<MinionIdentity>() != null || go.GetComponent<Health>() != null || go.GetComponent<RemoteWorker>() != null) return false;
 			identity = go.GetExistingNetIdentity();
 			return identity != null && identity.NetId != 0;
 		}
@@ -137,7 +137,7 @@ namespace ONI_Together.Networking.Synchronization
 			pe = null;
 			if (go == null || go.IsNullOrDestroyed()) return false;
 			if (!go.TryGetComponent(out kpid) || !go.TryGetComponent(out pe)) return false;
-			if (go.GetComponent<CreatureBrain>() != null || go.GetComponent<MinionIdentity>() != null || go.GetComponent<Health>() != null) return false;
+			if (go.GetComponent<CreatureBrain>() != null || go.GetComponent<MinionIdentity>() != null || go.GetComponent<Health>() != null || go.GetComponent<RemoteWorker>() != null) return false;
 			identity = go.GetExistingNetIdentity();
 			return identity != null && StorageDigest.RefillsDrained(pe.Mass, identity.NetId, hostIds);
 		}

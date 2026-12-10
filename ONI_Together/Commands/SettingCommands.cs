@@ -149,6 +149,13 @@ namespace ONI_Together.Commands
 				if (candidate != null)
 					return candidate;
 			}
+			var utilLayers = BuildingConfigPacket.UtilityFallbackLayers;
+			for (int i = 0; i < utilLayers.Length; i++)
+			{
+				var candidate = Grid.Objects[packet.Cell, (int)utilLayers[i]];
+				if (candidate != null)
+					return candidate;
+			}
 			return null;
 		}
 
@@ -288,8 +295,10 @@ namespace ONI_Together.Commands
 				{
 					var toggleable = go.GetComponent<Toggleable>();
 					var targets = toggleable != null ? ToggleTargets(toggleable) : null;
-					int index = targets != null ? targets.FindIndex(pair => pair.Key is Component c && c.gameObject == go) : -1;
-					return index >= 0 ? Value(hash, BuildingConfigType.Boolean, toggleable.IsToggleQueued(index) ? 1f : 0f) : System.Array.Empty<byte>();
+					int index = (targets != null && packet.SliderIndex >= 0 && packet.SliderIndex < targets.Count)
+						? packet.SliderIndex
+						: (targets != null ? targets.FindIndex(pair => pair.Key is Component c && c.gameObject == go) : -1);
+					return index >= 0 ? Value(hash, BuildingConfigType.Boolean, toggleable.IsToggleQueued(index) ? 1f : 0f, index) : System.Array.Empty<byte>();
 				}
 				// Pod mail destination / auto-send (send-now has no state to read back).
 				float? mail = ONI_Together.SharedUniverse.PodMailConfigHandler.ReadBack(go, hash);
@@ -346,7 +355,7 @@ namespace ONI_Together.Commands
 				{
 					handled = ApplyConfig(item.Target, item.Packet);
 					// If fallback picked a co-located tile/building on another layer (e.g. valve on a tile),
-					// probe the remaining CellFallbackLayers before giving up.
+					// probe the remaining CellFallbackLayers and UtilityFallbackLayers before giving up.
 					if (!handled && Grid.IsValidCell(item.Packet.Cell))
 					{
 						var layers = BuildingConfigPacket.CellFallbackLayers;
@@ -360,6 +369,22 @@ namespace ONI_Together.Commands
 								item.Target = alt;
 								handled = true;
 								break;
+							}
+						}
+						if (!handled)
+						{
+							var utilLayers = BuildingConfigPacket.UtilityFallbackLayers;
+							for (int l = 0; l < utilLayers.Length; l++)
+							{
+								var alt = Grid.Objects[item.Packet.Cell, (int)utilLayers[l]];
+								if (alt == null || ReferenceEquals(alt, item.Target))
+									continue;
+								if (ApplyConfig(alt, item.Packet))
+								{
+									item.Target = alt;
+									handled = true;
+									break;
+								}
 							}
 						}
 					}

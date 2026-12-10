@@ -30,6 +30,16 @@ namespace ONI_Together.Networking
 			}
 		}
 
+		public static void Reset()
+		{
+			_generation++;
+			hardSyncInProgress = false;
+			hardSyncDoneThisCycle = false;
+			numberOfClientsAtTimeOfSync = 0;
+			cyclesSinceLastHardSync = 0;
+			_unreadySince.Clear();
+		}
+
 		public static void ResetCycleCounter()
 		{
 			cyclesSinceLastHardSync = 0;
@@ -58,7 +68,10 @@ namespace ONI_Together.Networking
 		{
 			using var _ = Profiler.Scope();
 
+			int gen = _generation;
 			yield return new WaitForSecondsRealtime(5f); // wait to ensure ONI's autosave completes (generous wait time)
+			if (gen != _generation || !MultiplayerSession.IsHostInSession)
+				yield break;
 			PerformHardSync(false);
 		}
 

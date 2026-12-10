@@ -107,7 +107,31 @@ namespace ONI_Together.Networking
 		// ConduitConsumer local drain, disables client ElementConsumer sim suction symmetric with
 		// ExhaustClientPatch, and caps CellResync gas presence thresholds at 0.5/2.5 kg so small Hydrogen
 		// pockets inside Oxygen-heavy chunks always trigger resync).
-		public const int CurrentProtocolVersion = 25;
+		// Version 26 (Wave A + Wave B full /boost U60 audit):
+		// - Excludes abstract IPacket types (DragToolPacket) from PacketRegistrationHelper.
+		// - Hardens save transfer & transport lifecycle (SaveFileRequestPacket disconnect abort, SaveFileTransferManager timeout & cleanup,
+		//   SecureTransferPacket IsHost/IsInGame guard, SaveChunkAssembler chunk size/reset/stall recovery, SteamworksClient host guard,
+		//   NetworkConfig/SteamLobby/GameClient/GameServer/LiteNetLibServer/ExternalTransportServer teardown & error recovery,
+		//   NetworkIdentityRegistry RegisterOverride/RegisterExisting & OxySync destroyed-wrapper guards, HostBroadcastPacket/PacketHandler guards,
+		//   GameServerHardSync/SyncProgressPacket/CommandClient/PlayerControlledToggle/QuickCheckpoint/OxySyncChat/LogicState/PlantBranchSync resets).
+		// - Fixes world sim/fluid/power/automation/HEP client desyncs (StateMachineGoToFreeze_Patch BaseState overload, BottleEmptier/Reactor/
+		//   ElementConverter/ElementDropper/Polymerizer/ConduitDispenser/ConduitConsumer/AirConditioner/ConduitTemperatureManager/Sublimates/
+		//   SteamTurbine/ElementEmitter/BuildingElementEmitter/GeothermalVent/ColdBreather/IceKettle/SolidTransferArm/AutoMiner/SolidConduit/
+		//   Generator.ApplyDeltaJoules/PowerTransformer/overload/HEP client guards, HighEnergyParticleStorageSyncer, NuclearReactorSyncer fixes,
+		//   CleanupOrphanedLogicVisElements LogicGate preservation, LogicStateSyncer signal propagation + LogicBroadcastReceiver,
+		//   WorldUpdatePacket constructed solid tile temperature updates, OperationalStatePacket separate IsPowered flag).
+		// - Fixes entity/critter/plant/receptacle/storage sync (ReceptacleOccupantPacket Grid.InvalidCell join snapshot + Ornament/MovingOrnament/
+		//   ArtifactModule/SpecialCargoBayCluster fixes, IncubationMonitor DeleteSelf/DropSelfFromStorage, DeathMonitor client critters,
+		//   MoltDropperMonitor/ElementDropperMonitor/DeathLoot, BeeHive/SweepBot/FetchDrone/RemoteWorker registration & AI guards,
+		//   SpaceTreeBranch/VineBranch/SeaTreeBranch/UnderwaterVent sync, TrapTrigger/CritterTrapPlant/Flytrap + critter unstore broadcast,
+		//   ComplexFabricator CompleteWorkingOrder queue sync).
+		// - Fixes tools/SideScreens/UserMenus/rockets/isolation (BuildCompletePacket material+facade replacement, BuildPacket FacadeID + InstantBuild,
+		//   DeconstructCompletePacket bridge 4-neighbor fallback, Assignable 2-arg Assign + SlotInstanceId, Toggleable targetIdx,
+		//   MoveToLocation authorization leak, DiggablePacket/DigCommandHandler digTypeFlags, SandboxSpawnerTool ObjectLayer,
+		//   12 unsynced SideScreens/UserMenus, ResearchCompletePacket GetOrAdd, GlobalChoreProvider Enable Proximity, Bionic 72-block schedules,
+		//   DisinfectThresholdDiagram CanEditOwner guard, RailGun/Module ClusterDestinationSelector + RailGunPayload + SelfDestruct/ModuleFlightUtility/
+		//   RocketRestriction/ClusterLocationFilter/AutoRocketUtility, IME Escape guard, SelectToolPatch Texture2D cache).
+		public const int CurrentProtocolVersion = 26;
 
 		private static int? _packetFingerprint;
 		private static string _modVersion;

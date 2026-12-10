@@ -133,7 +133,7 @@ namespace ONI_Together.Networking.Synchronization
 			primaryElement = null;
 			if (item == null || item.storage != null || !item.gameObject.activeInHierarchy || item.IsEntombed) return false;
 			var go = item.gameObject;
-			if (go.GetComponent<CreatureBrain>() != null || go.GetComponent<Health>() != null || go.GetComponent<MinionIdentity>() != null) return false;
+			if (go.GetComponent<CreatureBrain>() != null || go.GetComponent<Health>() != null || go.GetComponent<MinionIdentity>() != null || go.GetComponent<RemoteWorker>() != null) return false;
 			if (!go.TryGetComponent<KPrefabID>(out _) || !go.TryGetComponent(out primaryElement) || go.name.Contains("Locator")) return false;
 			identity = go.GetExistingNetIdentity();
 			return identity != null && identity.NetId != 0 && InReplicatedWorld(go);

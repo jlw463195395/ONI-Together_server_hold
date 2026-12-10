@@ -100,29 +100,25 @@ namespace ONI_Together.Patches.World
 		[HarmonyPatch(typeof(FertilityMonitor.Instance), nameof(FertilityMonitor.Instance.LayEgg))]
 		internal static class FertilityMonitor_LayEgg_Patch
 		{
-			static bool Prefix(FertilityMonitor.Instance __instance, out GameObject __state)
+			static bool Prefix()
 			{
-				__state = null;
-				if (!MultiplayerSession.InActiveSession)
-					return true;
-
-				if (MultiplayerSession.IsClient)
-					return false;
-
-				__state = __instance?.egg;
-				return true;
-			}
-
-			static void Postfix(GameObject __state)
-			{
-				if (!MultiplayerSession.IsHostInSession || __state == null || __state.IsNullOrDestroyed())
-					return;
-
-				SpawnUtils.BroadcastSpawn(__state, __state.activeSelf);
+				return !MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient;
 			}
 		}
 
 		// --- Egg hatching into baby critters ---
+
+		[HarmonyPatch(typeof(IncubationMonitor), nameof(IncubationMonitor.DeleteSelf))]
+		internal static class IncubationMonitor_DeleteSelf_ClientPatch
+		{
+			static bool Prefix() => !MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient;
+		}
+
+		[HarmonyPatch(typeof(IncubationMonitor), nameof(IncubationMonitor.DropSelfFromStorage))]
+		internal static class IncubationMonitor_DropSelfFromStorage_ClientPatch
+		{
+			static bool Prefix() => !MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient;
+		}
 
 		[HarmonyPatch(typeof(IncubationMonitor), nameof(IncubationMonitor.SpawnBaby))]
 		internal static class IncubationMonitor_SpawnBaby_Patch
@@ -426,6 +422,188 @@ namespace ONI_Together.Patches.World
 				}
 				return true;
 			}
+		}
+
+		// --- Critter molts, drops, death loot, traps, carnivorous plants, hives, robots & DLC4/DLC5 branches ---
+
+		[HarmonyPatch(typeof(MoltDropperMonitor.Instance), nameof(MoltDropperMonitor.Instance.Drop))]
+		internal static class MoltDropperMonitor_Drop_ClientPatch
+		{
+			static bool Prefix() => !MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient;
+		}
+
+		[HarmonyPatch(typeof(ElementDropperMonitor.Instance), nameof(ElementDropperMonitor.Instance.DropElement))]
+		internal static class ElementDropperMonitor_DropElement_ClientPatch
+		{
+			static bool Prefix() => !MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient;
+		}
+
+		[HarmonyPatch(typeof(DeathLoot.Instance), nameof(DeathLoot.Instance.CreateLoot))]
+		internal static class DeathLoot_CreateLoot_ClientPatch
+		{
+			static bool Prefix() => !MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient;
+		}
+
+		[HarmonyPatch(typeof(TrapTrigger), "OnCreatureOnTrap")]
+		internal static class TrapTrigger_OnCreatureOnTrap_ClientPatch
+		{
+			static bool Prefix() => !MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient;
+		}
+
+		[HarmonyPatch(typeof(ReusableTrap.Instance), nameof(ReusableTrap.Instance.Release))]
+		internal static class ReusableTrap_Release_ClientPatch
+		{
+			static bool Prefix() => !MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient;
+		}
+
+		[HarmonyPatch(typeof(CritterTrapPlant.StatesInstance), nameof(CritterTrapPlant.StatesInstance.AddGas))]
+		internal static class CritterTrapPlant_AddGas_ClientPatch
+		{
+			static bool Prefix() => !MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient;
+		}
+
+		[HarmonyPatch(typeof(CritterTrapPlant.StatesInstance), nameof(CritterTrapPlant.StatesInstance.VentGas))]
+		internal static class CritterTrapPlant_VentGas_ClientPatch
+		{
+			static bool Prefix() => !MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient;
+		}
+
+		[HarmonyPatch(typeof(FlytrapConsumptionMonitor.Instance), nameof(FlytrapConsumptionMonitor.Instance.OnPickupableLayerObjectDetected))]
+		internal static class FlytrapConsumptionMonitor_Detect_ClientPatch
+		{
+			static bool Prefix() => !MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient;
+		}
+
+		[HarmonyPatch(typeof(BeeHive.StatesInstance), nameof(BeeHive.StatesInstance.SpawnNewBeeFromHive))]
+		internal static class BeeHive_SpawnNewBee_ClientPatch
+		{
+			static bool Prefix() => !MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient;
+		}
+
+		[HarmonyPatch(typeof(BeeHive.StatesInstance), nameof(BeeHive.StatesInstance.SpawnNewLarvaFromHive))]
+		internal static class BeeHive_SpawnNewLarva_ClientPatch
+		{
+			static bool Prefix() => !MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient;
+		}
+
+		[HarmonyPatch(typeof(BeeMakeHiveStates.Instance), nameof(BeeMakeHiveStates.Instance.BuildHome))]
+		internal static class BeeMakeHiveStates_BuildHome_Patch
+		{
+			static bool Prefix(out bool __state)
+			{
+				__state = false;
+				if (!MultiplayerSession.InActiveSession) return true;
+				if (MultiplayerSession.IsClient) return false;
+				BeginCapture();
+				__state = true;
+				return true;
+			}
+
+			static void Postfix(bool __state)
+			{
+				if (__state) BroadcastCapturedSpawns();
+			}
+
+			static void Finalizer(bool __state) => ReleaseCaptureDepth(__state);
+		}
+
+		[HarmonyPatch(typeof(SweepBotStation), "MakeNewSweepBot")]
+		internal static class SweepBotStation_MakeNewSweepBot_ClientPatch
+		{
+			static bool Prefix() => !MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient;
+		}
+
+		[HarmonyPatch(typeof(RemoteWorkerDock), "MakeNewWorker")]
+		internal static class RemoteWorkerDock_MakeNewWorker_ClientPatch
+		{
+			static bool Prefix() => !MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient;
+		}
+
+		// DLC4 Ovagro Vines & DLC5 Sea Trees / Underwater Vents
+		[HarmonyPatch(typeof(VineMother.Instance), nameof(VineMother.Instance.AttemptToSpawnBranches))]
+		internal static class VineMother_AttemptToSpawnBranches_Patch
+		{
+			static bool Prefix(out bool __state)
+			{
+				__state = false;
+				if (!MultiplayerSession.InActiveSession) return true;
+				if (MultiplayerSession.IsClient) return false;
+				BeginCapture();
+				__state = true;
+				return true;
+			}
+			static void Postfix(bool __state) { if (__state) BroadcastCapturedSpawns(); }
+			static void Finalizer(bool __state) => ReleaseCaptureDepth(__state);
+		}
+
+		[HarmonyPatch(typeof(VineBranch.Instance), nameof(VineBranch.Instance.AttemptToSpawnBranch))]
+		internal static class VineBranch_AttemptToSpawnBranch_Patch
+		{
+			static bool Prefix(out bool __state)
+			{
+				__state = false;
+				if (!MultiplayerSession.InActiveSession) return true;
+				if (MultiplayerSession.IsClient) return false;
+				BeginCapture();
+				__state = true;
+				return true;
+			}
+			static void Postfix(bool __state) { if (__state) BroadcastCapturedSpawns(); }
+			static void Finalizer(bool __state) => ReleaseCaptureDepth(__state);
+		}
+
+		[HarmonyPatch(typeof(SeaTreeRoot.Instance), nameof(SeaTreeRoot.Instance.AttemptToSpawnBranches))]
+		internal static class SeaTreeRoot_AttemptToSpawnBranches_Patch
+		{
+			static bool Prefix(out bool __state)
+			{
+				__state = false;
+				if (!MultiplayerSession.InActiveSession) return true;
+				if (MultiplayerSession.IsClient) return false;
+				BeginCapture();
+				__state = true;
+				return true;
+			}
+			static void Postfix(bool __state) { if (__state) BroadcastCapturedSpawns(); }
+			static void Finalizer(bool __state) => ReleaseCaptureDepth(__state);
+		}
+
+		[HarmonyPatch(typeof(SeaTreeBranch.Instance), nameof(SeaTreeBranch.Instance.AttemptToSpawnBranch))]
+		internal static class SeaTreeBranch_AttemptToSpawnBranch_Patch
+		{
+			static bool Prefix(out bool __state)
+			{
+				__state = false;
+				if (!MultiplayerSession.InActiveSession) return true;
+				if (MultiplayerSession.IsClient) return false;
+				BeginCapture();
+				__state = true;
+				return true;
+			}
+			static void Postfix(bool __state) { if (__state) BroadcastCapturedSpawns(); }
+			static void Finalizer(bool __state) => ReleaseCaptureDepth(__state);
+		}
+
+		[HarmonyPatch(typeof(SeaTreeBranch.Instance), nameof(SeaTreeBranch.Instance.SpawnCritter))]
+		internal static class SeaTreeBranch_SpawnCritter_Patch
+		{
+			static bool Prefix(out bool __state)
+			{
+				__state = false;
+				if (!MultiplayerSession.InActiveSession) return true;
+				if (MultiplayerSession.IsClient) return false;
+				BeginCapture();
+				__state = true;
+				return true;
+			}
+			static void Postfix(bool __state) { if (__state) BroadcastCapturedSpawns(); }
+			static void Finalizer(bool __state) => ReleaseCaptureDepth(__state);
+		}
+
+		[HarmonyPatch(typeof(UnderwaterVent.Instance), nameof(UnderwaterVent.Instance.SpawnSolidDebri))]
+		internal static class UnderwaterVent_SpawnSolidDebri_ClientPatch
+		{
+			static bool Prefix() => !MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient;
 		}
 	}
 }

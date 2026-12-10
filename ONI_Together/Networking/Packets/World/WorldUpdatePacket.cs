@@ -192,11 +192,17 @@ namespace ONI_Together.Networking.Packets.World
 					if (bldgObj != null) bldgObj.TryGetComponent(out occupier);
 				}
 
-				// A constructed solid tile or joint plate owns its cell; whether it exists is up to the build and
-				// deconstruct packets. Replacing a tile leaves the host's cell empty for a few frames, and a scan
-				// in that window sent Vacuum here after the client had already built the new tile.
+				// A constructed solid tile or joint plate owns its cell element/existence (via build/deconstruct packets),
+				// so never overwrite its element or replace it with Vacuum. However, SAME-ELEMENT temperature updates
+				// MUST be applied (restoring SimCellOccupier's cell properties) so metal/insulated tiles sync thermally
+				// instead of drifting forever and deadlocking CellResync!
+				bool restoreTileProps = false;
 				if (occupier != null && occupier.doReplaceElement)
-					continue;
+				{
+					if (elementDiffers || mass <= 0f)
+						continue;
+					restoreTileProps = true;
+				}
 
 				bool isDoorCell = Grid.HasDoor[u.Cell];
 
@@ -214,7 +220,13 @@ namespace ONI_Together.Networking.Packets.World
 						SimMessages.ReplaceType.Replace
 				);
 
-				if (isDoorCell && u.ElementIdx < ElementLoader.elements.Count && ElementLoader.elements[u.ElementIdx].IsSolid)
+				if (restoreTileProps)
+				{
+					SimMessages.SetCellProperties(u.Cell, (byte)occupier.GetSimCellProperties());
+					if (occupier.primaryElement != null && temperature > 0f)
+						occupier.primaryElement.Temperature = temperature;
+				}
+				else if (isDoorCell && u.ElementIdx < ElementLoader.elements.Count && ElementLoader.elements[u.ElementIdx].IsSolid)
 				{
 					SimMessages.SetCellProperties(u.Cell, 4); // SolidImpermeable: keep closed airlocks gas-tight
 				}

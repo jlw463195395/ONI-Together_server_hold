@@ -1,7 +1,9 @@
+using HarmonyLib;
 using ONI_Together.DebugTools;
 using ONI_Together.Misc;
 using ONI_Together.Networking.Packets.World;
 using System.Collections.Generic;
+using System.Reflection;
 using Shared.Profiling;
 using UnityEngine;
 
@@ -38,12 +40,26 @@ namespace ONI_Together.Networking.Components
             public Dictionary<string, Variant> lastOptional;
         }
 
+        private static readonly FieldInfo LogicGateOutputTwoSenderField = AccessTools.Field(typeof(LogicGate), "outputTwoSender");
+        private static readonly FieldInfo LogicGateOutputThreeSenderField = AccessTools.Field(typeof(LogicGate), "outputThreeSender");
+        private static readonly FieldInfo LogicGateOutputFourSenderField = AccessTools.Field(typeof(LogicGate), "outputFourSender");
+        private static readonly MethodInfo LogicGateRefreshAnimMethod = AccessTools.Method(typeof(LogicGate), "RefreshAnimation");
+        private static readonly FieldInfo LogicMemoryPortsField = AccessTools.Field(typeof(LogicMemory), "ports");
+        private static readonly MethodInfo LogicCounterUpdateCircuitMethod = AccessTools.Method(typeof(LogicCounter), "UpdateLogicCircuit");
+        private static readonly MethodInfo LogicCounterUpdateMeterMethod = AccessTools.Method(typeof(LogicCounter), "UpdateMeter");
+        private static readonly MethodInfo LogicCounterUpdateVisualMethod = AccessTools.Method(typeof(LogicCounter), "UpdateVisualState", new[] { typeof(bool) });
+        private static readonly MethodInfo RibbonReaderUpdateCircuitMethod = AccessTools.Method(typeof(LogicRibbonReader), "UpdateLogicCircuit");
+        private static readonly MethodInfo RibbonReaderUpdateVisualsMethod = AccessTools.Method(typeof(LogicRibbonReader), "UpdateVisuals");
+        private static readonly MethodInfo RibbonWriterUpdateCircuitMethod = AccessTools.Method(typeof(LogicRibbonWriter), "UpdateLogicCircuit");
+        private static readonly MethodInfo RibbonWriterUpdateVisualsMethod = AccessTools.Method(typeof(LogicRibbonWriter), "UpdateVisuals");
+
         public static void ResetOnLevelLoad()
         {
             var inst = Instance;
             if (inst == null) return;
             inst._tracked.Clear();
             inst._lastPacketTime.Clear();
+            inst._lastRequestTime.Clear();
             inst._viewportScratch.Clear();
             inst._initialized = false;
             inst._timer = 0f;
@@ -375,8 +391,17 @@ namespace ONI_Together.Networking.Components
                 value = (Variant)(automatable.GetAutomationOnly() ? 1 : 0);
             }
 
+            // LogicBroadcastReceiver (interplanetary automation)
+            var receiver = go.GetComponent<LogicBroadcastReceiver>();
+            if (receiver != null)
+            {
+                var lp = go.GetComponent<LogicPorts>();
+                if (lp != null)
+                    optional["rxSignal"] = lp.GetOutputValue(receiver.PORT_ID);
+            }
+
             // If we found nothing, skip this building
-            if (sw == null && gate == null && memory == null && ribbonReader == null && ribbonWriter == null && automatable == null)
+            if (sw == null && gate == null && memory == null && ribbonReader == null && ribbonWriter == null && automatable == null && receiver == null)
                 return false;
 
             return true;
@@ -393,17 +418,27 @@ namespace ONI_Together.Networking.Components
                     sw.SetState(targetOn);
             }
 
-            // LogicGate output values
+            // LogicGate output values + circuit/animation propagation
             var gate = go.GetComponent<LogicGate>();
             if (gate != null && packet.OptionalValues.TryGetValue("out1", out var out1))
             {
                 gate.outputValueOne = out1.Int;
                 if (packet.OptionalValues.TryGetValue("out2", out var out2))
+                {
                     gate.outputValueTwo = out2.Int;
+                    (LogicGateOutputTwoSenderField?.GetValue(gate) as LogicEventSender)?.SetValue(out2.Int);
+                }
                 if (packet.OptionalValues.TryGetValue("out3", out var out3))
+                {
                     gate.outputValueThree = out3.Int;
+                    (LogicGateOutputThreeSenderField?.GetValue(gate) as LogicEventSender)?.SetValue(out3.Int);
+                }
                 if (packet.OptionalValues.TryGetValue("out4", out var out4))
+                {
                     gate.outputValueFour = out4.Int;
+                    (LogicGateOutputFourSenderField?.GetValue(gate) as LogicEventSender)?.SetValue(out4.Int);
+                }
+                LogicGateRefreshAnimMethod?.Invoke(gate, null);
             }
 
             // LogicGateFilter ticks
@@ -438,6 +473,9 @@ namespace ONI_Together.Networking.Components
                     counter.wasIncrementing = wasInc.Int != 0;
                 if (packet.OptionalValues.TryGetValue("receivedFirstSignal", out var rfs))
                     counter.receivedFirstSignal = rfs.Int != 0;
+                LogicCounterUpdateCircuitMethod?.Invoke(counter, null);
+                LogicCounterUpdateMeterMethod?.Invoke(counter, null);
+                LogicCounterUpdateVisualMethod?.Invoke(counter, new object[] { true });
             }
 
             // LogicMemory
@@ -445,8 +483,11 @@ namespace ONI_Together.Networking.Components
             if (memory != null)
             {
                 bool targetOn = packet.Value.Int != 0 || (packet.Value.Type == Variant.TypeCode.Float && packet.Value.Float > 0.5f);
-                if (memory.value != (targetOn ? 1 : 0))
-                    memory.value = targetOn ? 1 : 0;
+                int targetVal = targetOn ? 1 : 0;
+                if (memory.value != targetVal)
+                    memory.value = targetVal;
+                var memPorts = LogicMemoryPortsField?.GetValue(memory) as LogicPorts ?? go.GetComponent<LogicPorts>();
+                memPorts?.SendSignal(LogicMemory.READ_PORT_ID, memory.value);
             }
 
             // LogicTimerSensor
@@ -464,6 +505,8 @@ namespace ONI_Together.Networking.Components
                 ribbonReader.selectedBit = packet.Value.Int;
                 if (packet.OptionalValues.TryGetValue("currentValue", out var val))
                     ribbonReader.currentValue = val.Int;
+                RibbonReaderUpdateCircuitMethod?.Invoke(ribbonReader, null);
+                RibbonReaderUpdateVisualsMethod?.Invoke(ribbonReader, null);
             }
 
             // LogicRibbonWriter
@@ -473,6 +516,8 @@ namespace ONI_Together.Networking.Components
                 ribbonWriter.selectedBit = packet.Value.Int;
                 if (packet.OptionalValues.TryGetValue("currentValue", out var val))
                     ribbonWriter.currentValue = val.Int;
+                RibbonWriterUpdateCircuitMethod?.Invoke(ribbonWriter, null);
+                RibbonWriterUpdateVisualsMethod?.Invoke(ribbonWriter, null);
             }
 
             // Automatable
@@ -482,6 +527,13 @@ namespace ONI_Together.Networking.Components
                 bool targetOn = packet.Value.Int != 0 || (packet.Value.Type == Variant.TypeCode.Float && packet.Value.Float > 0.5f);
                 if (automatable.GetAutomationOnly() != targetOn)
                     automatable.SetAutomationOnly(targetOn);
+            }
+
+            // LogicBroadcastReceiver
+            var receiver = go.GetComponent<LogicBroadcastReceiver>();
+            if (receiver != null && packet.OptionalValues.TryGetValue("rxSignal", out var rxSig))
+            {
+                go.GetComponent<LogicPorts>()?.SendSignal(receiver.PORT_ID, rxSig.Int);
             }
         }
     }

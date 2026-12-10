@@ -104,17 +104,19 @@ namespace ONI_Together.Networking.Transport.Steamworks
 			if(!NetworkConfig.IsSteamConfig())
 				return;
 
-			if (InLobby)
+			if (InLobby || MultiplayerSession.IsHost || MultiplayerSession.InActiveSession || GameClient.State != States.ClientState.Disconnected)
 			{
 				DebugConsole.Log("[SteamLobby] Leaving lobby...");
 				if (MultiplayerSession.IsHost)
 					GameServer.Shutdown();
 
-				if (MultiplayerSession.IsClient)
+				if (!MultiplayerSession.IsHost && (MultiplayerSession.InActiveSession || GameClient.State != States.ClientState.Disconnected || (NetworkConfig.TransportClient?.IsConnected ?? false)))
 					GameClient.Disconnect();
 
+				GameServerHardSync.Reset();
 				NetworkIdentityRegistry.Clear();
-				SteamMatchmaking.LeaveLobby(CurrentLobby);
+				if (InLobby)
+					SteamMatchmaking.LeaveLobby(CurrentLobby);
 				MultiplayerSession.Clear();
 				CurrentLobby = CSteamID.Nil;
 				CurrentLobbyCode = "";

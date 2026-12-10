@@ -68,10 +68,11 @@ namespace ONI_Together.Networking.Packets.Core
 			int len = reader.ReadInt32();
 			if (len < 0 || len > MaxChunkBytes)
 			{
-				ChunkData = System.Array.Empty<byte>();
+				ChunkData = null;
 				return;
 			}
-			ChunkData = reader.ReadBytes(len);
+			var bytes = reader.ReadBytes(len);
+			ChunkData = bytes.Length == len ? bytes : null;
 		}
 
 		public void OnDispatched()

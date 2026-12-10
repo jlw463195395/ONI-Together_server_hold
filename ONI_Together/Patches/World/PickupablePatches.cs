@@ -42,10 +42,11 @@ namespace ONI_Together.Patches.World
                     if (__instance == null || __instance.gameObject == null)
                         return;
 
-                    // Do not treat living critters, minions, or TargetLocators as loose substance/ore items
+                    // Do not treat living critters, minions, remote workers, or TargetLocators as loose substance/ore items
                     if (__instance.GetComponent<CreatureBrain>() != null || 
                         __instance.GetComponent<Health>() != null || 
                         __instance.GetComponent<MinionIdentity>() != null ||
+                        __instance.GetComponent<RemoteWorker>() != null ||
                         __instance.name.Contains("TargetLocator"))
                         return;
 
@@ -202,10 +203,11 @@ namespace ONI_Together.Patches.World
                     if (__instance == null || __instance.gameObject == null)
                         return;
 
-                    // Do not treat critters, minions, or plants as ground pickup items
+                    // Do not treat critters, minions, remote workers, or plants as ground pickup items
                     if (__instance.GetComponent<CreatureBrain>() != null || 
                         __instance.GetComponent<Health>() != null || 
                         __instance.GetComponent<MinionIdentity>() != null ||
+                        __instance.GetComponent<RemoteWorker>() != null ||
                         __instance.name.Contains("TargetLocator"))
                         return;
 

@@ -39,6 +39,15 @@ namespace ONI_Together.Networking.Packets.Tools.Deconstruct
 
 			GameObject go = Grid.Objects[Cell, ObjectLayer];
 			if (go == null)
+			{
+				// Bridges (WireBridge, ConduitBridge, LogicBridge, etc.) do not occupy their natural center cell
+				// on Def.ObjectLayer; probe the 4 cardinal endpoint neighbors for a Building whose NaturalBuildingCell() == Cell.
+				go = FindBridgeAtNeighbor(Grid.CellLeft(Cell), ObjectLayer, Cell)
+					?? FindBridgeAtNeighbor(Grid.CellRight(Cell), ObjectLayer, Cell)
+					?? FindBridgeAtNeighbor(Grid.CellAbove(Cell), ObjectLayer, Cell)
+					?? FindBridgeAtNeighbor(Grid.CellBelow(Cell), ObjectLayer, Cell);
+			}
+			if (go == null)
 				return;
 
 			if (go.TryGetComponent<Deconstructable>(out var deconstructable))
@@ -56,6 +65,17 @@ namespace ONI_Together.Networking.Packets.Tools.Deconstruct
 				DebugConsole.Log($"[DeconstructCompletePacket] Removing destroyed building at cell {Cell} on objectlayer {ObjectLayer} on client.");
 				DeleteAuthoritative(go);
 			}
+		}
+
+		private static GameObject FindBridgeAtNeighbor(int neighborCell, int layer, int centerCell)
+		{
+			if (!Grid.IsValidCell(neighborCell))
+				return null;
+			var candidate = Grid.Objects[neighborCell, layer];
+			if (candidate == null)
+				return null;
+			var building = candidate.GetComponent<Building>();
+			return building != null && building.NaturalBuildingCell() == centerCell ? candidate : null;
 		}
 
 		private void DeleteAuthoritative(GameObject go)

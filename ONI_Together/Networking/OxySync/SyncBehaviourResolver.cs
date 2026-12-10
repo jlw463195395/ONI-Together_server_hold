@@ -11,7 +11,7 @@ namespace ONI_Together.Networking.OxySync
     {
         public static bool TryResolve(int netId, int behaviourId, out ISyncBehaviour behaviour)
         {
-            if (OxySyncManager.TryGetSyncBehaviour(netId, behaviourId, out behaviour) && behaviour != null)
+            if (OxySyncManager.TryGetSyncBehaviour(netId, behaviourId, out behaviour) && behaviour != null && !behaviour.IsDestroyed)
                 return true;
 
             // Native fallback: behaviour may not have registered (e.g. spawned before manager).

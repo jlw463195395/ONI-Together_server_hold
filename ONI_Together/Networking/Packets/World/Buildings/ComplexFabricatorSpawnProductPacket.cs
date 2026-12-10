@@ -12,14 +12,15 @@ namespace ONI_Together.Networking.Packets.World.Buildings
 {
 	internal class ComplexFabricatorSpawnProductPacket : IPacket
 	{
-		public int NetId, CompletedRecipeIdx;
+		public int NetId, CompletedRecipeIdx, RemainingQueueCount = -1;
 		public ComplexFabricatorSpawnProductPacket() { }
-		public ComplexFabricatorSpawnProductPacket(ComplexFabricator cf)
+		public ComplexFabricatorSpawnProductPacket(ComplexFabricator cf, int completedRecipeIdx = -1, int remainingQueueCount = -1)
 		{
 			using var _ = Profiler.Scope();
 
 			NetId = cf.GetNetId();
-			CompletedRecipeIdx = cf.CurrentOrderIdx;
+			CompletedRecipeIdx = completedRecipeIdx >= 0 ? completedRecipeIdx : cf.CurrentOrderIdx;
+			RemainingQueueCount = remainingQueueCount;
 		}
 		public void Serialize(BinaryWriter writer)
 		{
@@ -27,6 +28,7 @@ namespace ONI_Together.Networking.Packets.World.Buildings
 
 			writer.Write(NetId);
 			writer.Write(CompletedRecipeIdx);
+			writer.Write(RemainingQueueCount);
 		}
 
 		public void Deserialize(BinaryReader reader)
@@ -35,6 +37,7 @@ namespace ONI_Together.Networking.Packets.World.Buildings
 
 			NetId = reader.ReadInt32();
 			CompletedRecipeIdx = reader.ReadInt32();
+			RemainingQueueCount = reader.ReadInt32();
 		}
 
 
@@ -42,16 +45,36 @@ namespace ONI_Together.Networking.Packets.World.Buildings
 		{
 			using var _ = Profiler.Scope();
 
-			if(!NetworkIdentityRegistry.TryGetComponent<ComplexFabricator>(NetId, out var fab))
+			if (MultiplayerSession.IsHost)
+				return;
+
+			if (!NetworkIdentityRegistry.TryGetComponent<ComplexFabricator>(NetId, out var fab))
 			{
 				DebugConsole.LogWarning("[ComplexFabricatorSpawnProductPacket] Could not find ComplexFabricator for netId " + NetId);
 				return;
 			}
 
 			// The host announces every product it spawns (PickupableOnSpawnPatch), so the client only
-			// clears the progress bar. Spawning the product here as well doubled the client's output,
-			// and recipes that read their input from storage (suit repair) threw on the client.
+			// clears the progress bar and syncs the post-completion queue count.
 			RemoteProgressRegistry.Clear(NetId, RemoteProgressKind.ComplexFabricatorOrder);
+
+			if (RemainingQueueCount >= 0 && CompletedRecipeIdx >= 0)
+			{
+				var recipes = fab.GetRecipes();
+				if (recipes != null && CompletedRecipeIdx < recipes.Length && recipes[CompletedRecipeIdx] != null)
+				{
+					bool prevApplying = BuildingConfigPacket.IsApplyingPacket;
+					BuildingConfigPacket.IsApplyingPacket = true;
+					try
+					{
+						fab.SetRecipeQueueCount(recipes[CompletedRecipeIdx], RemainingQueueCount);
+					}
+					finally
+					{
+						BuildingConfigPacket.IsApplyingPacket = prevApplying;
+					}
+				}
+			}
 		}
 	}
 }

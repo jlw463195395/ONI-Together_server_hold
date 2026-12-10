@@ -131,6 +131,19 @@ public class SpawnPrefabPacket : IPacket
                 // the game sets its mass and temperature in between
                 if (existing.TryGetComponent<KPrefabID>(out var prefabId) && prefabId.PrefabTag.GetHashCode() == Hash)
                 {
+                    // Host released a living critter from a trap / cargo bay / storage via MakeWorldActive.
+                    if (existing.GetComponent<CreatureBrain>() != null || existing.HasTag(GameTags.Creature))
+                    {
+                        if (existing.TryGetComponent<Pickupable>(out var creaturePickup)
+                            && creaturePickup.storage != null
+                            && creaturePickup.storage.GetComponent<MinionIdentity>() == null)
+                        {
+                            creaturePickup.storage.Drop(existing.gameObject, do_disease_transfer: false);
+                        }
+                        if (!existing.gameObject.activeSelf && IsActive)
+                            existing.gameObject.SetActive(true);
+                        return;
+                    }
                     ApplyPrimaryData(existing.gameObject, addDisease: false);
                     // Host re-announcements (item dropped from a storage, pile that absorbed another) carry position and mass.
                     ONI_Together.Patches.World.ItemAnnouncements.ApplyToKnownItem(existing.gameObject, Position, HasElementData, Mass, Temperature);
@@ -278,7 +291,7 @@ public class SpawnPrefabPacket : IPacket
                     go.AddOrGet<AnimStateSyncer>();
                     go.AddOrGet<MinionMultiplayerInitializer>();
                 }
-                else if (go.GetComponent<CreatureBrain>() != null || go.HasTag(GameTags.Creature))
+                else if (go.GetComponent<CreatureBrain>() != null || go.HasTag(GameTags.Creature) || go.GetComponent<RemoteWorker>() != null)
                 {
                     go.AddOrGet<OxySyncEntityPositionHandler>();
                     go.AddOrGet<AnimStateSyncer>();

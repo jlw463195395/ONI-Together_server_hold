@@ -107,13 +107,18 @@ namespace ONI_Together.Misc.World
 				return;
 			}
 
-			if (!InProgress.TryGetValue(chunk.FileName, out var save))
+			if (!InProgress.TryGetValue(chunk.FileName, out var save) || save.TotalSize != chunk.TotalSize)
 			{
-				// Determine chunk size from first received chunk
-				int chunkSize = chunk.Chunk.Length;
+				// Use the fixed protocol chunk size so an out-of-order short final chunk never corrupts TotalChunks/chunkIndex.
+				int defaultChunkSize = SaveHelper.SAVEFILE_CHUNKSIZE_KB * 1024;
+				int chunkSize = (chunk.Offset + chunk.Chunk.Length < chunk.TotalSize)
+					? chunk.Chunk.Length
+					: (chunk.TotalSize > defaultChunkSize ? defaultChunkSize : chunk.Chunk.Length);
+				if (chunkSize <= 0)
+					chunkSize = defaultChunkSize;
 				save = new InProgressSave(chunk.TotalSize, chunkSize);
 				InProgress[chunk.FileName] = save;
-				DebugConsole.Log($"[ChunkAssembler] Starting download of '{chunk.FileName}' ({Utils.FormatBytes(chunk.TotalSize)}) in {save.TotalChunks} chunks");
+				DebugConsole.Log($"[ChunkAssembler] Starting download of '{chunk.FileName}' ({Utils.FormatBytes(chunk.TotalSize)}) in {save.TotalChunks} chunks (chunkSize={chunkSize})");
 
 				// Send initial progress (0%) to host
 				SendProgressToHost(chunk.FileName, 0, save.TotalChunks, 0);
@@ -214,10 +219,8 @@ namespace ONI_Together.Misc.World
 			int receivedChunks = save.GetReceivedChunks();
 			int contiguousChunks = save.GetMaxContiguousChunks();
 
-			// Only consider problem if:
-			// 1. Already received at least some chunks (> 5)
-			// 2. Still has many missing (> 50% of total)
-			if (missingChunks.Count > 0 && receivedChunks > 5 && missingChunks.Count > (save.TotalChunks / 2))
+			// Recover from any stalled transfer with missing chunks (including 1-50% tail loss)
+			if (missingChunks.Count > 0 && receivedChunks > 0)
 			{
 				save.LastCheckTime = System.DateTime.Now;
 				save.MissingChunkRequestCount++;
@@ -290,7 +293,10 @@ namespace ONI_Together.Misc.World
 					DebugConsole.LogWarning($"[ChunkAssembler] Evicting abandoned save transfer '{fileName}' after {timeSinceLastChunk:F0}s inactivity");
 					InProgress.Remove(fileName);
 					if (InProgress.Count == 0)
+					{
 						isDownloading = false;
+						MultiplayerOverlay.Close();
+					}
 					continue;
 				}
 

@@ -166,6 +166,12 @@ namespace ONI_Together.Networking.Packets.World
             return string.Format(STRINGS.UI.MP_OVERLAY.SYNC.PROGRESS_BAR, bar);
         }
 
+        public static void Clear()
+        {
+            using var _ = Profiler.Scope();
+            ClientProgress.Clear();
+        }
+
         /// <summary>
         /// Remove client from progress tracking (when client disconnects or finishes loading)
         /// </summary>

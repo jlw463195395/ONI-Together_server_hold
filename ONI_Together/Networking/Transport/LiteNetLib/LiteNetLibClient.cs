@@ -352,6 +352,7 @@ namespace ONI_Together.Networking.Transport.Lan
         {
             using var _ = Profiler.Scope();
 
+            _connectGeneration++;
             _serverPeer?.Disconnect();
             _client?.Stop();
             _serverPeer = null;
@@ -360,6 +361,7 @@ namespace ONI_Together.Networking.Transport.Lan
             MultiplayerSession.InActiveSession = false;
 
             while (_incomingPackets.TryDequeue(out var _)) { }
+            OnClientDisconnected?.Invoke();
         }
 
         public override void ReconnectToSession()

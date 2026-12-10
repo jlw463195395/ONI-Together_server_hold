@@ -282,7 +282,7 @@ namespace ONI_Together.Networking
 			if (tracker != null)
 			{
 				int netId = NetIdActivityTracker.GetNetIdFromPacket(packet);
-				if (netId > 0)
+				if (netId != 0)
 					tracker.RecordActivity(netId, serialized.Length + 4);
 			}
 

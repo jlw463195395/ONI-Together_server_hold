@@ -38,7 +38,7 @@ namespace ONI_Together.Networking.Packets.World
 			var tech = Db.Get().Techs.TryGet(TechId);
 			if (tech == null) return;
 
-			var techInstance = Research.Instance.Get(tech);
+			var techInstance = Research.Instance.GetOrAdd(tech);
 			if (techInstance == null || techInstance.IsComplete()) return;
 
 			try

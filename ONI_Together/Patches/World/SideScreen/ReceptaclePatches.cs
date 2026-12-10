@@ -287,7 +287,8 @@ namespace ONI_Together.Patches.World.SideScreen
 
 			if (!MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient || ReceptacleOccupantPacket.IsApplying)
 				return true;
-			if (!ReceptacleOccupantPacket.IsSupportedReceptacle(__instance))
+			if (!ReceptacleOccupantPacket.IsSupportedReceptacle(__instance)
+				&& __instance is not SpecialCargoBayClusterReceptacle)
 				return true;
 
 			SendClientRemoveRequest(__instance);

@@ -17,6 +17,7 @@ namespace ONI_Together.Networking.Packets.World
 		public int Cell;                // Cell location for fallback lookup
 		public int AssigneeNetId;       // NetID of the duplicant being assigned (-1 for unassign)
 		public string GroupId = "";     // For assignment groups like "public"
+		public string SlotInstanceId = ""; // Specific AssignableSlotInstance.ID (e.g. BionicUpgrade1..8)
 
 		public static bool IsApplying = false;
 
@@ -28,6 +29,7 @@ namespace ONI_Together.Networking.Packets.World
 			writer.Write(Cell);
 			writer.Write(AssigneeNetId);
 			writer.Write(GroupId ?? "");
+			writer.Write(SlotInstanceId ?? "");
 		}
 
 		public void Deserialize(BinaryReader reader)
@@ -38,6 +40,7 @@ namespace ONI_Together.Networking.Packets.World
 			Cell = reader.ReadInt32();
 			AssigneeNetId = reader.ReadInt32();
 			GroupId = reader.ReadString();
+			SlotInstanceId = reader.ReadString();
 		}
 
 		public void OnDispatched()
@@ -140,17 +143,19 @@ namespace ONI_Together.Networking.Packets.World
 			if (minionIdentity != null)
 			{
 				// MinionIdentity needs to go through its proxy for assignments
-				var proxy = minionIdentity.GetSoleOwner()?.GetComponent<MinionAssignablesProxy>();
+				var ownables = minionIdentity.GetSoleOwner();
+				var proxy = ownables?.GetComponent<MinionAssignablesProxy>();
+				AssignableSlotInstance slotInstance = FindSlotInstance(ownables, SlotInstanceId);
 				if (proxy != null)
 				{
-					assignable.Assign(proxy);
-					DebugConsole.Log($"[AssignmentPacket] Assigned {assignable.name} to {minionIdentity.name} via proxy");
+					assignable.Assign(proxy, slotInstance);
+					DebugConsole.Log($"[AssignmentPacket] Assigned {assignable.name} to {minionIdentity.name} via proxy (slot='{SlotInstanceId}')");
 					return;
 				}
 
 				// Try direct assignment if proxy not found
-				assignable.Assign(minionIdentity);
-				DebugConsole.Log($"[AssignmentPacket] Assigned {assignable.name} to {minionIdentity.name}");
+				assignable.Assign(minionIdentity, slotInstance);
+				DebugConsole.Log($"[AssignmentPacket] Assigned {assignable.name} to {minionIdentity.name} (slot='{SlotInstanceId}')");
 				return;
 			}
 
@@ -158,12 +163,25 @@ namespace ONI_Together.Networking.Packets.World
 			var storedIdentity = dupeIdentity.gameObject.GetComponent<StoredMinionIdentity>();
 			if (storedIdentity != null)
 			{
-				assignable.Assign(storedIdentity);
-				DebugConsole.Log($"[AssignmentPacket] Assigned {assignable.name} to stored minion");
+				assignable.Assign(storedIdentity, FindSlotInstance(storedIdentity.GetSoleOwner(), SlotInstanceId));
+				DebugConsole.Log($"[AssignmentPacket] Assigned {assignable.name} to stored minion (slot='{SlotInstanceId}')");
 				return;
 			}
 
 			DebugConsole.LogWarning($"[AssignmentPacket] Could not find assignable identity on NetId {AssigneeNetId}");
+		}
+
+		private static AssignableSlotInstance FindSlotInstance(Ownables ownables, string slotInstanceId)
+		{
+			if (ownables == null || string.IsNullOrEmpty(slotInstanceId) || ownables.slots == null)
+				return null;
+			for (int i = 0; i < ownables.slots.Count; i++)
+			{
+				var inst = ownables.slots[i];
+				if (inst != null && string.Equals(inst.ID, slotInstanceId, System.StringComparison.Ordinal))
+					return inst;
+			}
+			return null;
 		}
 	}
 }

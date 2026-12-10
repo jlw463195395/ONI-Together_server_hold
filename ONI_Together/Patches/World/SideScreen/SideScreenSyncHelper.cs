@@ -240,12 +240,11 @@ namespace ONI_Together.Patches.World.SideScreen
 			PacketSender.SendToAllClients(packet);
 		}
 
-        public static void SyncQueueToggleable(GameObject target, bool expectedQueue)
+        public static void SyncQueueToggleable(GameObject target, bool expectedQueue, int targetIdx = 0)
         {
 	        using var _ = Profiler.Scope();
 
-            if (BuildingConfigPacket.IsApplyingPacket) return;
-            if (!MultiplayerSession.InActiveSession) return;
+            if (!CanSendNow()) return;
             if (target == null) return;
 
             var identity = target.AddOrGet<NetworkIdentity>();
@@ -257,21 +256,21 @@ namespace ONI_Together.Patches.World.SideScreen
                 Cell = Grid.PosToCell(target),
                 ConfigHash = Shared.Helpers.DeterministicHash.Hash32("QueueToggleable"),
                 Value = expectedQueue ? 1f : 0f,
-                ConfigType = BuildingConfigType.Boolean
+                ConfigType = BuildingConfigType.Boolean,
+                SliderIndex = targetIdx
             };
 
-            DebugConsole.Log($"[SideScreenSyncHelper.SyncQueueToggleable] Sending packet: ConfigHash={packet.ConfigHash}, Value={packet.Value}");
+            DebugConsole.Log($"[SideScreenSyncHelper.SyncQueueToggleable] Sending packet: ConfigHash={packet.ConfigHash}, Value={packet.Value}, Idx={targetIdx}");
 
             if (MultiplayerSession.IsHost) PacketSender.SendToAllClients(packet);
             else PacketSender.SendToHost(packet);
         }
 
-        public static void SyncToggleableState(GameObject target, bool buildingEnabled)
+        public static void SyncToggleableState(GameObject target, bool buildingEnabled, int targetIdx = 0)
         {
 	        using var _ = Profiler.Scope();
 
-            if (BuildingConfigPacket.IsApplyingPacket) return;
-            if (!MultiplayerSession.InActiveSession) return;
+            if (!CanSendNow()) return;
             if (target == null) return;
 
             var identity = target.AddOrGet<NetworkIdentity>();
@@ -283,10 +282,11 @@ namespace ONI_Together.Patches.World.SideScreen
 				Cell = Grid.PosToCell(target),
 				ConfigHash = Shared.Helpers.DeterministicHash.Hash32("ToggleableChange"),
 				Value = buildingEnabled ? 1f : 0f,
-				ConfigType = BuildingConfigType.Boolean
+				ConfigType = BuildingConfigType.Boolean,
+				SliderIndex = targetIdx
 			};
 
-            DebugConsole.Log($"[SideScreenSyncHelper.SyncToggleableState] Sending packet: ConfigHash={packet.ConfigHash}, Value={packet.Value}");
+            DebugConsole.Log($"[SideScreenSyncHelper.SyncToggleableState] Sending packet: ConfigHash={packet.ConfigHash}, Value={packet.Value}, Idx={targetIdx}");
 
             // Only hosts sync building enabled state to clients
             if (MultiplayerSession.IsHost) PacketSender.SendToAllClients(packet);

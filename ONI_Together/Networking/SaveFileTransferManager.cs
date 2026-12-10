@@ -126,6 +126,19 @@ namespace ONI_Together.Networking
             }
         }
 
+        public static void ForgetPlayer(ulong clientID)
+        {
+            using var _ = Profiler.Scope();
+            foreach (var key in ActiveTransfers.Keys.Where(k => ActiveTransfers[k].ClientID == clientID).ToArray())
+                ActiveTransfers.Remove(key);
+        }
+
+        public static void Clear()
+        {
+            using var _ = Profiler.Scope();
+            ActiveTransfers.Clear();
+        }
+
         /// <summary>
         /// Detect lost chunks and resend only the necessary ones
         /// </summary>
@@ -137,6 +150,20 @@ namespace ONI_Together.Networking
 
             foreach (var transfer in ActiveTransfers.Values.ToArray())
             {
+                if (!MultiplayerSession.IsHost || !MultiplayerSession.ConnectedPlayers.ContainsKey(transfer.ClientID))
+                {
+                    ActiveTransfers.Remove(GetTransferKey(transfer.ClientID, transfer.TransferId));
+                    continue;
+                }
+
+                // Remove old transfers BEFORE resending so ResendSpecificChunk can never starve timeout
+                if ((now - transfer.LastActivity).TotalMinutes > 2)
+                {
+                    DebugConsole.LogWarning($"[TransferManager] Transfer {transfer.TransferId} to {transfer.ClientID} timed out");
+                    ActiveTransfers.Remove(GetTransferKey(transfer.ClientID, transfer.TransferId));
+                    continue;
+                }
+
                 // Check chunks that were sent but haven't received ACK for more than 5 seconds
                 for (int i = 0; i <= Math.Min(transfer.HighestAckReceived + 10, transfer.TotalChunks - 1); i++) // Only check window near last ACK
                 {
@@ -146,13 +173,6 @@ namespace ONI_Together.Networking
                         DebugConsole.LogWarning($"[TransferManager] Chunk {i} lost for {transfer.ClientID} - resending specific chunk");
                         ResendSpecificChunk(transfer, i);
                     }
-                }
-
-                // Remove old transfers
-                if ((now - transfer.LastActivity).TotalMinutes > 2)
-                {
-                    DebugConsole.LogWarning($"[TransferManager] Transfer {transfer.TransferId} to {transfer.ClientID} timed out");
-                    ActiveTransfers.Remove(GetTransferKey(transfer.ClientID, transfer.TransferId));
                 }
             }
         }
@@ -188,9 +208,8 @@ namespace ONI_Together.Networking
 
                 PacketSender.SendToPlayer(transfer.ClientID, securePacket);
 
-                // Update send timestamp
+                // Update per-chunk resend timestamp only; LastActivity advances strictly on client ACK.
                 transfer.ChunkSentTime[chunkIndex] = System.DateTime.Now;
-                transfer.LastActivity = System.DateTime.Now;
 
                 DebugConsole.Log($"[TransferManager] Resent chunk {chunkIndex} to {transfer.ClientID}");
             }

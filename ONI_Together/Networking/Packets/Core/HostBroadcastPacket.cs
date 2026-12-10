@@ -51,10 +51,11 @@ namespace ONI_Together.Networking.Packets.Core
 			int dataLength = reader.ReadInt32();
 			if (dataLength < 0 || dataLength > MaxInnerPacketBytes)
 			{
-				InnerPacketData = System.Array.Empty<byte>();
+				InnerPacketData = null;
 				return;
 			}
-			InnerPacketData = reader.ReadBytes(dataLength);
+			var bytes = reader.ReadBytes(dataLength);
+			InnerPacketData = bytes.Length == dataLength ? bytes : null;
 		}
 
 		public void OnDispatched()
@@ -66,12 +67,14 @@ namespace ONI_Together.Networking.Packets.Core
 				DebugConsole.LogWarning("[HostBroadcastPacket] unknown inner packet id found, cannot rebroadcast: "+InnerPacketId);
 				return;
 			}
-			if (InnerPacketData == null || InnerPacketData.Length == 0)
+			if (InnerPacketData == null)
 				return;
 			var innerPacket = PacketRegistry.Create(InnerPacketId);
 			using var ms = new MemoryStream(InnerPacketData);
 			using var reader = new BinaryReader(ms, SafeUtf8);
 			innerPacket.Deserialize(reader);
+			if (!PacketHandler.CanDispatch(innerPacket))
+				return;
 			if (DebugConsole.VerboseEnabled)
 				DebugConsole.LogVerbose("[HostBroadcastPacket] received packet of type " + innerPacket.GetType().Name + ", dispatching");
 			//this packet should only be sent by clients to the host

@@ -502,5 +502,474 @@ namespace ONI_Together.Patches.World.SideScreen
 				SideScreenSyncHelper.SendConfig(__instance.gameObject, "GeneShufflerRecharge", request ? 1f : 0f, BuildingConfigType.Boolean);
 			}
 		}
+
+		// --- GeneShufflerSideScreen.OnButtonClick (complete vacillation when WorkComplete) ---
+		[HarmonyPatch(typeof(GeneShufflerSideScreen), "OnButtonClick")]
+		public static class GeneShufflerSideScreen_OnButtonClick_Patch
+		{
+			public static bool Prefix(GeneShufflerSideScreen __instance, GeneShuffler ___target, out bool __state)
+			{
+				__state = false;
+				using var _ = Profiler.Scope();
+
+				if (BuildingConfigPacket.IsApplyingPacket || !MultiplayerSession.InActiveSession || ___target == null)
+					return true;
+				if (!___target.WorkComplete)
+					return true;
+
+				__state = true;
+				if (MultiplayerSession.IsClient)
+				{
+					SideScreenSyncHelper.SendConfig(___target.gameObject, "GeneShufflerComplete", 1f, BuildingConfigType.Float);
+					return false;
+				}
+				return true;
+			}
+
+			public static void Postfix(GeneShuffler ___target, bool __state)
+			{
+				using var _ = Profiler.Scope();
+
+				if (!__state || BuildingConfigPacket.IsApplyingPacket || !MultiplayerSession.InActiveSession || !MultiplayerSession.IsHost || ___target == null)
+					return;
+
+				SideScreenSyncHelper.SendConfig(___target.gameObject, "GeneShufflerComplete", 1f, BuildingConfigType.Float);
+			}
+		}
+
+		// --- StorageTile (DLC2 single-item target selection) ---
+		[HarmonyPatch(typeof(StorageTile.Instance), nameof(StorageTile.Instance.SetTargetItem))]
+		public static class StorageTile_SetTargetItem_Patch
+		{
+			public static void Prefix(StorageTile.Instance __instance, Tag tag, out bool __state)
+			{
+				__state = __instance != null && __instance.IsRunning() && __instance.TargetTag != tag;
+			}
+
+			public static void Postfix(StorageTile.Instance __instance, Tag tag, bool __state)
+			{
+				using var _ = Profiler.Scope();
+
+				if (!__state || BuildingConfigPacket.IsApplyingPacket || !MultiplayerSession.InActiveSession || __instance == null || __instance.gameObject == null)
+					return;
+
+				SideScreenSyncHelper.SendConfig(__instance.gameObject, "StorageTileTarget", 0f, BuildingConfigType.String, tag.IsValid ? tag.Name : string.Empty);
+			}
+		}
+
+		// --- SpiceGrinderWorkable (spice recipe option selection) ---
+		[HarmonyPatch(typeof(SpiceGrinderWorkable), nameof(SpiceGrinderWorkable.SetSelectedOption))]
+		public static class SpiceGrinderWorkable_SetSelectedOption_Patch
+		{
+			public static void Prefix(SpiceGrinderWorkable __instance, IConfigurableConsumerOption option, out bool __state)
+			{
+				__state = false;
+				if (__instance == null || !__instance.isSpawned)
+					return;
+				Tag prev = __instance.GetSelectedOption()?.GetID() ?? Tag.Invalid;
+				Tag next = option?.GetID() ?? Tag.Invalid;
+				__state = prev != next;
+			}
+
+			public static void Postfix(SpiceGrinderWorkable __instance, IConfigurableConsumerOption option, bool __state)
+			{
+				using var _ = Profiler.Scope();
+
+				if (!__state || BuildingConfigPacket.IsApplyingPacket || !MultiplayerSession.InActiveSession || __instance == null)
+					return;
+
+				Tag next = option?.GetID() ?? Tag.Invalid;
+				SideScreenSyncHelper.SendConfig(__instance.gameObject, "SpiceGrinderOption", 0f, BuildingConfigType.String, next.IsValid ? next.Name : string.Empty);
+			}
+		}
+
+		// --- GeneticAnalysisStation (forbid mutant seed toggle) ---
+		[HarmonyPatch(typeof(GeneticAnalysisStation.StatesInstance), nameof(GeneticAnalysisStation.StatesInstance.SetSeedForbidden))]
+		public static class GeneticAnalysisStation_SetSeedForbidden_Patch
+		{
+			public static void Prefix(GeneticAnalysisStation.StatesInstance __instance, Tag seedID, bool forbidden, out bool __state)
+			{
+				__state = __instance != null && __instance.IsRunning() && __instance.GetSeedForbidden(seedID) != forbidden;
+			}
+
+			public static void Postfix(GeneticAnalysisStation.StatesInstance __instance, Tag seedID, bool forbidden, bool __state)
+			{
+				using var _ = Profiler.Scope();
+
+				if (!__state || BuildingConfigPacket.IsApplyingPacket || !MultiplayerSession.InActiveSession || __instance == null || __instance.gameObject == null)
+					return;
+
+				SideScreenSyncHelper.SendConfig(__instance.gameObject, "GeneticSeedForbidden", forbidden ? 1f : 0f, BuildingConfigType.String, seedID.IsValid ? seedID.Name : string.Empty);
+			}
+		}
+
+		// --- Tinkerable (Power Control Station / Farm Station tinker toggle) ---
+		[HarmonyPatch(typeof(Tinkerable), "OnClickToggleTinker")]
+		public static class Tinkerable_OnClickToggleTinker_Patch
+		{
+			public static void Postfix(Tinkerable __instance, bool ___userMenuAllowed)
+			{
+				using var _ = Profiler.Scope();
+
+				if (BuildingConfigPacket.IsApplyingPacket || !MultiplayerSession.InActiveSession || __instance == null || !__instance.isSpawned)
+					return;
+
+				SideScreenSyncHelper.SendConfig(__instance.gameObject, "TinkerAllowed", ___userMenuAllowed ? 1f : 0f, BuildingConfigType.Boolean);
+			}
+		}
+
+		// --- TravelTubeEntrance (wax lubrication toggle; never DropAll locally on client) ---
+		[HarmonyPatch(typeof(TravelTubeEntrance), nameof(TravelTubeEntrance.SetWaxUse))]
+		public static class TravelTubeEntrance_SetWaxUse_Patch
+		{
+			public static bool Prefix(TravelTubeEntrance __instance, bool usingWax, bool ___deliverAndUseWax, out bool __state)
+			{
+				__state = false;
+				using var _ = Profiler.Scope();
+
+				if (BuildingConfigPacket.IsApplyingPacket || !MultiplayerSession.InActiveSession || __instance == null || !__instance.isSpawned)
+					return true;
+				if (___deliverAndUseWax == usingWax)
+					return true;
+
+				__state = true;
+				if (MultiplayerSession.IsClient)
+				{
+					SideScreenSyncHelper.SendConfig(__instance.gameObject, "TravelTubeWax", usingWax ? 1f : 0f, BuildingConfigType.Boolean);
+					return false;
+				}
+				return true;
+			}
+
+			public static void Postfix(TravelTubeEntrance __instance, bool usingWax, bool __state)
+			{
+				using var _ = Profiler.Scope();
+
+				if (!__state || BuildingConfigPacket.IsApplyingPacket || !MultiplayerSession.InActiveSession || !MultiplayerSession.IsHost || __instance == null)
+					return;
+
+				SideScreenSyncHelper.SendConfig(__instance.gameObject, "TravelTubeWax", usingWax ? 1f : 0f, BuildingConfigType.Boolean);
+			}
+		}
+
+		// --- CancellableMove (UserMenu cancel Move-To order) ---
+		[HarmonyPatch(typeof(CancellableMove), nameof(CancellableMove.CancelAll))]
+		public static class CancellableMove_CancelAll_Patch
+		{
+			public static bool Prefix(CancellableMove __instance)
+			{
+				using var _ = Profiler.Scope();
+
+				if (BuildingConfigPacket.IsApplyingPacket || !MultiplayerSession.InActiveSession || __instance == null)
+					return true;
+
+				if (MultiplayerSession.IsClient)
+				{
+					SideScreenSyncHelper.SendConfig(__instance.gameObject, "CancellableMoveCancel", 1f, BuildingConfigType.Float);
+					return false;
+				}
+				return true;
+			}
+
+			public static void Postfix(CancellableMove __instance)
+			{
+				using var _ = Profiler.Scope();
+
+				if (BuildingConfigPacket.IsApplyingPacket || !MultiplayerSession.InActiveSession || !MultiplayerSession.IsHost || __instance == null)
+					return;
+
+				SideScreenSyncHelper.SendConfig(__instance.gameObject, "CancellableMoveCancel", 1f, BuildingConfigType.Float);
+			}
+		}
+
+		// --- TemporalTear (entering the Temporal Tear; host-authoritative) ---
+		[HarmonyPatch(typeof(TemporalTear), nameof(TemporalTear.ConsumeCraft))]
+		public static class TemporalTear_ConsumeCraft_Patch
+		{
+			public static bool Prefix(TemporalTear __instance, Clustercraft craft)
+			{
+				using var _ = Profiler.Scope();
+
+				if (BuildingConfigPacket.IsApplyingPacket || !MultiplayerSession.InActiveSession || __instance == null)
+					return true;
+
+				if (MultiplayerSession.IsClient)
+				{
+					if (craft != null)
+					{
+						var craftId = craft.gameObject.AddOrGet<NetworkIdentity>();
+						if (craftId.NetId == 0)
+							craftId.RegisterIdentity();
+						SideScreenSyncHelper.SendConfig(__instance.gameObject, "TemporalTearConsume", 1f, BuildingConfigType.SliderIndex, string.Empty, craftId.NetId);
+					}
+					return false;
+				}
+				return true;
+			}
+		}
+
+		// --- FishFeeder (forbid mutant seeds toggle + block client local chunk split) ---
+		[HarmonyPatch(typeof(FishFeeder.Instance), nameof(FishFeeder.Instance.ForbidMutantSeeds), MethodType.Setter)]
+		public static class FishFeeder_ForbidMutantSeeds_Patch
+		{
+			public static void Prefix(FishFeeder.Instance __instance, bool value, out bool __state)
+			{
+				__state = __instance != null && __instance.IsRunning() && __instance.ForbidMutantSeeds != value;
+			}
+
+			public static void Postfix(FishFeeder.Instance __instance, bool value, bool __state)
+			{
+				using var _ = Profiler.Scope();
+
+				if (!__state || BuildingConfigPacket.IsApplyingPacket || !MultiplayerSession.InActiveSession || __instance == null || __instance.gameObject == null)
+					return;
+
+				SideScreenSyncHelper.SendConfig(__instance.gameObject, "FishFeederMutantSeeds", value ? 1f : 0f, BuildingConfigType.Boolean);
+			}
+		}
+
+		[HarmonyPatch(typeof(FishFeeder.FishFeederBot), nameof(FishFeeder.FishFeederBot.RefreshStorage))]
+		public static class FishFeederBot_RefreshStorage_ClientBlockPatch
+		{
+			private static readonly KAnimHashedString HashFeedball = new KAnimHashedString("feedball");
+
+			public static bool Prefix(Storage ___botStorage, KBatchedAnimController ___anim)
+			{
+				if (!MultiplayerSession.IsClient)
+					return true;
+				// When botStorage is empty, vanilla RefreshStorage splits a chunk from topStorage via Pickupable.Take
+				// and stores it locally. Skip that local split on clients while still allowing visual refresh when host syncs items.
+				if (___botStorage != null && ___botStorage.IsEmpty())
+				{
+					if (___anim != null)
+						___anim.SetSymbolVisiblity(HashFeedball, false);
+					return false;
+				}
+				return true;
+			}
+		}
+
+		// --- RocketControlStation (RestrictWhenGrounded toggle) ---
+		[HarmonyPatch(typeof(RocketControlStation), nameof(RocketControlStation.RestrictWhenGrounded), MethodType.Setter)]
+		public static class RocketControlStation_RestrictWhenGrounded_Patch
+		{
+			public static void Prefix(RocketControlStation __instance, bool value, out bool __state)
+			{
+				__state = __instance != null && __instance.isSpawned && __instance.RestrictWhenGrounded != value;
+			}
+
+			public static void Postfix(RocketControlStation __instance, bool value, bool __state)
+			{
+				using var _ = Profiler.Scope();
+
+				if (!__state || BuildingConfigPacket.IsApplyingPacket || !MultiplayerSession.InActiveSession || __instance == null)
+					return;
+
+				SideScreenSyncHelper.SendConfig(__instance.gameObject, "RocketRestrictGrounded", value ? 1f : 0f, BuildingConfigType.Boolean);
+			}
+		}
+
+		// --- LogicClusterLocationSensor (Starmap Location Sensor space & hex filters) ---
+		[HarmonyPatch(typeof(LogicClusterLocationSensor), nameof(LogicClusterLocationSensor.SetSpaceEnabled))]
+		public static class LogicClusterLocationSensor_SetSpaceEnabled_Patch
+		{
+			public static void Prefix(LogicClusterLocationSensor __instance, bool setting, out bool __state)
+			{
+				__state = __instance != null && __instance.isSpawned && __instance.ActiveInSpace != setting;
+			}
+
+			public static void Postfix(LogicClusterLocationSensor __instance, bool setting, bool __state)
+			{
+				using var _ = Profiler.Scope();
+
+				if (!__state || BuildingConfigPacket.IsApplyingPacket || !MultiplayerSession.InActiveSession || __instance == null)
+					return;
+
+				SideScreenSyncHelper.SendConfig(__instance.gameObject, "ClusterLocSpace", setting ? 1f : 0f, BuildingConfigType.Boolean);
+			}
+		}
+
+		[HarmonyPatch(typeof(LogicClusterLocationSensor), nameof(LogicClusterLocationSensor.SetLocationEnabled))]
+		public static class LogicClusterLocationSensor_SetLocationEnabled_Patch
+		{
+			public static void Postfix(LogicClusterLocationSensor __instance, AxialI location, bool setting)
+			{
+				using var _ = Profiler.Scope();
+
+				if (BuildingConfigPacket.IsApplyingPacket || !MultiplayerSession.InActiveSession || __instance == null || !__instance.isSpawned)
+					return;
+
+				SideScreenSyncHelper.SendConfig(__instance.gameObject, "ClusterLocHex", setting ? 1f : 0f, BuildingConfigType.String, $"{location.Q},{location.R}");
+			}
+		}
+
+		// --- SelfDestructButtonSideScreen (confirmed 2nd click -> host triggers RocketSelfDestructRequested) ---
+		[HarmonyPatch(typeof(SelfDestructButtonSideScreen), "TriggerDestruct")]
+		public static class SelfDestructButtonSideScreen_TriggerDestruct_Patch
+		{
+			private static readonly System.Reflection.MethodInfo RefreshMethod =
+				AccessTools.Method(typeof(SelfDestructButtonSideScreen), "Refresh");
+
+			public static bool Prefix(SelfDestructButtonSideScreen __instance, ref bool ___acknowledgeWarnings, CraftModuleInterface ___craftInterface)
+			{
+				using var _ = Profiler.Scope();
+
+				if (BuildingConfigPacket.IsApplyingPacket || !MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient)
+					return true;
+				// First click only flips acknowledgeWarnings = true to arm the confirmation button; intercept the confirmed click.
+				if (!___acknowledgeWarnings || ___craftInterface == null)
+					return true;
+
+				SideScreenSyncHelper.SendConfig(___craftInterface.gameObject, "RocketSelfDestruct", 1f, BuildingConfigType.Float);
+				___acknowledgeWarnings = false;
+				RefreshMethod?.Invoke(__instance, null);
+				return false;
+			}
+		}
+
+		// --- AutoRocketUtility.StartAutoRocket (host-authoritative instant auto-rocket assembly) ---
+		[HarmonyPatch(typeof(AutoRocketUtility), nameof(AutoRocketUtility.StartAutoRocket))]
+		public static class AutoRocketUtility_StartAutoRocket_Patch
+		{
+			public static bool Prefix(LaunchPad selectedPad)
+			{
+				using var _ = Profiler.Scope();
+
+				if (BuildingConfigPacket.IsApplyingPacket || !MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient)
+					return true;
+				if (selectedPad != null)
+					SideScreenSyncHelper.SendConfig(selectedPad.gameObject, "AutoRocketStart", 1f, BuildingConfigType.Float);
+				return false;
+			}
+		}
+
+		// --- ModuleFlightUtilitySideScreen targets: JettisonableCargoModule & OrbitalDeployCargoModule ---
+		[HarmonyPatch(typeof(JettisonableCargoModule.StatesInstance), nameof(JettisonableCargoModule.StatesInstance.AutoDeploy), MethodType.Setter)]
+		public static class JettisonableCargoModule_AutoDeploy_Patch
+		{
+			public static void Prefix(JettisonableCargoModule.StatesInstance __instance, bool value, out bool __state)
+			{
+				__state = __instance != null && __instance.IsRunning() && __instance.AutoDeploy != value;
+			}
+
+			public static void Postfix(JettisonableCargoModule.StatesInstance __instance, bool value, bool __state)
+			{
+				using var _ = Profiler.Scope();
+
+				if (!__state || BuildingConfigPacket.IsApplyingPacket || !MultiplayerSession.InActiveSession || __instance == null || __instance.gameObject == null)
+					return;
+
+				SideScreenSyncHelper.SendConfig(__instance.gameObject, "CargoAutoDeploy", value ? 1f : 0f, BuildingConfigType.Boolean);
+			}
+		}
+
+		[HarmonyPatch(typeof(JettisonableCargoModule.StatesInstance), nameof(JettisonableCargoModule.StatesInstance.ChosenDuplicant), MethodType.Setter)]
+		public static class JettisonableCargoModule_ChosenDuplicant_Patch
+		{
+			public static void Prefix(JettisonableCargoModule.StatesInstance __instance, MinionIdentity value, out bool __state)
+			{
+				__state = __instance != null && __instance.IsRunning() && __instance.ChosenDuplicant != value;
+			}
+
+			public static void Postfix(JettisonableCargoModule.StatesInstance __instance, MinionIdentity value, bool __state)
+			{
+				using var _ = Profiler.Scope();
+
+				if (!__state || BuildingConfigPacket.IsApplyingPacket || !MultiplayerSession.InActiveSession || __instance == null || __instance.gameObject == null)
+					return;
+
+				int dupeNetId = -1;
+				if (value != null)
+				{
+					var dupeId = value.gameObject.AddOrGet<NetworkIdentity>();
+					if (dupeId.NetId == 0)
+						dupeId.RegisterIdentity();
+					dupeNetId = dupeId.NetId;
+				}
+				SideScreenSyncHelper.SendConfig(__instance.gameObject, "CargoChosenDupe", 0f, BuildingConfigType.SliderIndex, string.Empty, dupeNetId);
+			}
+		}
+
+		[HarmonyPatch(typeof(JettisonableCargoModule.StatesInstance), "OnLanderPlaced")]
+		public static class JettisonableCargoModule_OnLanderPlaced_Patch
+		{
+			public static bool Prefix(JettisonableCargoModule.StatesInstance __instance, int cell)
+			{
+				using var _ = Profiler.Scope();
+
+				if (BuildingConfigPacket.IsApplyingPacket || !MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient || __instance == null)
+					return true;
+
+				SideScreenSyncHelper.SendConfig(__instance.gameObject, "CargoLanderCell", 1f, BuildingConfigType.SliderIndex, string.Empty, cell);
+				if (ManagementMenu.Instance != null)
+					ManagementMenu.Instance.ToggleClusterMap();
+				return false;
+			}
+		}
+
+		[HarmonyPatch(typeof(JettisonableCargoModule.StatesInstance), nameof(JettisonableCargoModule.StatesInstance.FinalDeploy))]
+		public static class JettisonableCargoModule_FinalDeploy_ClientBlockPatch
+		{
+			public static bool Prefix() => !MultiplayerSession.IsClient;
+		}
+
+		[HarmonyPatch(typeof(OrbitalDeployCargoModule.StatesInstance), nameof(OrbitalDeployCargoModule.StatesInstance.AutoDeploy), MethodType.Setter)]
+		public static class OrbitalDeployCargoModule_AutoDeploy_Patch
+		{
+			public static void Prefix(OrbitalDeployCargoModule.StatesInstance __instance, bool value, out bool __state)
+			{
+				__state = __instance != null && __instance.IsRunning() && __instance.AutoDeploy != value;
+			}
+
+			public static void Postfix(OrbitalDeployCargoModule.StatesInstance __instance, bool value, bool __state)
+			{
+				using var _ = Profiler.Scope();
+
+				if (!__state || BuildingConfigPacket.IsApplyingPacket || !MultiplayerSession.InActiveSession || __instance == null || __instance.gameObject == null)
+					return;
+
+				SideScreenSyncHelper.SendConfig(__instance.gameObject, "CargoAutoDeploy", value ? 1f : 0f, BuildingConfigType.Boolean);
+			}
+		}
+
+		[HarmonyPatch(typeof(OrbitalDeployCargoModule.StatesInstance), nameof(OrbitalDeployCargoModule.StatesInstance.EmptyCargo))]
+		public static class OrbitalDeployCargoModule_EmptyCargo_Patch
+		{
+			public static bool Prefix(OrbitalDeployCargoModule.StatesInstance __instance)
+			{
+				using var _ = Profiler.Scope();
+
+				if (BuildingConfigPacket.IsApplyingPacket || !MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient || __instance == null)
+					return true;
+
+				SideScreenSyncHelper.SendConfig(__instance.gameObject, "CargoEmpty", 1f, BuildingConfigType.Float);
+				return false;
+			}
+		}
+
+		[HarmonyPatch(typeof(OrbitalDeployCargoModule.StatesInstance), nameof(OrbitalDeployCargoModule.StatesInstance.DeployCargoPods))]
+		public static class OrbitalDeployCargoModule_DeployCargoPods_ClientBlockPatch
+		{
+			public static bool Prefix() => !MultiplayerSession.IsClient;
+		}
+
+		// --- Non-rocket ClusterDestinationSelector (Interplanetary Launcher / RailGun, EntityClusterDestinationSelector) ---
+		[HarmonyPatch(typeof(ClusterDestinationSelector), nameof(ClusterDestinationSelector.SetDestination))]
+		public static class ClusterDestinationSelector_SetDestination_Patch
+		{
+			public static void Postfix(ClusterDestinationSelector __instance, AxialI location)
+			{
+				using var _ = Profiler.Scope();
+
+				if (BuildingConfigPacket.IsApplyingPacket || !MultiplayerSession.InActiveSession || __instance == null || !__instance.isSpawned)
+					return;
+				// Rockets have their own dedicated authoritative RocketFlightOps path.
+				if (__instance is RocketClusterDestinationSelector)
+					return;
+
+				string locStr = location == AxialI.INVALID ? "INVALID" : $"{location.Q},{location.R}";
+				SideScreenSyncHelper.SendConfig(__instance.gameObject, "ClusterDestination", 0f, BuildingConfigType.String, locStr);
+			}
+		}
 	}
 }

@@ -142,7 +142,7 @@ namespace ONI_Together.Commands
 					GameObject placed = order.Instant
 						? BuildNow(def, cell, pos, order.Orientation, elements, order.Facade, preview)
 						: def.TryPlace(preview, pos, order.Orientation, elements, order.Facade, false);
-					if (placed == null && !order.Instant && def.ReplacementLayer != ObjectLayer.NumLayers)
+					if (placed == null && def.ReplacementLayer != ObjectLayer.NumLayers)
 						placed = Replace(def, cell, pos, order, elements, preview);
 					if (placed == null)
 					{
@@ -200,9 +200,21 @@ namespace ONI_Together.Commands
 			Tag tag = candidate.GetComponent<PrimaryElement>().Element.tag;
 			if (tag.GetHash() == (int)SimHashes.StableSnow)
 				tag = SimHashes.Snow.CreateTag();
-			if (complete.Def == def && elements[0] == tag)
+			string existingFacade = candidate.TryGetComponent<BuildingFacade>(out var bf) && !string.IsNullOrEmpty(bf.CurrentFacade)
+				? bf.CurrentFacade
+				: "DEFAULT_FACADE";
+			string targetFacade = string.IsNullOrEmpty(order.Facade) ? "DEFAULT_FACADE" : order.Facade;
+			if (complete.Def == def && elements[0] == tag && string.Equals(existingFacade, targetFacade, System.StringComparison.Ordinal))
 				return null;
-			GameObject site = def.TryReplaceTile(preview, pos, order.Orientation, elements, order.Facade);
+			if (order.Instant)
+			{
+				if (!def.IsValidBuildLocation(preview, pos, order.Orientation, replace_tile: true)
+					|| !def.IsValidPlaceLocation(preview, pos, order.Orientation, replace_tile: true, out _))
+					return null;
+				float temperature = Mathf.Min(def.Temperature, ElementLoader.GetMinMeltingPointAmongElements(elements) - 10f);
+				return def.Build(cell, order.Orientation, null, elements, temperature, targetFacade, playsound: false, GameClock.Instance.GetTime());
+			}
+			GameObject site = def.TryReplaceTile(preview, pos, order.Orientation, elements, targetFacade);
 			if (site != null)
 				Grid.Objects[cell, (int)def.ReplacementLayer] = site;
 			return site;

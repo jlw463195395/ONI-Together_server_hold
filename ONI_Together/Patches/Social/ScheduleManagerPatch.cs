@@ -58,7 +58,8 @@ namespace ONI_Together.Patches.Social
 					Blocks = __result.blocks,
 					AlarmActivated = __result.alarmActivated,
 					Duplicated = false,
-					OwnerKey = owner
+					OwnerKey = owner,
+					IsDefaultForBionics = __result.isDefaultForBionics
 				};
 
                 PacketSender.SendToAllOtherPeers(packet);
@@ -83,7 +84,8 @@ namespace ONI_Together.Patches.Social
                     Blocks = __result.blocks,
                     AlarmActivated = __result.alarmActivated,
                     Duplicated = true,
-                    OwnerKey = owner
+                    OwnerKey = owner,
+                    IsDefaultForBionics = __result.isDefaultForBionics
                 };
 
 				PacketSender.SendToAllOtherPeers(packet);

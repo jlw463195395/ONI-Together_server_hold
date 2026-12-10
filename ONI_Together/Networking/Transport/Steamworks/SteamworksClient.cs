@@ -233,7 +233,7 @@ namespace ONI_Together.Networking.Transport.Steam
 
             DebugConsole.Log($"[GameClient] Connection status changed: {state} (remote={remote})");
 
-            if (Connection.HasValue && data.m_hConn.m_HSteamNetConnection != Connection.Value.m_HSteamNetConnection)
+            if (!Connection.HasValue || MultiplayerSession.IsHost || data.m_hConn.m_HSteamNetConnection != Connection.Value.m_HSteamNetConnection)
                 return;
 
             switch (state)
@@ -292,6 +292,14 @@ namespace ONI_Together.Networking.Transport.Steam
             using var _ = Profiler.Scope();
 
             DebugConsole.LogWarning($"[GameClient] Connection closed or failed ({state}) for {remote}. Reason: {reason}");
+
+            if (Connection.HasValue)
+            {
+                var conn = Connection.Value;
+                Connection = null;
+                try { SteamNetworkingSockets.CloseConnection(conn, 0, reason, false); } catch { }
+            }
+            NetworkConfig.TransportClient?.OnClientDisconnected?.Invoke();
 
             // If we're intentionally disconnecting for world loading, don't show error or return to title
             // We will reconnect automatically after the world finishes loading via ReconnectFromCache()

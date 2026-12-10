@@ -73,6 +73,7 @@ namespace ONI_Together.Patches.World.SideScreen
 		{
 			using var _ = Profiler.Scope();
 
+			if (BuildingConfigPacket.IsApplyingPacket || !MultiplayerSession.InActiveSession) return;
 			if (__instance.target == null) return;
 
 			try

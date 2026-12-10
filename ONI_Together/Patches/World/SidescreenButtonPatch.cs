@@ -247,5 +247,43 @@ namespace ONI_Together.Patches.World
 					BuildingConfigType.Float);
 			}
 		}
+
+		[HarmonyPatch]
+		public static class AllTurboMode_SetTurboModeActive_Patch
+		{
+			public static IEnumerable<MethodBase> TargetMethods()
+			{
+				return FindInterfaceImplementations(
+					typeof(ITurboModeControl),
+					nameof(ITurboModeControl.SetTurboModeActive));
+			}
+
+			public static void Prefix(object __instance, bool active, out bool __state)
+			{
+				__state = false;
+				if (BuildingConfigPacket.IsApplyingPacket || !MultiplayerSession.InActiveSession || __instance == null)
+					return;
+				if (__instance is ITurboModeControl ctrl)
+					__state = ctrl.IsTurboModeActive != active;
+			}
+
+			public static void Postfix(object __instance, bool active, bool __state)
+			{
+				using var _ = Profiler.Scope();
+
+				if (!__state || BuildingConfigPacket.IsApplyingPacket || !MultiplayerSession.InActiveSession || __instance == null)
+					return;
+
+				var go = ResolveTargetGameObject(__instance);
+				if (go == null)
+					return;
+
+				SideScreenSyncHelper.SendConfig(
+					go,
+					"TurboModeActive",
+					active ? 1f : 0f,
+					BuildingConfigType.Boolean);
+			}
+		}
 	}
 }

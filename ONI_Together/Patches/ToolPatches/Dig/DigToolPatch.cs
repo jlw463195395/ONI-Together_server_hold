@@ -35,7 +35,15 @@ namespace ONI_Together.Patches.ToolPatches.Dig
                 return;
             }
 
-            PacketSender.SendToAllOtherPeers(new DiggablePacket(cell, animationDelay));
+            int digTypeFlags = 0;
+            if (Grid.IsValidCell(cell))
+            {
+                var placer = Grid.Objects[cell, (int)ObjectLayer.DigPlacer];
+                if (placer != null && placer.TryGetComponent<Diggable>(out var diggable))
+                    digTypeFlags = diggable.digTypeFlags;
+            }
+
+            PacketSender.SendToAllOtherPeers(new DiggablePacket(cell, animationDelay, digTypeFlags));
         }
     }
 }

@@ -92,7 +92,7 @@ namespace ONI_Together.Networking.Overlay
 				return;
 
 			int netId = GetNetIdFromPacket(packet);
-			if (netId > 0)
+			if (netId != 0)
 				tracker.RecordActivity(netId, bytes);
 		}
 

@@ -216,8 +216,17 @@ namespace ONI_Together.Networking.Packets.World
 			string transferId = fileName.Replace(" ", "_").Replace(".sav", "");
 			SaveFileTransferManager.StartTransfer(steamID, transferId, fileName, data, chunkSize);
 
+			int consecutiveSendFailures = 0;
+			const int maxConsecutiveSendFailures = 600;
 			for (int offset = 0; offset < data.Length; /* increments manually */)
 			{
+				if (!MultiplayerSession.IsHost || !MultiplayerSession.ConnectedPlayers.ContainsKey(steamID))
+				{
+					DebugConsole.LogWarning($"[SaveFileRequest] Aborting transfer '{transferId}' to {steamID}: host stopped or client disconnected.");
+					SaveFileTransferManager.ForgetPlayer(steamID);
+					yield break;
+				}
+
 				int size = Math.Min(chunkSize, data.Length - offset);
 				byte[] chunk = new byte[size];
 				Buffer.BlockCopy(data, offset, chunk, 0, size);
@@ -242,6 +251,7 @@ namespace ONI_Together.Networking.Packets.World
 
 				if (success)
 				{
+					consecutiveSendFailures = 0;
 					// SUA IDEIA: Marca chunk como enviado no sistema ACK
 					int chunkIndex = offset / chunkSize;
 					SaveFileTransferManager.MarkChunkSent(steamID, transferId, chunkIndex);
@@ -256,8 +266,14 @@ namespace ONI_Together.Networking.Packets.World
 				}
 				else
 				{
+					consecutiveSendFailures++;
+					if (consecutiveSendFailures >= maxConsecutiveSendFailures)
+					{
+						DebugConsole.LogWarning($"[SaveFileRequest] Aborting transfer '{transferId}' to {steamID} after {consecutiveSendFailures} consecutive send failures.");
+						SaveFileTransferManager.ForgetPlayer(steamID);
+						yield break;
+					}
 					// Backpressure: Failed to send (buffer likely full). Wait and retry same offset.
-					//DebugConsole.LogWarning($"[SaveFileRequest] Buffer full/Send failed. Retrying...");
 					chunksSentThisFrame = 0;
 					yield return null;
 				}

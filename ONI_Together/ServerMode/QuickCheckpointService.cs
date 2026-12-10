@@ -301,6 +301,7 @@ namespace ONI_Together.ServerMode
 			}
 			catch (System.Exception ex)
 			{
+				MultiplayerSession.ShouldHostAfterLoad = false;
 				IsReloading = false;
 				MultiplayerPauseHold.Release(PauseHoldReason.HardSync);
 				MultiplayerOverlay.Close();

@@ -43,9 +43,22 @@ namespace ONI_Together.Patches.ToolPatches
 				PlayerController.Instance?.vim.SetCursor(tinted);
 		}
 
+		private static Texture2D _cachedSource;
+		private static Color _cachedTint;
+		private static Texture2D _cachedTinted;
+
 		private static Texture2D TintTexture(Texture2D src, Color tint)
 		{
 			using var _ = Profiler.Scope();
+
+			if (_cachedTinted != null && _cachedSource == src && _cachedTint == tint)
+				return _cachedTinted;
+
+			if (_cachedTinted != null)
+			{
+				UnityEngine.Object.Destroy(_cachedTinted);
+				_cachedTinted = null;
+			}
 
 			Texture2D tex = new Texture2D(src.width, src.height, src.format, false);
 			Color[] pixels = src.GetPixels();
@@ -57,6 +70,9 @@ namespace ONI_Together.Patches.ToolPatches
 			}
 			tex.SetPixels(pixels);
 			tex.Apply();
+			_cachedSource = src;
+			_cachedTint = tint;
+			_cachedTinted = tex;
 			return tex;
 		}
 	}

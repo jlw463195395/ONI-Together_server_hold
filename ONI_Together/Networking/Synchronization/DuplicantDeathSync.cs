@@ -166,7 +166,7 @@ namespace ONI_Together.Networking.Synchronization
 		[HarmonyPrefix]
 		private static bool PrefixKill(DeathMonitor.Instance __instance)
 		{
-			if (MultiplayerSession.IsClient && MultiplayerSession.InActiveSession && __instance != null && __instance.IsDuplicant)
+			if (MultiplayerSession.IsClient && MultiplayerSession.InActiveSession && __instance != null)
 			{
 				DuplicantDeathSync.Blocked++;
 				return false;

@@ -101,9 +101,9 @@ namespace ONI_Together.Patches.ToolPatches.Sandbox
                     GameObject spawned = LastSpawnedObject;
                     if (spawned == null)
                     {
-                        spawned = Grid.Objects[cell, (int)Grid.SceneLayer.Creatures];
+                        spawned = Grid.Objects[cell, (int)ObjectLayer.Pickupables];
                         if (spawned == null)
-                            spawned = Grid.Objects[cell, (int)Grid.SceneLayer.Building];
+                            spawned = Grid.Objects[cell, (int)ObjectLayer.Building];
                         if (spawned == null)
                         {
                             foreach (var minion in global::Components.LiveMinionIdentities.Items)

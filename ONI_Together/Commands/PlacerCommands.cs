@@ -52,7 +52,14 @@ namespace ONI_Together.Commands
 			});
 		}
 
-		public static byte[] Core(int cell) => new byte[] { (byte)(Marker(cell) != null ? 1 : 0) };
+		public static byte[] Core(int cell)
+		{
+			var marker = Marker(cell);
+			if (marker == null)
+				return new byte[] { 0 };
+			int flags = marker.TryGetComponent<Diggable>(out var dig) && dig.digTypeFlags != 0 ? dig.digTypeFlags : 1;
+			return new byte[] { (byte)(flags & 0xFF) };
+		}
 
 		private static GameObject Marker(int cell)
 		{
@@ -123,9 +130,16 @@ namespace ONI_Together.Commands
 
 		public override void Converge(int cell, byte[] header, byte[] data, byte[] state, byte[] extra, int netId)
 		{
-			bool want = Flag(state) != 0;
+			int wantFlags = (int)Flag(state);
+			bool want = wantFlags != 0;
 			var marker = Marker(cell);
-			if (want == (marker != null))
+			if (want && marker != null)
+			{
+				if (marker.TryGetComponent<Diggable>(out var existingDig) && existingDig.digTypeFlags != wantFlags)
+					existingDig.SetDigTypeFlags(wantFlags, resetChore: true);
+				return;
+			}
+			if (!want && marker == null)
 				return;
 			if (!want)
 			{

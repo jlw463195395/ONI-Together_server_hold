@@ -41,6 +41,11 @@ namespace ONI_Together.Networking.Packets.World
         {
             using var _ = Profiler.Scope();
 
+            if (MultiplayerSession.IsHost)
+                return;
+            if (ONI_Together.Misc.Utils.IsInGame() && !GameClient.IsHardSyncInProgress)
+                return;
+
             try
             {
                 // INTEGRITY TEST: Try to deserialize payload back to SaveFileChunkPacket

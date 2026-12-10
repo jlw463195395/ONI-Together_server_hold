@@ -83,6 +83,31 @@ namespace ONI_Together.Patches.World.Buildings
 			}
 		}
 
+		[HarmonyPatch(typeof(Operational), nameof(Operational.SetFlag))]
+		public class Operational_SetFlag_Powered_Patch
+		{
+			public static void Prefix(Operational __instance, Operational.Flag flag, out bool __state)
+			{
+				__state = flag == EnergyConsumer.PoweredFlag && __instance != null && __instance.GetFlag(EnergyConsumer.PoweredFlag);
+			}
+
+			public static void Postfix(Operational __instance, Operational.Flag flag, bool value, bool __state)
+			{
+				using var _ = Profiler.Scope();
+
+				if (flag != EnergyConsumer.PoweredFlag)
+					return;
+				if (!MultiplayerSession.InActiveSession || !MultiplayerSession.IsHost)
+					return;
+				if (__instance.IsNullOrDestroyed() || value == __state)
+					return;
+				var ni = __instance.GetExistingNetIdentity();
+				if (ni == null || ni.NetId == 0)
+					return;
+				PacketSender.SendToAllClients(new OperationalStatePacket(__instance));
+			}
+		}
+
 
 
 		/// <summary>

@@ -160,6 +160,11 @@ namespace ONI_Together.Networking.OxySync.Components
             if (Instance._behaviourLookup.TryGet(NetId, BehaviourId, out var syncBehaviour)
                 && syncBehaviour is NativeSyncBehaviour native)
             {
+                if (syncBehaviour.IsDestroyed)
+                {
+                    Instance._behaviourLookup.Remove(syncBehaviour);
+                    return false;
+                }
                 behaviour = native.Native;
                 return true;
             }
@@ -174,7 +179,18 @@ namespace ONI_Together.Networking.OxySync.Components
                 return false;
             }
 
-            return Instance._behaviourLookup.TryGet(NetId, BehaviourId, out behaviour);
+            if (Instance._behaviourLookup.TryGet(NetId, BehaviourId, out behaviour))
+            {
+                if (behaviour == null || behaviour.IsDestroyed)
+                {
+                    if (behaviour != null)
+                        Instance._behaviourLookup.Remove(behaviour);
+                    behaviour = null;
+                    return false;
+                }
+                return true;
+            }
+            return false;
         }
 
         private void Awake()
@@ -863,7 +879,7 @@ namespace ONI_Together.Networking.OxySync.Components
         private void ReindexLookup(ISyncBehaviour behaviour, int netId)
         {
             int baseId = GetBaseBehaviourId(behaviour);
-            behaviour.BehaviourId = _behaviourLookup.Index(behaviour, netId, baseId, b => b.IsDestroyed);
+            behaviour.BehaviourId = _behaviourLookup.Index(behaviour, netId, baseId, b => b.IsDestroyed || b.NetId != netId);
         }
 
         private void AssignChunkInterestGroupIfNeeded(ISyncBehaviour behaviour)

@@ -154,16 +154,34 @@ namespace ONI_Together.Networking.Packets.Tools.Build
 
             if (existing != null)
             {
-                // If the exact completed building is already present (e.g. duplicate packet or BuildingSyncer),
+                // If the exact completed building (same prefab, orientation, primary material, and facade) is already present,
                 // just ensure utility connections match without destroying and recreating it.
                 if (existing.TryGetComponent<BuildingComplete>(out var existingComplete) &&
                     existing.TryGetComponent<KPrefabID>(out var existingKpid) &&
                     existingKpid.PrefabTag.Name == PrefabID &&
                     existingComplete.Orientation == Orientation)
                 {
-                    if ((int)UtilityConnectionFlags != 0)
-                        ApplyUtilityConnections(existing, def);
-                    return;
+                    bool sameMaterial = true;
+                    if (tags != null && tags.Count > 0 && existing.TryGetComponent<PrimaryElement>(out var existingPe) && existingPe != null)
+                    {
+                        Tag existingTag = existingPe.Element.tag;
+                        if (existingTag.GetHash() == (int)SimHashes.StableSnow)
+                            existingTag = SimHashes.Snow.CreateTag();
+                        sameMaterial = existingTag == tags[0];
+                    }
+
+                    string existingFacade = existing.TryGetComponent<BuildingFacade>(out var existingBf) && !string.IsNullOrEmpty(existingBf.CurrentFacade)
+                        ? existingBf.CurrentFacade
+                        : "DEFAULT_FACADE";
+                    string targetFacade = string.IsNullOrEmpty(FacadeID) ? "DEFAULT_FACADE" : FacadeID;
+                    bool sameFacade = string.Equals(existingFacade, targetFacade, System.StringComparison.Ordinal);
+
+                    if (sameMaterial && sameFacade)
+                    {
+                        if ((int)UtilityConnectionFlags != 0)
+                            ApplyUtilityConnections(existing, def);
+                        return;
+                    }
                 }
 
                 // Clean up ghost/constructable or replaced building using ONI's proper lifecycle

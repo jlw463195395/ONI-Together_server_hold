@@ -1,5 +1,6 @@
 using HarmonyLib;
 using ONI_Together.Networking;
+using ONI_Together.Networking.OxySync.Components;
 using Shared.Sync;
 
 namespace ONI_Together.Patches.World.Plants
@@ -20,6 +21,26 @@ namespace ONI_Together.Patches.World.Plants
 				return true;
 			__result = false;
 			return false;
+		}
+	}
+
+	/// <summary>
+	/// Host: broadcast every PlantBranchGrower branch right when spawned (covers Bonbon SpaceTreeBranch,
+	/// which implements IManageGrowingStates without a Growing component and thus never hits Growing.OnSpawn).
+	/// </summary>
+	[HarmonyPatch(typeof(PlantBranchGrower.Instance), nameof(PlantBranchGrower.Instance.SpawnBranchAtIndex))]
+	internal static class PlantBranchGrower_SpawnBranchAtIndex_HostPatch
+	{
+		private static void Postfix(PlantBranch.Instance __result)
+		{
+			if (!MultiplayerSession.IsHostInSession || __result == null || __result.gameObject == null)
+				return;
+			if (!PlantLifecycleSyncer.CanBroadcast || PlantLifecycleSyncer.IsApplyingState)
+				return;
+			// Branches with Growing are already broadcast by Growing_OnSpawn_Patch; SpaceTreeBranch has no Growing.
+			if (__result.gameObject.GetComponent<Growing>() != null)
+				return;
+			PlantLifecycleSyncer.Instance?.BroadcastSpawn(__result.gameObject);
 		}
 	}
 }

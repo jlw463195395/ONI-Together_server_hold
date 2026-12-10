@@ -22,6 +22,7 @@ namespace ONI_Together.Patches.World
             typeof(LogicRibbonReader),
             typeof(LogicRibbonWriter),
             typeof(Automatable),
+            typeof(LogicBroadcastReceiver),
         };
 
         public static void Postfix(Building __instance)

@@ -23,10 +23,12 @@ namespace ONI_Together.Patches.World.SideScreen
         }
     }
 
-    [HarmonyPatch(typeof(Assignable), nameof(Assignable.Assign), typeof(IAssignableIdentity))]
+    // Patch the 2-arg overload: 1-arg Assign(IAssignableIdentity) delegates to it, while
+    // OwnablesSecondSideScreen (beds/suits/clothing) and BionicSideScreen (boosters) call the 2-arg overload directly!
+    [HarmonyPatch(typeof(Assignable), nameof(Assignable.Assign), typeof(IAssignableIdentity), typeof(AssignableSlotInstance))]
 	public static class Assignable_Assign_Patch
 	{
-		public static void Postfix(Assignable __instance, IAssignableIdentity new_assignee)
+		public static void Postfix(Assignable __instance, IAssignableIdentity new_assignee, AssignableSlotInstance specificSlotInstance)
 		{
 			using var _ = Profiler.Scope();
 
@@ -77,7 +79,8 @@ namespace ONI_Together.Patches.World.SideScreen
 				BuildingNetId = buildingIdentity.NetId,
 				Cell = Grid.PosToCell(__instance.gameObject),
 				AssigneeNetId = assigneeNetId,
-				GroupId = groupId
+				GroupId = groupId,
+				SlotInstanceId = specificSlotInstance?.ID ?? ""
 			};
 
             if (MultiplayerSession.IsHost) PacketSender.SendToAllClients(packet);

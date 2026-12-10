@@ -69,15 +69,14 @@ namespace ONI_Together.Patches.World.SideScreen
 			var identity = go.AddOrGet<NetworkIdentity>();
 			identity.RegisterIdentity();
 
-			// Get the clustercraft NetId if available
+			// Get or lazily register the clustercraft NetId so remote peers never receive -1 (cleared target)
 			int targetNetId = -1;
 			if (target != null)
 			{
-				var targetIdentity = target.gameObject.GetComponent<NetworkIdentity>();
-				if (targetIdentity != null)
-				{
-					targetNetId = targetIdentity.NetId;
-				}
+				var targetIdentity = target.gameObject.AddOrGet<NetworkIdentity>();
+				if (targetIdentity.NetId == 0)
+					targetIdentity.RegisterIdentity();
+				targetNetId = targetIdentity.NetId;
 			}
 
 			var packet = new BuildingConfigPacket
@@ -118,15 +117,14 @@ namespace ONI_Together.Patches.World.SideScreen
 			var identity = go.AddOrGet<NetworkIdentity>();
 			identity.RegisterIdentity();
 
-			// Get the target craft NetId if available
+			// Get or lazily register the target craft NetId so remote peers never receive -1 (cleared target)
 			int targetNetId = -1;
 			if (target != null)
 			{
-				var targetIdentity = target.gameObject.GetComponent<NetworkIdentity>();
-				if (targetIdentity != null)
-				{
-					targetNetId = targetIdentity.NetId;
-				}
+				var targetIdentity = target.gameObject.AddOrGet<NetworkIdentity>();
+				if (targetIdentity.NetId == 0)
+					targetIdentity.RegisterIdentity();
+				targetNetId = targetIdentity.NetId;
 			}
 
 			var packet = new BuildingConfigPacket

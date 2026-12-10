@@ -99,6 +99,21 @@ namespace ONI_Together.Patches.World.SideScreen
 		}
 	}
 
+	[HarmonyPatch(typeof(LimitValveSideScreen), "ResetCounter")]
+	public static class LimitValveSideScreen_ResetCounter_Patch
+	{
+		public static void Postfix(LimitValveSideScreen __instance)
+		{
+			using var _ = Profiler.Scope();
+
+			if (BuildingConfigPacket.IsApplyingPacket) return;
+			if (!MultiplayerSession.InActiveSession) return;
+			if (__instance == null || __instance.targetLimitValve == null) return;
+
+			SideScreenSyncHelper.SendConfig(__instance.targetLimitValve.gameObject, "LimitValveReset", 1f, BuildingConfigType.Float);
+		}
+	}
+
 	[HarmonyPatch(typeof(LimitValveSideScreen), nameof(LimitValveSideScreen.SetTarget))]
 	public static class LimitValveSideScreen_SetTarget_Patch
 	{

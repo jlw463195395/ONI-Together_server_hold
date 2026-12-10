@@ -589,6 +589,8 @@ namespace ONI_Together.SharedUniverse
 				&& !string.Equals(key, senderKey, StringComparison.Ordinal))
 			{
 				DebugConsole.LogWarning($"[PerPlayer] Rejected cross-player PlayerDefaults request {req.Action} from {PlayerKey.Abbreviate(senderKey)} targeting {PlayerKey.Abbreviate(key)}.");
+				if (MultiplayerSession.IsHostInSession)
+					PacketSender.SendToPlayer(req.SenderId, new PlayerDefaultsStatePacket { Snapshot = Model.BuildSnapshot() }, PacketSendMode.Reliable);
 				return;
 			}
 

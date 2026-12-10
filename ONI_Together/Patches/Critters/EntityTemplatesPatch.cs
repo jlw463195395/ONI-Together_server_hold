@@ -46,5 +46,61 @@ namespace ONI_Together.Patches.Critters
 				}
 			}
 		}
+
+		// Covers non-basic-creature brain entities: BeeHive (BaseBeeHiveConfig), SweepBot (Sweepy), FetchDrone (DLC3 Flydo).
+		[HarmonyPatch(typeof(EntityTemplates), nameof(EntityTemplates.AddCreatureBrain))]
+		public static class AddCreatureBrain_Patch
+		{
+			public static void Postfix(GameObject prefab)
+			{
+				using var _ = Profiler.Scope();
+				try
+				{
+					if (prefab == null || prefab.HasTag(GameTags.BaseMinion))
+						return;
+
+					var saveRoot = prefab.GetComponent<SaveLoadRoot>();
+					if (saveRoot != null)
+						saveRoot.TryDeclareOptionalComponent<NetworkIdentity>();
+
+					prefab.AddOrGet<NetworkIdentity>();
+					prefab.AddOrGet<OxySyncEntityPositionHandler>();
+					prefab.AddOrGet<AnimStateSyncer>();
+					prefab.AddOrGet<CreatureMultiplayerInitializer>();
+				}
+				catch (Exception ex)
+				{
+					DebugConsole.LogError($"[EntityTemplatesPatch.AddCreatureBrain_Patch] {ex}");
+				}
+			}
+		}
+
+		// Covers DLC3 RemoteWorker (uses EntityTemplates.CreateEntity without CreatureBrain).
+		[HarmonyPatch(typeof(RemoteWorkerConfig), nameof(RemoteWorkerConfig.CreatePrefab))]
+		public static class RemoteWorkerConfig_CreatePrefab_Patch
+		{
+			public static void Postfix(GameObject __result)
+			{
+				using var _ = Profiler.Scope();
+				try
+				{
+					if (__result == null)
+						return;
+
+					var saveRoot = __result.GetComponent<SaveLoadRoot>();
+					if (saveRoot != null)
+						saveRoot.TryDeclareOptionalComponent<NetworkIdentity>();
+
+					__result.AddOrGet<NetworkIdentity>();
+					__result.AddOrGet<OxySyncEntityPositionHandler>();
+					__result.AddOrGet<AnimStateSyncer>();
+					__result.AddOrGet<CreatureMultiplayerInitializer>();
+				}
+				catch (Exception ex)
+				{
+					DebugConsole.LogError($"[EntityTemplatesPatch.RemoteWorkerConfig_CreatePrefab_Patch] {ex}");
+				}
+			}
+		}
 	}
 }

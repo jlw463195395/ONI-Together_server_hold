@@ -74,10 +74,9 @@ namespace ONI_Together.Networking.OxySync.Components.Tools
             DebugConsole.Log($"[MoveToLocationToolSyncer] RpcMoveToLocation sync to move targetNetId {targetNetId} to cell {targetCell}");
             if (NetworkIdentityRegistry.TryGet(targetNetId, out var go) && go != null)
 			{
-                if (isClient && MultiplayerSession.IsClient) {
-                    Instance.moveToAuthorization.Add((targetNetId, targetCell));
-                }
-
+                // Do not add to moveToAuthorization here: RPC applies directly to Navigator/Movable
+                // without passing through MoveToLocationTool.SetMoveToLocation, so entries added here
+                // were never removed and caused repeated moves to the same cell to be silently dropped.
                 if (go.TryGetComponent(out Navigator nav) && nav != null)
                 {
                     nav.GetSMI<MoveToLocationMonitor.Instance>()?.MoveToLocation(targetCell);

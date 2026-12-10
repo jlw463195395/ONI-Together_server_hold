@@ -26,15 +26,14 @@ namespace ONI_Together.Patches.World.SideScreen
 			var identity = __instance.gameObject.AddOrGet<NetworkIdentity>();
 			identity.RegisterIdentity();
 
-			// Get the dock's NetId if available
+			// Get or lazily register the dock's NetId so remote peers never receive -1 (cleared dock)
 			int dockNetId = -1;
 			if (value != null)
 			{
-				var dockIdentity = value.gameObject.GetComponent<NetworkIdentity>();
-				if (dockIdentity != null)
-				{
-					dockNetId = dockIdentity.NetId;
-				}
+				var dockIdentity = value.gameObject.AddOrGet<NetworkIdentity>();
+				if (dockIdentity.NetId == 0)
+					dockIdentity.RegisterIdentity();
+				dockNetId = dockIdentity.NetId;
 			}
 
 			var packet = new BuildingConfigPacket

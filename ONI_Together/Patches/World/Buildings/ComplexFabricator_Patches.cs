@@ -82,7 +82,41 @@ namespace ONI_Together.Patches.World.Buildings
 					return;
 
 				PacketSender.SendToAllClients(WorkableProgressPacket.CreateComplexFabricator(__instance, showProgressBar: false), PacketSendMode.ReliableImmediate);
-				PacketSender.SendToAllClients(new ComplexFabricatorSpawnProductPacket(__instance));
+			}
+		}
+
+		[HarmonyPatch(typeof(ComplexFabricator), "CompleteWorkingOrder")]
+		public class ComplexFabricator_CompleteWorkingOrder_Patch
+		{
+			public static bool Prefix(ComplexFabricator __instance, out int __state)
+			{
+				__state = -1;
+				if (!MultiplayerSession.InActiveSession)
+					return true;
+				// Client: unoperated fabricators (Kiln/Smoker/Dehydrator/etc.) must not decrement queues or
+				// transfer buildStorage back to inStorage locally while host owns completion & StorageReconciler.
+				if (MultiplayerSession.IsClient)
+					return !ONI_Together.Networking.Synchronization.StorageReconciler.BlockLocalCreation;
+				if (__instance != null)
+					__state = __instance.CurrentOrderIdx;
+				return true;
+			}
+
+			public static void Postfix(ComplexFabricator __instance, int __state)
+			{
+				using var _ = Profiler.Scope();
+
+				if (!MultiplayerSession.InActiveSession || !MultiplayerSession.IsHost || __instance == null || __instance.IsNullOrDestroyed())
+					return;
+
+				int completedIdx = __state;
+				int remainingCount = -1;
+				var recipes = __instance.GetRecipes();
+				if (completedIdx >= 0 && recipes != null && completedIdx < recipes.Length)
+					remainingCount = __instance.GetRecipeQueueCount(recipes[completedIdx]);
+
+				PacketSender.SendToAllClients(WorkableProgressPacket.CreateComplexFabricator(__instance, showProgressBar: false), PacketSendMode.ReliableImmediate);
+				PacketSender.SendToAllClients(new ComplexFabricatorSpawnProductPacket(__instance, completedIdx, remainingCount));
 			}
 		}
 

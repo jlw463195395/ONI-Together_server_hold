@@ -43,7 +43,9 @@ namespace ONI_Together.Networking.Packets.World.Handlers
             }
 
             var targets = TargetsRef(toggleable);
-            int targetIndex = targets.FindIndex(pair => pair.Key is Component c && c.gameObject == go);
+            int targetIndex = (packet.SliderIndex >= 0 && packet.SliderIndex < targets.Count)
+                ? packet.SliderIndex
+                : targets.FindIndex(pair => pair.Key is Component c && c.gameObject == go);
 
             if (targetIndex == -1)
             {

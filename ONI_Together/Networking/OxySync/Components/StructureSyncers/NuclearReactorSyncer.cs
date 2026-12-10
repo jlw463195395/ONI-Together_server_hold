@@ -156,12 +156,12 @@ namespace ONI_Together.Networking.OxySync.Components
                 case 2:
                     if (!_smi.IsInsideState(sm.meltdown) && !_smi.IsInsideState(sm.dead))
                     {
-                        _supplyStorage?.ConsumeAllIgnoringDisease();
-                        _reactionStorage?.ConsumeAllIgnoringDisease();
-                        _wasteStorage?.ConsumeAllIgnoringDisease();
                         float totalMass = (_supplyStorage?.MassStored() ?? 0f)
                             + (_reactionStorage?.MassStored() ?? 0f)
                             + (_wasteStorage?.MassStored() ?? 0f);
+                        _supplyStorage?.ConsumeAllIgnoringDisease();
+                        _reactionStorage?.ConsumeAllIgnoringDisease();
+                        _wasteStorage?.ConsumeAllIgnoringDisease();
                         sm.meltdownMassRemaining.Set(10f + totalMass + _reactor.spentFuel, _smi);
                         _smi.TryGoTo(sm.meltdown.pre);
                     }
@@ -262,7 +262,11 @@ namespace ONI_Together.Networking.OxySync.Components
             _reactor.numCyclesRunning = _numCyclesRunning;
             _reactor.fuelDeliveryEnabled = _fuelDeliveryEnabled;
             _reactor.timeSinceMeltdownEmit = _timeSinceMeltdownEmit;
-            _reactor.radEmitter.emitRads = _emitRads;
+            if (_reactor.radEmitter != null && Mathf.Abs(_reactor.radEmitter.emitRads - _emitRads) > 0.01f)
+            {
+                _reactor.radEmitter.emitRads = _emitRads;
+                _reactor.radEmitter.Refresh();
+            }
             _reactor.waterMeter.SetPositionPercent(_waterMeterPercent);
             _reactor.temperatureMeter.SetPositionPercent(_temperaturePercent);
         }

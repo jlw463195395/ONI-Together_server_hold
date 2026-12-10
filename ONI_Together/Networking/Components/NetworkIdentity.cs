@@ -128,6 +128,15 @@ namespace ONI_Together.Networking.Components
 				OnNetIdChanged?.Invoke(this, oldNetId, NetId);
 		}
 
+		public void ClearNetId()
+		{
+			int oldNetId = NetId;
+			NetId = 0;
+			IsRegistered = false;
+			if (oldNetId != 0)
+				OnNetIdChanged?.Invoke(this, oldNetId, 0);
+		}
+
 		/// <summary>
 		/// This will be primarily used when the host spawns in an object and the client and host need to sync the netid
 		/// </summary>

@@ -26,7 +26,7 @@ namespace ONI_Together.Patches.World
 			if (!MultiplayerSession.IsHostInSession || pickupable == null || pickupable.storage != null) return;
 			var go = pickupable.gameObject;
 			if (go == null || go.IsNullOrDestroyed()) return;
-			if (go.GetComponent<CreatureBrain>() != null || go.GetComponent<Health>() != null || go.GetComponent<MinionIdentity>() != null) return;
+			if (go.GetComponent<CreatureBrain>() != null || go.GetComponent<Health>() != null || go.GetComponent<MinionIdentity>() != null || go.GetComponent<RemoteWorker>() != null) return;
 			if (!go.TryGetComponent<KPrefabID>(out var kpid)) return;
 
 			var identity = go.AddOrGet<NetworkIdentity>();
@@ -56,7 +56,7 @@ namespace ONI_Together.Patches.World
 		internal static void ApplyToKnownItem(GameObject go, Vector3 position, bool hasElementData, float mass, float temperature)
 		{
 			if (!go.TryGetComponent<Pickupable>(out var pickupable)) return;
-			if (go.GetComponent<CreatureBrain>() != null || go.GetComponent<Health>() != null || go.GetComponent<MinionIdentity>() != null) return;
+			if (go.GetComponent<CreatureBrain>() != null || go.GetComponent<Health>() != null || go.GetComponent<MinionIdentity>() != null || go.GetComponent<RemoteWorker>() != null) return;
 			// Clients keep stored items now (StorageItemPacket); the host announces only loose ones, so this one was
 			// dropped there (deconstruction, emptying, a fabricator's output).
 			if (pickupable.storage != null)
@@ -87,6 +87,17 @@ namespace ONI_Together.Patches.World
 			if (!MultiplayerSession.IsHostInSession || go == null || go.IsNullOrDestroyed()) return;
 			try
 			{
+				if (go.GetComponent<CreatureBrain>() != null || go.HasTag(GameTags.Creature))
+				{
+					// Released from a trap / critter cargo bay / incubator via Storage.DropAll -> MakeWorldActive:
+					// re-announce its NetId & world position so clients call storage.Drop and make it visible again.
+					if (go.TryGetComponent<NetworkIdentity>(out var id) && id.NetId != 0 && go.TryGetComponent<KPrefabID>(out var kpid))
+					{
+						var tag = kpid.PrefabTag;
+						PacketSender.SendToAllClients(new SpawnPrefabPacket(id.NetId, tag.GetHashCode(), go.transform.position, tag.Name) { IsActive = true });
+					}
+					return;
+				}
 				if (go.TryGetComponent<Pickupable>(out var pickupable)) ItemAnnouncements.Announce(pickupable);
 			}
 			catch (System.Exception ex)

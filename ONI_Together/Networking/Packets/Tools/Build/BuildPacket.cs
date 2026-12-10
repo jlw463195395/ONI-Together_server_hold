@@ -22,12 +22,13 @@ namespace ONI_Together.Networking.Packets.Tools.Build
         private PrioritySetting Priority;
         private ObjectLayer ObjectLayer;
         private bool InstantBuild;
+        private string FacadeID = "DEFAULT_FACADE";
 
         public BuildPacket()
         {
         }
 
-        public BuildPacket(string prefabID, int cell, Orientation orientation, IEnumerable<Tag> materials, ObjectLayer objectLayer, bool instantBuild = false)
+        public BuildPacket(string prefabID, int cell, Orientation orientation, IEnumerable<Tag> materials, ObjectLayer objectLayer, bool instantBuild = false, string facadeID = "DEFAULT_FACADE")
         {
             using var _ = Profiler.Scope();
 
@@ -36,6 +37,7 @@ namespace ONI_Together.Networking.Packets.Tools.Build
             Orientation = orientation;
             MaterialTags = materials.Select(t => t.ToString()).ToList();
             InstantBuild = instantBuild;
+            FacadeID = string.IsNullOrEmpty(facadeID) ? "DEFAULT_FACADE" : facadeID;
 
             if (PlanScreen.Instance)
                 Priority = PlanScreen.Instance.GetBuildingPriority();
@@ -59,6 +61,7 @@ namespace ONI_Together.Networking.Packets.Tools.Build
 
             writer.Write((int)ObjectLayer);
             writer.Write(InstantBuild);
+            writer.Write(string.IsNullOrEmpty(FacadeID) ? "DEFAULT_FACADE" : FacadeID);
         }
 
         public void Deserialize(BinaryReader reader)
@@ -83,6 +86,9 @@ namespace ONI_Together.Networking.Packets.Tools.Build
             Priority = new PrioritySetting((PriorityScreen.PriorityClass)reader.ReadInt32(), reader.ReadInt32());
             ObjectLayer = (ObjectLayer)reader.ReadInt32();
             InstantBuild = reader.ReadBoolean();
+            FacadeID = reader.ReadString();
+            if (string.IsNullOrEmpty(FacadeID))
+                FacadeID = "DEFAULT_FACADE";
         }
 
         public void OnDispatched()
@@ -124,6 +130,8 @@ namespace ONI_Together.Networking.Packets.Tools.Build
             }
         }
 
+        private string SafeFacade => string.IsNullOrEmpty(FacadeID) ? "DEFAULT_FACADE" : FacadeID;
+
         private GameObject QueueBuild(BuildingDef def, List<Tag> selected_elements, Vector3 pos)
         {
             GameObject visualizer = Util.KInstantiate(def.BuildingPreview, pos);
@@ -131,7 +139,7 @@ namespace ONI_Together.Networking.Packets.Tools.Build
             // restrictToActiveWorld: false plus ActiveWorldOf(Cell) so remote asteroid placements succeed on clients too.
             GameObject placed;
             using (ONI_Together.Commands.ToolScopes.ActiveWorldOf(Cell))
-                placed = def.TryPlace(visualizer, pos, Orientation, selected_elements, "DEFAULT_FACADE", false);
+                placed = def.TryPlace(visualizer, pos, Orientation, selected_elements, SafeFacade, false);
             UnityEngine.Object.Destroy(visualizer);
             return placed;
         }
@@ -149,14 +157,17 @@ namespace ONI_Together.Networking.Packets.Tools.Build
             Tag tag = replacementCandidate.GetComponent<PrimaryElement>().Element.tag;
             if (tag.GetHash() == (int)SimHashes.StableSnow)
                 tag = SimHashes.Snow.CreateTag();
-            if (component.Def == def && selected_elements[0] == tag)
+            string existingFacade = replacementCandidate.TryGetComponent<BuildingFacade>(out var bf) && !string.IsNullOrEmpty(bf.CurrentFacade)
+                ? bf.CurrentFacade
+                : "DEFAULT_FACADE";
+            if (component.Def == def && selected_elements[0] == tag && string.Equals(existingFacade, SafeFacade, System.StringComparison.Ordinal))
                 return null;
 
             GameObject visualizer = Util.KInstantiate(def.BuildingPreview, pos);
             ONI_Together.Commands.SitePlacer.PreparePreview(visualizer, Orientation);
             GameObject builtItem;
             using (ONI_Together.Commands.ToolScopes.ActiveWorldOf(Cell))
-                builtItem = def.TryReplaceTile(visualizer, pos, Orientation, selected_elements, "DEFAULT_FACADE");
+                builtItem = def.TryReplaceTile(visualizer, pos, Orientation, selected_elements, SafeFacade);
             UnityEngine.Object.Destroy(visualizer);
             if (builtItem != null)
                 Grid.Objects[Cell, (int)def.ReplacementLayer] = builtItem;
@@ -165,28 +176,41 @@ namespace ONI_Together.Networking.Packets.Tools.Build
 
         private GameObject InstantBuildBuilding(BuildingDef def, List<Tag> selected_elements, Vector3 pos)
         {
-            if (!def.IsValidBuildLocation(null, pos, Orientation) || !def.IsValidPlaceLocation(null, pos, Orientation, out _))
-                return null;
-
-            if (def.ObjectLayer == ObjectLayer.Building)
+            GameObject visualizer = Util.KInstantiate(def.BuildingPreview, pos);
+            ONI_Together.Commands.SitePlacer.PreparePreview(visualizer, Orientation);
+            try
             {
-                def.RunOnArea(Cell, Orientation, offset_cell =>
+                using (ONI_Together.Commands.ToolScopes.ActiveWorldOf(Cell))
                 {
-                    if (Uprootable.CanUproot(Grid.Objects[offset_cell, (int)def.ObjectLayer], out var uprootable))
-                        uprootable.CompleteWork(null);
-                });
-            }
-            else if (def.ObjectLayer == ObjectLayer.Backwall)
-            {
-                def.RunOnArea(Cell, Orientation, offset_cell =>
-                {
-                    if (BackwallManager.HasBackwall(offset_cell))
-                        SimMessages.Dig(offset_cell, -1, skipEvent: true, backwall: true);
-                });
-            }
+                    if (!def.IsValidBuildLocation(visualizer, pos, Orientation) || !def.IsValidPlaceLocation(visualizer, pos, Orientation, out _))
+                        return null;
 
-            float temp = Mathf.Min(def.Temperature, ElementLoader.GetMinMeltingPointAmongElements(selected_elements) - 10f);
-            return def.Build(Cell, Orientation, null, selected_elements, temp, "DEFAULT_FACADE", playsound: false, GameClock.Instance.GetTime());
+                    if (def.ObjectLayer == ObjectLayer.Building)
+                    {
+                        def.RunOnArea(Cell, Orientation, offset_cell =>
+                        {
+                            if (Uprootable.CanUproot(Grid.Objects[offset_cell, (int)def.ObjectLayer], out var uprootable))
+                                uprootable.CompleteWork(null);
+                        });
+                    }
+                    else if (def.ObjectLayer == ObjectLayer.Backwall)
+                    {
+                        def.RunOnArea(Cell, Orientation, offset_cell =>
+                        {
+                            if (BackwallManager.HasBackwall(offset_cell))
+                                SimMessages.Dig(offset_cell, -1, skipEvent: true, backwall: true);
+                        });
+                    }
+
+                    float temp = Mathf.Min(def.Temperature, ElementLoader.GetMinMeltingPointAmongElements(selected_elements) - 10f);
+                    return def.Build(Cell, Orientation, null, selected_elements, temp, SafeFacade, playsound: false, GameClock.Instance.GetTime());
+                }
+            }
+            finally
+            {
+                if (visualizer != null)
+                    UnityEngine.Object.Destroy(visualizer);
+            }
         }
 
         private GameObject HandleReplacementInstant(BuildingDef def, Vector3 pos, List<Tag> selected_elements)
@@ -205,15 +229,31 @@ namespace ONI_Together.Networking.Packets.Tools.Build
             Tag tag = replacementCandidate.GetComponent<PrimaryElement>().Element.tag;
             if (tag.GetHash() == (int)SimHashes.StableSnow)
                 tag = SimHashes.Snow.CreateTag();
-            if (component.Def == def && selected_elements[0] == tag)
+            string existingFacade = replacementCandidate.TryGetComponent<BuildingFacade>(out var bf) && !string.IsNullOrEmpty(bf.CurrentFacade)
+                ? bf.CurrentFacade
+                : "DEFAULT_FACADE";
+            if (component.Def == def && selected_elements[0] == tag && string.Equals(existingFacade, SafeFacade, System.StringComparison.Ordinal))
                 return null;
 
-            if (!def.IsValidBuildLocation(null, pos, Orientation, replace_tile: true) ||
-                !def.IsValidPlaceLocation(null, pos, Orientation, replace_tile: true, out _))
-                return null;
+            GameObject visualizer = Util.KInstantiate(def.BuildingPreview, pos);
+            ONI_Together.Commands.SitePlacer.PreparePreview(visualizer, Orientation);
+            try
+            {
+                using (ONI_Together.Commands.ToolScopes.ActiveWorldOf(Cell))
+                {
+                    if (!def.IsValidBuildLocation(visualizer, pos, Orientation, replace_tile: true) ||
+                        !def.IsValidPlaceLocation(visualizer, pos, Orientation, replace_tile: true, out _))
+                        return null;
 
-            float temp = Mathf.Min(def.Temperature, ElementLoader.GetMinMeltingPointAmongElements(selected_elements) - 10f);
-            return def.Build(Cell, Orientation, null, selected_elements, temp, "DEFAULT_FACADE", playsound: false, GameClock.Instance.GetTime());
+                    float temp = Mathf.Min(def.Temperature, ElementLoader.GetMinMeltingPointAmongElements(selected_elements) - 10f);
+                    return def.Build(Cell, Orientation, null, selected_elements, temp, SafeFacade, playsound: false, GameClock.Instance.GetTime());
+                }
+            }
+            finally
+            {
+                if (visualizer != null)
+                    UnityEngine.Object.Destroy(visualizer);
+            }
         }
 
         private void SetPriority(GameObject gameObject)

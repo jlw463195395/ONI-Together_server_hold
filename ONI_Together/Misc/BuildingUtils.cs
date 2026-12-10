@@ -399,9 +399,21 @@ namespace ONI_Together.Misc
 		/// </summary>
 		public static void CleanupOrphanedLogicVisElements()
 		{
-			var mgr = Game.Instance.logicCircuitManager;
+			var mgr = Game.Instance?.logicCircuitManager;
+			if (mgr == null)
+				return;
+
+			AllLogicPortCells.Clear();
 			foreach (var portVis in mgr.GetVisElements())
 			{
+				if (portVis == null)
+					continue;
+				// Preserve LogicGate & LogicGateVisualizer ports (and any live building/gate at that cell).
+				if (portVis is LogicGate || portVis is LogicGateVisualizer)
+					continue;
+				int cell = portVis.GetLogicUICell();
+				if (Grid.IsValidCell(cell) && Grid.Objects[cell, (int)ObjectLayer.LogicGate] != null)
+					continue;
 				AllLogicPortCells.Add(portVis);
 			}
 			foreach (LogicPorts portsComponent in LogicPortsCmps.Items)
@@ -409,14 +421,21 @@ namespace ONI_Together.Misc
 				if (portsComponent.IsNullOrDestroyed())
 					continue;
 
-				foreach (var inPort in portsComponent.inputPorts)
-					AllLogicPortCells.Remove(inPort);
+				if (portsComponent.inputPorts != null)
+				{
+					foreach (var inPort in portsComponent.inputPorts)
+						AllLogicPortCells.Remove(inPort);
+				}
 
-				foreach (var inPort in portsComponent.outputPorts)
-					AllLogicPortCells.Remove(inPort);
+				if (portsComponent.outputPorts != null)
+				{
+					foreach (var outPort in portsComponent.outputPorts)
+						AllLogicPortCells.Remove(outPort);
+				}
 			}
 			foreach (var orphan in AllLogicPortCells)
 				mgr.RemoveVisElem(orphan);
+			AllLogicPortCells.Clear();
 		}
 
     }

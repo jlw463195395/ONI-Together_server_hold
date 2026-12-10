@@ -465,9 +465,10 @@ namespace ONI_Together.Networking.Transport.External
 
                 if (MultiplayerSession.ConnectedPlayers.TryGetValue(id, out var player))
                 {
-                    player.Connection = null;
                     MultiplayerSession.RemoveConnectedPlayer(id);
+                    player.Connection = null;
                 }
+                TcpTransfer?.CancelTransfer(id);
 
                 if (initial)
                     continue;

@@ -126,6 +126,18 @@ namespace ONI_Together.Patches.World
         }
     }
 
+    [HarmonyPatch(typeof(HighEnergyParticleStorage), "OnSpawn")]
+    public static class HighEnergyParticleStorageSpawnPatch
+    {
+        public static void Postfix(HighEnergyParticleStorage __instance)
+        {
+            using var _ = Profiler.Scope();
+            if (__instance == null) return;
+            StructureSyncIdentityHelper.EnsureIdentity(__instance.gameObject);
+            __instance.gameObject.AddOrGet<HighEnergyParticleStorageSyncer>();
+        }
+    }
+
     [HarmonyPatch(typeof(Growing), nameof(Growing.OnSpawn))]
     public static class Growing_OnSpawn_OxySync_Patch
     {

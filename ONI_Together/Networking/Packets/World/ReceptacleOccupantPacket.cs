@@ -41,7 +41,7 @@ namespace ONI_Together.Networking.Packets.World
 		public ReceptacleOccupantAction Action;
 		public ulong RequesterId;
 		public int ReceptacleNetId;
-		public int Cell;
+		public int Cell = Grid.InvalidCell;
 		public int OccupantNetId;
 		public string OccupantPrefabName = string.Empty;
 		public float Mass;
@@ -76,6 +76,14 @@ namespace ONI_Together.Networking.Packets.World
 			AccessTools.Method(typeof(EggIncubator), "UpdateProgress");
 		private static readonly FieldInfo EggIncubatorTrackerField =
 			AccessTools.Field(typeof(EggIncubator), "tracker");
+		private static readonly MethodInfo OrnamentRefreshDecorTagMethod =
+			AccessTools.Method(typeof(OrnamentReceptacle), "RefreshDecorTag");
+		private static readonly FieldInfo MovingOrnamentTrackerField =
+			AccessTools.Field(typeof(MovingOrnamentReceptacle), "occupyingTracker");
+		private static readonly FieldInfo MovingOrnamentAnimLinkField =
+			AccessTools.Field(typeof(MovingOrnamentReceptacle), "animLink");
+		private static readonly FieldInfo ArtifactModuleCraftField =
+			AccessTools.Field(typeof(ArtifactModule), "craft");
 
 		private static readonly ObjectLayer[] FallbackLayers =
 		{
@@ -109,6 +117,7 @@ namespace ONI_Together.Networking.Packets.World
 					{
 						Action = ReceptacleOccupantAction.RequestSnapshot,
 						RequesterId = MultiplayerSession.LocalUserID,
+						Cell = Grid.InvalidCell,
 					});
 				}
 			});
@@ -326,7 +335,7 @@ namespace ONI_Together.Networking.Packets.World
 				if (!MultiplayerSession.ConnectedPlayers.TryGetValue(RequesterId, out var player) || player?.Connection == null)
 					return;
 
-				if (ReceptacleNetId != 0 || Grid.IsValidCell(Cell))
+				if (ReceptacleNetId != 0 || (Cell != Grid.InvalidCell && Grid.IsValidCell(Cell)))
 				{
 					var single = ResolveReceptacle();
 					if (single != null)
@@ -350,13 +359,13 @@ namespace ONI_Together.Networking.Packets.World
 
 			if (Action == ReceptacleOccupantAction.RequestRemove)
 			{
-				var rec = ResolveReceptacle();
-				if (rec == null || !IsSupportedReceptacle(rec))
+				var rec = ResolveReceptacle(allowCargoBay: true);
+				if (rec == null || (!IsSupportedReceptacle(rec) && rec is not SpecialCargoBayClusterReceptacle))
 					return;
 				if (rec.Occupant == null || rec.Occupant.IsNullOrDestroyed())
 				{
-					// Client thought it was occupied while host is already empty -> heal client immediately.
-					BroadcastClear(rec);
+					if (IsSupportedReceptacle(rec))
+						BroadcastClear(rec);
 					return;
 				}
 				rec.OrderRemoveOccupant();
@@ -409,7 +418,7 @@ namespace ONI_Together.Networking.Packets.World
 			}
 		}
 
-		private SingleEntityReceptacle ResolveReceptacle()
+		private SingleEntityReceptacle ResolveReceptacle(bool allowCargoBay = false)
 		{
 			if (ReceptacleNetId != 0
 				&& NetworkIdentityRegistry.Exists(ReceptacleNetId)
@@ -419,7 +428,7 @@ namespace ONI_Together.Networking.Packets.World
 				return byId;
 			}
 
-			if (Grid.IsValidCell(Cell))
+			if (Cell != Grid.InvalidCell && Grid.IsValidCell(Cell))
 			{
 				for (int i = 0; i < FallbackLayers.Length; i++)
 				{
@@ -427,7 +436,7 @@ namespace ONI_Together.Networking.Packets.World
 					if (go == null)
 						continue;
 					var rec = go.GetComponent<SingleEntityReceptacle>();
-					if (rec != null && IsSupportedReceptacle(rec))
+					if (rec != null && (IsSupportedReceptacle(rec) || (allowCargoBay && rec is SpecialCargoBayClusterReceptacle)))
 					{
 						if (ReceptacleNetId != 0 && !NetworkIdentityRegistry.Exists(ReceptacleNetId))
 							go.AddOrGet<NetworkIdentity>().OverrideNetId(ReceptacleNetId);
@@ -498,7 +507,11 @@ namespace ONI_Together.Networking.Packets.World
 				animCtrl.GetBatchInstanceData()?.ClearOverrideTransformMatrix();
 
 			SetOccupyingObjectRef(receptacle, occupantGo);
-			occupantGo.SetActive(true);
+			bool keepInactiveInFlight = receptacle is ArtifactModule artifactMod
+				&& ArtifactModuleCraftField?.GetValue(artifactMod) is Clustercraft craft
+				&& craft.Status == Clustercraft.CraftStatus.InFlight;
+			if (!keepInactiveInFlight)
+				occupantGo.SetActive(true);
 			receptacle.SetPreview(Tag.Invalid);
 
 			if (prevOccupant == occupantGo)
@@ -513,6 +526,13 @@ namespace ONI_Together.Networking.Packets.World
 			ApplyIncubationAndBuff(occupantGo, receptacle as EggIncubator);
 
 			receptacle.Trigger(-731304873, occupantGo);
+			if (receptacle is OrnamentReceptacle orn)
+			{
+				OrnamentRefreshDecorTagMethod?.Invoke(orn, null);
+				int recCell = Grid.PosToCell(orn.gameObject);
+				if (Grid.IsValidCell(recCell))
+					Game.Instance?.roomProber?.TriggerBuildingChangedEvent(recCell, orn.GetComponent<KPrefabID>());
+			}
 			if (receptacle is EggIncubator inc)
 			{
 				// Re-notify EggIncubatorStates of current operational state so egg enters incubating vs unpowered immediately.
@@ -553,6 +573,13 @@ namespace ONI_Together.Networking.Packets.World
 			UpdateActiveMethod?.Invoke(receptacle, null);
 			UpdateStatusItemNoArgMethod?.Invoke(receptacle, null);
 			receptacle.Trigger(-731304873, null);
+			if (receptacle is OrnamentReceptacle ornClear)
+			{
+				OrnamentRefreshDecorTagMethod?.Invoke(ornClear, null);
+				int recCell = Grid.PosToCell(ornClear.gameObject);
+				if (Grid.IsValidCell(recCell))
+					Game.Instance?.roomProber?.TriggerBuildingChangedEvent(recCell, ornClear.GetComponent<KPrefabID>());
+			}
 			if (receptacle is EggIncubator inc)
 				EggIncubatorUpdateProgressMethod?.Invoke(inc, null);
 		}
@@ -698,6 +725,19 @@ namespace ONI_Together.Networking.Packets.World
 				{
 					UnityEngine.Object.Destroy(tracker);
 					EggIncubatorTrackerField.SetValue(inc, null);
+				}
+			}
+			if (receptacle is MovingOrnamentReceptacle mov)
+			{
+				if (MovingOrnamentTrackerField?.GetValue(mov) is KBatchedAnimTracker movTracker && movTracker != null)
+				{
+					UnityEngine.Object.Destroy(movTracker);
+					MovingOrnamentTrackerField.SetValue(mov, null);
+				}
+				if (MovingOrnamentAnimLinkField?.GetValue(mov) is KAnimLink animLink && animLink != null)
+				{
+					animLink.Unregister();
+					MovingOrnamentAnimLinkField.SetValue(mov, null);
 				}
 			}
 		}

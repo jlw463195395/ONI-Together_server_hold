@@ -105,8 +105,14 @@ namespace ONI_Together.Networking
 			ONI_Together.Networking.Components.DuplicantChoreBroadcaster.Clear();
 			PacketSender.ClearBulkQueues();
 			ONI_Together.Misc.World.SaveChunkAssembler.Clear();
+			SaveFileTransferManager.Clear();
+			GameServerHardSync.Reset();
+			ONI_Together.Networking.Packets.World.SyncProgressPacket.Clear();
 			ONI_Together.Networking.OxySync.DupeWorldInterest.ResetOnLevelLoad();
+			ONI_Together.Networking.OxySync.Components.PlantBranchSync.ResetOnLevelLoad();
 			ONI_Together.Commands.CommandHost.ResetOnLevelLoad();
+			ONI_Together.Commands.CommandClient.ResetOnLevelLoad();
+			ONI_Together.Patches.World.SideScreen.PlayerControlledTogglePatchState.HadPendingToggle.Clear();
 
 			IsQuitting = false;
 
@@ -150,6 +156,8 @@ namespace ONI_Together.Networking
 			ONI_Together.Networking.Packets.Core.ChunkedPacket.ForgetPlayer(id);
 			ONI_Together.Networking.Components.DuplicantChoreBroadcaster.ForgetPlayer(id);
 			ONI_Together.Networking.Synchronization.CellDeltaSyncer.ForgetPlayer(id);
+			SaveFileTransferManager.ForgetPlayer(id);
+			ONI_Together.Networking.Packets.World.SyncProgressPacket.RemoveClientProgress(id);
 			return ConnectedPlayers.Remove(id);
 		}
 

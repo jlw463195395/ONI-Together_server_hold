@@ -75,7 +75,8 @@ namespace ONI_Together.Patches.ToolPatches.Build
                     orientation,
                     selectedElements,
                     def.ObjectLayer,
-                    instantBuild
+                    instantBuild,
+                    __instance.facadeID
                 );
 
                 PacketSender.SendToAllOtherPeers(packet);

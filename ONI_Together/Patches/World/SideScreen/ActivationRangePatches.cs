@@ -324,4 +324,44 @@ namespace ONI_Together.Patches.World.SideScreen
 	}
 
 	#endregion
+
+	#region StorageLockerSmart (Smart Storage Bin) Patches
+
+	/// <summary>
+	/// Sync StorageLockerSmart ActivateValue property changes (upper threshold slider)
+	/// </summary>
+	[HarmonyPatch(typeof(StorageLockerSmart), "ActivateValue", MethodType.Setter)]
+	public static class StorageLockerSmart_ActivateValue_Patch
+	{
+		public static void Postfix(StorageLockerSmart __instance, float value)
+		{
+			using var _ = Profiler.Scope();
+
+			if (BuildingConfigPacket.IsApplyingPacket) return;
+			if (!MultiplayerSession.InActiveSession) return;
+			if (__instance == null || !__instance.isSpawned) return;
+
+			SideScreenSyncHelper.SendConfig(__instance.gameObject, "Activate", value, BuildingConfigType.Float);
+		}
+	}
+
+	/// <summary>
+	/// Sync StorageLockerSmart DeactivateValue property changes (lower threshold slider)
+	/// </summary>
+	[HarmonyPatch(typeof(StorageLockerSmart), "DeactivateValue", MethodType.Setter)]
+	public static class StorageLockerSmart_DeactivateValue_Patch
+	{
+		public static void Postfix(StorageLockerSmart __instance, float value)
+		{
+			using var _ = Profiler.Scope();
+
+			if (BuildingConfigPacket.IsApplyingPacket) return;
+			if (!MultiplayerSession.InActiveSession) return;
+			if (__instance == null || !__instance.isSpawned) return;
+
+			SideScreenSyncHelper.SendConfig(__instance.gameObject, "Deactivate", value, BuildingConfigType.Float);
+		}
+	}
+
+	#endregion
 }

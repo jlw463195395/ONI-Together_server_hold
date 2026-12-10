@@ -99,9 +99,23 @@ namespace ONI_Together.Networking.Packets.Social
         {
             using var _ = Profiler.Scope();
 
-            Schedule created = ScheduleManager.Instance.AddSchedule(Db.Get().ScheduleGroups.allGroups, Name, AlarmActivated);
-            if (created != null && IsDefaultForBionics)
-                created.isDefaultForBionics = true;
+            var scheduleGroups = Db.Get().ScheduleGroups;
+            List<ScheduleGroup> groups = null;
+            if (Blocks != null && Blocks.Count > 0)
+            {
+                groups = new List<ScheduleGroup>(Blocks.Count);
+                for (int i = 0; i < Blocks.Count; i++)
+                {
+                    var group = scheduleGroups.Get(Blocks[i].GroupId) ?? scheduleGroups.Worktime;
+                    groups.Add(group);
+                }
+            }
+
+            Schedule created = ScheduleManager.Instance.AddSchedule(groups ?? scheduleGroups.allGroups, Name, AlarmActivated);
+            if (created != null)
+            {
+                created.isDefaultForBionics = IsDefaultForBionics;
+            }
         }
 
         private void DuplicateSchedule()

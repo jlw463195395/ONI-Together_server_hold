@@ -369,7 +369,50 @@ namespace ONI_Together.Rockets
 			if (passenger == null)
 			{
 				Orphans++;
-				Problem($"interior {spec} is still here without a habitat");
+				// Habitat module already went (e.g. rocket self-destruct) without tearing down the interior world.
+				// Prefer a live exterior door if one still points to this world; otherwise clean up the orphaned WorldContainer safely.
+				ClustercraftExteriorDoor door = null;
+				var allDoors = UnityEngine.Object.FindObjectsByType<ClustercraftExteriorDoor>(UnityEngine.FindObjectsSortMode.None);
+				if (allDoors != null)
+				{
+					for (int i = 0; i < allDoors.Length; i++)
+					{
+						if (allDoors[i] != null && allDoors[i].targetWorldId == spec.WorldId)
+						{
+							door = allDoors[i];
+							break;
+						}
+					}
+				}
+
+				if (door != null)
+				{
+					DestroyFallbacks++;
+					Problem($"interior {spec} outlived host without habitat; destroying via door");
+					ClusterManager.Instance.DestoryRocketInteriorWorld(spec.WorldId, door);
+					return;
+				}
+
+				DestroyFallbacks++;
+				Problem($"interior {spec} is still here without a habitat; tearing down orphaned WorldContainer");
+				try
+				{
+					if (ClusterManager.Instance.activeWorldId == spec.WorldId)
+					{
+						int fallbackWorldId = world.ParentWorldId != ClusterManager.INVALID_WORLD_IDX && world.ParentWorldId != spec.WorldId
+							? world.ParentWorldId
+							: ClusterManager.Instance.GetStartWorld().id;
+						ClusterManager.Instance.SetActiveWorld(fallbackWorldId);
+					}
+					DeleteBuildingsWithoutRefund(world);
+					world.CancelChores();
+					ClusterManager.Instance.UnregisterWorldContainer(world);
+					Util.KDestroyGameObject(world.gameObject);
+				}
+				catch (System.Exception ex)
+				{
+					DebugConsole.LogWarning($"[Rockets] Orphaned interior teardown for w{spec.WorldId} failed: {ex.Message}");
+				}
 				return;
 			}
 			DestroyFallbacks++;

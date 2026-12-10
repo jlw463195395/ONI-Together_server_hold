@@ -45,7 +45,8 @@ namespace ONI_Together.Scripts.Creatures
 			bool isCreature = kpref?.HasTag(GameTags.Creature) ?? false;
 			bool isRover = go.GetComponent<RoverModifiers>() != null;
 			bool hasBrain = go.GetComponent<CreatureBrain>() != null;
-			if (!isCreature && !isRover && !hasBrain) return;
+			bool isRemoteWorker = go.GetComponent<RemoteWorker>() != null;
+			if (!isCreature && !isRover && !hasBrain && !isRemoteWorker) return;
 			if (kpref?.HasTag(GameTags.BaseMinion) ?? false) return;
 
 			if (MultiplayerSession.IsClient)

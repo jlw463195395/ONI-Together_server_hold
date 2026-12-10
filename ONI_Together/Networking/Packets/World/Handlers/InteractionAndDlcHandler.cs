@@ -1,7 +1,9 @@
+using HarmonyLib;
 using ONI_Together.DebugTools;
 using Shared.Helpers;
 using Shared.Profiling;
 using System.Collections.Generic;
+using System.Reflection;
 using UnityEngine;
 
 namespace ONI_Together.Networking.Packets.World.Handlers
@@ -31,8 +33,38 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 		private static readonly int RailGunLaunchMassHash = DeterministicHash.Hash32("RailGunLaunchMass");
 		private static readonly int WarpPortalActionHash = DeterministicHash.Hash32("WarpPortalAction");
 		private static readonly int GeneShufflerRechargeHash = DeterministicHash.Hash32("GeneShufflerRecharge");
+		private static readonly int GeneShufflerCompleteHash = DeterministicHash.Hash32("GeneShufflerComplete");
 		private static readonly int DoorOrderUnsealHash = DeterministicHash.Hash32("DoorOrderUnseal");
 		private static readonly int FireTemporalTearHash = DeterministicHash.Hash32("FireTemporalTear");
+		private static readonly int LimitValveResetHash = DeterministicHash.Hash32("LimitValveReset");
+		private static readonly int StorageTileTargetHash = DeterministicHash.Hash32("StorageTileTarget");
+		private static readonly int SpiceGrinderOptionHash = DeterministicHash.Hash32("SpiceGrinderOption");
+		private static readonly int TurboModeActiveHash = DeterministicHash.Hash32("TurboModeActive");
+		private static readonly int GeneticSeedForbiddenHash = DeterministicHash.Hash32("GeneticSeedForbidden");
+		private static readonly int TinkerAllowedHash = DeterministicHash.Hash32("TinkerAllowed");
+		private static readonly int TravelTubeWaxHash = DeterministicHash.Hash32("TravelTubeWax");
+		private static readonly int CancellableMoveCancelHash = DeterministicHash.Hash32("CancellableMoveCancel");
+		private static readonly int TemporalTearConsumeHash = DeterministicHash.Hash32("TemporalTearConsume");
+		private static readonly int FishFeederMutantSeedsHash = DeterministicHash.Hash32("FishFeederMutantSeeds");
+		private static readonly int RocketRestrictGroundedHash = DeterministicHash.Hash32("RocketRestrictGrounded");
+		private static readonly int ClusterLocSpaceHash = DeterministicHash.Hash32("ClusterLocSpace");
+		private static readonly int ClusterLocHexHash = DeterministicHash.Hash32("ClusterLocHex");
+		private static readonly int RocketSelfDestructHash = DeterministicHash.Hash32("RocketSelfDestruct");
+		private static readonly int AutoRocketStartHash = DeterministicHash.Hash32("AutoRocketStart");
+		private static readonly int CargoAutoDeployHash = DeterministicHash.Hash32("CargoAutoDeploy");
+		private static readonly int CargoChosenDupeHash = DeterministicHash.Hash32("CargoChosenDupe");
+		private static readonly int CargoEmptyHash = DeterministicHash.Hash32("CargoEmpty");
+		private static readonly int CargoLanderCellHash = DeterministicHash.Hash32("CargoLanderCell");
+		private static readonly int ClusterDestinationHash = DeterministicHash.Hash32("ClusterDestination");
+
+		private static readonly FieldInfo TinkerableUserMenuAllowedField = AccessTools.Field(typeof(Tinkerable), "userMenuAllowed");
+		private static readonly MethodInfo TinkerableUpdateChoreMethod = AccessTools.Method(typeof(Tinkerable), "UpdateChore");
+		private static readonly FieldInfo TravelTubeDeliverWaxField = AccessTools.Field(typeof(TravelTubeEntrance), "deliverAndUseWax");
+		private static readonly MethodInfo GeneShufflerSetConsumedMethod = AccessTools.Method(typeof(GeneShuffler), "SetConsumed");
+		private static readonly FieldInfo JettisonLanderContainerField = AccessTools.Field(typeof(JettisonableCargoModule.StatesInstance), "landerContainer");
+		private static readonly FieldInfo JettisonLanderPlacedField = AccessTools.Field(typeof(JettisonableCargoModule.StatesInstance), "landerPlaced");
+		private static readonly FieldInfo JettisonLanderCellField = AccessTools.Field(typeof(JettisonableCargoModule.StatesInstance), "landerPlacementCell");
+		private static readonly MethodInfo JettisonOpenMoveChoreMethod = AccessTools.Method(typeof(JettisonableCargoModule.StatesInstance), "OpenMoveChoreForChosenDuplicant");
 
 		/// <summary>
 		/// Config actions whose client-side Harmony Prefix returned false (did not apply locally),
@@ -40,7 +72,11 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 		/// </summary>
 		internal static bool NeedsEchoToSender(int configHash)
 		{
-			return configHash == SidescreenButtonHash || configHash == FireTemporalTearHash;
+			return configHash == SidescreenButtonHash
+				|| configHash == FireTemporalTearHash
+				|| configHash == GeneShufflerCompleteHash
+				|| configHash == TravelTubeWaxHash
+				|| configHash == CancellableMoveCancelHash;
 		}
 
 		private static readonly int[] _hashes = new[]
@@ -64,8 +100,29 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 			RailGunLaunchMassHash,
 			WarpPortalActionHash,
 			GeneShufflerRechargeHash,
+			GeneShufflerCompleteHash,
 			DoorOrderUnsealHash,
 			FireTemporalTearHash,
+			LimitValveResetHash,
+			StorageTileTargetHash,
+			SpiceGrinderOptionHash,
+			TurboModeActiveHash,
+			GeneticSeedForbiddenHash,
+			TinkerAllowedHash,
+			TravelTubeWaxHash,
+			CancellableMoveCancelHash,
+			TemporalTearConsumeHash,
+			FishFeederMutantSeedsHash,
+			RocketRestrictGroundedHash,
+			ClusterLocSpaceHash,
+			ClusterLocHexHash,
+			RocketSelfDestructHash,
+			AutoRocketStartHash,
+			CargoAutoDeployHash,
+			CargoChosenDupeHash,
+			CargoEmptyHash,
+			CargoLanderCellHash,
+			ClusterDestinationHash,
 		};
 
 		public int[] SupportedConfigHashes => _hashes;
@@ -281,6 +338,268 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 				return true;
 			}
 
+			if (hash == LimitValveResetHash)
+			{
+				var valve = go.GetComponent<LimitValve>();
+				if (valve == null) return false;
+				valve.ResetAmount();
+				return true;
+			}
+
+			if (hash == StorageTileTargetHash)
+			{
+				var smi = go.GetSMI<StorageTile.Instance>();
+				if (smi == null) return false;
+				Tag tag = string.IsNullOrEmpty(packet.StringValue) ? Tag.Invalid : new Tag(packet.StringValue);
+				smi.SetTargetItem(tag);
+				return true;
+			}
+
+			if (hash == SpiceGrinderOptionHash)
+			{
+				var workable = go.GetComponent<SpiceGrinderWorkable>();
+				if (workable == null) return false;
+				if (string.IsNullOrEmpty(packet.StringValue))
+				{
+					workable.SetSelectedOption(null);
+					return true;
+				}
+				var options = workable.GetSettingOptions();
+				if (options != null)
+				{
+					Tag wanted = new Tag(packet.StringValue);
+					for (int i = 0; i < options.Length; i++)
+					{
+						if (options[i] != null && options[i].GetID() == wanted)
+						{
+							workable.SetSelectedOption(options[i]);
+							return true;
+						}
+					}
+				}
+				return false;
+			}
+
+			if (hash == GeneShufflerCompleteHash)
+			{
+				var shuffler = go.GetComponent<GeneShuffler>();
+				if (shuffler == null) return false;
+				if (MultiplayerSession.IsHost)
+				{
+					if (shuffler.WorkComplete)
+						shuffler.SetWorkTime(0f);
+				}
+				else if (!shuffler.IsConsumed)
+				{
+					GeneShufflerSetConsumedMethod?.Invoke(shuffler, new object[] { true });
+				}
+				return true;
+			}
+
+			if (hash == TurboModeActiveHash)
+			{
+				var ctrl = go.GetComponent<ITurboModeControl>() ?? go.GetSMI<ITurboModeControl>();
+				if (ctrl == null) return false;
+				ctrl.SetTurboModeActive(packet.Value > 0.5f);
+				return true;
+			}
+
+			if (hash == GeneticSeedForbiddenHash)
+			{
+				var smi = go.GetSMI<GeneticAnalysisStation.StatesInstance>();
+				if (smi == null || string.IsNullOrEmpty(packet.StringValue)) return false;
+				smi.SetSeedForbidden(new Tag(packet.StringValue), packet.Value > 0.5f);
+				return true;
+			}
+
+			if (hash == TinkerAllowedHash)
+			{
+				var tinkerable = go.GetComponent<Tinkerable>();
+				if (tinkerable == null) return false;
+				TinkerableUserMenuAllowedField?.SetValue(tinkerable, packet.Value > 0.5f);
+				TinkerableUpdateChoreMethod?.Invoke(tinkerable, null);
+				return true;
+			}
+
+			if (hash == TravelTubeWaxHash)
+			{
+				var entrance = go.GetComponent<TravelTubeEntrance>();
+				if (entrance == null) return false;
+				bool wantWax = packet.Value > 0.5f;
+				if (MultiplayerSession.IsHost)
+				{
+					entrance.SetWaxUse(wantWax);
+				}
+				else
+				{
+					// Avoid local Storage.DropAll on client; host drops authoritative wax items.
+					TravelTubeDeliverWaxField?.SetValue(entrance, wantWax);
+					entrance.RefreshStatusItem();
+					entrance.GetSMI<TravelTubeEntrance.SMInstance>()?.RefreshUIButton();
+				}
+				return true;
+			}
+
+			if (hash == CancellableMoveCancelHash)
+			{
+				var move = go.GetComponent<CancellableMove>();
+				if (move == null) return false;
+				move.CancelAll();
+				return true;
+			}
+
+			if (hash == TemporalTearConsumeHash)
+			{
+				if (!MultiplayerSession.IsHost)
+					return true;
+				var tear = go.GetComponent<TemporalTear>();
+				if (tear == null) return false;
+				if (packet.SliderIndex != 0 && NetworkIdentityRegistry.TryGetComponent<Clustercraft>(packet.SliderIndex, out var craft) && craft != null)
+				{
+					tear.ConsumeCraft(craft);
+					return true;
+				}
+				return false;
+			}
+
+			if (hash == FishFeederMutantSeedsHash)
+			{
+				var smi = go.GetSMI<FishFeeder.Instance>();
+				if (smi == null) return false;
+				smi.ForbidMutantSeeds = packet.Value > 0.5f;
+				return true;
+			}
+
+			if (hash == RocketRestrictGroundedHash)
+			{
+				var station = go.GetComponent<RocketControlStation>();
+				if (station == null) return false;
+				station.RestrictWhenGrounded = packet.Value > 0.5f;
+				return true;
+			}
+
+			if (hash == ClusterLocSpaceHash)
+			{
+				var sensor = go.GetComponent<LogicClusterLocationSensor>();
+				if (sensor == null) return false;
+				sensor.SetSpaceEnabled(packet.Value > 0.5f);
+				return true;
+			}
+
+			if (hash == ClusterLocHexHash)
+			{
+				var sensor = go.GetComponent<LogicClusterLocationSensor>();
+				if (sensor == null || !TryParseAxialI(packet.StringValue, out var loc)) return false;
+				sensor.SetLocationEnabled(loc, packet.Value > 0.5f);
+				return true;
+			}
+
+			if (hash == RocketSelfDestructHash)
+			{
+				if (!MultiplayerSession.IsHost)
+					return true;
+				go.Trigger((int)GameHashes.RocketSelfDestructRequested, null);
+				return true;
+			}
+
+			if (hash == AutoRocketStartHash)
+			{
+				if (!MultiplayerSession.IsHost)
+					return true;
+				var pad = go.GetComponent<LaunchPad>();
+				if (pad == null) return false;
+				AutoRocketUtility.StartAutoRocket(pad);
+				return true;
+			}
+
+			if (hash == CargoAutoDeployHash)
+			{
+				bool wantAuto = packet.Value > 0.5f;
+				var jettison = go.GetSMI<JettisonableCargoModule.StatesInstance>();
+				if (jettison != null)
+				{
+					jettison.AutoDeploy = wantAuto;
+					return true;
+				}
+				var orbital = go.GetSMI<OrbitalDeployCargoModule.StatesInstance>();
+				if (orbital != null)
+				{
+					orbital.AutoDeploy = wantAuto;
+					return true;
+				}
+				return false;
+			}
+
+			if (hash == CargoChosenDupeHash)
+			{
+				var jettison = go.GetSMI<JettisonableCargoModule.StatesInstance>();
+				if (jettison == null) return false;
+				MinionIdentity dupe = null;
+				if (packet.SliderIndex > 0 || packet.SliderIndex < -1)
+					NetworkIdentityRegistry.TryGetComponent<MinionIdentity>(packet.SliderIndex, out dupe);
+				jettison.ChosenDuplicant = dupe;
+				return true;
+			}
+
+			if (hash == CargoEmptyHash)
+			{
+				if (!MultiplayerSession.IsHost)
+					return true;
+				var orbital = go.GetSMI<OrbitalDeployCargoModule.StatesInstance>();
+				if (orbital != null)
+				{
+					orbital.EmptyCargo();
+					return true;
+				}
+				return false;
+			}
+
+			if (hash == CargoLanderCellHash)
+			{
+				if (!MultiplayerSession.IsHost)
+					return true;
+				var jettison = go.GetSMI<JettisonableCargoModule.StatesInstance>();
+				if (jettison == null || !Grid.IsValidCell(packet.SliderIndex)) return false;
+				var container = JettisonLanderContainerField?.GetValue(jettison) as Storage;
+				var lander = container != null ? container.FindFirst(jettison.def.landerPrefabID) : null;
+				if (lander == null) return false;
+				JettisonLanderPlacedField?.SetValue(jettison, lander);
+				JettisonLanderCellField?.SetValue(jettison, packet.SliderIndex);
+				JettisonOpenMoveChoreMethod?.Invoke(jettison, null);
+				jettison.sm.emptyCargo.Trigger(jettison);
+				return true;
+			}
+
+			if (hash == ClusterDestinationHash)
+			{
+				var selector = go.GetComponent<ClusterDestinationSelector>();
+				if (selector == null || selector is RocketClusterDestinationSelector) return false;
+				if (packet.StringValue == "INVALID")
+				{
+					selector.SetDestination(AxialI.INVALID);
+					return true;
+				}
+				if (!TryParseAxialI(packet.StringValue, out var loc)) return false;
+				selector.SetDestination(loc);
+				return true;
+			}
+
+			return false;
+		}
+
+		private static bool TryParseAxialI(string value, out AxialI result)
+		{
+			result = AxialI.INVALID;
+			if (string.IsNullOrEmpty(value))
+				return false;
+			int comma = value.IndexOf(',');
+			if (comma <= 0 || comma >= value.Length - 1)
+				return false;
+			if (int.TryParse(value.Substring(0, comma), out int q) && int.TryParse(value.Substring(comma + 1), out int r))
+			{
+				result = new AxialI(q, r);
+				return true;
+			}
 			return false;
 		}
 

@@ -80,6 +80,12 @@ namespace ONI_Together.Networking
 
 			MultiplayerSession.IsHost = true;
 			NetworkConfig.TransportServer.Start();
+			if (State == ServerState.Error)
+			{
+				DebugConsole.LogError("[GameServer] TransportServer.Start failed; aborting server start.");
+				MultiplayerSession.IsHost = false;
+				return;
+			}
 
 			DebugConsole.Log("[GameServer] Game Server started!");
 			//MultiplayerSession.InSession = true;

@@ -169,6 +169,14 @@ namespace ONI_Together.Commands
 			PacketSender.SendToHost(new PlayerCommandPacket { Envelope = envelope });
 		}
 
+		public static void ResetOnLevelLoad()
+		{
+			_open = null;
+			_closed.Clear();
+			_links.Clear();
+			_table.Reset(_table.Session + 1);
+		}
+
 		public static void Tick()
 		{
 			if (!MultiplayerSession.IsClient)
@@ -178,6 +186,7 @@ namespace ONI_Together.Commands
 					_open = null;
 					_closed.Clear();
 					_links.Clear();
+					_table.Reset(_table.Session + 1);
 					Enabled = false;
 					_wasClient = false;
 				}

@@ -39,6 +39,8 @@ namespace ONI_Together.Networking.OxySync.Components
 		/// <summary>Branch reports still waiting for their trunk (a removal cancels them).</summary>
 		private static readonly HashSet<int> _waiting = new HashSet<int>();
 
+		public static void ResetOnLevelLoad() => _waiting.Clear();
+
 		public static bool IsBranch(GameObject go) =>
 			go != null && (go.GetSMI<PlantBranch.Instance>() != null || go.GetDef<PlantBranch.Def>() != null);
 
@@ -57,7 +59,7 @@ namespace ONI_Together.Networking.OxySync.Components
 			data.BranchNetId = NetIdentityHelper.AddOrGetNetId(go, 0);
 			data.Slot = -1;
 			data.TrunkCell = Grid.InvalidCell;
-			var growing = go.GetComponent<Growing>();
+			var growing = go.GetComponent<IManageGrowingStates>() ?? go.GetSMI<IManageGrowingStates>();
 			data.Maturity = growing != null ? growing.PercentGrown() : 0f;
 			var trunk = branch != null && branch.HasTrunk ? branch.trunk : null;
 			if (trunk != null)

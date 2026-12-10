@@ -92,12 +92,12 @@ internal static class TextInputImePatches
 		{
 			if (__instance == null || evt == null)
 				return;
-			if ((evt.keyCode == KeyCode.Return || evt.keyCode == KeyCode.KeypadEnter)
+			if ((evt.keyCode == KeyCode.Return || evt.keyCode == KeyCode.KeypadEnter || evt.keyCode == KeyCode.Escape)
 				&& KInputManagerPatch.IsImeCompositionRecent())
 			{
-				// Return pressed while Windows/Moono Chinese IME is composing commits the pinyin text
-				// and must not finish/deactivate the input field. Clearing keyCode/character makes
-				// KeyPressed naturally return EditState.Continue.
+				// Return/Escape pressed while Windows/Moono Chinese IME is composing commits or cancels
+				// the IME candidate window and must not finish/abort the input field. Clearing
+				// keyCode/character makes KeyPressed naturally return EditState.Continue.
 				evt.keyCode = KeyCode.None;
 				evt.character = '\0';
 			}

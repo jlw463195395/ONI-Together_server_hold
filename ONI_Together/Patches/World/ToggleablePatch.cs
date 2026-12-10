@@ -16,35 +16,36 @@ namespace ONI_Together.Patches.World
             if (!MultiplayerSession.InActiveSession) return;
 
             bool expectedQueue = __instance.IsToggleQueued(targetIdx);
-            SideScreenSyncHelper.SyncQueueToggleable(__instance.gameObject, expectedQueue);
+            SideScreenSyncHelper.SyncQueueToggleable(__instance.gameObject, expectedQueue, targetIdx);
         }
     }
 
     [HarmonyPatch(typeof(Toggleable), "OnCompleteWork")]
     public static class ToggleableCompleteWorkPatch
     {
-        static void Prefix(Toggleable __instance, out IToggleHandler __state, WorkerBase worker)
+        static void Prefix(Toggleable __instance, out (IToggleHandler Handler, int TargetIdx) __state, WorkerBase worker)
         {
             using var _ = Profiler.Scope();
 
-            // Get the toggle handler for the completed work.
+            // Get the toggle handler and target index for the completed work (multi-handler buildings: ObjectDispenser, Gantry).
             int targetForWorker = __instance.GetTargetForWorker(worker);
-            __state = targetForWorker != -1 ? __instance.targets[targetForWorker].Key : null;
-
-            return;
+            var handler = targetForWorker >= 0 && targetForWorker < __instance.targets.Count
+                ? __instance.targets[targetForWorker].Key
+                : null;
+            __state = (handler, targetForWorker);
         }
 
-        static void Postfix(Toggleable __instance, IToggleHandler __state)
+        static void Postfix(Toggleable __instance, (IToggleHandler Handler, int TargetIdx) __state)
         {
             using var _ = Profiler.Scope();
 
             if (!MultiplayerSession.InActiveSession) return;
 
-            if (__state != null)
+            if (__state.Handler != null)
             {
-                bool isOn = __state.IsHandlerOn();
-                DebugConsole.Log($"[ToggleablePatch] Toggleable for {__instance.gameObject.name} Changed");
-                SideScreenSyncHelper.SyncToggleableState(__instance.gameObject, isOn);
+                bool isOn = __state.Handler.IsHandlerOn();
+                DebugConsole.Log($"[ToggleablePatch] Toggleable for {__instance.gameObject.name} (idx={__state.TargetIdx}) Changed");
+                SideScreenSyncHelper.SyncToggleableState(__instance.gameObject, isOn, __state.TargetIdx);
             }
         }
     }

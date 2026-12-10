@@ -46,6 +46,12 @@ namespace ONI_Together.Patches.GamePatches
             TableOwnerUi.Reset();
             ONI_Together.Patches.World.SideScreen.ReceptacleSideScreenSync.ResetOnLevelLoad();
             ONI_Together.Patches.World.SideScreen.IncubatorPatches_State.ClearAll();
+            GameServerHardSync.Reset();
+            SaveFileTransferManager.Clear();
+            SyncProgressPacket.Clear();
+            ONI_Together.Commands.CommandClient.ResetOnLevelLoad();
+            ONI_Together.Patches.World.SideScreen.PlayerControlledTogglePatchState.HadPendingToggle.Clear();
+            ONI_Together.Networking.OxySync.Components.PlantBranchSync.ResetOnLevelLoad();
 		}
     }
 

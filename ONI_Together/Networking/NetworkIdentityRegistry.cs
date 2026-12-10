@@ -74,15 +74,12 @@ namespace ONI_Together.Networking
 		{
 			using var _ = Profiler.Scope();
 
-			if (!identities.ContainsKey(netId))
+			if (!identities.TryGetValue(netId, out var existing)
+				|| existing.IsNullOrDestroyed()
+				|| existing.gameObject.IsNullOrDestroyed())
 			{
 				identities[netId] = entity;
-				//DebugConsole.Log($"[NetEntityRegistry] Registered existing entity with net id: {netId}");
 			}
-			//else
-			//{
-			//    DebugConsole.LogWarning($"[NetEntityRegistry] NetId {netId} already registered. Skipping duplicate registration.");
-			//}
 		}
 
 		public static void RegisterOverride(NetworkIdentity entity, int netId)
@@ -95,7 +92,7 @@ namespace ONI_Together.Networking
 				{
 					DebugConsole.LogWarning($"[NetEntityRegistry] Overwriting existing entity for NetId {netId}");
 					if (existing != null && existing.NetId == netId)
-						existing.NetId = 0;
+						existing.ClearNetId();
 					identities[netId] = entity;
 				}
 			}
