@@ -26,6 +26,7 @@ namespace ONI_Together.Patches
                 Door_SetWorldState_Patch.ExecutePatch();
                 Door_OnCleanUp_Patch.ExecutePatch();
                 Door_OrderUnseal_Patch.ExecutePatch();
+                CosmeticsAndUserMenuPatches.ExecuteMegaBrainTankPatches();
                 FixRoomConstrains();
             }
             

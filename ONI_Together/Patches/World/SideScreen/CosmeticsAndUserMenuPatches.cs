@@ -521,30 +521,66 @@ namespace ONI_Together.Patches.World.SideScreen
 			}
 		}
 
-		[HarmonyPatch(typeof(MegaBrainTank.StatesInstance), nameof(MegaBrainTank.StatesInstance.CleanTank))]
+		// DO NOT put [HarmonyPatch(typeof(MegaBrainTank.StatesInstance), ...)] on these classes!
+		// MegaBrainTank.StatesInstance.CleanTank references MegaBrainTankConfig whose .cctor calls Db.Get().
+		// Under Vanilla Mono, Harmony.PatchAll() in UserMod2.OnLoad JIT-triggers MegaBrainTankConfig..cctor()
+		// before AsyncLoadManager has registered PersonalityLoader, poisoning Db.Initialize and disabling the mod.
+		// Patched instead from Db_Patches.Db_Initialize_Patch.Postfix via ExecuteMegaBrainTankPatches().
+		private static bool _megaBrainTankPatched;
+
+		internal static void ExecuteMegaBrainTankPatches()
+		{
+			if (_megaBrainTankPatched || MultiplayerMod.Harmony == null)
+				return;
+			_megaBrainTankPatched = true;
+
+			try
+			{
+				var targetType = typeof(MegaBrainTank.StatesInstance);
+				var harmony = MultiplayerMod.Harmony;
+
+				void PatchMethod(string methodName, Type patchType, bool hasPrefix, bool hasPostfix)
+				{
+					var original = AccessTools.Method(targetType, methodName);
+					if (original == null)
+						return;
+					var prefix = hasPrefix ? new HarmonyMethod(AccessTools.Method(patchType, "Prefix")) : null;
+					var postfix = hasPostfix ? new HarmonyMethod(AccessTools.Method(patchType, "Postfix")) : null;
+					harmony.Patch(original, prefix, postfix);
+				}
+
+				PatchMethod(nameof(MegaBrainTank.StatesInstance.CleanTank), typeof(MegaBrainTank_CleanTank_Patch), true, false);
+				PatchMethod(nameof(MegaBrainTank.StatesInstance.Digest), typeof(MegaBrainTank_Digest_Patch), true, false);
+				PatchMethod(nameof(MegaBrainTank.StatesInstance.StoreJournals), typeof(MegaBrainTank_StoreJournals_Patch), true, false);
+				PatchMethod(nameof(MegaBrainTank.StatesInstance.CompleteBrainActivation), typeof(MegaBrainTank_CompleteBrainActivation_Patch), true, true);
+				PatchMethod(nameof(MegaBrainTank.StatesInstance.SetBonusActive), typeof(MegaBrainTank_SetBonusActive_Patch), false, true);
+			}
+			catch (Exception ex)
+			{
+				Debug.LogError($"[ONI_Together] Failed to apply deferred MegaBrainTank patches: {ex}");
+			}
+		}
+
 		public static class MegaBrainTank_CleanTank_Patch
 		{
-			static bool Prefix() => !MultiplayerSession.IsClient;
+			internal static bool Prefix() => !MultiplayerSession.IsClient;
 		}
 
-		[HarmonyPatch(typeof(MegaBrainTank.StatesInstance), nameof(MegaBrainTank.StatesInstance.Digest))]
 		public static class MegaBrainTank_Digest_Patch
 		{
-			static bool Prefix() => !MultiplayerSession.IsClient;
+			internal static bool Prefix() => !MultiplayerSession.IsClient;
 		}
 
-		[HarmonyPatch(typeof(MegaBrainTank.StatesInstance), nameof(MegaBrainTank.StatesInstance.StoreJournals))]
 		public static class MegaBrainTank_StoreJournals_Patch
 		{
-			static bool Prefix() => !MultiplayerSession.IsClient;
+			internal static bool Prefix() => !MultiplayerSession.IsClient;
 		}
 
-		[HarmonyPatch(typeof(MegaBrainTank.StatesInstance), nameof(MegaBrainTank.StatesInstance.CompleteBrainActivation))]
 		public static class MegaBrainTank_CompleteBrainActivation_Patch
 		{
-			static bool Prefix() => !MultiplayerSession.IsClient;
+			internal static bool Prefix() => !MultiplayerSession.IsClient;
 
-			static void Postfix(MegaBrainTank.StatesInstance __instance)
+			internal static void Postfix(MegaBrainTank.StatesInstance __instance)
 			{
 				using var _ = Profiler.Scope();
 				if (!MultiplayerSession.IsHostInSession || !MultiplayerSession.SessionHasPlayers || __instance == null || __instance.gameObject == null)
@@ -556,10 +592,9 @@ namespace ONI_Together.Patches.World.SideScreen
 			}
 		}
 
-		[HarmonyPatch(typeof(MegaBrainTank.StatesInstance), nameof(MegaBrainTank.StatesInstance.SetBonusActive))]
 		public static class MegaBrainTank_SetBonusActive_Patch
 		{
-			static void Postfix(MegaBrainTank.StatesInstance __instance)
+			internal static void Postfix(MegaBrainTank.StatesInstance __instance)
 			{
 				using var _ = Profiler.Scope();
 				if (StoryTraitStatePacket.IsApplying || !MultiplayerSession.IsHostInSession || !MultiplayerSession.SessionHasPlayers || __instance == null || __instance.gameObject == null)
