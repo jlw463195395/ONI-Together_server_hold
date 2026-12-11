@@ -149,6 +149,16 @@ namespace ONI_Together.ServerMode
 					FileSizeBytes = bytes,
 				};
 
+				try
+				{
+					var timelineMeta = ONI_Together.SharedUniverse.SingleWorldRollbackService.BuildTimelineMetaForCurrentState(meta);
+					Shared.SharedUniverse.CheckpointTimelineMeta.SaveSidecar(fullPath, timelineMeta);
+				}
+				catch (System.Exception sideEx)
+				{
+					DebugConsole.LogWarning($"[QuickSL] Saving timeline sidecar for {fileName} failed: {sideEx.Message}");
+				}
+
 				PruneOldCheckpoints(protectedPath);
 				DebugConsole.Log($"[QuickSL] Saved {kind} checkpoint {fileName} ({bytes / 1024} KB) in {elapsedMs:F0} ms");
 
@@ -191,6 +201,9 @@ namespace ONI_Together.ServerMode
 							continue;
 						if (File.Exists(item.FullPath))
 							File.Delete(item.FullPath);
+						string sidecar = Shared.SharedUniverse.CheckpointTimelineMeta.SidecarPathFor(item.FullPath);
+						if (File.Exists(sidecar))
+							File.Delete(sidecar);
 					}
 					catch (System.Exception ex)
 					{
@@ -240,22 +253,62 @@ namespace ONI_Together.ServerMode
 			IsReloading = true;
 			QuickCheckpointScreen.Close("reload");
 			PauseScreen.Instance?.Show(false);
-			CoroutineRunner.RunOne(ReloadHostCoroutine(checkpointPath, activeSave));
+			CoroutineRunner.RunOne(ReloadHostCoroutine(checkpointPath, activeSave, savePreReloadBackup: true, customLabel: null, deleteSourceAfterCopy: false));
 			return true;
 		}
 
-		private static IEnumerator ReloadHostCoroutine(string checkpointPath, string activeSavePath)
+		/// <summary>
+		/// Executes the battle-tested Quick SL host+client reload for a pre-spliced single-world rollback save.
+		/// Caller (<see cref="ONI_Together.SharedUniverse.SingleWorldRollbackService"/>) has already captured the PreReload backup L (T1).
+		/// </summary>
+		public static bool ReloadSplicedCheckpoint(string splicedPath, string overlayLabel, out string error)
+		{
+			error = string.Empty;
+			if (!MultiplayerSession.IsHost || !MultiplayerSession.InActiveSession || !Utils.IsInGame())
+			{
+				error = "not hosting in game";
+				return false;
+			}
+			if (IsReloading || GameServerHardSync.IsHardSyncInProgress)
+			{
+				error = "a reload or hard sync is already in progress";
+				return false;
+			}
+			if (string.IsNullOrEmpty(splicedPath) || !File.Exists(splicedPath))
+			{
+				error = "spliced checkpoint file not found";
+				return false;
+			}
+
+			string activeSave = SaveLoader.GetActiveSaveFilePath();
+			if (string.IsNullOrEmpty(activeSave))
+			{
+				error = "active save path is empty";
+				return false;
+			}
+
+			IsReloading = true;
+			QuickCheckpointScreen.Close("single-world-reload");
+			PauseScreen.Instance?.Show(false);
+			CoroutineRunner.RunOne(ReloadHostCoroutine(splicedPath, activeSave, savePreReloadBackup: false, customLabel: overlayLabel, deleteSourceAfterCopy: true));
+			return true;
+		}
+
+		private static IEnumerator ReloadHostCoroutine(string checkpointPath, string activeSavePath, bool savePreReloadBackup, string customLabel, bool deleteSourceAfterCopy)
 		{
 			string fileName = Path.GetFileName(checkpointPath);
 			string fullSrc = Path.GetFullPath(checkpointPath);
 			string fullDst = Path.GetFullPath(activeSavePath);
-			DebugConsole.Log($"[QuickSL] Starting multiplayer rollback reload to {fileName}...");
+			DebugConsole.Log($"[QuickSL] Starting multiplayer rollback reload to {fileName} (preBackup={savePreReloadBackup})...");
 
 			MultiplayerPauseHold.Acquire(PauseHoldReason.HardSync, "quick sl reload");
 			try
 			{
-				// Save a pre-reload backup while protecting fullSrc so reloading the oldest PreReload never prunes itself!
-				SaveCheckpoint(QuickCheckpointKind.PreReload, silent: true, protectedPath: fullSrc);
+				if (savePreReloadBackup)
+				{
+					// Save a pre-reload backup while protecting fullSrc so reloading the oldest PreReload never prunes itself!
+					SaveCheckpoint(QuickCheckpointKind.PreReload, silent: true, protectedPath: fullSrc);
+				}
 
 				// Validate and copy BEFORE notifying/disconnecting clients so a missing/locked file never kicks players.
 				if (!File.Exists(fullSrc))
@@ -267,9 +320,14 @@ namespace ONI_Together.ServerMode
 					if (!string.IsNullOrEmpty(dstDir))
 						Directory.CreateDirectory(dstDir);
 					File.Copy(fullSrc, fullDst, overwrite: true);
+					if (deleteSourceAfterCopy)
+					{
+						try { File.Delete(fullSrc); }
+						catch { }
+					}
 				}
 
-				string label = FormatLabel(checkpointPath);
+				string label = !string.IsNullOrEmpty(customLabel) ? customLabel : FormatLabel(checkpointPath);
 				string clientMsg = string.Format(SM.QUICK_SL_CLIENT_WAITING, label);
 				string hostMsg = string.Format(SM.QUICK_SL_HOST_RELOADING, label);
 
@@ -447,6 +505,46 @@ namespace ONI_Together.ServerMode
 					CurrentInterval = parsed;
 					return $"interval={CurrentInterval}";
 				}
+				case "world":
+				{
+					if (a.Length < 3 || !int.TryParse(a[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out int targetWorld))
+						return "usage: sl world <worldId> [latest|INDEX|FILENAME]";
+					string selector = a.Length > 3 ? a[3] : "latest";
+					if (!MultiplayerSession.IsHost)
+					{
+						PacketSender.SendToHost(new ONI_Together.SharedUniverse.SingleWorldRollbackRequestPacket
+						{
+							SenderId = MultiplayerSession.LocalUserID,
+							WorldId = targetWorld,
+							CheckpointFileName = selector,
+						});
+						return $"requested client single-world rollback w{targetWorld} -> {selector}";
+					}
+
+					string targetFile = selector;
+					if (selector.Equals("latest", System.StringComparison.OrdinalIgnoreCase)
+						|| int.TryParse(selector, NumberStyles.None, CultureInfo.InvariantCulture, out _))
+					{
+						var list = ListCheckpoints();
+						if (list.Count == 0)
+							return "world rollback failed: no checkpoints";
+						int idx = 0;
+						if (!selector.Equals("latest", System.StringComparison.OrdinalIgnoreCase))
+							idx = int.Parse(selector, CultureInfo.InvariantCulture);
+						if (idx < 0 || idx >= list.Count)
+							return $"world rollback failed: invalid index {idx} (count={list.Count})";
+						targetFile = list[idx].FileName;
+					}
+
+					bool ok = ONI_Together.SharedUniverse.SingleWorldRollbackService.TryRollbackSingleWorld(
+						targetWorld,
+						targetFile,
+						ONI_Together.SharedUniverse.PerPlayerOwnership.LocalKey,
+						Utils.GetLocalPlayerName(),
+						isHost: true,
+						out string msg);
+					return ok ? $"splicing w{targetWorld} -> {targetFile}: {msg}" : $"world rollback failed: {msg}";
+				}
 				case "open":
 					QuickCheckpointScreen.Open();
 					return $"open={QuickCheckpointScreen.IsOpen}";
@@ -454,7 +552,7 @@ namespace ONI_Together.ServerMode
 					QuickCheckpointScreen.Close("harness");
 					return $"open={QuickCheckpointScreen.IsOpen}";
 				default:
-					return "usage: sl [list NAME|save [auto|manual]|load [latest|INDEX]|interval off|quarter|half|full|3m|5m|open|close]";
+					return "usage: sl [list NAME|save [auto|manual]|load [latest|INDEX]|world WORLDID [latest|INDEX|FILE]|interval off|quarter|half|full|3m|5m|open|close]";
 			}
 		}
 	}

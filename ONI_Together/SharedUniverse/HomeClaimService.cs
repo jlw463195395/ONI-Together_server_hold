@@ -109,6 +109,7 @@ namespace ONI_Together.SharedUniverse
 			PlayerScheduleState.OnClientReady(connectionId);
 			PlayerDefaultsState.OnClientReady(connectionId);
 			PodMailState.OnClientReady(connectionId);
+			WorldTimelineState.OnClientReady(connectionId);
 			ProcessQueue();
 		}
 

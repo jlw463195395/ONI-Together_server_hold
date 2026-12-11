@@ -1,0 +1,259 @@
+using System.Collections;
+using System.Collections.Generic;
+using KSerialization;
+using ONI_Together.DebugTools;
+using ONI_Together.Networking;
+using Shared.SharedUniverse;
+using UnityEngine;
+
+namespace ONI_Together.SharedUniverse
+{
+	/// <summary>
+	/// Persisted per-planet independent pause, active timeline seconds, pending rollback timestamp shift,
+	/// and secondary asteroid ownership. Lives on <c>SaveGame</c> alongside <see cref="SharedUniverseState"/>.
+	/// </summary>
+	[SerializationConfig(MemberSerialization.OptIn)]
+	public class WorldTimelineState : KMonoBehaviour
+	{
+		public static WorldTimelineState Instance { get; private set; }
+
+		[Serialize] internal int dataVersion = WorldTimelineSaveData.CurrentVersion;
+		[Serialize] internal List<int> worldIds = new List<int>();
+		[Serialize] internal List<int> pauseReasons = new List<int>();
+		[Serialize] internal List<double> activeSeconds = new List<double>();
+		[Serialize] internal List<double> totalPausedSeconds = new List<double>();
+		[Serialize] internal List<double> pausedSinceGlobalTimes = new List<double>();
+		[Serialize] internal List<double> pendingTimeShiftSeconds = new List<double>();
+		[Serialize] internal List<int> secondaryWorldIds = new List<int>();
+		[Serialize] internal List<string> secondaryOwnerKeys = new List<string>();
+
+		public WorldTimelineModel Model { get; } = new WorldTimelineModel();
+
+		private bool _clientEnabled;
+		private float _nextHeartbeat;
+		private bool _dirty;
+
+		public bool IsEnabled
+		{
+			get
+			{
+				if (WorldImmigrationState.IsClientRoleNow())
+					return _clientEnabled;
+				var universe = SharedUniverseState.Instance;
+				return universe != null && universe.IsSharedUniverse && SharedUniverseSettings.PerWorldPause;
+			}
+		}
+
+		public override void OnPrefabInit()
+		{
+			base.OnPrefabInit();
+			Instance = this;
+		}
+
+		[System.Runtime.Serialization.OnDeserialized]
+		private void OnDeserialized()
+		{
+			if (SingleWorldRollbackService.IsSplicingSave)
+				return;
+			Model.Restore(new WorldTimelineSaveData
+			{
+				Version = dataVersion,
+				WorldIds = worldIds,
+				PauseReasons = pauseReasons,
+				ActiveSeconds = activeSeconds,
+				TotalPausedSeconds = totalPausedSeconds,
+				PausedSinceGlobalTimes = pausedSinceGlobalTimes,
+				PendingTimeShiftSeconds = pendingTimeShiftSeconds,
+				SecondaryWorldIds = secondaryWorldIds,
+				SecondaryOwnerKeys = secondaryOwnerKeys,
+			});
+			DebugConsole.Log($"[WorldTimeline] Deserialized {Model.WorldCount} world entries, {Model.SecondaryClaims.Count} secondary claims.");
+		}
+
+		[System.Runtime.Serialization.OnSerializing]
+		private void OnSerializing()
+		{
+			if (SingleWorldRollbackService.IsSplicingSave)
+				return;
+			var data = Model.Capture();
+			dataVersion = data.Version;
+			worldIds = data.WorldIds;
+			pauseReasons = data.PauseReasons;
+			activeSeconds = data.ActiveSeconds;
+			totalPausedSeconds = data.TotalPausedSeconds;
+			pausedSinceGlobalTimes = data.PausedSinceGlobalTimes;
+			pendingTimeShiftSeconds = data.PendingTimeShiftSeconds;
+			secondaryWorldIds = data.SecondaryWorldIds;
+			secondaryOwnerKeys = data.SecondaryOwnerKeys;
+		}
+
+		public override void OnSpawn()
+		{
+			base.OnSpawn();
+			WorldTimelineService.ResetRuntimeCaches();
+			WorldTimelineService.RebuildFastLookupFromModel(Model, IsEnabled);
+			WorldTimelineUi.Ensure();
+			PerPlayerOwnership.NotifyOwnershipChanged();
+			StartCoroutine(DeferredPostLoadRoutine());
+		}
+
+		private IEnumerator DeferredPostLoadRoutine()
+		{
+			// Wait two frames so all WorldContainers, ConduitFlow, Geysers, Dupes, Critters, and Mod components have spawned.
+			yield return null;
+			yield return null;
+			if (this == null || Instance != this)
+				yield break;
+
+			EnsureDiscoveredWorldsTracked();
+			WorldTimelineService.RebuildFastLookupFromModel(Model, IsEnabled);
+
+			// Apply any pending post-rollback timestamp shifts (e.g. single-planet rollback from T0 into live T1).
+			var entries = Model.GetAllEntries();
+			for (int i = 0; i < entries.Count; i++)
+			{
+				var e = entries[i];
+				if (e.PendingTimeShiftSeconds > 0.01)
+				{
+					double shift = e.PendingTimeShiftSeconds;
+					if (Model.TryGetEntry(e.WorldId, out var liveEntry) && liveEntry != null)
+						liveEntry.PendingTimeShiftSeconds = 0.0;
+					WorldTimelineService.ApplyTimeShiftToWorld(e.WorldId, shift);
+					DebugConsole.Log($"[WorldTimeline] Applied post-rollback timestamp shift +{shift:F1}s to world w{e.WorldId}.");
+				}
+			}
+
+			// Re-apply native ConduitTemperatureManager pipe mass freeze for any worlds loaded in paused state.
+			WorldTimelineService.SyncNativeConduitFreezeState();
+			if (MultiplayerSession.IsHostInSession)
+				BroadcastNow();
+		}
+
+		public override void OnCleanUp()
+		{
+			if (Instance == this)
+			{
+				Instance = null;
+				WorldTimelineService.ResetRuntimeCaches();
+			}
+			base.OnCleanUp();
+		}
+
+		public override void OnForcedCleanUp()
+		{
+			if (Instance == this)
+			{
+				Instance = null;
+				WorldTimelineService.ResetRuntimeCaches();
+			}
+			base.OnForcedCleanUp();
+		}
+
+		public void MarkDirty() => _dirty = true;
+
+		public void EnsureDiscoveredWorldsTracked()
+		{
+			var cm = ClusterManager.Instance;
+			if (cm == null || cm.WorldContainers == null)
+				return;
+			double now = GameClock.Instance != null ? GameClock.Instance.GetTime() : 0.0;
+			var ids = new List<int>(cm.WorldContainers.Count);
+			for (int i = 0; i < cm.WorldContainers.Count; i++)
+			{
+				var w = cm.WorldContainers[i];
+				if (w != null && !w.IsModuleInterior && w.IsDiscovered)
+					ids.Add(w.id);
+			}
+			Model.EnsureWorlds(ids, now);
+		}
+
+		public void HostTickClock(double dt)
+		{
+			if (!IsEnabled || !MultiplayerSession.IsHost)
+				return;
+			var cm = ClusterManager.Instance;
+			if (cm == null || cm.WorldContainers == null)
+				return;
+			double now = GameClock.Instance != null ? GameClock.Instance.GetTime() : 0.0;
+			var discovered = new List<int>(cm.WorldContainers.Count);
+			for (int i = 0; i < cm.WorldContainers.Count; i++)
+			{
+				var w = cm.WorldContainers[i];
+				if (w != null && !w.IsModuleInterior && w.IsDiscovered)
+					discovered.Add(w.id);
+			}
+			Model.TickActiveWorlds(dt, discovered, now);
+		}
+
+		public void Update()
+		{
+			if (!MultiplayerSession.IsHostInSession)
+				return;
+			float t = Time.unscaledTime;
+			if (_dirty || t >= _nextHeartbeat)
+			{
+				_dirty = false;
+				_nextHeartbeat = t + 2.0f;
+				BroadcastNow();
+			}
+		}
+
+		public void BroadcastNow()
+		{
+			if (!MultiplayerSession.IsHostInSession)
+				return;
+			EnsureDiscoveredWorldsTracked();
+			double now = GameClock.Instance != null ? GameClock.Instance.GetTime() : 0.0;
+			var snap = Model.BuildSnapshot(IsEnabled, now);
+			PacketSender.SendToAllClients(new WorldTimelineStatePacket { Snapshot = snap });
+		}
+
+		public static void OnClientReady(ulong connectionId)
+		{
+			var state = Instance;
+			if (state == null || !MultiplayerSession.IsHostInSession)
+				return;
+
+			state.EnsureDiscoveredWorldsTracked();
+
+			// If this returning player had worlds auto-frozen while offline, convert Offline -> Player pause
+			// and notify them so they can resume safely when ready.
+			if (state.IsEnabled && PlayerIdentityService.TryGetPlayerKey(connectionId, out string playerKey) && !string.IsNullOrEmpty(playerKey))
+			{
+				var owned = WorldTimelineService.GetOwnedWorldIds(playerKey);
+				var stillFrozen = state.Model.MarkPlayerReconnected(owned);
+				if (stillFrozen.Count > 0)
+				{
+					WorldTimelineService.RebuildFastLookupFromModel(state.Model, true);
+					WorldTimelineService.SyncNativeConduitFreezeState();
+					state.MarkDirty();
+				}
+			}
+
+			double now = GameClock.Instance != null ? GameClock.Instance.GetTime() : 0.0;
+			var snap = state.Model.BuildSnapshot(state.IsEnabled, now);
+			PacketSender.SendToPlayer(connectionId, new WorldTimelineStatePacket { Snapshot = snap });
+		}
+
+		public void ApplyClientSnapshot(WorldTimelineSnapshot snapshot)
+		{
+			if (snapshot == null || MultiplayerSession.IsHost)
+				return;
+
+			_clientEnabled = snapshot.Enabled;
+			var resumed = Model.ApplySnapshot(snapshot);
+			WorldTimelineService.RebuildFastLookupFromModel(Model, _clientEnabled);
+			WorldTimelineService.SyncNativeConduitFreezeState();
+			PerPlayerOwnership.NotifyOwnershipChanged();
+
+			for (int i = 0; i < resumed.Count; i++)
+			{
+				var (worldId, shift) = resumed[i];
+				if (shift > 0.01)
+					WorldTimelineService.ApplyTimeShiftToWorld(worldId, shift);
+			}
+
+			WorldTimelineUi.MarkDirty();
+		}
+	}
+}

@@ -94,6 +94,23 @@ namespace ONI_Together.Patches
 					}
 				});
 
+				// Clients can open the self-service Single-Planet Rollback dialog in SharedUniverse sessions.
+				if (!MultiplayerSession.IsHostInSession && ONI_Together.SharedUniverse.WorldTimelineService.IsPerWorldPauseActive)
+				{
+					try
+					{
+						AddButton(__instance, "星球独立回档 (Ctrl+F9)", () =>
+						{
+							PauseScreen.Instance?.Show(false);
+							ONI_Together.ServerMode.QuickCheckpointScreen.Open();
+						});
+					}
+					catch (System.Exception ex)
+					{
+						DebugConsole.LogWarning($"[PauseScreenPatch] Adding client rollback button failed: {ex.Message}");
+					}
+				}
+
 				// Host-only Quick SL (save checkpoint & rollback dialog) buttons.
 				if (MultiplayerSession.IsHostInSession)
 				{

@@ -1,0 +1,285 @@
+# End-to-end Protocol 28 test: Per-Planet Independent Pause/Stasis, Independent Planet Timelines,
+# Paused Planning + PodMail Hold on Paused World, Unfreeze Timestamp Compensation, Secondary Asteroid Claim,
+# Self-Service Single-Planet Independent Rollback (.sav Splice + Reload), and Offline Auto-Freeze.
+param(
+    [int]$Seed = 424245,
+    [string]$Colony = 'OTTimelineTest',
+    [int]$Port = 18090,
+    [int]$WorldGenTimeoutSec = 1800,
+    [string[]]$AllowErrorPattern = @()
+)
+$ErrorActionPreference = 'Continue'
+. "$PSScriptRoot\oni_ctl.ps1"
+
+$script:Failures = 0
+function Check([string]$Name, [bool]$Ok, [string]$Detail) {
+    if ($Ok) { "PASS $Name :: $Detail" } else { $script:Failures++; "FAIL $Name :: $Detail" }
+}
+function Get-Field([string]$Line, [string]$Name) { if ($Line -match "$Name=(\S+)") { return $Matches[1] }; return '' }
+function Wait-Status([string]$Instance, [string]$Pattern, [int]$TimeoutSec) {
+    $t0 = Get-Date; $deadline = $t0.AddSeconds($TimeoutSec); $s = ''
+    while ((Get-Date) -lt $deadline) {
+        Assert-OniSingle
+        $s = Invoke-Oni $Instance 'status' 20
+        if ($s -match $Pattern) { break }
+        Start-Sleep -Milliseconds 500
+    }
+    return @{ Status = $s; Seconds = ((Get-Date) - $t0).TotalSeconds; Ok = ($s -match $Pattern) }
+}
+function Set-OniEnv([string]$Instance, [hashtable]$Vars) {
+    $lines = @($Vars.GetEnumerator() | ForEach-Object { "{0}={1}" -f $_.Key, $_.Value })
+    [IO.File]::WriteAllLines("$script:OniRoot\$Instance\env.txt", $lines, (New-Object Text.UTF8Encoding($false)))
+}
+function Clear-OniHarness([string]$Instance) {
+    Remove-Item "$script:OniRoot\$Instance\harness\*", "$script:OniRoot\$Instance\env.txt" -Recurse -Force -ErrorAction SilentlyContinue
+}
+function Parse-WorldEntry([string]$StatusLine, [int]$WorldId) {
+    if ($StatusLine -match "w${WorldId}:p=(True|False)\(([^)]*)\)/t=([0-9.\-]+)") {
+        return @{ Found = $true; Paused = ($Matches[1] -eq 'True'); Reason = $Matches[2]; Time = [double]$Matches[3] }
+    }
+    return @{ Found = $false; Paused = $false; Reason = ''; Time = -1.0 }
+}
+function Wait-WorldPause([string]$Instance, [int]$WorldId, [bool]$WantPaused, [int]$TimeoutSec = 20) {
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    $s = ''
+    while ((Get-Date) -lt $deadline) {
+        $s = Invoke-Oni $Instance 'worldpause status' 20
+        $e = Parse-WorldEntry $s $WorldId
+        if ($e.Found -and $e.Paused -eq $WantPaused) { return @{ Ok = $true; Entry = $e; Raw = $s } }
+        Start-Sleep -Milliseconds 500
+    }
+    return @{ Ok = $false; Entry = (Parse-WorldEntry $s $WorldId); Raw = $s }
+}
+function Wait-Json([string]$Instance, [string]$Command, [string]$File, [scriptblock]$Until, [int]$TimeoutSec) {
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    while ($true) {
+        Assert-OniSingle
+        $line = Invoke-Oni $Instance $Command 20
+        $json = Get-OniJson $Instance $File
+        if ($null -ne $json -and (& $Until $json)) { return @{ Ok = $true; Json = $json; Line = $line } }
+        if ((Get-Date) -gt $deadline) { return @{ Ok = $false; Json = $json; Line = $line } }
+        Start-Sleep -Seconds 1
+    }
+}
+
+"MODE seed=$Seed colony=$Colony port=$Port"
+$run = "$script:OniRoot\runs\" + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-world-timeline'
+New-Item -ItemType Directory -Force $run | Out-Null
+$aborted = $false
+$clientQuit = $false
+$saveFiles = "$script:OniRoot\host\klei\OxygenNotIncluded\save_files"
+$reuseSave = "$saveFiles\OTImmigrationTest\OTImmigrationTest.sav"
+$reuseBackup = "$reuseSave.p28bak"
+$useExisting = Test-Path $reuseSave
+
+Clear-OniTest
+Start-OniLogWatch $AllowErrorPattern
+Clear-OniHarness host; Clear-OniHarness client
+if ($useExisting) {
+    Copy-Item $reuseSave $reuseBackup -Force
+    $cpDir = Join-Path (Split-Path $reuseSave -Parent) 'oni_together_checkpoints'
+    if (Test-Path $cpDir) { Remove-Item $cpDir -Recurse -Force -ErrorAction SilentlyContinue }
+} else {
+    Get-ChildItem $saveFiles -Directory -Filter "$Colony*" -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
+}
+
+try {
+    # 1. Start SharedUniverse host + join client (claiming home B if fresh)
+    if ($useExisting) {
+        "Reusing existing SharedUniverse save: $reuseSave"
+        Set-OniEnv host @{ ONI_TOGETHER_AUTO = "host|$reuseSave|127.0.0.1|$Port"; ONI_TOGETHER_PER_WORLD_PAUSE = '1' }
+    } else {
+        Set-OniEnv host @{ ONI_TOGETHER_AUTO = "new|$Seed|127.0.0.1|$Port|$Colony"; ONI_TOGETHER_PER_WORLD_PAUSE = '1' }
+    }
+    Start-OniInstance host
+    if (-not (Wait-OniReady host 90)) { throw 'host harness not ready within 90 s' }
+    if (-not $useExisting) {
+        $hosting = Wait-OniResult host 'auto new: hosting|auto new FAILED' 0 $WorldGenTimeoutSec
+        if ($hosting -notmatch 'auto new: hosting') { throw "worldgen failed: $hosting" }
+    }
+    $h0 = Wait-Status host 'inSession=True.*inGame=True' 300
+    if (-not $h0.Ok) { throw 'host did not enter game' }
+    "HOST READY: $($h0.Status)"
+    Invoke-Oni host 'dialogs close' 20 | Out-Null
+
+    Set-OniEnv client @{ ONI_TOGETHER_AUTO = "join|127.0.0.1|$Port"; ONI_TOGETHER_AUTO_CLAIM = 'first,random' }
+    Start-OniInstance client
+    if (-not (Wait-OniReady client 90)) { throw 'client harness not ready within 90 s' }
+    $c0 = Wait-Status client 'client=InGame' 300
+    if (-not $c0.Ok) { throw 'client did not enter game' }
+    "CLIENT READY: $($c0.Status)"
+    Invoke-Oni client 'dialogs close' 20 | Out-Null
+
+    # Wait for both homes to be claimed
+    $claims = Wait-Json host 'claims init' 'claims_init' { param($j) @($j.homes | Where-Object { $_.owner }).Count -ge 2 } 90
+    Check 'both host and client own separate homeworlds' $claims.Ok $claims.Line
+    $claimedHomes = @($claims.Json.homes | Where-Object { $_.owner } | Sort-Object { [int]$_.world })
+    $wHost = [int]$claimedHomes[0].world
+    $wClient = [int]$claimedHomes[1].world
+    "HOMES host=w$wHost client=w$wClient"
+
+    # Unpause global simulation
+    Invoke-Oni host 'toggle' 20 | Out-Null
+    $cRun = Wait-Status client 'paused=False' 15
+    Check 'global simulation running on both host and client' $cRun.Ok $cRun.Status
+
+    $wpH0 = Invoke-Oni host 'worldpause status' 20
+    $wpC0 = Invoke-Oni client 'worldpause status' 20
+    Check 'PerWorldPause enabled and synced to client' (($wpH0 -match 'enabled=True') -and ($wpC0 -match 'enabled=True')) "H=$wpH0 | C=$wpC0"
+
+    # 2. Test A: Client pauses ONLY its own planet wClient while Host's wHost keeps simulating!
+    Invoke-Oni client "worldpause pause $wClient" 20 | Out-Null
+    $wpH_p = Wait-WorldPause host $wClient $true 15
+    $wpC_p = Wait-WorldPause client $wClient $true 15
+    Check 'client paused ONLY its own planet (synced on host & client)' ($wpH_p.Ok -and $wpC_p.Ok -and -not (Parse-WorldEntry $wpH_p.Raw $wHost).Paused) "H=$($wpH_p.Raw) | C=$($wpC_p.Raw)"
+
+    $tHostBefore = (Parse-WorldEntry $wpH_p.Raw $wHost).Time
+    $tClientBefore = (Parse-WorldEntry $wpH_p.Raw $wClient).Time
+    $gBefore = [double](Get-Field (Invoke-Oni host 'status' 20) 'time')
+
+    # Run at speed 2 (3x) for 10s while wClient is paused!
+    Invoke-Oni host 'speed 2' 20 | Out-Null
+    Start-Sleep -Seconds 10
+
+    $wpH_after = Invoke-Oni host 'worldpause status' 20
+    $gAfter = [double](Get-Field (Invoke-Oni host 'status' 20) 'time')
+    $tHostAfter = (Parse-WorldEntry $wpH_after $wHost).Time
+    $tClientAfter = (Parse-WorldEntry $wpH_after $wClient).Time
+    $hostDelta = $tHostAfter - $tHostBefore
+    $clientDelta = $tClientAfter - $tClientBefore
+    $globalDelta = $gAfter - $gBefore
+
+    Check 'global clock & unpaused host planet advanced while client planet stayed frozen' (
+        $globalDelta -gt 8.0 -and $hostDelta -gt 8.0 -and $clientDelta -lt 0.5
+    ) ("global=+{0:N1}s host_w{1}=+{2:N1}s client_w{3}=+{4:N1}s" -f $globalDelta, $wHost, $hostDelta, $wClient, $clientDelta)
+
+    # 3. Test B: PodMail sent from wHost -> paused wClient waits until wClient resumes!
+    Invoke-Oni host "mail fill $wHost Iron 25" 20 | Out-Null
+    Invoke-Oni host "mail dest $wHost $wClient" 20 | Out-Null
+    $sendLine = Invoke-Oni host "mail send $wHost" 20
+    $mailSent = Wait-Json host 'mail m1' 'mail_m1' { param($j) @($j.shipments).Count -ge 1 } 15
+    if ($mailSent.Ok) {
+        # Fast-forward transit time to 0: shipment is due now, MUST stay held because wClient is paused!
+        Invoke-Oni host 'mail ff all' 20 | Out-Null
+        Start-Sleep -Seconds 2
+        $mailHeld = Invoke-Oni host 'mail m_held' 20
+        $mailHeldJson = Get-OniJson host 'mail_m_held'
+        Check 'due PodMail stays held while recipient planet is paused' (@($mailHeldJson.shipments).Count -ge 1) $mailHeld
+    } else {
+        Check 'PodMail send succeeded for pause-hold check' $false $sendLine
+    }
+
+    # Resume wClient -> verify timestamp shift + immediate PodMail auto-delivery!
+    Invoke-Oni client "worldpause resume $wClient" 20 | Out-Null
+    $wpH_res = Wait-WorldPause host $wClient $false 15
+    $wpC_res = Wait-WorldPause client $wClient $false 15
+    Check 'client resumed its planet cleanly on both host & client' ($wpH_res.Ok -and $wpC_res.Ok) "H=$($wpH_res.Raw)"
+
+    $mailDelivered = Wait-Json host 'mail m_deliv' 'mail_m_deliv' { param($j) @($j.shipments).Count -eq 0 } 15
+    Check 'held PodMail auto-delivered immediately upon planet unfreeze' $mailDelivered.Ok $mailDelivered.Line
+
+    # Verify timestamp shift logged on host
+    $hostLogNow = Get-Content "$script:OniRoot\host\Player.log" -Raw -ErrorAction SilentlyContinue
+    Check 'unfreeze timestamp shift executed for wClient' ($hostLogNow -match "Shifted w$wClient timestamps by \+") "checked host Player.log"
+
+    # 4. Test C: Save checkpoint C0, advance BOTH worlds, then Client triggers Self-Service Single-Planet Rollback of wClient ONLY!
+    Start-Sleep -Seconds 2
+    $wpAtC0 = Invoke-Oni host 'worldpause status' 20
+    $tHostC0 = (Parse-WorldEntry $wpAtC0 $wHost).Time
+    $tClientC0 = (Parse-WorldEntry $wpAtC0 $wClient).Time
+    $slSave = Invoke-Oni host 'sl save manual' 40
+    Check 'saved baseline manual checkpoint C0' ($slSave -match 'saved cp_manual_') $slSave
+
+    # Advance both worlds at speed 2 (3x) for 10s so both advance well past C0
+    Invoke-Oni host 'speed 2' 20 | Out-Null
+    Start-Sleep -Seconds 10
+    $wpBeforeSplice = Invoke-Oni host 'worldpause status' 20
+    $tHostLive = (Parse-WorldEntry $wpBeforeSplice $wHost).Time
+    $tClientLive = (Parse-WorldEntry $wpBeforeSplice $wClient).Time
+    Check 'both worlds advanced past C0 before single-planet rollback' (
+        ($tHostLive - $tHostC0) -gt 6.0 -and ($tClientLive - $tClientC0) -gt 6.0
+    ) ("wHost: {0:N1}->{1:N1}, wClient: {2:N1}->{3:N1}" -f $tHostC0, $tHostLive, $tClientC0, $tClientLive)
+
+    # Client triggers self-service single-planet rollback of ONLY wClient to latest (C0)!
+    $rbReq = Invoke-Oni client "sl world $wClient latest" 30
+    "CLIENT ROLLBACK REQ: $rbReq"
+    Check 'client submitted self-service single-planet rollback request' ($rbReq -match 'requested client single-world rollback') $rbReq
+
+    # Wait for host reload + client reconnect!
+    # Wait until host ACTUALLY disconnects/reloads (world wClient becomes paused or time shifts/reload finishes)
+    Start-Sleep -Seconds 10
+    $hBack = Wait-Status host 'inSession=True.*inGame=True' 240
+    Check 'host completed single-world spliced save reload' $hBack.Ok $hBack.Status
+    $cBack = Wait-Status client 'client=InGame' 300
+    Check 'client auto-reconnected after single-world spliced reload' $cBack.Ok $cBack.Status
+
+    Start-Sleep -Seconds 4
+    $wpAfterRb = Invoke-Oni host 'worldpause status' 20
+    $eHostAfter = Parse-WorldEntry $wpAfterRb $wHost
+    $eClientAfter = Parse-WorldEntry $wpAfterRb $wClient
+    "AFTER SINGLE-WORLD ROLLBACK: $wpAfterRb"
+
+    Check 'host planet KEPT live T1 progress (ZERO rollback on other player planet!)' ($eHostAfter.Time -ge ($tHostLive - 2.5)) ("live={0:N1} after={1:N1} c0={2:N1}" -f $tHostLive, $eHostAfter.Time, $tHostC0)
+    Check 'client planet REVERTED to C0 timeline and landed paused' ($eClientAfter.Time -le ($tClientC0 + 2.5) -and $eClientAfter.Paused) ("c0={0:N1} after={1:N1} live={2:N1} paused={3}" -f $tClientC0, $eClientAfter.Time, $tClientLive, $eClientAfter.Paused)
+
+    # Verify ENTDIFF = 0 after single-world spliced reload!
+    Invoke-Oni host 'entities p28_h' 60 | Out-Null
+    Invoke-Oni client 'entities p28_c' 60 | Out-Null
+    $diff = Invoke-Oni host "entdiff $script:OniRoot\host\harness\entities_p28_h.json $script:OniRoot\client\harness\entities_p28_c.json p28 150" 60
+    "ENTDIFF $diff"
+    $div = if ($diff -match 'divergent=(\d+)') { [int]$Matches[1] } else { -1 }
+    Check 'per-entity diff divergent=0 after single-world spliced reload' ($div -eq 0) $diff
+
+    # 5. Test D: Offline Auto-Freeze! Unpause global if paused, resume wClient, then abruptly disconnect client -> Host stays RUNNING, ONLY wClient freezes!
+    $hPreD = Invoke-Oni host 'status' 20
+    if ((Get-Field $hPreD 'paused') -eq 'True') { Invoke-Oni host 'toggle' 20 | Out-Null }
+    Invoke-Oni client "worldpause resume $wClient" 20 | Out-Null
+    $wpBothRun = Wait-WorldPause host $wClient $false 15
+    Start-Sleep -Seconds 2
+    $hBeforeDisc = Invoke-Oni host 'status' 20
+    Check 'both worlds running before client disconnect' ((Get-Field $hBeforeDisc 'paused') -eq 'False' -and $wpBothRun.Ok) $hBeforeDisc
+
+    Invoke-Oni client 'quit' 15 | Out-Null
+    $clientQuit = $true
+    $hAfterDisc = Wait-Status host 'players=1 ' 90
+    Start-Sleep -Seconds 3
+    $hStatusAfterDisc = Invoke-Oni host 'status' 20
+    $wpAfterDisc = Invoke-Oni host 'worldpause status' 20
+    $eHostDisc = Parse-WorldEntry $wpAfterDisc $wHost
+    $eClientDisc = Parse-WorldEntry $wpAfterDisc $wClient
+
+    Check 'host did NOT globally pause when client went offline' ((Get-Field $hStatusAfterDisc 'paused') -eq 'False') $hStatusAfterDisc
+    Check 'disconnected client planet auto-froze (Offline) while host planet kept running' (
+        $eClientDisc.Paused -and ($eClientDisc.Reason -match 'Offline') -and (-not $eHostDisc.Paused)
+    ) $wpAfterDisc
+}
+catch {
+    $aborted = $true
+    "ABORT $_"
+    Stop-OniTest $_.Exception.Message
+}
+finally {
+    if ($aborted) {
+        $script:Failures++
+    } else {
+        if (-not $clientQuit) { Invoke-Oni client 'quit' 15 | Out-Null }
+        Invoke-Oni host 'quit' 15 | Out-Null
+        $deadline = (Get-Date).AddSeconds(60)
+        while ((Get-Date) -lt $deadline -and (Get-Process OxygenNotIncluded, OniMoono -ErrorAction SilentlyContinue)) { Start-Sleep -Seconds 2 }
+        Stop-OniProcesses
+        & "$script:OniRoot\scripts\oni_mods.ps1" -Mode restore
+    }
+    foreach ($instance in 'host', 'client') {
+        Copy-Item "$script:OniRoot\$instance\harness" "$run\$instance-harness" -Recurse -ErrorAction SilentlyContinue
+        Copy-Item "$script:OniRoot\$instance\Player.log" "$run\$instance-Player.log" -ErrorAction SilentlyContinue
+    }
+    if ($useExisting -and (Test-Path $reuseBackup)) {
+        Move-Item $reuseBackup $reuseSave -Force
+        $cpDir = Join-Path (Split-Path $reuseSave -Parent) 'oni_together_checkpoints'
+        if (Test-Path $cpDir) { Remove-Item $cpDir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    Assert-OniLogClean
+    "ARTIFACTS $run"
+    "RESULT failures=$script:Failures aborted=$aborted"
+    if ($aborted -or $script:Failures -gt 0) { exit 1 }
+}

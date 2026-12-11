@@ -372,6 +372,7 @@ namespace ONI_Together.Networking.Transport.Lan
                 PacketSender.ForgetConnection(peer);
 
                 string disconnectedName = null;
+                ONI_Together.SharedUniverse.PlayerIdentityService.TryGetPlayerKey(clientId, out string disconnectedKey);
                 bool wasLoading = false;
                 if (MultiplayerSession.ConnectedPlayers.TryGetValue(clientId, out var player))
                 {
@@ -384,7 +385,7 @@ namespace ONI_Together.Networking.Transport.Lan
 
                 if (!wasLoading && clientId != MultiplayerSession.HostUserID && !ONI_Together.ServerMode.QuickCheckpointService.IsReloading)
                 {
-                    Utils.PauseSimOnPlayerLeft(disconnectedName);
+                    Utils.PauseSimOnPlayerLeft(disconnectedName, disconnectedKey);
                 }
 
                 ReadyManager.RefreshReadyState();

@@ -1,18 +1,23 @@
 using System.Collections.Generic;
 using System.Globalization;
 using ONI_Together.DebugTools;
+using ONI_Together.Misc;
 using ONI_Together.Networking;
+using ONI_Together.SharedUniverse;
 using PeterHan.PLib.UI;
 using Shared.ServerMode;
+using Shared.SharedUniverse;
 using UnityEngine;
 using SM = ONI_Together.STRINGS.UI.SERVER_MODE;
 
 namespace ONI_Together.ServerMode
 {
 	/// <summary>
-	/// Host-only Quick SL checkpoint manager dialog (Pause menu or Ctrl+F9):
-	/// cycle auto-checkpoint cadence, take an instant manual checkpoint, or pick any saved
-	/// checkpoint with an inline confirmation step before rolling everyone back.
+	/// Quick SL &amp; Per-Planet Independent Rollback dialog (Pause menu or Ctrl+F9):
+	/// - Host: toggle between "单星独立回档" (pick any planet to splice-rollback without touching others) and "全宇宙回档",
+	///   plus auto-checkpoint cadence &amp; instant manual checkpoint.
+	/// - Client: self-service "单星独立回档" for their own owned planet(s), showing each planet's own independent active cycle
+	///   and Host's safety validation feedback.
 	/// </summary>
 	internal static class QuickCheckpointScreen
 	{
@@ -20,8 +25,12 @@ namespace ONI_Together.ServerMode
 
 		private static GameObject _dialog;
 		private static PDialog _spec;
-		private static QuickCheckpointMeta _pendingConfirm;
+		private static CheckpointTimelineMeta _pendingConfirm;
 		private static string _statusNote;
+		private static bool _singleWorldMode = true;
+		private static int _selectedWorldId = -1;
+		private static List<CheckpointTimelineMeta> _clientCheckpoints = new List<CheckpointTimelineMeta>();
+		private static bool _clientWaitingList;
 
 		public static bool IsOpen => _dialog != null;
 
@@ -33,12 +42,26 @@ namespace ONI_Together.ServerMode
 
 		public static void Open()
 		{
-			if (!MultiplayerSession.IsHost || !MultiplayerSession.InActiveSession)
+			if (!MultiplayerSession.InActiveSession)
 				return;
+			if (!MultiplayerSession.IsHost && !WorldTimelineService.IsPerWorldPauseActive)
+				return;
+
 			try
 			{
 				_pendingConfirm = null;
 				_statusNote = null;
+				_singleWorldMode = !MultiplayerSession.IsHost || WorldTimelineService.IsPerWorldPauseActive;
+				_selectedWorldId = ResolveDefaultTargetWorld();
+
+				if (!MultiplayerSession.IsHost)
+				{
+					_clientWaitingList = true;
+					PacketSender.SendToHost(new CheckpointListRequestPacket
+					{
+						SenderId = MultiplayerSession.LocalUserID,
+					});
+				}
 				Build();
 			}
 			catch (System.Exception ex)
@@ -47,21 +70,85 @@ namespace ONI_Together.ServerMode
 			}
 		}
 
+		public static void OnClientCheckpointListReceived(List<CheckpointTimelineMeta> checkpoints)
+		{
+			_clientCheckpoints = checkpoints ?? new List<CheckpointTimelineMeta>();
+			_clientWaitingList = false;
+			if (IsOpen && !MultiplayerSession.IsHost)
+				Build();
+		}
+
+		public static void OnClientRollbackResult(bool accepted, int worldId, string message)
+		{
+			_pendingConfirm = null;
+			_statusNote = string.IsNullOrEmpty(message)
+				? (accepted ? "主机已受理单星回档请求，即将重载..." : "单星回档请求被主机拒绝。")
+				: message;
+			if (accepted)
+				Close("client-rollback-accepted");
+			else if (IsOpen)
+				Build();
+			else
+				WorldTimelineService.ShowLocalToast(_statusNote);
+		}
+
 		public static void Close(string why)
 		{
 			_pendingConfirm = null;
 			_statusNote = null;
+			_clientWaitingList = false;
 			DestroyDialog();
 			DebugConsole.Log($"[QuickSL] Checkpoint dialog closed ({why}).");
+		}
+
+		private static List<int> GetSelectableWorlds()
+		{
+			var result = new List<int>();
+			if (MultiplayerSession.IsHost)
+			{
+				var cm = ClusterManager.Instance;
+				if (cm?.WorldContainers != null)
+				{
+					for (int i = 0; i < cm.WorldContainers.Count; i++)
+					{
+						var w = cm.WorldContainers[i];
+						if (w != null && !w.IsModuleInterior && w.IsDiscovered)
+							result.Add(w.id);
+					}
+				}
+				result.Sort();
+				return result;
+			}
+			return WorldTimelineService.GetOwnedWorldIds(PerPlayerOwnership.LocalKey);
+		}
+
+		private static int ResolveDefaultTargetWorld()
+		{
+			var selectable = GetSelectableWorlds();
+			if (selectable.Count == 0)
+				return -1;
+			int active = ClusterManager.Instance != null ? PerPlayerOwnership.HomeWorldOf(ClusterManager.Instance.activeWorldId) : -1;
+			if (selectable.Contains(active))
+				return active;
+			return selectable[0];
 		}
 
 		private static void Build()
 		{
 			DestroyDialog();
 
+			bool isHost = MultiplayerSession.IsHost;
+			var selectableWorlds = GetSelectableWorlds();
+			if (_selectedWorldId < 0 || !selectableWorlds.Contains(_selectedWorldId))
+				_selectedWorldId = selectableWorlds.Count > 0 ? selectableWorlds[0] : -1;
+			if (!isHost)
+				_singleWorldMode = true;
+
+			string targetWorldName = _selectedWorldId >= 0 ? PodMailState.WorldName(_selectedWorldId) : "无";
+
 			var dialog = new PDialog("OniTogetherQuickSL")
 			{
-				Title = SM.QUICK_SL_DIALOG_TITLE,
+				Title = _singleWorldMode ? "星球独立回档 & 存档管理" : (string)SM.QUICK_SL_DIALOG_TITLE,
 				SortKey = DialogSortKey,
 				DialogClosed = _ =>
 				{
@@ -79,44 +166,101 @@ namespace ONI_Together.ServerMode
 
 			body.AddChild(new PLabel("Intro")
 			{
-				Text = SM.QUICK_SL_DIALOG_INTRO,
+				Text = _singleWorldMode
+					? "单星独立回档：仅把所选星球回退至历史检查点，其他玩家的星球完全保留当前最新进度（全员短暂重载 ~5 秒）。\n安全校验：若历史档之后有复制人或火箭跨出/跨入该星，会自动拦截以防刷人或丢人。"
+					: (string)SM.QUICK_SL_DIALOG_INTRO,
 				TextStyle = PUITuning.Fonts.TextLightStyle,
 				TextAlignment = TextAnchor.MiddleLeft,
 			});
 
-			// Top controls: Auto-save cadence cycle + Save Now + Load Latest
-			var topBar = new PPanel("TopBar")
+			// Mode & Target World selector bar
+			var modeBar = new PPanel("ModeBar")
 			{
 				Direction = PanelDirection.Horizontal,
 				Alignment = TextAnchor.MiddleLeft,
 				Spacing = 8,
 				FlexSize = new Vector2(1f, 0f),
 			};
-			topBar.AddChild(MakeButton("IntervalBtn",
-				string.Format(SM.QUICK_SL_INTERVAL_BUTTON, QuickCheckpointService.IntervalLabel(QuickCheckpointService.CurrentInterval)),
-				pink: false, enabled: true, onClick: () =>
+
+			if (isHost)
+			{
+				modeBar.AddChild(MakeButton("ModeToggleBtn",
+					_singleWorldMode ? "模式：单星独立回档 (切全宇宙)" : "模式：全宇宙回档 (切单星)",
+					pink: false, enabled: true, onClick: () =>
+					{
+						_singleWorldMode = !_singleWorldMode;
+						_pendingConfirm = null;
+						_statusNote = null;
+						Build();
+					}));
+			}
+
+			if (_singleWorldMode && selectableWorlds.Count > 0)
+			{
+				modeBar.AddChild(MakeButton("WorldPickBtn",
+					$"目标星球：{targetWorldName}" + (selectableWorlds.Count > 1 ? " (点击切换)" : string.Empty),
+					pink: false, enabled: selectableWorlds.Count > 1, onClick: () =>
+					{
+						int idx = selectableWorlds.IndexOf(_selectedWorldId);
+						_selectedWorldId = selectableWorlds[(idx + 1) % selectableWorlds.Count];
+						_pendingConfirm = null;
+						_statusNote = null;
+						Build();
+					}));
+			}
+			else if (!isHost)
+			{
+				modeBar.AddChild(MakeButton("RefreshBtn", "刷新主机存档列表", pink: false, enabled: true, onClick: () =>
 				{
-					QuickCheckpointService.CurrentInterval = QuickCheckpointRules.NextInterval(QuickCheckpointService.CurrentInterval);
-					_pendingConfirm = null;
+					_clientWaitingList = true;
+					PacketSender.SendToHost(new CheckpointListRequestPacket { SenderId = MultiplayerSession.LocalUserID });
 					Build();
 				}));
-			topBar.AddChild(MakeButton("SaveNowBtn", SM.QUICK_SL_SAVE_NOW_BUTTON, pink: false, enabled: !QuickCheckpointService.IsReloading, onClick: () =>
-			{
-				var saved = QuickCheckpointService.SaveCheckpoint(QuickCheckpointKind.Manual);
-				_pendingConfirm = null;
-				_statusNote = saved != null
-					? string.Format(SM.QUICK_SL_SAVED_MANUAL, saved.Cycle, saved.CyclePercent)
-					: SM.QUICK_SL_SAVE_FAILED;
-				Build();
-			}));
-			body.AddChild(topBar);
+			}
+			body.AddChild(modeBar);
 
-			var checkpoints = QuickCheckpointService.ListCheckpoints();
-			if (checkpoints.Count > 0)
+			// Host-only auto-save & instant save controls
+			if (isHost)
+			{
+				var topBar = new PPanel("TopBar")
+				{
+					Direction = PanelDirection.Horizontal,
+					Alignment = TextAnchor.MiddleLeft,
+					Spacing = 8,
+					FlexSize = new Vector2(1f, 0f),
+				};
+				topBar.AddChild(MakeButton("IntervalBtn",
+					string.Format(SM.QUICK_SL_INTERVAL_BUTTON, QuickCheckpointService.IntervalLabel(QuickCheckpointService.CurrentInterval)),
+					pink: false, enabled: true, onClick: () =>
+					{
+						QuickCheckpointService.CurrentInterval = QuickCheckpointRules.NextInterval(QuickCheckpointService.CurrentInterval);
+						_pendingConfirm = null;
+						Build();
+					}));
+				topBar.AddChild(MakeButton("SaveNowBtn", SM.QUICK_SL_SAVE_NOW_BUTTON, pink: false, enabled: !QuickCheckpointService.IsReloading, onClick: () =>
+				{
+					var saved = QuickCheckpointService.SaveCheckpoint(QuickCheckpointKind.Manual);
+					_pendingConfirm = null;
+					_statusNote = saved != null
+						? string.Format(SM.QUICK_SL_SAVED_MANUAL, saved.Cycle, saved.CyclePercent)
+						: (string)SM.QUICK_SL_SAVE_FAILED;
+					Build();
+				}));
+				body.AddChild(topBar);
+			}
+
+			var checkpoints = isHost
+				? SingleWorldRollbackService.ListCheckpointsWithTimeline()
+				: _clientCheckpoints;
+
+			if (checkpoints.Count > 0 && (!_singleWorldMode || _selectedWorldId >= 0))
 			{
 				var latest = checkpoints[0];
-				body.AddChild(MakeButton("LoadLatestBtn",
-					string.Format(SM.QUICK_SL_LOAD_LATEST_BUTTON, QuickCheckpointService.FormatLabel(latest)),
+				string latestLabel = FormatCheckpointRowLabel(latest, _singleWorldMode, _selectedWorldId);
+				string btnText = _singleWorldMode
+					? $"一键仅回档「{targetWorldName}」到最新：{latestLabel}"
+					: string.Format(SM.QUICK_SL_LOAD_LATEST_BUTTON, latestLabel);
+				body.AddChild(MakeButton("LoadLatestBtn", btnText,
 					pink: true, enabled: !QuickCheckpointService.IsReloading, onClick: () =>
 					{
 						_pendingConfirm = latest;
@@ -125,7 +269,7 @@ namespace ONI_Together.ServerMode
 					}, flexible: true));
 			}
 
-			// Inline confirmation box before executing rollback
+			// Inline confirmation box
 			if (_pendingConfirm != null)
 			{
 				var confirmPanel = new PPanel("ConfirmPanel")
@@ -137,9 +281,13 @@ namespace ONI_Together.ServerMode
 					BackColor = new Color(0.28f, 0.14f, 0.14f, 0.9f),
 					FlexSize = new Vector2(1f, 0f),
 				};
+				string label = FormatCheckpointRowLabel(_pendingConfirm, _singleWorldMode, _selectedWorldId);
+				string confirmText = _singleWorldMode
+					? $"确认仅回档星球「{targetWorldName}」至 {label}？\n其他玩家的星球会保持当前最新状态不回退；主机将先备份实时快照再执行拼接重载。"
+					: string.Format(SM.QUICK_SL_CONFIRM_TEXT, label);
 				confirmPanel.AddChild(new PLabel("ConfirmText")
 				{
-					Text = string.Format(SM.QUICK_SL_CONFIRM_TEXT, QuickCheckpointService.FormatLabel(_pendingConfirm)),
+					Text = confirmText,
 					TextStyle = PUITuning.Fonts.UILightStyle,
 					TextAlignment = TextAnchor.MiddleLeft,
 				});
@@ -151,13 +299,44 @@ namespace ONI_Together.ServerMode
 					FlexSize = new Vector2(1f, 0f),
 				};
 				var target = _pendingConfirm;
+				int targetWid = _selectedWorldId;
+				bool doSingle = _singleWorldMode;
 				confirmButtons.AddChild(MakeButton("ConfirmYes", SM.QUICK_SL_CONFIRM_YES, pink: true, enabled: true, onClick: () =>
 				{
-					if (!QuickCheckpointService.ReloadCheckpoint(target.FullPath, out string err))
+					if (doSingle)
 					{
-						_pendingConfirm = null;
-						_statusNote = string.Format(SM.QUICK_SL_RELOAD_FAILED, err);
-						Build();
+						if (isHost)
+						{
+							if (!SingleWorldRollbackService.TryRollbackSingleWorld(
+								targetWid, target.FileName, PerPlayerOwnership.LocalKey, Utils.GetLocalPlayerName(), isHost: true, out string msg))
+							{
+								_pendingConfirm = null;
+								_statusNote = msg;
+								Build();
+							}
+						}
+						else
+						{
+							_pendingConfirm = null;
+							_statusNote = "已向主机提交单星独立回档请求，等待安全校验与拼接...";
+							PacketSender.SendToHost(new SingleWorldRollbackRequestPacket
+							{
+								SenderId = MultiplayerSession.LocalUserID,
+								WorldId = targetWid,
+								CheckpointFileName = target.FileName,
+							});
+							Build();
+						}
+					}
+					else
+					{
+						string fullPath = System.IO.Path.Combine(QuickCheckpointService.GetCheckpointDir() ?? string.Empty, target.FileName);
+						if (!QuickCheckpointService.ReloadCheckpoint(fullPath, out string err))
+						{
+							_pendingConfirm = null;
+							_statusNote = string.Format(SM.QUICK_SL_RELOAD_FAILED, err);
+							Build();
+						}
 					}
 				}));
 				confirmButtons.AddChild(MakeButton("ConfirmNo", SM.QUICK_SL_CONFIRM_NO, pink: false, enabled: true, onClick: () =>
@@ -187,7 +366,26 @@ namespace ONI_Together.ServerMode
 				Spacing = 4,
 				FlexSize = new Vector2(1f, 0f),
 			};
-			if (checkpoints.Count == 0)
+
+			if (!isHost && _clientWaitingList && checkpoints.Count == 0)
+			{
+				listPanel.AddChild(new PLabel("Loading")
+				{
+					Text = "正在向主机获取存档检查点列表...",
+					TextStyle = PUITuning.Fonts.TextLightStyle,
+					TextAlignment = TextAnchor.MiddleLeft,
+				});
+			}
+			else if (_singleWorldMode && _selectedWorldId < 0)
+			{
+				listPanel.AddChild(new PLabel("NoWorld")
+				{
+					Text = "你尚未认领星球，无法发起单星独立回档。",
+					TextStyle = PUITuning.Fonts.TextLightStyle,
+					TextAlignment = TextAnchor.MiddleLeft,
+				});
+			}
+			else if (checkpoints.Count == 0)
 			{
 				listPanel.AddChild(new PLabel("Empty")
 				{
@@ -210,15 +408,16 @@ namespace ONI_Together.ServerMode
 						FlexSize = new Vector2(1f, 0f),
 					};
 					string sizeMb = (cp.FileSizeBytes / (1024f * 1024f)).ToString("0.0", CultureInfo.InvariantCulture);
+					string rowLabel = FormatCheckpointRowLabel(cp, _singleWorldMode, _selectedWorldId);
 					row.AddChild(new PLabel("Meta_" + i)
 					{
-						Text = $"{QuickCheckpointService.FormatLabel(cp)}  ·  {sizeMb} MB",
+						Text = $"{rowLabel}  ·  {sizeMb} MB",
 						TextStyle = PUITuning.Fonts.TextLightStyle,
 						TextAlignment = TextAnchor.MiddleLeft,
 						FlexSize = new Vector2(1f, 0f),
 					});
 					var captured = cp;
-					row.AddChild(MakeButton("Load_" + i, SM.QUICK_SL_ROW_LOAD_BUTTON, pink: false, enabled: !QuickCheckpointService.IsReloading, onClick: () =>
+					row.AddChild(MakeButton("Load_" + i, _singleWorldMode ? "回档此星" : (string)SM.QUICK_SL_ROW_LOAD_BUTTON, pink: false, enabled: !QuickCheckpointService.IsReloading, onClick: () =>
 					{
 						_pendingConfirm = captured;
 						_statusNote = null;
@@ -237,11 +436,11 @@ namespace ONI_Together.ServerMode
 				TrackSize = 8f,
 				FlexSize = new Vector2(1f, 0f),
 			};
-			float scrollHeight = Mathf.Clamp(Screen.height - 360f, 160f, 340f);
+			float scrollHeight = Mathf.Clamp(Screen.height - 380f, 160f, 340f);
 			scroll.AddOnRealize(go =>
 			{
 				var le = go.AddOrGet<UnityEngine.UI.LayoutElement>();
-				le.minWidth = 540f;
+				le.minWidth = 580f;
 				le.minHeight = 140f;
 				le.preferredHeight = scrollHeight;
 			});
@@ -263,6 +462,15 @@ namespace ONI_Together.ServerMode
 			_dialog = dialog.Build();
 			if (_dialog.TryGetComponent(out KScreen screen))
 				screen.Activate();
+		}
+
+		private static string FormatCheckpointRowLabel(CheckpointTimelineMeta cp, bool singleWorldMode, int worldId)
+		{
+			string kind = QuickCheckpointService.KindLabel(cp.Kind);
+			if (singleWorldMode && worldId >= 0)
+				return cp.FormatForWorld(worldId, kind);
+			return string.Format(CultureInfo.InvariantCulture, "[{0}] 第 {1} 周期 {2:D2}% ({3:HH:mm:ss})",
+				kind, cp.GlobalCycle, cp.GlobalCyclePercent, cp.TimestampLocal);
 		}
 
 		private static PButton MakeButton(string name, string text, bool pink, bool enabled, System.Action onClick, bool flexible = false)

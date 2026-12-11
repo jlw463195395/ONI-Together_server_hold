@@ -29,12 +29,12 @@ namespace ONI_Together.SharedUniverse
 		/// <summary>Sim200ms ticks between scans for homes that have no timer yet (about 5 s).</summary>
 		private const int TrackEveryTicks = 25;
 
-		[Serialize] private int dataVersion;
-		[Serialize] private int mode;
-		[Serialize] private List<int> worldIds = new List<int>();
-		[Serialize] private List<float> timeRemaining = new List<float>();
-		[Serialize] private List<int> spawnIdx = new List<int>();
-		[Serialize] private List<int> availableWorldIds = new List<int>();
+		[Serialize] internal int dataVersion;
+		[Serialize] internal int mode;
+		[Serialize] internal List<int> worldIds = new List<int>();
+		[Serialize] internal List<float> timeRemaining = new List<float>();
+		[Serialize] internal List<int> spawnIdx = new List<int>();
+		[Serialize] internal List<int> availableWorldIds = new List<int>();
 
 		private ImmigrationSaveData _saved;
 		private bool _resolved;
@@ -90,6 +90,8 @@ namespace ONI_Together.SharedUniverse
 		[System.Runtime.Serialization.OnDeserialized]
 		private void OnDeserialized()
 		{
+			if (SingleWorldRollbackService.IsSplicingSave)
+				return;
 			_saved = new ImmigrationSaveData
 			{
 				Version = dataVersion,
@@ -104,6 +106,8 @@ namespace ONI_Together.SharedUniverse
 		[System.Runtime.Serialization.OnSerializing]
 		private void OnSerializing()
 		{
+			if (SingleWorldRollbackService.IsSplicingSave)
+				return;
 			// Unresolved (no pod yet): the fields still hold what was loaded, or version 0 = migrate on the next load.
 			if (!_resolved && !TryResolve())
 				return;
@@ -321,6 +325,8 @@ namespace ONI_Together.SharedUniverse
 					continue;
 				int world = pad.GetMyWorldId();
 				if (!Model.IsTracked(world))
+					continue;
+				if (WorldTimelineService.IsWorldPaused(world))
 					continue;
 				// Vanilla IsHalted: only a pod with an operational Operational component keeps immigration going.
 				var operational = pad.GetComponent<Operational>();

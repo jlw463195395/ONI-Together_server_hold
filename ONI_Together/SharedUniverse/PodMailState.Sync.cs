@@ -103,13 +103,18 @@ namespace ONI_Together.SharedUniverse
 					PodMailService.Send(box, true, out _);
 		}
 
-		/// <summary>HOST: delivers every shipment due now. Returns how many arrived.</summary>
+		/// <summary>HOST: delivers every shipment due now whose destination world is not paused. Returns how many arrived.</summary>
 		public int DeliverDue(string why)
 		{
 			int n = 0;
 			foreach (var shipment in Model.Due(Now))
+			{
+				int destWorld = PodMailRules.DeliveryWorld(shipment.FromWorld, shipment.ToWorld, w => PodMailbox.ForWorld(w) != null);
+				if (WorldTimelineService.IsWorldPaused(destWorld))
+					continue;
 				if (PodMailService.Deliver(shipment, why))
 					n++;
+			}
 			return n;
 		}
 

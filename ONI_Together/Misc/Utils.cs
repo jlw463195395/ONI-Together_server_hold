@@ -575,9 +575,15 @@ namespace ONI_Together.Misc
             }
         }
 
-        public static void PauseSimOnPlayerLeft(string playerName = null)
+        public static void PauseSimOnPlayerLeft(string playerName = null, string playerKey = null)
         {
 	        if (!MultiplayerSession.IsHost || !MultiplayerSession.InActiveSession) return;
+
+	        // In SharedUniverse with PerWorldPause enabled, freeze ONLY the disconnected player's planets
+	        // so other players and the global clock continue running smoothly.
+	        if (ONI_Together.SharedUniverse.WorldTimelineService.TryFreezeDisconnectedPlayer(playerKey, playerName))
+		        return;
+
 	        if (!(Configuration.Instance?.Host?.Server?.PauseSimOnPlayerDisconnect ?? true)) return;
 
 	        ONI_Together.ServerMode.MultiplayerPauseHold.OnPlayerDisconnected(playerName);

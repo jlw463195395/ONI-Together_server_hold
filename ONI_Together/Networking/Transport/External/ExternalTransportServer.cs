@@ -463,6 +463,7 @@ namespace ONI_Together.Networking.Transport.External
             {
                 _knownPlayers.Remove(id);
 
+                ONI_Together.SharedUniverse.PlayerIdentityService.TryGetPlayerKey(id, out string disconnectedKey);
                 if (MultiplayerSession.ConnectedPlayers.TryGetValue(id, out var player))
                 {
                     MultiplayerSession.RemoveConnectedPlayer(id);
@@ -479,7 +480,7 @@ namespace ONI_Together.Networking.Transport.External
                         ? cached
                         : $"Player {id}";
                     TryAddChatMessage(string.Format(STRINGS.UI.MP_CHATWINDOW.CHAT_CLIENT_LEFT, name));
-                    Utils.PauseSimOnPlayerLeft();
+                    Utils.PauseSimOnPlayerLeft(name, disconnectedKey);
                 }
 
                 var boxedId = Boxed<ulong>.Get(id);

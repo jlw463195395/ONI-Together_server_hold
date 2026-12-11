@@ -44,6 +44,23 @@ namespace ONI_Together.Patches
 		}
 
 		[HarmonyPatch(nameof(SpeedControlScreen.TogglePause))]
+		[HarmonyPrefix]
+		[HarmonyPriority(Priority.First)]
+		public static bool TogglePause_Prefix()
+		{
+			try
+			{
+				if (ONI_Together.SharedUniverse.WorldTimelineService.TryInterceptSpacebarToggle())
+					return false;
+			}
+			catch (Exception ex)
+			{
+				DebugConsole.LogError($"[SpeedControlPatch.TogglePause_Prefix] {ex}");
+			}
+			return true;
+		}
+
+		[HarmonyPatch(nameof(SpeedControlScreen.TogglePause))]
 		[HarmonyPostfix]
 		public static void TogglePause_Postfix()
 		{

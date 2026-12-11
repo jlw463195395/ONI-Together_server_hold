@@ -151,7 +151,13 @@ namespace ONI_Together.Networking
 		// - Wave C full systems (DLC3 Bionics & Electrobanks, DLC4 HijackedHeadquarters/Printerceptor + Demolior/MeteorShower/MissileLauncher,
 		//   MutantPlant & PlantSubSpeciesCatalog, critter scales/shearing, Sicknesses, MinionResume, ClusterTelescope, LoreBearer,
 		//   PixelPack/Monument/PajamaDispenser/CopyCosmeticsTool, Story Traits, and all 11 remaining UserMenus).
-		public const int CurrentProtocolVersion = 27;
+		// Version 28 adds Per-Planet Independent Pause/Stasis, Offline Auto-Freeze, Independent Planet Timelines,
+		// Secondary Asteroid Ownership, PodMail/Rocket/Meteor Pause Holding, Unfreeze/Rollback Timestamp Compensation,
+		// and Self-Service Single-Planet Independent Rollback (.sav SIMSAVE+KSAV+GameSaveData splicing):
+		// - Adds WorldTimelineStatePacket, WorldPauseRequestPacket, WorldTimelineNoticePacket, CheckpointListRequestPacket,
+		//   CheckpointListResponsePacket, SingleWorldRollbackRequestPacket, SingleWorldRollbackResultPacket.
+		// - Adds MoveToLocationToolSyncer Movable.ClearStorageProxy null-proxy safety guard.
+		public const int CurrentProtocolVersion = 28;
 
 		private static int? _packetFingerprint;
 		private static string _modVersion;

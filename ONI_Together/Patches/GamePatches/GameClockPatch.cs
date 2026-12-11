@@ -50,7 +50,7 @@ namespace ONI_Together.Patches.GamePatches
 		// Host logic: send WorldCyclePacket every 1s and trigger HardSync at cycle start
 		[HarmonyPatch(nameof(GameClock.AddTime))]
 		[HarmonyPostfix]
-		public static void AddTime_Postfix(GameClock __instance)
+		public static void AddTime_Postfix(GameClock __instance, float dt)
 		{
 			using var _ = Profiler.Scope();
 
@@ -58,6 +58,8 @@ namespace ONI_Together.Patches.GamePatches
 			{
 				if (!MultiplayerSession.InActiveSession || !MultiplayerSession.IsHost)
 					return;
+
+				ONI_Together.SharedUniverse.WorldTimelineState.Instance?.HostTickClock(dt);
 
 				float currentTime = __instance.GetTime();
 				int currentCycle = __instance.GetCycle();

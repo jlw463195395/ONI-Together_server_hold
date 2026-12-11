@@ -334,6 +334,7 @@ namespace ONI_Together.Networking.Transport.Steamworks
 					(stateChange & EChatMemberStateChange.k_EChatMemberStateChangeKicked) != 0)
 			{
 				string name = Utils.GetPlayerDisplayName(userId);
+				ONI_Together.SharedUniverse.PlayerIdentityService.TryGetPlayerKey(userId, out string disconnectedKey);
 
 				if (MultiplayerSession.ConnectedPlayers.TryGetValue(userId, out var p))
 					p.Connection = null;
@@ -343,7 +344,7 @@ namespace ONI_Together.Networking.Transport.Steamworks
 				RefreshLobbyMembers();
 				DebugConsole.Log($"[SteamLobby] {name} left the lobby.");
                 OxySyncChat.AddSystemMessage(string.Format(STRINGS.UI.MP_CHATWINDOW.CHAT_CLIENT_LEFT, name));
-                Utils.PauseSimOnPlayerLeft();
+                Utils.PauseSimOnPlayerLeft(name, disconnectedKey);
 				var boxedId = Boxed<ulong>.Get(userId);
 				Game.Instance?.Trigger(MP_HASHES.OnPlayerLeft, boxedId);
 				boxedId.Release();

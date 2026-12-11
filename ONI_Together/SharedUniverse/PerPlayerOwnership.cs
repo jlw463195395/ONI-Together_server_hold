@@ -59,10 +59,14 @@ namespace ONI_Together.SharedUniverse
 			if (UseHostView)
 			{
 				var claims = SharedUniverseState.Instance?.Model.Claims;
-				return claims != null && claims.TryGetOwner(worldId, out string owner) ? owner : null;
+				if (claims != null && claims.TryGetOwner(worldId, out string owner))
+					return owner;
+				return WorldTimelineService.TryGetSecondaryOwner(worldId);
 			}
 			var home = HomeClaimClient.State.Info?.Find(worldId);
-			return home != null && home.IsClaimed ? home.OwnerKey : null;
+			if (home != null && home.IsClaimed)
+				return home.OwnerKey;
+			return WorldTimelineService.TryGetSecondaryOwner(worldId);
 		}
 
 		public static string OwnerOf(GameObject go) => go == null ? null : OwnerOfWorld(go.GetMyWorldId());

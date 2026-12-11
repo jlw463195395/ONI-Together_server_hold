@@ -86,10 +86,26 @@ namespace ONI_Together.Networking.OxySync.Components.Tools
 
                 if (go.TryGetComponent(out Movable movable) && movable != null)
                 {
-                    movable.MoveToLocation(targetCell);
+                    if (!Grid.IsValidCell(targetCell))
+                    {
+                        DebugConsole.LogWarning($"[MoveToLocationToolSyncer] Ignoring MoveToLocation for NetId {targetNetId}: invalid targetCell {targetCell}");
+                        return false;
+                    }
+                    try
+                    {
+                        // Guard against stale/destroyed StorageProxy causing Movable.ClearStorageProxy() NRE during MoveToLocation.
+                        if (movable.StorageProxy != null && movable.StorageProxy.gameObject == null)
+                            movable.ClearMove();
+                        movable.MoveToLocation(targetCell);
+                    }
+                    catch (System.NullReferenceException ex)
+                    {
+                        DebugConsole.LogWarning($"[MoveToLocationToolSyncer] Movable.MoveToLocation({targetCell}) NRE on NetId {targetNetId} (stale storage proxy): {ex.Message}");
+                        return false;
+                    }
                     // Eagerly register deterministic NetId on the spawned MovePickupablePlacer so side-panel
                     // priority changes (including Yellow Alert !!) resolve immediately on both host and clients.
-                    var placer = Grid.IsValidCell(targetCell) ? Grid.Objects[targetCell, (int)ObjectLayer.MovePlacer] : null;
+                    var placer = Grid.Objects[targetCell, (int)ObjectLayer.MovePlacer];
                     placer?.GetNetIdentity();
                     DebugConsole.Log($"[MoveToLocationToolSyncer] Movable with NetId {targetNetId} moved to {targetCell}");
                     return true;

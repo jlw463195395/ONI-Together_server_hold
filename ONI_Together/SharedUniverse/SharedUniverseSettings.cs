@@ -63,6 +63,14 @@ namespace ONI_Together.SharedUniverse
 		/// </summary>
 		public static bool PerPlayerSchedules => ReadSwitch(PerPlayerSchedulesEnv, "per-player", "shared", Configuration.Instance?.Host?.Server?.PerPlayerSchedules ?? true);
 
+		public const string PerWorldPauseEnv = "ONI_TOGETHER_PER_WORLD_PAUSE";
+
+		/// <summary>
+		/// Per-planet independent pause, offline auto-freeze, and independent timeline in a shared universe (default on).
+		/// <c>Host.Server.PerWorldPause</c>, or <c>ONI_TOGETHER_PER_WORLD_PAUSE</c> = 1/true/on or 0/false/off.
+		/// </summary>
+		public static bool PerWorldPause => ReadSwitch(PerWorldPauseEnv, "on", "off", Configuration.Instance?.Host?.Server?.PerWorldPause ?? true);
+
 		public const string PodMailEnv = "ONI_TOGETHER_POD_MAIL";
 
 		/// <summary>

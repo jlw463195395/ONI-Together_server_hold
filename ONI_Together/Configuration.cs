@@ -469,6 +469,8 @@ namespace ONI_Together
         // Shared universe (M6): printing-pod mail between claimed homes (outbox on every home pod, destination, auto-send /
         // send now). False turns it off completely. Read when a save loads. ONI_TOGETHER_POD_MAIL=0/1 overrides it.
         [JsonProperty] public bool PodMail { get; set; } = true;
+        // Shared universe (Protocol 28): per-planet independent pause/stasis, offline auto-freeze, and independent planet timelines.
+        [JsonProperty] public bool PerWorldPause { get; set; } = true;
         // How long a pod-mail shipment travels, in cycles (0 = instant, at most 10). ONI_TOGETHER_POD_MAIL_TRANSIT overrides it.
         [JsonProperty] public float PodMailTransitCycles { get; set; } = 0.5f;
         // M3 command pipeline: clients send their tool actions and side-screen changes as sequenced commands the host

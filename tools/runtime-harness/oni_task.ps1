@@ -9,5 +9,7 @@ if ($Server) { $extra += ' -Server' }
 $action = "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File $PSScriptRoot\launch_instance.ps1 -Instance $Instance -Root $root$extra"
 schtasks /Create /TN $name /TR $action /SC ONCE /ST 23:59 /RU Administrator /IT /F | Out-Null
 schtasks /Run /TN $name | Out-Null
+# Immediately delete the one-shot scheduled task so it can never fire again later (e.g. at 23:59 while playing).
+schtasks /Delete /TN $name /F 2>$null | Out-Null
 Start-Sleep -Seconds 6
 Get-Process OxygenNotIncluded -ErrorAction SilentlyContinue | ForEach-Object { "running pid=$($_.Id) session=$($_.SessionId) path=$($_.Path)" }
