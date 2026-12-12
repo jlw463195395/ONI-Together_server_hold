@@ -138,6 +138,9 @@ public static class SaveHelper
 			var overlay = OverlayScreen.Instance;
 			if (overlay != null && overlay.mode != OverlayModes.None.ID)
 				overlay.ToggleOverlay(OverlayModes.None.ID, false);
+
+			ONI_Together.ServerMode.QuickCheckpointScreen.OnSessionEnded();
+			ONI_Together.SharedUniverse.WorldTimelineUi.DestroyUi();
 		}
 		catch (System.Exception ex)
 		{

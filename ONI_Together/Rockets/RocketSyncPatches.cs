@@ -32,6 +32,22 @@ namespace ONI_Together.Rockets
 			public static void Postfix(Clustercraft __instance) => __instance.gameObject.AddOrGet<NetworkIdentity>();
 		}
 
+		// Ensure rocket interior doors carry NetworkIdentity on prefab init so SaveLoadRoot preserves their NetId
+		// across host+client save/reload and single-world rollback (fixes HostOnly ClustercraftInteriorDoor divergence).
+		[HarmonyPatch(typeof(ClustercraftInteriorDoorConfig), nameof(ClustercraftInteriorDoorConfig.CreatePrefab))]
+		internal static class ClustercraftInteriorDoorConfig_CreatePrefab_Patch
+		{
+			public static void Postfix(GameObject __result)
+			{
+				if (__result == null)
+					return;
+				var saveRoot = __result.GetComponent<SaveLoadRoot>();
+				if (saveRoot != null)
+					ONI_Together.Misc.Utils.TryDeclareOptionalComponent<NetworkIdentity>(saveRoot);
+				__result.AddOrGet<NetworkIdentity>();
+			}
+		}
+
 		// --- assembly: side-screen calls (client -> request, host -> broadcast) ---
 
 		[HarmonyPatch(typeof(LaunchPad), nameof(LaunchPad.AddBaseModule))]

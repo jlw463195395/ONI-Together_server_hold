@@ -30,8 +30,11 @@ namespace ONI_Together.SharedUniverse
 		public WorldTimelineModel Model { get; } = new WorldTimelineModel();
 
 		private bool _clientEnabled;
+		private bool _clientConduitsSyncedOnce;
 		private float _nextHeartbeat;
 		private bool _dirty;
+		private int _inSessionSub = -1;
+		private readonly Dictionary<int, int> _lastTickCycles = new Dictionary<int, int>();
 
 		public bool IsEnabled
 		{
@@ -90,15 +93,44 @@ namespace ONI_Together.SharedUniverse
 		public override void OnSpawn()
 		{
 			base.OnSpawn();
+			_clientConduitsSyncedOnce = false;
+			_lastTickCycles.Clear();
 			WorldTimelineService.ResetRuntimeCaches();
 			// P1-13: On clients loading a save that already has paused worlds, pre-enable freeze before first host packet arrives.
 			if (WorldImmigrationState.IsClientRoleNow() && Model.HasAnyPausedWorld())
 				_clientEnabled = true;
 			WorldTimelineService.RebuildFastLookupFromModel(Model, IsEnabled);
-			if (MultiplayerSession.InActiveSession)
+			if (MultiplayerSession.InActiveSession && IsEnabled)
 				WorldTimelineUi.Ensure();
+			if (Game.Instance != null)
+				_inSessionSub = Game.Instance.Subscribe(global::Shared.MP_HASHES.OnInSessionChanged, OnInSessionChanged);
 			PerPlayerOwnership.NotifyOwnershipChanged();
 			StartCoroutine(DeferredPostLoadRoutine());
+		}
+
+		private void OnInSessionChanged(object boxed)
+		{
+			if (!(boxed is bool active) || !active)
+				return;
+			try
+			{
+				if (MultiplayerSession.IsHost)
+					EnsureDiscoveredWorldsTracked();
+				WorldTimelineService.RebuildFastLookupFromModel(Model, IsEnabled);
+				WorldTimelineService.SyncNativeConduitFreezeState();
+				if (IsEnabled)
+					WorldTimelineUi.Ensure();
+				if (MultiplayerSession.IsHostInSession)
+				{
+					WorldTimelineService.SyncAutoGlobalPauseWhenAllWorldsFrozen(Model);
+					BroadcastNow();
+				}
+				WorldTimelineUi.MarkDirty();
+			}
+			catch (System.Exception ex)
+			{
+				DebugConsole.LogWarning($"[WorldTimeline] OnInSessionChanged sync failed: {ex.Message}");
+			}
 		}
 
 		private IEnumerator DeferredPostLoadRoutine()
@@ -139,6 +171,11 @@ namespace ONI_Together.SharedUniverse
 
 		public override void OnCleanUp()
 		{
+			if (_inSessionSub >= 0 && Game.Instance != null)
+			{
+				Game.Instance.Unsubscribe(_inSessionSub);
+				_inSessionSub = -1;
+			}
 			if (Instance == this)
 			{
 				Instance = null;
@@ -149,6 +186,11 @@ namespace ONI_Together.SharedUniverse
 
 		public override void OnForcedCleanUp()
 		{
+			if (_inSessionSub >= 0 && Game.Instance != null)
+			{
+				Game.Instance.Unsubscribe(_inSessionSub);
+				_inSessionSub = -1;
+			}
 			if (Instance == this)
 			{
 				Instance = null;
@@ -191,10 +233,28 @@ namespace ONI_Together.SharedUniverse
 					discovered.Add(w.id);
 			}
 			Model.TickActiveWorlds(dt, discovered, now);
+			bool cycleChanged = false;
+			for (int i = 0; i < discovered.Count; i++)
+			{
+				int wid = discovered[i];
+				if (Model.TryGetEntry(wid, out var e) && e != null)
+				{
+					int cyc = e.ActiveCycle;
+					if (!_lastTickCycles.TryGetValue(wid, out int prev) || prev != cyc)
+					{
+						_lastTickCycles[wid] = cyc;
+						cycleChanged = true;
+					}
+				}
+			}
+			if (cycleChanged)
+				WorldTimelineUi.MarkDirty();
 		}
 
 		public void Update()
 		{
+			if (IsEnabled && MultiplayerSession.InActiveSession && !WorldTimelineUi.IsAlive)
+				WorldTimelineUi.Ensure();
 			if (!MultiplayerSession.IsHostInSession)
 				return;
 			float t = Time.unscaledTime;
@@ -256,8 +316,14 @@ namespace ONI_Together.SharedUniverse
 			var resumed = Model.ApplySnapshot(snapshot, out var flushedWhilePaused, out bool secondaryClaimsChanged, out bool pauseOrCycleChanged);
 			WorldTimelineService.RebuildFastLookupFromModel(Model, _clientEnabled);
 
-			if (enabledChanged || pauseOrCycleChanged || resumed.Count > 0)
+			if (_clientEnabled && MultiplayerSession.InActiveSession)
+				WorldTimelineUi.Ensure();
+
+			if (!_clientConduitsSyncedOnce || enabledChanged || pauseOrCycleChanged || resumed.Count > 0)
+			{
+				_clientConduitsSyncedOnce = true;
 				WorldTimelineService.SyncNativeConduitFreezeState();
+			}
 
 			if (secondaryClaimsChanged)
 				PerPlayerOwnership.NotifyOwnershipChanged();

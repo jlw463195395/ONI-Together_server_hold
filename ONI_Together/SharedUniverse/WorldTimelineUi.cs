@@ -42,6 +42,8 @@ namespace ONI_Together.SharedUniverse
 		private List<int> _cachedMyWorlds = new List<int>();
 		private bool _cachedAnyMineRunning;
 
+		public static bool IsAlive => _instance != null;
+
 		public static void Ensure()
 		{
 			if (!MultiplayerSession.InActiveSession)
@@ -68,6 +70,8 @@ namespace ONI_Together.SharedUniverse
 		{
 			_dirty = true;
 			_cacheVersion++;
+			if (_instance == null && MultiplayerSession.InActiveSession && WorldTimelineService.IsPerWorldPauseActive)
+				Ensure();
 		}
 
 		private void OnDestroy()
@@ -107,6 +111,14 @@ namespace ONI_Together.SharedUniverse
 			if (!WorldTimelineService.IsPerWorldPauseActive || !Utils.IsInGame())
 				return;
 			if (ClusterManager.Instance == null || GameClock.Instance == null)
+				return;
+			if (QuickCheckpointScreen.IsOpen || ONI_Together.Menus.MultiplayerOverlay.IsOpen)
+				return;
+			if (PauseScreen.Instance != null && PauseScreen.Instance.gameObject.activeInHierarchy)
+				return;
+			if (ManagementMenu.Instance != null && ManagementMenu.Instance.IsFullscreenUIActive())
+				return;
+			if (ClusterMapScreen.Instance != null && ClusterMapScreen.Instance.IsActive())
 				return;
 
 			EnsureStyles();
@@ -182,8 +194,16 @@ namespace ONI_Together.SharedUniverse
 				}
 			}
 
-			float width = 560f;
-			float height = 56f;
+			int btnCount = 1; // "星球回档"
+			if (canControl) btnCount++;
+			if (_cachedMyWorlds.Count > 1) btnCount++;
+			if (isSecondaryClaimable || isMySecondary) btnCount++;
+			if (MultiplayerSession.IsHost) btnCount++;
+
+			float titleW = (_labelStyle.CalcSize(new GUIContent(_cachedTitle)).x) + 32f;
+			float btnsW = btnCount * 118f + 24f;
+			float width = Mathf.Clamp(Mathf.Max(520f, Mathf.Max(titleW, btnsW)), 480f, Mathf.Max(480f, Screen.width - 24f));
+			float height = 60f;
 			float x = (Screen.width - width) * 0.5f;
 			float y = 8f;
 
@@ -222,7 +242,10 @@ namespace ONI_Together.SharedUniverse
 			if (MultiplayerSession.IsHost)
 			{
 				bool globalPaused = SpeedControlScreen.Instance != null && SpeedControlScreen.Instance.IsPaused;
-				if (GUILayout.Button(globalPaused ? "恢复全服" : "全服暂停", _btnStyle, GUILayout.Height(22f)))
+				string globalLabel = globalPaused
+					? (WorldTimelineService.AutoGlobalPauseFromAllWorlds ? "全星已暂停" : "恢复全服")
+					: "全服暂停";
+				if (GUILayout.Button(globalLabel, _btnStyle, GUILayout.Height(22f)))
 					WorldTimelineService.RequestWorldOp(WorldPauseOpKind.ToggleGlobalPause, -1);
 			}
 
@@ -251,6 +274,7 @@ namespace ONI_Together.SharedUniverse
 				alignment = TextAnchor.MiddleCenter,
 				fontSize = 13,
 				fontStyle = FontStyle.Bold,
+				wordWrap = false,
 			};
 			_labelStyle.normal.textColor = new Color(0.88f, 0.96f, 1.0f);
 
@@ -302,8 +326,8 @@ namespace ONI_Together.SharedUniverse
 						: (GameClock.Instance != null ? GameClock.Instance.GetCycle() + 1 : 1);
 					bool paused = WorldTimelineService.IsWorldPaused(wid);
 					label.text = paused
-						? $"{baseName} [暂停 C{cyc}]"
-						: $"{baseName} [C{cyc}]";
+						? $"[暂停 C{cyc}] {baseName}"
+						: $"[C{cyc}] {baseName}";
 				}
 			}
 			catch (Exception ex)

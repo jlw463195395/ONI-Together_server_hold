@@ -57,7 +57,20 @@ namespace ONI_Together.Networking.OxySync.Components
         [Command(SendMode = (int)PacketSendMode.ReliableImmediatePriority)]
         private void CmdSetSpeed(int speed)
         {
-            ApplyAndBroadcast((SpeedState)speed);
+            var reqState = (SpeedState)speed;
+            if (ONI_Together.SharedUniverse.WorldTimelineService.IsPerWorldPauseActive
+                && SpeedControlScreen.Instance != null
+                && SpeedControlScreen.Instance.IsPaused
+                && !ONI_Together.SharedUniverse.WorldTimelineService.AutoGlobalPauseFromAllWorlds
+                && reqState != SpeedState.Paused
+                && ONI_Together.DebugTools.NetStats.CurrentRxPeer != 0
+                && ONI_Together.DebugTools.NetStats.CurrentRxPeer != MultiplayerSession.HostUserID)
+            {
+                ONI_Together.SharedUniverse.WorldTimelineService.SendToast(ONI_Together.DebugTools.NetStats.CurrentRxPeer, "当前为全服暂停状态，仅房主可恢复全服运行。");
+                CallClientRpc(nameof(RpcApplySpeed), (int)SpeedState.Paused);
+                return;
+            }
+            ApplyAndBroadcast(reqState);
         }
 
         private void ApplyAndBroadcast(SpeedState state)

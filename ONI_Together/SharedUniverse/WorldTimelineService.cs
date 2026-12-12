@@ -587,7 +587,7 @@ namespace ONI_Together.SharedUniverse
 		public static bool TryTakePreSpawnRollbackShift(object target, int worldId, out double shiftSeconds)
 		{
 			shiftSeconds = 0.0;
-			if (target == null || worldId < 0 || !MultiplayerSession.InActiveSession)
+			if (target == null || worldId < 0)
 				return false;
 			var state = WorldTimelineState.Instance;
 			if (state == null)
@@ -612,6 +612,16 @@ namespace ONI_Together.SharedUniverse
 			return worldId;
 		}
 
+		private static bool HasSuspendedSchedulerEntries(HashSet<int> targetWorlds)
+		{
+			foreach (int wid in targetWorlds)
+			{
+				if (_suspendedSchedulerByWorld.TryGetValue(wid, out var list) && list != null && list.Count > 0)
+					return true;
+			}
+			return false;
+		}
+
 		// ---- Complete Unfreeze / Rollback Timestamp Compensation (~10 absolute-GameClock consumers) --------
 
 		public static void ApplyTimeShiftToWorld(
@@ -624,15 +634,15 @@ namespace ONI_Together.SharedUniverse
 			if (worldId < 0 || double.IsNaN(deltaSeconds) || double.IsInfinity(deltaSeconds))
 				return;
 
+			var targetWorlds = GetWorldWithDockedInteriors(worldId);
 			double schedDelta = shiftScheduler ? Math.Max(0.0, deltaSeconds) + TakeFlushedSchedulerDebt(worldId) : 0.0;
 			bool doPersisted = shiftPersisted && deltaSeconds > 0.01;
-			bool doScheduler = shiftScheduler && schedDelta > 0.01;
+			bool doScheduler = shiftScheduler && (schedDelta > 0.01 || HasSuspendedSchedulerEntries(targetWorlds));
 			if (!doPersisted && !doScheduler)
 				return;
 
 			float deltaF = (float)deltaSeconds;
 			float deltaCycles = (float)(deltaSeconds / WorldTimelineModel.SecondsPerCycle);
-			var targetWorlds = GetWorldWithDockedInteriors(worldId);
 			int shiftedSuits = 0, shiftedGeysers = 0, shiftedCritters = 0, shiftedDupes = 0, shiftedScheduler = 0, shiftedSeasons = 0;
 
 			if (doPersisted)
@@ -872,8 +882,12 @@ namespace ONI_Together.SharedUniverse
 				return false;
 			if (SpeedControlScreen_SendSpeedPacketPatch.IsSyncing)
 				return false;
+			if (QuickCheckpointScreen.IsOpen)
+				return true;
 			if (MultiplayerSession.IsClient && GameClient.State != Networking.States.ClientState.InGame)
 				return false;
+
+			var speed = SpeedControlScreen.Instance;
 
 			// Ctrl+Space executes Global Server Pause (Host only; clients are blocked with toast).
 			bool ctrl = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
@@ -884,6 +898,11 @@ namespace ONI_Together.SharedUniverse
 					ShowLocalToast("仅房主可以切换全服总暂停（Ctrl+空格）。");
 					return true;
 				}
+				if (speed != null && speed.IsPaused && _autoGlobalPauseFromAllWorlds)
+				{
+					ShowLocalToast("所有星球均已暂停，请先按空格恢复本星或点击「恢复我全部星球」。");
+					return true;
+				}
 				_autoGlobalPauseFromAllWorlds = false;
 				return false;
 			}
@@ -891,9 +910,15 @@ namespace ONI_Together.SharedUniverse
 			// If the entire server is currently globally paused (e.g. startup/load or manual global pause)
 			// and NOT auto-paused solely because all worlds are paused, let Host unpause global first;
 			// clients see a toast instead of accidentally unpausing a Host manual global pause.
-			var speed = SpeedControlScreen.Instance;
 			if (speed != null && speed.IsPaused && !_autoGlobalPauseFromAllWorlds)
+			{
+				if (!MultiplayerSession.IsHost)
+				{
+					ShowLocalToast("当前为全服暂停状态，仅房主可恢复全服运行。");
+					return true;
+				}
 				return false;
+			}
 
 			int activeWorld = ClusterManager.Instance != null ? ClusterManager.Instance.activeWorldId : -1;
 			activeWorld = PerPlayerOwnership.HomeWorldOf(activeWorld);
@@ -972,8 +997,13 @@ namespace ONI_Together.SharedUniverse
 				{
 					if (!isHost)
 						return "only host can toggle global pause";
-					_autoGlobalPauseFromAllWorlds = false;
 					var speed = SpeedControlScreen.Instance;
+					if (speed != null && speed.IsPaused && _autoGlobalPauseFromAllWorlds)
+					{
+						SendToast(requesterConnId, "所有星球均已暂停，请先按空格恢复本星或点击「恢复我全部星球」。");
+						return "all worlds paused";
+					}
+					_autoGlobalPauseFromAllWorlds = false;
 					if (speed != null)
 					{
 						SuppressSpacebarIntercept = true;
@@ -1088,8 +1118,7 @@ namespace ONI_Together.SharedUniverse
 				{
 					RebuildFastLookupFromModel(model, true);
 					SyncNativeConduitFreezeState();
-					if (shift > 0.01)
-						ApplyTimeShiftToWorld(worldId, shift);
+					ApplyTimeShiftToWorld(worldId, shift);
 					// Deliver any PodMail shipments that arrived while this world was frozen!
 					PodMailState.Instance?.DeliverDue("world resumed");
 					return true;

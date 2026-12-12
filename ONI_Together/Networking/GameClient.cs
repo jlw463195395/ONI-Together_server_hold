@@ -151,6 +151,8 @@ namespace ONI_Together.Networking
 			using var _ = Profiler.Scope();
 
 			MultiplayerSession.InActiveSession = false;
+			ONI_Together.ServerMode.QuickCheckpointScreen.OnSessionEnded();
+			ONI_Together.SharedUniverse.WorldTimelineUi.DestroyUi();
 			if (!IsWaitingForHostReload)
 				ONI_Together.Misc.World.SaveChunkAssembler.IsExpectingTransfer = false;
 			MP_Timer.Instance?.Abort();

@@ -31,7 +31,8 @@ namespace ONI_Together.ServerMode
 		private static int _selectedWorldId = -1;
 		private static List<CheckpointTimelineMeta> _clientCheckpoints = new List<CheckpointTimelineMeta>();
 		private static bool _clientWaitingList;
-		private static bool _clientRollbackPending;
+		private static float _clientRollbackPendingUntil;
+		private static bool IsClientRollbackPending => Time.unscaledTime < _clientRollbackPendingUntil;
 
 		public static bool IsOpen => _dialog != null;
 
@@ -39,7 +40,7 @@ namespace ONI_Together.ServerMode
 		{
 			_clientCheckpoints.Clear();
 			_clientWaitingList = false;
-			_clientRollbackPending = false;
+			_clientRollbackPendingUntil = 0f;
 			_pendingConfirm = null;
 			_statusNote = null;
 			_selectedWorldId = -1;
@@ -93,16 +94,20 @@ namespace ONI_Together.ServerMode
 		public static void OnClientRollbackResult(bool accepted, int worldId, string message)
 		{
 			_pendingConfirm = null;
-			_clientRollbackPending = false;
+			_clientRollbackPendingUntil = 0f;
 			_statusNote = string.IsNullOrEmpty(message)
 				? (accepted ? "主机已受理单星回档请求，即将重载..." : "单星回档请求被主机拒绝。")
 				: message;
 			if (accepted)
+			{
 				Close("client-rollback-accepted");
-			else if (IsOpen)
-				Build();
+			}
 			else
+			{
 				WorldTimelineService.ShowLocalToast(_statusNote);
+				if (IsOpen)
+					Build();
+			}
 		}
 
 		public static void Close(string why)
@@ -110,7 +115,6 @@ namespace ONI_Together.ServerMode
 			_pendingConfirm = null;
 			_statusNote = null;
 			_clientWaitingList = false;
-			_clientRollbackPending = false;
 			DestroyDialog();
 			DebugConsole.Log($"[QuickSL] Checkpoint dialog closed ({why}).");
 		}
@@ -170,6 +174,7 @@ namespace ONI_Together.ServerMode
 					_dialog = null;
 					_pendingConfirm = null;
 					_statusNote = null;
+					_clientWaitingList = false;
 				},
 			};
 
@@ -213,7 +218,7 @@ namespace ONI_Together.ServerMode
 			{
 				modeBar.AddChild(MakeButton("WorldPickBtn",
 					$"目标星球：{targetWorldName}" + (selectableWorlds.Count > 1 ? " (点击切换)" : string.Empty),
-					pink: false, enabled: selectableWorlds.Count > 1 && !_clientRollbackPending, onClick: () =>
+					pink: false, enabled: selectableWorlds.Count > 1 && !IsClientRollbackPending, onClick: () =>
 					{
 						int idx = selectableWorlds.IndexOf(_selectedWorldId);
 						_selectedWorldId = selectableWorlds[(idx + 1) % selectableWorlds.Count];
@@ -224,7 +229,7 @@ namespace ONI_Together.ServerMode
 			}
 			if (!isHost)
 			{
-				modeBar.AddChild(MakeButton("RefreshBtn", "刷新主机存档列表", pink: false, enabled: !_clientWaitingList && !_clientRollbackPending, onClick: () =>
+				modeBar.AddChild(MakeButton("RefreshBtn", "刷新主机存档列表", pink: false, enabled: !_clientWaitingList && !IsClientRollbackPending, onClick: () =>
 				{
 					_clientWaitingList = true;
 					PacketSender.SendToHost(new CheckpointListRequestPacket { SenderId = MultiplayerSession.LocalUserID });
@@ -275,7 +280,7 @@ namespace ONI_Together.ServerMode
 					? $"一键仅回档「{targetWorldName}」到最新：{latestLabel}"
 					: string.Format(SM.QUICK_SL_LOAD_LATEST_BUTTON, latestLabel);
 				body.AddChild(MakeButton("LoadLatestBtn", btnText,
-					pink: true, enabled: !QuickCheckpointService.IsReloading, onClick: () =>
+					pink: true, enabled: !QuickCheckpointService.IsReloading && !IsClientRollbackPending, onClick: () =>
 					{
 						_pendingConfirm = latest;
 						_statusNote = null;
@@ -315,7 +320,7 @@ namespace ONI_Together.ServerMode
 				var target = _pendingConfirm;
 				int targetWid = _selectedWorldId;
 				bool doSingle = _singleWorldMode;
-				confirmButtons.AddChild(MakeButton("ConfirmYes", SM.QUICK_SL_CONFIRM_YES, pink: true, enabled: !QuickCheckpointService.IsReloading && !_clientRollbackPending, onClick: () =>
+				confirmButtons.AddChild(MakeButton("ConfirmYes", SM.QUICK_SL_CONFIRM_YES, pink: true, enabled: !QuickCheckpointService.IsReloading && !IsClientRollbackPending, onClick: () =>
 				{
 					if (doSingle)
 					{
@@ -326,14 +331,15 @@ namespace ONI_Together.ServerMode
 							{
 								_pendingConfirm = null;
 								_statusNote = msg;
+								WorldTimelineService.ShowLocalToast(msg);
 								Build();
 							}
 						}
 						else
 						{
-							if (_clientRollbackPending)
+							if (IsClientRollbackPending)
 								return;
-							_clientRollbackPending = true;
+							_clientRollbackPendingUntil = Time.unscaledTime + 15f;
 							_pendingConfirm = null;
 							_statusNote = "已向主机提交单星独立回档请求，等待安全校验与拼接...";
 							PacketSender.SendToHost(new SingleWorldRollbackRequestPacket
@@ -367,12 +373,21 @@ namespace ONI_Together.ServerMode
 
 			if (!string.IsNullOrEmpty(_statusNote))
 			{
-				body.AddChild(new PLabel("StatusNote")
+				var notePanel = new PPanel("StatusNotePanel")
+				{
+					Direction = PanelDirection.Vertical,
+					Alignment = TextAnchor.MiddleLeft,
+					Margin = new RectOffset(8, 8, 5, 5),
+					BackColor = new Color(0.32f, 0.18f, 0.10f, 0.92f),
+					FlexSize = new Vector2(1f, 0f),
+				};
+				notePanel.AddChild(new PLabel("StatusNote")
 				{
 					Text = _statusNote,
 					TextStyle = PUITuning.Fonts.UILightStyle,
 					TextAlignment = TextAnchor.MiddleLeft,
 				});
+				body.AddChild(notePanel);
 			}
 
 			// Checkpoint list
@@ -406,7 +421,7 @@ namespace ONI_Together.ServerMode
 			{
 				listPanel.AddChild(new PLabel("Empty")
 				{
-					Text = SM.QUICK_SL_EMPTY,
+					Text = isHost ? (string)SM.QUICK_SL_EMPTY : "主机暂无可用检查点，请等待房主存档（Ctrl+F5）或自动检查点后点击刷新。",
 					TextStyle = PUITuning.Fonts.TextLightStyle,
 					TextAlignment = TextAnchor.MiddleLeft,
 				});
@@ -434,7 +449,7 @@ namespace ONI_Together.ServerMode
 						FlexSize = new Vector2(1f, 0f),
 					});
 					var captured = cp;
-					row.AddChild(MakeButton("Load_" + i, _singleWorldMode ? "回档此星" : (string)SM.QUICK_SL_ROW_LOAD_BUTTON, pink: false, enabled: !QuickCheckpointService.IsReloading, onClick: () =>
+					row.AddChild(MakeButton("Load_" + i, _singleWorldMode ? "回档此星" : (string)SM.QUICK_SL_ROW_LOAD_BUTTON, pink: false, enabled: !QuickCheckpointService.IsReloading && !IsClientRollbackPending, onClick: () =>
 					{
 						_pendingConfirm = captured;
 						_statusNote = null;

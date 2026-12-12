@@ -876,6 +876,7 @@ namespace ONI_Together.SharedUniverse
 			if (!applied)
 			{
 				var target = liveModel.GetOrCreate(worldId, histGlobalTime);
+				target.ActiveSeconds = Math.Max(0.0, histGlobalTime);
 				target.PauseReason = WorldPauseReason.Player;
 				target.PausedSinceGlobalTime = liveNow;
 				target.PendingTimeShiftSeconds = Math.Max(0.0, pendingShiftSeconds);
