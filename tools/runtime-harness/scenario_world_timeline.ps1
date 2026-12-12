@@ -1,4 +1,4 @@
-# End-to-end Protocol 28 test: Per-Planet Independent Pause/Stasis, Independent Planet Timelines,
+﻿# End-to-end Protocol 28 test: Per-Planet Independent Pause/Stasis, Independent Planet Timelines,
 # Paused Planning + PodMail Hold on Paused World, Unfreeze Timestamp Compensation, Secondary Asteroid Claim,
 # Self-Service Single-Planet Independent Rollback (.sav Splice + Reload), and Offline Auto-Freeze.
 param(
@@ -60,6 +60,45 @@ function Wait-Json([string]$Instance, [string]$Command, [string]$File, [scriptbl
         if ((Get-Date) -gt $deadline) { return @{ Ok = $false; Json = $json; Line = $line } }
         Start-Sleep -Seconds 1
     }
+}
+
+function Wait-HostReload([int]$PrevReloadCount, [int]$TimeoutSec = 240) {
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    $logPath = "$script:OniRoot\host\Player.log"
+    $sawDoLoad = $false
+    while ((Get-Date) -lt $deadline) {
+        Assert-OniSingle
+        if (-not $sawDoLoad) {
+            $cnt = Get-HostDoLoadCount
+            if ($cnt -gt $PrevReloadCount) {
+                $sawDoLoad = $true
+                Start-Sleep -Seconds 4
+            }
+        }
+        if ($sawDoLoad) {
+            $s = Invoke-Oni host 'status' 20
+            if ($s -match 'inSession=True.*inGame=True' -and $s -notmatch 'hold=HardSync') {
+                return @{ Ok = $true; Status = $s }
+            }
+        }
+        Start-Sleep -Seconds 1
+    }
+    $last = Invoke-Oni host 'status' 15
+    return @{ Ok = $false; Status = "sawDoLoad=$sawDoLoad $last" }
+}
+function Read-SharedText([string]$Path) {
+    if (-not (Test-Path $Path)) { return '' }
+    try {
+        $fs = [IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite')
+        try {
+            $sr = New-Object IO.StreamReader($fs, [Text.Encoding]::UTF8)
+            return $sr.ReadToEnd()
+        } finally { $fs.Dispose() }
+    } catch { return '' }
+}
+function Get-HostDoLoadCount {
+    $txt = Read-SharedText "$script:OniRoot\host\Player.log"
+    return ([regex]::Matches($txt, '\[QuickSL\] Calling LoadScreen\.DoLoad')).Count
 }
 
 "MODE seed=$Seed colony=$Colony port=$Port"
@@ -127,6 +166,19 @@ try {
     $wpC0 = Invoke-Oni client 'worldpause status' 20
     Check 'PerWorldPause enabled and synced to client' (($wpH0 -match 'enabled=True') -and ($wpC0 -match 'enabled=True')) "H=$wpH0 | C=$wpC0"
 
+    # 1b. Hardcore probe setup on wClient: 10kg @ 340K hot liquid pipe + worn Atmo_Suit at (0,0) + Geyser baseline!
+    $probeSetup = Invoke-Oni host "worldpause probe setup $wClient" 30
+    "PROBE SETUP: $probeSetup"
+    $pipeCell = [int](Get-Field $probeSetup 'pipeCell')
+    $pipeTemp0 = [double](Get-Field $probeSetup 'pipeTemp')
+    $suitCount0 = [int](Get-Field $probeSetup 'suitCount')
+    $suitTime0 = [double](Get-Field $probeSetup 'suitTimeEq')
+    $geyserCount0 = [int](Get-Field $probeSetup 'geyserCount')
+    $geyserShift0 = [double](Get-Field $probeSetup 'geyserShift')
+    Check 'hardcore probe placed 340K hot water pipe & equipped Atmo_Suit on wClient' (
+        $pipeCell -gt 0 -and $pipeTemp0 -gt 330.0 -and $suitCount0 -ge 1
+    ) $probeSetup
+
     # 2. Test A: Client pauses ONLY its own planet wClient while Host's wHost keeps simulating!
     Invoke-Oni client "worldpause pause $wClient" 20 | Out-Null
     $wpH_p = Wait-WorldPause host $wClient $true 15
@@ -137,9 +189,18 @@ try {
     $tClientBefore = (Parse-WorldEntry $wpH_p.Raw $wClient).Time
     $gBefore = [double](Get-Field (Invoke-Oni host 'status' 20) 'time')
 
-    # Run at speed 2 (3x) for 10s while wClient is paused!
+    # Run at speed 2 (3x) for 10s while wClient is paused; trigger RebuildConnections halfway through (Gap #1 stress)!
     Invoke-Oni host 'speed 2' 20 | Out-Null
-    Start-Sleep -Seconds 10
+    Start-Sleep -Seconds 5
+    $rebuildRes = Invoke-Oni host 'worldpause probe rebuild' 20
+    Start-Sleep -Seconds 5
+
+    $probePaused = Invoke-Oni host "worldpause probe check $wClient $pipeCell" 20
+    $pipeTempPaused = [double](Get-Field $probePaused 'pipeTemp')
+    $pipeMassPaused = [double](Get-Field $probePaused 'pipeMass')
+    Check 'paused hot pipe preserved 340K temperature & mass across EndFrame + RebuildConnections (no 0K!)' ([bool](
+        ($rebuildRes -notmatch 'EXCEPTION') -and $pipeMassPaused -gt 9.0 -and $pipeTempPaused -gt 330.0
+    )) "$rebuildRes | $probePaused"
 
     $wpH_after = Invoke-Oni host 'worldpause status' 20
     $gAfter = [double](Get-Field (Invoke-Oni host 'status' 20) 'time')
@@ -156,8 +217,16 @@ try {
     # 2b. Test A2: Save-While-Paused pre-flush (Gap #2) + All-worlds-paused auto-global-pause sync (P0-3) + Host HUD Global Pause (P0-16)!
     $slPausedSave = Invoke-Oni host 'sl save manual' 40
     Check 'Save-While-Paused succeeded without conduit 0K errors' ($slPausedSave -match 'saved cp_manual_') $slPausedSave
-    $hostLogPreFlush = Get-Content "$script:OniRoot\host\Player.log" -Raw -ErrorAction SilentlyContinue
-    Check 'Save-While-Paused flushed paused debt before saving' ($hostLogPreFlush -match "Pre-save flushed \+.*paused debt for w$wClient") "checked host Player.log"
+    $hostLogPreFlush = Read-SharedText "$script:OniRoot\host\Player.log"
+    Check 'Save-While-Paused flushed paused debt before saving' ([bool]($hostLogPreFlush -match "Pre-save flushed \+.*paused debt for w$wClient")) "checked host Player.log"
+
+    $probeAfterSave = Invoke-Oni host "worldpause probe check $wClient $pipeCell" 20
+    $pipeTempSave = [double](Get-Field $probeAfterSave 'pipeTemp')
+    $suitTimeSave = [double](Get-Field $probeAfterSave 'suitTimeEq')
+    $geyserSerSave = [double](Get-Field $probeAfterSave 'geyserSerShift')
+    Check 'Save-While-Paused preserved pipe temp & flushed Atmo_Suit/Geyser persisted timestamps' (
+        $pipeTempSave -gt 330.0 -and ($suitTimeSave -gt ($suitTime0 + 0.005)) -and ($geyserCount0 -eq 0 -or $geyserSerSave -lt ($geyserShift0 - 5.0))
+    ) "before=(suit=$suitTime0,geyser=$geyserShift0) after=$probeAfterSave"
 
     # Pause wHost too so ALL discovered worlds are paused -> autoGlobal=True synced to client, then client resumes its world!
     Invoke-Oni host "worldpause pause $wHost" 20 | Out-Null
@@ -213,9 +282,17 @@ try {
     $mailDelivered = Wait-Json host 'mail m_deliv' 'mail_m_deliv' { param($j) @($j.shipments).Count -eq 0 } 15
     Check 'held PodMail auto-delivered immediately upon planet unfreeze' $mailDelivered.Ok $mailDelivered.Line
 
-    # Verify timestamp shift logged on host
-    $hostLogNow = Get-Content "$script:OniRoot\host\Player.log" -Raw -ErrorAction SilentlyContinue
-    Check 'unfreeze timestamp shift executed for wClient' ($hostLogNow -match "Shifted w$wClient timestamps ") "checked host Player.log"
+    # Verify timestamp shift logged on host AND pipe/suit/geyser stayed intact post-unfreeze
+    $hostLogNow = Read-SharedText "$script:OniRoot\host\Player.log"
+    Check 'unfreeze timestamp shift executed for wClient' ([bool]($hostLogNow -match "Shifted w$wClient timestamps ")) "checked host Player.log"
+    Start-Sleep -Seconds 2
+    $probeResumed = Invoke-Oni host "worldpause probe check $wClient $pipeCell" 20
+    $pipeTempRes = [double](Get-Field $probeResumed 'pipeTemp')
+    $pipeMassRes = [double](Get-Field $probeResumed 'pipeMass')
+    $suitCountRes = [int](Get-Field $probeResumed 'suitCount')
+    Check 'post-unfreeze pipe remained intact (~340K, no burst) & Atmo_Suit stayed equipped' (
+        $pipeMassRes -gt 9.0 -and $pipeTempRes -gt 320.0 -and $suitCountRes -ge 1
+    ) $probeResumed
 
     # 4. Test C: Save checkpoint C0, advance BOTH worlds, then Client triggers Self-Service Single-Planet Rollback of wClient ONLY!
     Start-Sleep -Seconds 2
@@ -224,6 +301,7 @@ try {
     $tClientC0 = (Parse-WorldEntry $wpAtC0 $wClient).Time
     $slSave = Invoke-Oni host 'sl save manual' 40
     Check 'saved baseline manual checkpoint C0' ($slSave -match 'saved cp_manual_') $slSave
+    $c0File = if ($slSave -match '(cp_manual_\S+\.sav)') { $Matches[1] } else { 'latest' }
 
     # Advance both worlds at speed 2 (3x) for 10s so both advance well past C0
     Invoke-Oni host 'speed 2' 20 | Out-Null
@@ -235,15 +313,14 @@ try {
         ($tHostLive - $tHostC0) -gt 6.0 -and ($tClientLive - $tClientC0) -gt 6.0
     ) ("wHost: {0:N1}->{1:N1}, wClient: {2:N1}->{3:N1}" -f $tHostC0, $tHostLive, $tClientC0, $tClientLive)
 
-    # Client triggers self-service single-planet rollback of ONLY wClient to latest (C0)!
-    $rbReq = Invoke-Oni client "sl world $wClient latest" 30
+    # Client triggers self-service single-planet rollback of ONLY wClient to C0!
+    $doLoadBeforeC1 = Get-HostDoLoadCount
+    $rbReq = Invoke-Oni client "sl world $wClient $c0File" 30
     "CLIENT ROLLBACK REQ: $rbReq"
     Check 'client submitted self-service single-planet rollback request' ($rbReq -match 'requested client single-world rollback') $rbReq
 
-    # Wait for host reload + client reconnect!
-    # Wait until host ACTUALLY disconnects/reloads (world wClient becomes paused or time shifts/reload finishes)
-    Start-Sleep -Seconds 10
-    $hBack = Wait-Status host 'inSession=True.*inGame=True' 240
+    # Wait for host to ACTUALLY execute LoadScreen.DoLoad and finish re-hosting, then client reconnect!
+    $hBack = Wait-HostReload $doLoadBeforeC1 240
     Check 'host completed single-world spliced save reload' $hBack.Ok $hBack.Status
     $cBack = Wait-Status client 'client=InGame' 300
     Check 'client auto-reconnected after single-world spliced reload' $cBack.Ok $cBack.Status
@@ -274,18 +351,21 @@ try {
     Start-Sleep -Seconds 6
     $wpBeforeW0Rb = Invoke-Oni host 'worldpause status' 20
     $tClientBeforeW0Rb = (Parse-WorldEntry $wpBeforeW0Rb $wClient).Time
-    $w0Rb = Invoke-Oni host "sl world $wHost latest" 40
-    Check 'host initiated single-world rollback of w0 (World 0)' ($w0Rb -match 'reloading|已开始独立回档') $w0Rb
-    Start-Sleep -Seconds 10
-    $hBackW0 = Wait-Status host 'inSession=True.*inGame=True' 240
+    $doLoadBeforeW0 = Get-HostDoLoadCount
+    $w0Rb = Invoke-Oni host "sl world $wHost $c0File" 40
+    Check 'host initiated single-world rollback of w0 (World 0)' ($w0Rb -match 'splicing|reloading|已开始独立回档') $w0Rb
+    $hBackW0 = Wait-HostReload $doLoadBeforeW0 240
     $cBackW0 = Wait-Status client 'client=InGame' 300
     Start-Sleep -Seconds 4
     $wpAfterW0Rb = Invoke-Oni host 'worldpause status' 20
     $eHostW0 = Parse-WorldEntry $wpAfterW0Rb $wHost
     $eClientW0 = Parse-WorldEntry $wpAfterW0Rb $wClient
     Check 'w0 rollback preserved client live progress and paused w0 cleanly' (
-        $hBackW0.Ok -and $cBackW0.Ok -and $eHostW0.Paused -and ($eClientW0.Time -ge ($tClientBeforeW0Rb - 2.5))
-    ) "afterW0=$wpAfterW0Rb (clientBefore=$tClientBeforeW0Rb)"
+        $hBackW0.Ok -and $cBackW0.Ok -and $eHostW0.Paused -and ($eHostW0.Time -le ($tHostC0 + 2.5)) -and ($eClientW0.Time -ge ($tClientBeforeW0Rb - 2.5))
+    ) "afterW0=$wpAfterW0Rb (hostC0=$tHostC0, clientBefore=$tClientBeforeW0Rb)"
+    $probeAfterW0Rb = Invoke-Oni host "worldpause probe check $wClient $pipeCell" 20
+    $suitCountAfterW0Rb = [int](Get-Field $probeAfterW0Rb 'suitCount')
+    Check 'w0 rollback preserved wClient worn Atmo_Suit at (0,0) (P0-7 verified!)' ($suitCountAfterW0Rb -ge 1) $probeAfterW0Rb
     Invoke-Oni host 'entities p28w0_h' 60 | Out-Null
     Invoke-Oni client 'entities p28w0_c' 60 | Out-Null
     $diffW0 = Invoke-Oni host "entdiff $script:OniRoot\host\harness\entities_p28w0_h.json $script:OniRoot\client\harness\entities_p28w0_c.json p28w0 150" 60

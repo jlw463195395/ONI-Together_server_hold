@@ -466,12 +466,20 @@ namespace ONI_Together.SharedUniverse
 			ResyncFlowConduits(game.liquidConduitFlow, ctm, filterWorlds);
 		}
 
+		public static void SyncNativeConduitFreezeStateForFlow(ConduitFlow flow)
+		{
+			var ctm = Game.Instance?.conduitTemperatureManager;
+			if (ctm == null || flow == null)
+				return;
+			ResyncFlowConduits(flow, ctm, null);
+		}
+
 		private static void ResyncFlowConduits(ConduitFlow flow, ConduitTemperatureManager ctm, HashSet<int> filterWorlds)
 		{
 			var soa = flow?.soaInfo;
-			if (soa == null)
+			if (soa == null || soa.cells == null || soa.temperatureHandles == null)
 				return;
-			int count = soa.NumEntries;
+			int count = Math.Min(soa.NumEntries, Math.Min(soa.cells.Count, soa.temperatureHandles.Count));
 			for (int i = 0; i < count; i++)
 			{
 				int cell = soa.GetCell(i);
@@ -1276,9 +1284,153 @@ namespace ONI_Together.SharedUniverse
 				case "global":
 					RequestWorldOp(WorldPauseOpKind.ToggleGlobalPause, -1);
 					return $"requested ToggleGlobalPause globalPaused={(SpeedControlScreen.Instance != null && SpeedControlScreen.Instance.IsPaused)}";
+				case "probe":
+					return HandleProbeCommand(a);
 				default:
-					return "usage: worldpause [status|pause W|resume W|toggle W|claim W|release W|pauseall|resumeall|global]";
+					return "usage: worldpause [status|pause W|resume W|toggle W|claim W|release W|pauseall|resumeall|global|probe setup|check|rebuild]";
 			}
+		}
+
+		private static string HandleProbeCommand(string[] a)
+		{
+			string action = a.Length > 2 ? a[2].ToLowerInvariant() : "check";
+			int wid = a.Length > 3 && int.TryParse(a[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedWid) ? parsedWid : 0;
+
+			if (action == "rebuild")
+			{
+				Game.Instance?.liquidConduitSystem?.ForceRebuildNetworks();
+				Game.Instance?.liquidConduitSystem?.Update();
+				Game.Instance?.gasConduitSystem?.ForceRebuildNetworks();
+				Game.Instance?.gasConduitSystem?.Update();
+				return "rebuilt liquid+gas conduit connections";
+			}
+
+			if (action == "setup")
+			{
+				var dupes = global::Components.LiveMinionIdentities.GetWorldItems(wid);
+				if (dupes == null || dupes.Count == 0)
+					return $"probe setup failed: no live dupes on w{wid}";
+				var dupe = dupes[0];
+				int baseCell = Grid.PosToCell(dupe.transform.GetPosition());
+				int pipeCell = baseCell;
+				if (!Grid.IsValidCell(pipeCell))
+					return $"probe setup failed: invalid cell on w{wid}";
+
+				// 1. Build 2-cell connected liquid pipe segment and inject 10kg @ 340K Water.
+				var def = Assets.GetBuildingDef("LiquidConduit");
+				if (def != null)
+				{
+					int c2 = Grid.CellRight(pipeCell);
+					var mat = new List<Tag> { SimHashes.IgneousRock.CreateTag() };
+					if (Grid.Objects[pipeCell, (int)ObjectLayer.LiquidConduit] == null)
+						def.Build(pipeCell, Orientation.Neutral, null, mat, 293.15f, playsound: false, GameClock.Instance.GetTime());
+					if (Grid.IsValidCell(c2) && Grid.Objects[c2, (int)ObjectLayer.LiquidConduit] == null)
+						def.Build(c2, Orientation.Neutral, null, mat, 293.15f, playsound: false, GameClock.Instance.GetTime());
+					var sys = Game.Instance.liquidConduitSystem;
+					if (sys != null)
+					{
+						sys.SetConnections(UtilityConnections.Right, pipeCell, is_physical_building: false);
+						if (Grid.IsValidCell(c2))
+							sys.SetConnections(UtilityConnections.Left, c2, is_physical_building: false);
+						sys.ForceRebuildNetworks();
+						sys.Update();
+					}
+					Game.Instance.liquidConduitFlow?.AddElement(pipeCell, SimHashes.Water, 10f, 340f, byte.MaxValue, 0);
+				}
+
+				// 2. Equip a fresh Atmo_Suit onto dupe (lives at (0,0,0) under MinionAssignablesProxy!).
+				// Call ONLY Equipment.Equip(eq) — calling eq.Assign() beforehand double-adds the OxygenBreather gas provider!
+				var suitPrefab = Assets.GetPrefab("Atmo_Suit");
+				bool equipped = false;
+				var equipment = dupe.GetEquipment();
+				if (suitPrefab != null && equipment != null)
+				{
+					bool alreadyWorn = false;
+					if (equipment.Slots != null)
+					{
+						for (int s = 0; s < equipment.Slots.Count; s++)
+						{
+							var existing = equipment.Slots[s]?.assignable;
+							if (existing != null && existing.TryGetComponent<Durability>(out var exDur) && exDur.isEquipped)
+							{
+								alreadyWorn = true;
+								equipped = true;
+								break;
+							}
+						}
+					}
+					if (!alreadyWorn)
+					{
+						var suitGo = Util.KInstantiate(suitPrefab, dupe.transform.GetPosition());
+						suitGo.SetActive(true);
+						var eq = suitGo.GetComponent<Equippable>();
+						if (eq != null)
+						{
+							equipment.Equip(eq);
+							equipped = eq.isEquipped;
+						}
+					}
+				}
+
+				// 3. Ensure at least one Geyser exists on wid so Save-While-Paused & unfreeze shift verify Geyser.serializedTimeShift.
+				var geysers = global::Components.Geysers.GetItems(wid);
+				if (geysers == null || geysers.Count == 0)
+				{
+					var geyserPrefab = Assets.GetPrefab("GeyserGeneric_steam") ?? Assets.GetPrefab("GeyserGeneric_hot_water");
+					int gCell = Grid.CellLeft(pipeCell);
+					if (geyserPrefab != null && Grid.IsValidCell(gCell))
+					{
+						var gGo = Util.KInstantiate(geyserPrefab, Grid.CellToPosCBC(gCell, Grid.SceneLayer.BuildingBack));
+						gGo.SetActive(true);
+					}
+				}
+				return string.Format(CultureInfo.InvariantCulture, "probe setup w{0} pipeCell={1} suitEquipped={2} {3}", wid, pipeCell, equipped, DescribeWorldProbe(wid, pipeCell));
+			}
+
+			int checkCell = a.Length > 4 && int.TryParse(a[4], NumberStyles.Integer, CultureInfo.InvariantCulture, out int pc) ? pc : -1;
+			return DescribeWorldProbe(wid, checkCell);
+		}
+
+		private static string DescribeWorldProbe(int wid, int pipeCell)
+		{
+			float pipeMass = -1f, pipeTemp = -1f;
+			if (pipeCell >= 0 && Grid.IsValidCell(pipeCell) && Game.Instance?.liquidConduitFlow != null)
+			{
+				var c = Game.Instance.liquidConduitFlow.GetContents(pipeCell);
+				pipeMass = c.mass;
+				pipeTemp = c.temperature;
+			}
+
+			int suitCount = 0;
+			float suitTimeEq = -1f;
+			var dupes = global::Components.LiveMinionIdentities.GetWorldItems(wid);
+			if (dupes != null)
+			{
+				for (int i = 0; i < dupes.Count; i++)
+				{
+					var eq = dupes[i]?.GetEquipment();
+					if (eq?.Slots == null) continue;
+					for (int s = 0; s < eq.Slots.Count; s++)
+					{
+						var a = eq.Slots[s]?.assignable;
+						if (a != null && a.TryGetComponent<Durability>(out var d) && d.isEquipped)
+						{
+							suitCount++;
+							if (suitTimeEq < 0f) suitTimeEq = d.TimeEquipped;
+						}
+					}
+				}
+			}
+
+			var geysers = global::Components.Geysers.GetItems(wid);
+			int geyserCount = geysers != null ? geysers.Count : 0;
+			float geyserShift = geyserCount > 0 && geysers[0] != null ? geysers[0].timeShift : 0f;
+			float geyserSerShift = geyserCount > 0 && geysers[0] != null ? geysers[0].serializedTimeShift : 0f;
+
+			return string.Format(
+				CultureInfo.InvariantCulture,
+				"w={0} pipeCell={1} pipeMass={2:F2} pipeTemp={3:F2} suitCount={4} suitTimeEq={5:F4} geyserCount={6} geyserShift={7:F2} geyserSerShift={8:F2}",
+				wid, pipeCell, pipeMass, pipeTemp, suitCount, suitTimeEq, geyserCount, geyserShift, geyserSerShift);
 		}
 	}
 }

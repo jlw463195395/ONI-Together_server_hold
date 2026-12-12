@@ -318,7 +318,7 @@ namespace ONI_Together.SharedUniverse
 					return true;
 				var ci = __instance.conduitInfo[hIdx];
 				var flow = Conduit.GetFlowManager(ci.type);
-				if (flow == null || ci.idx < 0 || ci.idx >= flow.soaInfo.NumEntries)
+				if (flow?.soaInfo?.cells == null || ci.idx < 0 || ci.idx >= flow.soaInfo.cells.Count)
 					return true;
 
 				int cell = flow.soaInfo.GetCell(ci.idx);
@@ -334,26 +334,16 @@ namespace ONI_Together.SharedUniverse
 			}
 		}
 
-		[HarmonyPatch(typeof(ConduitTemperatureManager), nameof(ConduitTemperatureManager.Allocate))]
-		internal static class ConduitTemperatureManager_Allocate_Patch
+		[HarmonyPatch(typeof(ConduitFlow), nameof(ConduitFlow.RebuildConnections))]
+		internal static class ConduitFlow_RebuildConnections_Patch
 		{
-			private static void Postfix(
-				ConduitTemperatureManager __instance,
-				ConduitType conduit_type,
-				int conduit_idx,
-				ref ConduitFlow.ConduitContents contents,
-				HandleVector<int>.Handle __result)
+			private static void Postfix(ConduitFlow __instance)
 			{
-				if (!WorldTimelineService.HasAnyPausedWorld || __instance == null || !__result.IsValid() || contents.mass <= 0f)
+				// SOAInfo.AddConduit invokes ConduitTemperatureManager.Allocate BEFORE cells.Add(cell),
+				// so re-apply native SimDLL mass=0 freeze cleanly AFTER RebuildConnections finishes populating SOAInfo.
+				if (!WorldTimelineService.HasAnyPausedWorld || __instance == null)
 					return;
-				var flow = Conduit.GetFlowManager(conduit_type);
-				if (flow == null || conduit_idx < 0 || conduit_idx >= flow.soaInfo.NumEntries)
-					return;
-				int cell = flow.soaInfo.GetCell(conduit_idx);
-				if (WorldTimelineService.IsCellPaused(cell))
-				{
-					ConduitTemperatureManager.ConduitTemperatureManager_Set(__result.index, contents.temperature, 0f, (int)contents.element);
-				}
+				WorldTimelineService.SyncNativeConduitFreezeStateForFlow(__instance);
 			}
 		}
 
@@ -519,7 +509,7 @@ namespace ONI_Together.SharedUniverse
 						continue;
 					var ci = ctm.conduitInfo[hIdx];
 					var flow = Conduit.GetFlowManager(ci.type);
-					if (flow == null || ci.idx < 0 || ci.idx >= flow.soaInfo.NumEntries)
+					if (flow?.soaInfo?.cells == null || ci.idx < 0 || ci.idx >= flow.soaInfo.cells.Count)
 						continue;
 					int cell = flow.soaInfo.GetCell(ci.idx);
 					if (WorldTimelineService.IsCellPaused(cell))
