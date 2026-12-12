@@ -23,6 +23,16 @@ internal static class Protocol28WorldTimelineTests
         ("P28: SingleWorldSaveSplicer deduplicates colliding KPrefabID InstanceIDs & remaps proxy", InstanceIdCollisionDeduplication),
         ("P28: SingleWorldSaveSplicer splices SolidConduitSerializer conveyor items by world cell", SolidConduitSerializerCellSplice),
         ("P28: Zlib compress/decompress + Adler32 round-trip", ZlibRoundTrip),
+        ("P28: Save-While-Paused flush prevents 2x shift overshoot and syncs to client", SaveWhilePausedFlushAndClientSync),
+        ("P28: Snapshot preserves PendingTimeShiftSeconds, AutoGlobalPause, and diff-gates secondary claims", SnapshotPreservesPendingShiftAndDiffGates),
+        ("P28: Worn Equippable at (0,0) pairs by assignee_identityRef across w0/w1 rollback + remaps ID", WornEquippableAtOriginPairedAndRemapped),
+        ("P28: StoredMinionIdentity at (0,0) pairs via MinionStorage & blocks cross-world move", StoredMinionIdentityPairedByMinionStorage),
+        ("P28: Starmap ClusterGridEntity & (0,0,0) singletons survive w0 rollback intact", StarmapEntitiesSurviveW0Rollback),
+        ("P28: Docked rocket symmetric in T0 & T1 allows rollback; RoboPilotModule change blocks rollback", DockedRocketSymmetricAllowedAndRetrofitBlocked),
+        ("P28: Two-pass SimCellOccupier & StickerBomb/UnderConstruction KSAV group ordering", TwoPassSimCellOccupierGroupOrdering),
+        ("P28: Inline Storage InstanceID deduplication, OutputMaxInstanceId & PodMail conflict guard", InlineStorageDedupAndPodMailConflict),
+        ("P28: Strict MergeDirectories rejects mismatched schema bytes", StrictMergeDirectoriesRejectsSchemaDrift),
+        ("P28: Chunked Adler-32 (>16KB) matches & ZlibDecompress rejects corrupted checksum", ChunkedAdler32AndCorruptChecksumRejected),
     };
 
     private static void PerPlanetPauseAdvancesOnlyUnpausedWorlds()
@@ -374,6 +384,315 @@ internal static class Protocol28WorldTimelineTests
             AssertEqual(input[i], roundtrip[i]);
     }
 
+    private static void SaveWhilePausedFlushAndClientSync()
+    {
+        var host = new WorldTimelineModel();
+        var client = new WorldTimelineModel();
+        host.EnsureWorlds(new[] { 0, 1 }, 100.0);
+        host.PauseWorld(1, WorldPauseReason.Player, globalTime: 100.0);
+        client.ApplySnapshot(host.BuildSnapshot(true, 100.0, false));
+
+        // Save while paused at T=200 -> flushes 100s accrued pause debt and advances PausedSinceGlobalTime to 200
+        var flushed = host.FlushPausedWorldsAtSave(200.0);
+        AssertEqual(1, flushed.Count);
+        AssertEqual(1, flushed[0].WorldId);
+        AssertTrue(Math.Abs(flushed[0].AccruedSeconds - 100.0) < 1e-6);
+
+        // Client receives post-save snapshot while still paused -> sees exact 100s flushedWhilePaused!
+        var resumedMid = client.ApplySnapshot(host.BuildSnapshot(true, 200.0, false), out var clientFlushed, out _, out _);
+        AssertEqual(0, resumedMid.Count);
+        AssertEqual(1, clientFlushed.Count);
+        AssertTrue(Math.Abs(clientFlushed[0].AccruedSeconds - 100.0) < 1e-6);
+
+        // Resume at T=210 -> both Host and Client shift ONLY the remaining 10s (total 110s, zero 2x overshoot!)
+        AssertTrue(host.ResumeWorld(1, WorldPauseReason.Player, 210.0, out double hostRem));
+        AssertTrue(Math.Abs(hostRem - 10.0) < 1e-6);
+        var resumedEnd = client.ApplySnapshot(host.BuildSnapshot(true, 210.0, false), out var clientFlushed2, out _, out _);
+        AssertEqual(0, clientFlushed2.Count);
+        AssertEqual(1, resumedEnd.Count);
+        AssertTrue(Math.Abs(resumedEnd[0].ShiftSeconds - 10.0) < 1e-6);
+    }
+
+    private static void SnapshotPreservesPendingShiftAndDiffGates()
+    {
+        var host = new WorldTimelineModel();
+        host.EnsureWorlds(new[] { 0, 1 }, 500.0);
+        host.PauseWorld(0, WorldPauseReason.Player, 500.0);
+        host.PauseWorld(1, WorldPauseReason.Player, 500.0);
+
+        var snap = host.BuildSnapshot(true, 500.0, autoGlobalPauseFromAllWorlds: true);
+        byte[] wire;
+        using (var ms = new MemoryStream())
+        using (var w = new BinaryWriter(ms))
+        {
+            snap.Write(w);
+            wire = ms.ToArray();
+        }
+        WorldTimelineSnapshot decoded;
+        using (var ms = new MemoryStream(wire))
+        using (var r = new BinaryReader(ms))
+            decoded = WorldTimelineSnapshot.Read(r);
+        AssertTrue(decoded.AutoGlobalPauseFromAllWorlds);
+
+        var client = new WorldTimelineModel();
+        client.GetOrCreate(1, 300.0).PendingTimeShiftSeconds = 42.5;
+        client.ApplySnapshot(decoded, out _, out bool secChanged1, out bool stateChanged1);
+        AssertFalse(secChanged1);
+        AssertTrue(stateChanged1);
+        AssertTrue(client.TryGetEntry(1, out var c1) && Math.Abs(c1!.PendingTimeShiftSeconds - 42.5) < 1e-6, "PendingTimeShiftSeconds must survive host snapshot");
+
+        // Identical heartbeat snapshot -> zero secondaryClaimsChanged & zero pauseOrCycleChanged (prevents 2s rescan storm!)
+        client.ApplySnapshot(decoded, out _, out bool secChanged2, out bool stateChanged2);
+        AssertFalse(secChanged2);
+        AssertFalse(stateChanged2);
+
+        // Secondary claim added -> secondaryClaimsChanged flips true
+        host.SecondaryClaims.TryClaim("steam:76561198000000099", 4, false, false, out _);
+        client.ApplySnapshot(host.BuildSnapshot(true, 500.0, true), out _, out bool secChanged3, out _);
+        AssertTrue(secChanged3);
+    }
+
+    private static void WornEquippableAtOriginPairedAndRemapped()
+    {
+        var w0 = new WorldRect(0, 0, 0, 8, 8);
+        var w1 = new WorldRect(1, 8, 0, 8, 8);
+
+        // Both worn suits sit at (0,0) under their MinionAssignablesProxy (just like real ONI!)
+        byte[] histBytes = BuildSyntheticSave(16, 8, 10, 20, entities: new[]
+        {
+            MakeDupe("Minion", 2f, 2f, dupeId: 5001),
+            MakeProxy(proxyId: 6001, targetDupeId: 5001),
+            MakeWornEquippable("Atmo_Suit", suitId: 7001, proxyId: 6001),
+            MakeDupe("Minion", 10f, 2f, dupeId: 5002),
+            MakeProxy(proxyId: 6002, targetDupeId: 5002),
+            MakeWornEquippable("Atmo_Suit", suitId: 7002, proxyId: 6002),
+        });
+        // On Live, World 1 got a brand-new worn suit 7003 (on dupe 5002), while World 0 lost suit 7001.
+        byte[] liveBytes = BuildSyntheticSave(16, 8, 11, 22, entities: new[]
+        {
+            MakeDupe("Minion", 2f, 2f, dupeId: 5001),
+            MakeProxy(proxyId: 6001, targetDupeId: 5001),
+            MakeDupe("Minion", 10f, 2f, dupeId: 5002),
+            MakeProxy(proxyId: 6002, targetDupeId: 5002),
+            MakeWornEquippable("Atmo_Suit", suitId: 7003, proxyId: 6002),
+        });
+
+        // Rollback ONLY World 0 -> World 0 regains suit 7001, AND World 1 KEEPS its live suit 7003 (not deleted by w0 rect!)
+        var resW0 = SingleWorldSaveSplicer.Splice(liveBytes, histBytes, new SingleWorldSpliceOptions { TargetWorld = w0 });
+        AssertTrue(resW0.Success, resW0.Error);
+        var outW0 = SingleWorldSaveSplicer.Parse(resW0.OutputSaveBytes);
+        var suitsW0 = outW0.Ksav.Groups.Find(g => g.PrefabTag == "Atmo_Suit")!.Records;
+        AssertEqual(2, suitsW0.Count);
+
+        // Rollback ONLY World 1 -> World 1 reverts from suit 7003 back to historical suit 7002!
+        var resW1 = SingleWorldSaveSplicer.Splice(liveBytes, histBytes, new SingleWorldSpliceOptions { TargetWorld = w1 });
+        AssertTrue(resW1.Success, resW1.Error);
+        var outW1 = SingleWorldSaveSplicer.Parse(resW1.OutputSaveBytes);
+        var suitsW1 = outW1.Ksav.Groups.Find(g => g.PrefabTag == "Atmo_Suit")!.Records;
+        AssertEqual(1, suitsW1.Count);
+        suitsW1[0].TryReadKPrefabInstanceId(out int keptSuitId);
+        AssertEqual(7002, keptSuitId);
+    }
+
+    private static void StoredMinionIdentityPairedByMinionStorage()
+    {
+        var w0 = new WorldRect(0, 0, 0, 8, 8);
+
+        // StoredMinionIdentity 8100 lives at (0,0), owned by MinionStorage on World 1 (x=10,y=2)!
+        byte[] histBytes = BuildSyntheticSave(16, 8, 10, 20, entities: new[]
+        {
+            MakeMinionStorage("CryoTank", 10f, 2f, id: 8000, storedId: 8100),
+            MakeStoredMinion(8100),
+            MakeProxy(8101, 8100),
+        });
+        byte[] liveBytes = BuildSyntheticSave(16, 8, 11, 22, entities: new[]
+        {
+            MakeMinionStorage("CryoTank", 10f, 2f, id: 8000, storedId: 8100),
+            MakeStoredMinion(8100),
+            MakeProxy(8101, 8100),
+        });
+
+        List<int> FakeReader(byte[] dir, byte[] raw) => raw.Length >= 4 ? new List<int> { BitConverter.ToInt32(raw, 0) } : new List<int>();
+
+        // Rolling back World 0 MUST keep World 1's StoredMinionIdentity 8100 & proxy 8101 untouched!
+        var res = SingleWorldSaveSplicer.Splice(liveBytes, histBytes, new SingleWorldSpliceOptions
+        {
+            TargetWorld = w0,
+            ReadMinionStorageTargetIds = FakeReader,
+        });
+        AssertTrue(res.Success, res.Error);
+        var outDoc = SingleWorldSaveSplicer.Parse(res.OutputSaveBytes);
+        AssertEqual(1, outDoc.Ksav.Groups.Find(g => g.PrefabTag == "StoredMinion")!.Records.Count);
+        AssertEqual(1, outDoc.Ksav.Groups.Find(g => g.PrefabTag == "MinionAssignablesProxy")!.Records.Count);
+
+        // If StoredMinion 8100 moved from World 1 (T0) into World 0's MinionStorage (T1) -> MUST block rollback!
+        byte[] movedLive = BuildSyntheticSave(16, 8, 11, 22, entities: new[]
+        {
+            MakeMinionStorage("CryoTank", 2f, 2f, id: 8000, storedId: 8100),
+            MakeStoredMinion(8100),
+            MakeProxy(8101, 8100),
+        });
+        var blocked = SingleWorldSaveSplicer.Splice(movedLive, histBytes, new SingleWorldSpliceOptions
+        {
+            TargetWorld = w0,
+            ReadMinionStorageTargetIds = FakeReader,
+        });
+        AssertFalse(blocked.Success);
+    }
+
+    private static void StarmapEntitiesSurviveW0Rollback()
+    {
+        var w0 = new WorldRect(0, 0, 0, 8, 8);
+        byte[] histBytes = BuildSyntheticSave(16, 8, 10, 20, entities: Array.Empty<SaveLoadRootRecord>());
+        var modMgr = new SaveLoadRootRecord
+        {
+            PrefabTag = "ThirdPartyModManager",
+            PosX = 0f, PosY = 0f, PosZ = 0f,
+            RotW = 1f, ScaleX = 1f, ScaleY = 1f, ScaleZ = 1f,
+            Components = new List<SaveComponentBlob>
+            {
+                new SaveComponentBlob { TypeName = "KPrefabID", RawBytes = BitConverter.GetBytes(9104) },
+            },
+        };
+        byte[] liveBytes = BuildSyntheticSave(16, 8, 11, 22, entities: new[]
+        {
+            MakeEntity("HarvestableSpacePOI_OrganicMassField", 0f, 0f, 9101),
+            MakeEntity("ClusterMapMeteorShower_Standard", 0f, 0f, 9102),
+            MakeEntity("RailGunPayload", 0f, 0f, 9103),
+            modMgr,
+        });
+
+        var res = SingleWorldSaveSplicer.Splice(liveBytes, histBytes, new SingleWorldSpliceOptions { TargetWorld = w0 });
+        AssertTrue(res.Success, res.Error);
+        var outDoc = SingleWorldSaveSplicer.Parse(res.OutputSaveBytes);
+        AssertTrue(outDoc.Ksav.Groups.Find(g => g.PrefabTag == "HarvestableSpacePOI_OrganicMassField") != null);
+        AssertTrue(outDoc.Ksav.Groups.Find(g => g.PrefabTag == "ClusterMapMeteorShower_Standard") != null);
+        AssertTrue(outDoc.Ksav.Groups.Find(g => g.PrefabTag == "RailGunPayload") != null);
+        AssertTrue(outDoc.Ksav.Groups.Find(g => g.PrefabTag == "ThirdPartyModManager") != null);
+    }
+
+    private static void DockedRocketSymmetricAllowedAndRetrofitBlocked()
+    {
+        var w0 = new WorldRect(0, 0, 0, 8, 8);
+        byte[] histBytes = BuildSyntheticSave(16, 8, 10, 20, entities: new[]
+        {
+            MakeRocketDoor("HabitatModuleMedium", 3f, 3f, id: 8001, targetWorldId: 7),
+        });
+        byte[] liveSame = BuildSyntheticSave(16, 8, 11, 22, entities: new[]
+        {
+            MakeRocketDoor("HabitatModuleMedium", 3f, 3f, id: 8001, targetWorldId: 7),
+        });
+
+        // Same rocket docked at T0 and T1 -> MUST succeed (no false positive!)
+        var ok = SingleWorldSaveSplicer.Splice(liveSame, histBytes, new SingleWorldSpliceOptions { TargetWorld = w0 });
+        AssertTrue(ok.Success, ok.Error);
+
+        // Adding a RoboPilotModule to the rocket between T0 and T1 -> MUST block!
+        var robo = MakeEntity("RoboPilotModule", 3f, 5f, 8002);
+        robo.Components.Add(new SaveComponentBlob { TypeName = "RoboPilotModule", RawBytes = new byte[4] });
+        byte[] liveRetrofit = BuildSyntheticSave(16, 8, 11, 22, entities: new[]
+        {
+            MakeRocketDoor("HabitatModuleMedium", 3f, 3f, id: 8001, targetWorldId: 7),
+            robo,
+        });
+        var blocked = SingleWorldSaveSplicer.Splice(liveRetrofit, histBytes, new SingleWorldSpliceOptions { TargetWorld = w0 });
+        AssertFalse(blocked.Success);
+    }
+
+    private static void TwoPassSimCellOccupierGroupOrdering()
+    {
+        var w0 = new WorldRect(0, 0, 0, 8, 8);
+        byte[] save = BuildSyntheticSave(16, 8, 10, 20, entities: new[]
+        {
+            MakeEntity("TileUnderConstruction", 10f, 2f, 101),
+            MakeEntity("StickerBomb", 10f, 3f, 102),
+            MakeEntity("StorageLocker", 10f, 4f, 103),
+            MakeEntity("Tile", 2f, 2f, 104),
+        });
+
+        var res = SingleWorldSaveSplicer.Splice(save, save, new SingleWorldSpliceOptions
+        {
+            TargetWorld = w0,
+            IsSimCellOccupierPrefab = tag => tag == "Tile",
+        });
+        AssertTrue(res.Success, res.Error);
+        var outDoc = SingleWorldSaveSplicer.Parse(res.OutputSaveBytes);
+        AssertEqual("SaveGame", outDoc.Ksav.Groups[0].PrefabTag);
+        AssertEqual("Tile", outDoc.Ksav.Groups[1].PrefabTag);
+        int idxLocker = outDoc.Ksav.Groups.FindIndex(g => g.PrefabTag == "StorageLocker");
+        int idxSticker = outDoc.Ksav.Groups.FindIndex(g => g.PrefabTag == "StickerBomb");
+        int idxUnder = outDoc.Ksav.Groups.FindIndex(g => g.PrefabTag == "TileUnderConstruction");
+        AssertTrue(idxLocker < idxSticker && idxSticker < idxUnder, $"Expected Locker < StickerBomb < UnderConstruction, got {idxLocker},{idxSticker},{idxUnder}");
+    }
+
+    private static void InlineStorageDedupAndPodMailConflict()
+    {
+        var w0 = new WorldRect(0, 0, 0, 8, 8);
+        // Live World 1 has a locker containing inline item ID=9500; Hist World 0 ALSO has a locker containing inline item ID=9500!
+        byte[] liveBytes = BuildSyntheticSave(16, 8, 11, 22, entities: new[]
+        {
+            MakeEntityWithInlineStorage("StorageLocker", 10f, 2f, lockerId: 3001, storedItemId: 9500),
+        });
+        byte[] histBytes = BuildSyntheticSave(16, 8, 10, 20, entities: new[]
+        {
+            MakeEntityWithInlineStorage("StorageLocker", 2f, 2f, lockerId: 3002, storedItemId: 9500),
+        });
+
+        // 1. PodMail conflict validator blocks when conflict returned
+        var mailBlocked = SingleWorldSaveSplicer.Splice(liveBytes, histBytes, new SingleWorldSpliceOptions
+        {
+            TargetWorld = w0,
+            ValidatePodMailConflict = (_, __, ___, ____, wid) => $"mail in flight for w{wid}",
+        });
+        AssertFalse(mailBlocked.Success);
+
+        // 2. Without mail conflict, inline stored item ID=9500 is deduplicated and OutputMaxInstanceId >= 100001!
+        var res = SingleWorldSaveSplicer.Splice(liveBytes, histBytes, new SingleWorldSpliceOptions { TargetWorld = w0 });
+        AssertTrue(res.Success, res.Error);
+        AssertEqual(1, res.DeduplicatedInstanceIds);
+        AssertTrue(res.OutputMaxInstanceId >= 100001);
+    }
+
+    private static void StrictMergeDirectoriesRejectsSchemaDrift()
+    {
+        var t1 = MakeMinimalTemplate("MyComp");
+        var t2 = new KSerializationTemplateEntry { TypeName = "MyComp", RawBytes = new byte[] { 1, 2, 3, 4 } };
+        bool threw = false;
+        try
+        {
+            SingleWorldSaveSplicer.MergeDirectories(new[] { t1 }, new[] { t2 }, strictSchemaCheck: true);
+        }
+        catch (InvalidDataException)
+        {
+            threw = true;
+        }
+        AssertTrue(threw, "Strict MergeDirectories must reject mismatched template bytes");
+    }
+
+    private static void ChunkedAdler32AndCorruptChecksumRejected()
+    {
+        // >16 KB payload crosses RFC 1950 NMAX=5552 multiple times
+        byte[] big = new byte[20000];
+        for (int i = 0; i < big.Length; i++)
+            big[i] = (byte)((i * 31 + 17) & 0xFF);
+        byte[] compressed = SingleWorldSaveSplicer.ZlibCompress(big);
+        byte[] roundtrip = SingleWorldSaveSplicer.ZlibDecompress(compressed, 0, compressed.Length);
+        AssertEqual(big.Length, roundtrip.Length);
+
+        // Flip trailing Adler-32 byte -> MUST throw InvalidDataException!
+        compressed[compressed.Length - 1] ^= 0xFF;
+        bool threw = false;
+        try
+        {
+            SingleWorldSaveSplicer.ZlibDecompress(compressed, 0, compressed.Length);
+        }
+        catch (InvalidDataException)
+        {
+            threw = true;
+        }
+        AssertTrue(threw, "ZlibDecompress must reject corrupted Adler-32 trailer");
+    }
+
     // ---- Synthetic .sav test builders ----
 
     private static byte[] BuildSyntheticSave(int gridW, int gridH, int fillW0Elem, int fillW1Elem, SaveLoadRootRecord[] entities)
@@ -471,6 +790,7 @@ internal static class Protocol28WorldTimelineTests
         Components = new List<SaveComponentBlob>
         {
             new SaveComponentBlob { TypeName = "KPrefabID", RawBytes = BitConverter.GetBytes(id) },
+            new SaveComponentBlob { TypeName = "PrimaryElement", RawBytes = new byte[4] },
         },
     };
 
@@ -483,15 +803,63 @@ internal static class Protocol28WorldTimelineTests
 
     private static SaveLoadRootRecord MakeProxy(int proxyId, int targetDupeId)
     {
-        var r = MakeEntity("MinionAssignablesProxy", -50f, -50f, proxyId);
+        // Real ONI places ALL MinionAssignablesProxy records at (0.0, 0.0)!
+        var r = MakeEntity("MinionAssignablesProxy", 0f, 0f, proxyId);
         r.Components.Add(new SaveComponentBlob { TypeName = "MinionAssignablesProxy", RawBytes = BitConverter.GetBytes(targetDupeId) });
         return r;
     }
 
-    private static SaveLoadRootRecord MakeRocketDoor(string tag, float x, float y, int id)
+    private static SaveLoadRootRecord MakeWornEquippable(string tag, int suitId, int proxyId)
+    {
+        // Real ONI places worn Equippable gear at (0.0, 0.0) with Equippable blob = [3 bools][int32 refLen=4][int32 proxyId]
+        var r = MakeEntity(tag, 0f, 0f, suitId);
+        byte[] eq = new byte[11];
+        eq[0] = 1; // isEquipped
+        Buffer.BlockCopy(BitConverter.GetBytes(4), 0, eq, 3, 4);
+        Buffer.BlockCopy(BitConverter.GetBytes(proxyId), 0, eq, 7, 4);
+        r.Components.Add(new SaveComponentBlob { TypeName = "Equippable", RawBytes = eq });
+        return r;
+    }
+
+    private static SaveLoadRootRecord MakeMinionStorage(string tag, float x, float y, int id, int storedId)
     {
         var r = MakeEntity(tag, x, y, id);
-        r.Components.Add(new SaveComponentBlob { TypeName = "ClustercraftExteriorDoor", RawBytes = new byte[4] });
+        r.Components.Add(new SaveComponentBlob { TypeName = "MinionStorage", RawBytes = BitConverter.GetBytes(storedId) });
+        return r;
+    }
+
+    private static SaveLoadRootRecord MakeStoredMinion(int storedId)
+    {
+        var r = MakeEntity("StoredMinion", 0f, 0f, storedId);
+        r.Components.Add(new SaveComponentBlob { TypeName = "StoredMinionIdentity", RawBytes = new byte[4] });
+        return r;
+    }
+
+    private static SaveLoadRootRecord MakeEntityWithInlineStorage(string tag, float x, float y, int lockerId, int storedItemId)
+    {
+        var r = MakeEntity(tag, x, y, lockerId);
+        using var ms = new MemoryStream();
+        using var w = new BinaryWriter(ms, Encoding.UTF8);
+        w.Write(new byte[10]); // 10-byte Storage+Workable KSerialization header
+        w.Write(1);            // 1 inline item
+        SingleWorldSaveSplicer.WriteKleiString(w, "SandStone");
+        w.Write(0f); w.Write(0f); w.Write(0f);
+        w.Write(0f); w.Write(0f); w.Write(0f); w.Write(1f);
+        w.Write(1f); w.Write(1f); w.Write(1f);
+        w.Write((byte)0);
+        w.Write(1);
+        SingleWorldSaveSplicer.WriteKleiString(w, "KPrefabID");
+        w.Write(4);
+        w.Write(storedItemId);
+        w.Flush();
+        r.Components.Add(new SaveComponentBlob { TypeName = "Storage", RawBytes = ms.ToArray() });
+        return r;
+    }
+
+    private static SaveLoadRootRecord MakeRocketDoor(string tag, float x, float y, int id, int targetWorldId = 7)
+    {
+        var r = MakeEntity(tag, x, y, id);
+        r.Components.Add(new SaveComponentBlob { TypeName = "ClustercraftExteriorDoor", RawBytes = BitConverter.GetBytes(targetWorldId) });
         return r;
     }
 

@@ -24,15 +24,15 @@ namespace ONI_Together.SharedUniverse
 	{
 		public static PodMailState Instance { get; private set; }
 
-		[Serialize] private int dataVersion;
-		[Serialize] private int nextId;
-		[Serialize] private List<int> ids = new List<int>();
-		[Serialize] private List<int> fromWorlds = new List<int>();
-		[Serialize] private List<int> toWorlds = new List<int>();
-		[Serialize] private List<float> dispatchedAt = new List<float>();
-		[Serialize] private List<float> arriveAt = new List<float>();
-		[Serialize] private List<int> itemCounts = new List<int>();
-		[Serialize] private List<int> itemIds = new List<int>();
+		[Serialize] internal int dataVersion;
+		[Serialize] internal int nextId;
+		[Serialize] internal List<int> ids = new List<int>();
+		[Serialize] internal List<int> fromWorlds = new List<int>();
+		[Serialize] internal List<int> toWorlds = new List<int>();
+		[Serialize] internal List<float> dispatchedAt = new List<float>();
+		[Serialize] internal List<float> arriveAt = new List<float>();
+		[Serialize] internal List<int> itemCounts = new List<int>();
+		[Serialize] internal List<int> itemIds = new List<int>();
 
 		private MailSaveData _saved;
 		private bool _resolved;
@@ -87,6 +87,8 @@ namespace ONI_Together.SharedUniverse
 		[System.Runtime.Serialization.OnDeserialized]
 		private void OnDeserialized()
 		{
+			if (SingleWorldRollbackService.IsSplicingSave)
+				return;
 			_saved = new MailSaveData
 			{
 				Version = dataVersion,
@@ -104,6 +106,8 @@ namespace ONI_Together.SharedUniverse
 		[System.Runtime.Serialization.OnSerializing]
 		private void OnSerializing()
 		{
+			if (SingleWorldRollbackService.IsSplicingSave)
+				return;
 			// A client's copy of the save, or a save written before mail resolved: keep what was loaded.
 			if (!_resolved || !IsAuthority)
 				return;

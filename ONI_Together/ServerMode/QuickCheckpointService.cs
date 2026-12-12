@@ -121,9 +121,11 @@ namespace ONI_Together.ServerMode
 				string fileName = QuickCheckpointRules.FormatFileName(kind, now, cycle, pct);
 				string fullPath = Path.Combine(dir, fileName);
 
-				// Handle same-second back-to-back saves cleanly.
-				if (File.Exists(fullPath))
+				// Handle same-second back-to-back saves cleanly (looping so 3+ saves in 1s never overwrite).
+				int bumpGuard = 0;
+				while (File.Exists(fullPath) && bumpGuard < 120)
 				{
+					bumpGuard++;
 					now = now.AddSeconds(1);
 					fileName = QuickCheckpointRules.FormatFileName(kind, now, cycle, pct);
 					fullPath = Path.Combine(dir, fileName);

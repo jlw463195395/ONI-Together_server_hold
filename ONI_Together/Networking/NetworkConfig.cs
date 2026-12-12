@@ -130,6 +130,9 @@ namespace ONI_Together.Networking
         {
             ONI_Together.ServerMode.MultiplayerPauseHold.OnSessionEnded();
             ONI_Together.ServerMode.QuickCheckpointService.OnSessionEnded();
+            ONI_Together.ServerMode.QuickCheckpointScreen.OnSessionEnded();
+            ONI_Together.SharedUniverse.WorldTimelineService.ResetRuntimeCaches();
+            ONI_Together.SharedUniverse.WorldTimelineUi.DestroyUi();
             GameClient.CancelHostReloadWait();
             GameClient.IsHardSyncInProgress = false;
 

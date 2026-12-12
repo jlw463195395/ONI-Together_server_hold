@@ -416,6 +416,36 @@ namespace Shared.SharedUniverse
             return delta > 0.0 ? delta : 0.0;
         }
 
+        /// <summary>
+        /// Flushes accrued pause duration for all currently paused worlds right before a save so persisted
+        /// timestamps (Geyser.serializedTimeShift, Durability, RecreationTimeMonitor, etc.) stay aligned with
+        /// <paramref name="globalTime"/> if this save is reloaded later while still paused.
+        /// Advances <see cref="WorldTimelineEntry.PausedSinceGlobalTime"/> to <paramref name="globalTime"/> and
+        /// adds the accrued delta to <see cref="WorldTimelineEntry.TotalPausedSeconds"/>.
+        /// </summary>
+        public List<(int WorldId, double AccruedSeconds)> FlushPausedWorldsAtSave(double globalTime)
+        {
+            var flushed = new List<(int, double)>();
+            if (double.IsNaN(globalTime) || double.IsInfinity(globalTime))
+                return flushed;
+
+            var ids = GetPausedWorldIds();
+            for (int i = 0; i < ids.Count; i++)
+            {
+                int wid = ids[i];
+                if (!_entries.TryGetValue(wid, out var entry) || !entry.IsPaused || entry.PausedSinceGlobalTime < 0.0)
+                    continue;
+                double accrued = globalTime - entry.PausedSinceGlobalTime;
+                if (accrued > 0.01 && !double.IsNaN(accrued) && !double.IsInfinity(accrued))
+                {
+                    entry.TotalPausedSeconds += accrued;
+                    entry.PausedSinceGlobalTime = Math.Max(0.0, globalTime);
+                    flushed.Add((wid, accrued));
+                }
+            }
+            return flushed;
+        }
+
         public WorldTimelineSaveData Capture()
         {
             var data = new WorldTimelineSaveData();
@@ -471,11 +501,12 @@ namespace Shared.SharedUniverse
             }
         }
 
-        public WorldTimelineSnapshot BuildSnapshot(bool enabled, double hostGlobalTime)
+        public WorldTimelineSnapshot BuildSnapshot(bool enabled, double hostGlobalTime, bool autoGlobalPauseFromAllWorlds = false)
         {
             var snap = new WorldTimelineSnapshot
             {
                 Enabled = enabled,
+                AutoGlobalPauseFromAllWorlds = autoGlobalPauseFromAllWorlds,
                 HostGlobalTime = hostGlobalTime,
                 Worlds = GetAllEntries(),
             };
@@ -490,28 +521,86 @@ namespace Shared.SharedUniverse
         /// </summary>
         public List<(int WorldId, double ShiftSeconds)> ApplySnapshot(WorldTimelineSnapshot snapshot)
         {
+            return ApplySnapshot(snapshot, out _, out _, out _);
+        }
+
+        public List<(int WorldId, double ShiftSeconds)> ApplySnapshot(
+            WorldTimelineSnapshot snapshot,
+            out List<(int WorldId, double AccruedSeconds)> flushedWhilePaused,
+            out bool secondaryClaimsChanged,
+            out bool pauseOrCycleChanged)
+        {
             var resumed = new List<(int, double)>();
+            flushedWhilePaused = new List<(int, double)>();
+            secondaryClaimsChanged = false;
+            pauseOrCycleChanged = false;
             if (snapshot == null)
                 return resumed;
 
             var prev = new Dictionary<int, WorldTimelineEntry>(_entries);
+            var prevSecondary = SecondaryClaims.GetAll();
+            if (prev.Count != snapshot.Worlds.Count)
+                pauseOrCycleChanged = true;
+
             _entries.Clear();
             foreach (var e in snapshot.Worlds)
             {
                 var copy = e.Clone();
-                _entries[copy.WorldId] = copy;
-                if (prev.TryGetValue(copy.WorldId, out var old) && old.IsPaused && !copy.IsPaused)
+                if (prev.TryGetValue(copy.WorldId, out var old))
                 {
-                    double shift = Math.Max(0.0, copy.TotalPausedSeconds - old.TotalPausedSeconds);
-                    if (shift <= 0.0 && old.PausedSinceGlobalTime >= 0.0)
-                        shift = Math.Max(0.0, snapshot.HostGlobalTime - old.PausedSinceGlobalTime);
-                    resumed.Add((copy.WorldId, shift));
+                    // Preserve any unconsumed local rollback time shift so an early host snapshot never wipes it.
+                    if (old.PendingTimeShiftSeconds > 0.0)
+                        copy.PendingTimeShiftSeconds = old.PendingTimeShiftSeconds;
+
+                    if (old.PauseReason != copy.PauseReason
+                        || old.ActiveCycle != copy.ActiveCycle
+                        || old.ActiveCyclePercent != copy.ActiveCyclePercent)
+                    {
+                        pauseOrCycleChanged = true;
+                    }
+
+                    if (old.IsPaused && !copy.IsPaused)
+                    {
+                        double shift = Math.Max(0.0, copy.TotalPausedSeconds - old.TotalPausedSeconds);
+                        if (shift <= 0.0 && old.PausedSinceGlobalTime >= 0.0)
+                            shift = Math.Max(0.0, snapshot.HostGlobalTime - old.PausedSinceGlobalTime);
+                        resumed.Add((copy.WorldId, shift));
+                    }
+                    else if (old.IsPaused && copy.IsPaused)
+                    {
+                        double accrued = copy.TotalPausedSeconds - old.TotalPausedSeconds;
+                        if (accrued > 0.01 && !double.IsNaN(accrued) && !double.IsInfinity(accrued))
+                            flushedWhilePaused.Add((copy.WorldId, accrued));
+                    }
                 }
+                else
+                {
+                    pauseOrCycleChanged = true;
+                }
+                _entries[copy.WorldId] = copy;
             }
 
             SecondaryClaims.Clear();
             foreach (var kv in snapshot.SecondaryOwners)
                 SecondaryClaims.SetDirect(kv.Key, kv.Value);
+
+            var newSecondary = SecondaryClaims.GetAll();
+            if (prevSecondary.Count != newSecondary.Count)
+            {
+                secondaryClaimsChanged = true;
+            }
+            else
+            {
+                for (int i = 0; i < prevSecondary.Count; i++)
+                {
+                    if (prevSecondary[i].Key != newSecondary[i].Key
+                        || !string.Equals(prevSecondary[i].Value, newSecondary[i].Value, StringComparison.Ordinal))
+                    {
+                        secondaryClaimsChanged = true;
+                        break;
+                    }
+                }
+            }
 
             return resumed;
         }
@@ -519,9 +608,10 @@ namespace Shared.SharedUniverse
 
     public sealed class WorldTimelineSnapshot
     {
-        public const int WireVersion = 1;
+        public const int WireVersion = 2;
 
         public bool Enabled;
+        public bool AutoGlobalPauseFromAllWorlds;
         public double HostGlobalTime;
         public List<WorldTimelineEntry> Worlds = new List<WorldTimelineEntry>();
         public List<KeyValuePair<int, string>> SecondaryOwners = new List<KeyValuePair<int, string>>();
@@ -530,6 +620,7 @@ namespace Shared.SharedUniverse
         {
             w.Write(WireVersion);
             w.Write(Enabled);
+            w.Write(AutoGlobalPauseFromAllWorlds);
             w.Write(HostGlobalTime);
 
             int wc = Math.Min(Worlds?.Count ?? 0, WorldTimelineModel.MaxWireWorlds);
@@ -557,12 +648,13 @@ namespace Shared.SharedUniverse
         public static WorldTimelineSnapshot Read(BinaryReader r)
         {
             int ver = r.ReadInt32();
-            if (ver != WireVersion)
+            if (ver != 1 && ver != WireVersion)
                 throw new InvalidDataException($"Unsupported WorldTimelineSnapshot version {ver}");
 
             var snap = new WorldTimelineSnapshot
             {
                 Enabled = r.ReadBoolean(),
+                AutoGlobalPauseFromAllWorlds = ver >= 2 && r.ReadBoolean(),
                 HostGlobalTime = r.ReadDouble(),
             };
 

@@ -99,7 +99,7 @@ namespace ONI_Together.SharedUniverse
 		private void AutoSend()
 		{
 			foreach (var box in PodMailbox.All.ToList())
-				if (box != null && box.IsActive && box.AutoSend && box.Destination >= 0 && box.IsFull)
+				if (box != null && box.IsActive && box.AutoSend && box.Destination >= 0 && box.IsFull && !WorldTimelineService.IsWorldPaused(box.WorldId))
 					PodMailService.Send(box, true, out _);
 		}
 

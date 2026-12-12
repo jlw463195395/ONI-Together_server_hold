@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using HarmonyLib;
 using ONI_Together.DebugTools;
@@ -20,14 +21,31 @@ namespace ONI_Together.SharedUniverse
 	{
 		private static WorldTimelineUi _instance;
 		private static bool _dirty;
+		private static int _cacheVersion;
 
 		private GUIStyle _boxStyle;
 		private GUIStyle _labelStyle;
 		private GUIStyle _pausedLabelStyle;
 		private GUIStyle _btnStyle;
+		private Texture2D _bgTex;
+
+		// Cached per-OnGUI display state so OnGUI never allocates lists/strings on every Unity IMGUI event.
+		private int _cachedVersion = -1;
+		private int _cachedWorld = -1;
+		private int _cachedLocalCycle = -1;
+		private int _cachedLocalPct = -1;
+		private int _cachedGlobalCycle = -1;
+		private int _cachedGlobalPct = -1;
+		private WorldPauseReason _cachedReason = (WorldPauseReason)255;
+		private bool _cachedPaused;
+		private string _cachedTitle = string.Empty;
+		private List<int> _cachedMyWorlds = new List<int>();
+		private bool _cachedAnyMineRunning;
 
 		public static void Ensure()
 		{
+			if (!MultiplayerSession.InActiveSession)
+				return;
 			if (_instance != null)
 				return;
 			var go = new GameObject("OniTogetherWorldTimelineUi");
@@ -35,10 +53,30 @@ namespace ONI_Together.SharedUniverse
 			_instance = go.AddComponent<WorldTimelineUi>();
 		}
 
-		public static void MarkDirty() => _dirty = true;
+		public static void DestroyUi()
+		{
+			if (_instance != null)
+			{
+				var go = _instance.gameObject;
+				_instance = null;
+				if (go != null)
+					Destroy(go);
+			}
+		}
+
+		public static void MarkDirty()
+		{
+			_dirty = true;
+			_cacheVersion++;
+		}
 
 		private void OnDestroy()
 		{
+			if (_bgTex != null)
+			{
+				Destroy(_bgTex);
+				_bgTex = null;
+			}
 			if (_instance == this)
 				_instance = null;
 		}
@@ -95,23 +133,54 @@ namespace ONI_Together.SharedUniverse
 				reason = entry.PauseReason;
 			}
 
-			string worldName = PodMailState.WorldName(activeWorld);
 			string ownerKey = PerPlayerOwnership.OwnerOfWorld(activeWorld);
 			string localKey = PerPlayerOwnership.LocalKey;
 			bool canControl = WorldTimelineModel.CanControlWorldPause(localKey, ownerKey, MultiplayerSession.IsHost);
-			bool isSecondaryClaimable = string.IsNullOrEmpty(ownerKey) && !WorldTimelineService.IsClaimableHomeWorld(activeWorld);
-			bool isMySecondary = !string.IsNullOrEmpty(ownerKey)
+			var activeWc = ClusterManager.Instance.GetWorld(activeWorld);
+			bool isAsteroid = activeWc != null && !activeWc.IsModuleInterior;
+			bool isSecondaryClaimable = isAsteroid && string.IsNullOrEmpty(ownerKey) && !WorldTimelineService.IsClaimableHomeWorld(activeWorld);
+			bool isMySecondary = isAsteroid && !string.IsNullOrEmpty(ownerKey)
 				&& string.Equals(ownerKey, localKey, StringComparison.Ordinal)
 				&& !WorldTimelineService.IsClaimableHomeWorld(activeWorld);
 
-			string statusTag = isPaused
-				? ((reason & WorldPauseReason.Offline) != 0 ? "离线冻结" : "已暂停")
-				: "运行中";
+			if (_cachedVersion != _cacheVersion
+				|| _cachedWorld != activeWorld
+				|| _cachedPaused != isPaused
+				|| _cachedReason != reason
+				|| _cachedLocalCycle != localCycle
+				|| _cachedLocalPct != localPct
+				|| _cachedGlobalCycle != globalCycle
+				|| _cachedGlobalPct != globalPct)
+			{
+				_cachedVersion = _cacheVersion;
+				_cachedWorld = activeWorld;
+				_cachedPaused = isPaused;
+				_cachedReason = reason;
+				_cachedLocalCycle = localCycle;
+				_cachedLocalPct = localPct;
+				_cachedGlobalCycle = globalCycle;
+				_cachedGlobalPct = globalPct;
 
-			string title = string.Format(
-				CultureInfo.InvariantCulture,
-				"「{0}」 本星 C{1} ({2:D2}%)  |  全局 C{3} ({4:D2}%)  [{5}]",
-				worldName, localCycle, localPct, globalCycle, globalPct, statusTag);
+				string worldName = PodMailState.WorldName(activeWorld);
+				string statusTag = isPaused
+					? ((reason & WorldPauseReason.Offline) != 0 ? "离线冻结" : "已暂停")
+					: "运行中";
+				_cachedTitle = string.Format(
+					CultureInfo.InvariantCulture,
+					"「{0}」 本星 C{1} ({2:D2}%)  |  全局 C{3} ({4:D2}%)  [{5}]",
+					worldName, localCycle, localPct, globalCycle, globalPct, statusTag);
+
+				_cachedMyWorlds = WorldTimelineService.GetOwnedWorldIds(localKey);
+				_cachedAnyMineRunning = false;
+				for (int i = 0; i < _cachedMyWorlds.Count; i++)
+				{
+					if (!WorldTimelineService.IsWorldPaused(_cachedMyWorlds[i]))
+					{
+						_cachedAnyMineRunning = true;
+						break;
+					}
+				}
+			}
 
 			float width = 560f;
 			float height = 56f;
@@ -121,7 +190,7 @@ namespace ONI_Together.SharedUniverse
 			GUILayout.BeginArea(new Rect(x, y, width, height), _boxStyle);
 			GUILayout.BeginVertical();
 
-			GUILayout.Label(title, isPaused ? _pausedLabelStyle : _labelStyle);
+			GUILayout.Label(_cachedTitle, isPaused ? _pausedLabelStyle : _labelStyle);
 
 			GUILayout.BeginHorizontal();
 			if (canControl)
@@ -130,20 +199,10 @@ namespace ONI_Together.SharedUniverse
 					WorldTimelineService.RequestWorldOp(WorldPauseOpKind.ToggleWorld, activeWorld);
 			}
 
-			var myWorlds = WorldTimelineService.GetOwnedWorldIds(localKey);
-			if (myWorlds.Count > 1)
+			if (_cachedMyWorlds.Count > 1)
 			{
-				bool anyMineRunning = false;
-				for (int i = 0; i < myWorlds.Count; i++)
-				{
-					if (!WorldTimelineService.IsWorldPaused(myWorlds[i]))
-					{
-						anyMineRunning = true;
-						break;
-					}
-				}
-				if (GUILayout.Button(anyMineRunning ? "暂停我全部星球" : "恢复我全部星球", _btnStyle, GUILayout.Height(22f)))
-					WorldTimelineService.RequestWorldOp(anyMineRunning ? WorldPauseOpKind.PauseAllMine : WorldPauseOpKind.ResumeAllMine, -1);
+				if (GUILayout.Button(_cachedAnyMineRunning ? "暂停我全部星球" : "恢复我全部星球", _btnStyle, GUILayout.Height(22f)))
+					WorldTimelineService.RequestWorldOp(_cachedAnyMineRunning ? WorldPauseOpKind.PauseAllMine : WorldPauseOpKind.ResumeAllMine, -1);
 			}
 
 			if (isSecondaryClaimable)
@@ -177,15 +236,15 @@ namespace ONI_Together.SharedUniverse
 			if (_boxStyle != null)
 				return;
 
-			var bg = new Texture2D(1, 1);
-			bg.SetPixel(0, 0, new Color(0.10f, 0.12f, 0.17f, 0.86f));
-			bg.Apply();
+			_bgTex = new Texture2D(1, 1) { hideFlags = HideFlags.HideAndDontSave };
+			_bgTex.SetPixel(0, 0, new Color(0.10f, 0.12f, 0.17f, 0.86f));
+			_bgTex.Apply();
 
 			_boxStyle = new GUIStyle(GUI.skin.box)
 			{
 				padding = new RectOffset(8, 8, 4, 4),
 			};
-			_boxStyle.normal.background = bg;
+			_boxStyle.normal.background = _bgTex;
 
 			_labelStyle = new GUIStyle(GUI.skin.label)
 			{

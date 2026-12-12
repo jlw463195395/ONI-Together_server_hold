@@ -91,8 +91,12 @@ namespace ONI_Together.SharedUniverse
 		{
 			base.OnSpawn();
 			WorldTimelineService.ResetRuntimeCaches();
+			// P1-13: On clients loading a save that already has paused worlds, pre-enable freeze before first host packet arrives.
+			if (WorldImmigrationState.IsClientRoleNow() && Model.HasAnyPausedWorld())
+				_clientEnabled = true;
 			WorldTimelineService.RebuildFastLookupFromModel(Model, IsEnabled);
-			WorldTimelineUi.Ensure();
+			if (MultiplayerSession.InActiveSession)
+				WorldTimelineUi.Ensure();
 			PerPlayerOwnership.NotifyOwnershipChanged();
 			StartCoroutine(DeferredPostLoadRoutine());
 		}
@@ -108,7 +112,7 @@ namespace ONI_Together.SharedUniverse
 			EnsureDiscoveredWorldsTracked();
 			WorldTimelineService.RebuildFastLookupFromModel(Model, IsEnabled);
 
-			// Apply any pending post-rollback timestamp shifts (e.g. single-planet rollback from T0 into live T1).
+			// Apply any remaining post-rollback timestamp shifts (Geysers & RecreationTimeMonitor already shifted pre-StartSM).
 			var entries = Model.GetAllEntries();
 			for (int i = 0; i < entries.Count; i++)
 			{
@@ -118,15 +122,19 @@ namespace ONI_Together.SharedUniverse
 					double shift = e.PendingTimeShiftSeconds;
 					if (Model.TryGetEntry(e.WorldId, out var liveEntry) && liveEntry != null)
 						liveEntry.PendingTimeShiftSeconds = 0.0;
-					WorldTimelineService.ApplyTimeShiftToWorld(e.WorldId, shift);
+					WorldTimelineService.ApplyTimeShiftToWorld(e.WorldId, shift, shiftScheduler: true, shiftPersisted: true, isRollback: true);
 					DebugConsole.Log($"[WorldTimeline] Applied post-rollback timestamp shift +{shift:F1}s to world w{e.WorldId}.");
 				}
 			}
+			WorldTimelineService.ClearPreShiftedOnSpawn();
 
-			// Re-apply native ConduitTemperatureManager pipe mass freeze for any worlds loaded in paused state.
+			// Re-apply stateless ConduitTemperatureManager freeze for any worlds loaded in paused state.
 			WorldTimelineService.SyncNativeConduitFreezeState();
 			if (MultiplayerSession.IsHostInSession)
+			{
+				WorldTimelineService.SyncAutoGlobalPauseWhenAllWorldsFrozen(Model);
 				BroadcastNow();
+			}
 		}
 
 		public override void OnCleanUp()
@@ -204,7 +212,7 @@ namespace ONI_Together.SharedUniverse
 				return;
 			EnsureDiscoveredWorldsTracked();
 			double now = GameClock.Instance != null ? GameClock.Instance.GetTime() : 0.0;
-			var snap = Model.BuildSnapshot(IsEnabled, now);
+			var snap = Model.BuildSnapshot(IsEnabled, now, WorldTimelineService.AutoGlobalPauseFromAllWorlds);
 			PacketSender.SendToAllClients(new WorldTimelineStatePacket { Snapshot = snap });
 		}
 
@@ -231,7 +239,7 @@ namespace ONI_Together.SharedUniverse
 			}
 
 			double now = GameClock.Instance != null ? GameClock.Instance.GetTime() : 0.0;
-			var snap = state.Model.BuildSnapshot(state.IsEnabled, now);
+			var snap = state.Model.BuildSnapshot(state.IsEnabled, now, WorldTimelineService.AutoGlobalPauseFromAllWorlds);
 			PacketSender.SendToPlayer(connectionId, new WorldTimelineStatePacket { Snapshot = snap });
 		}
 
@@ -240,20 +248,34 @@ namespace ONI_Together.SharedUniverse
 			if (snapshot == null || MultiplayerSession.IsHost)
 				return;
 
+			bool enabledChanged = _clientEnabled != snapshot.Enabled;
+			bool autoGlobalChanged = WorldTimelineService.AutoGlobalPauseFromAllWorlds != snapshot.AutoGlobalPauseFromAllWorlds;
 			_clientEnabled = snapshot.Enabled;
-			var resumed = Model.ApplySnapshot(snapshot);
+			WorldTimelineService.AutoGlobalPauseFromAllWorlds = snapshot.AutoGlobalPauseFromAllWorlds;
+
+			var resumed = Model.ApplySnapshot(snapshot, out var flushedWhilePaused, out bool secondaryClaimsChanged, out bool pauseOrCycleChanged);
 			WorldTimelineService.RebuildFastLookupFromModel(Model, _clientEnabled);
-			WorldTimelineService.SyncNativeConduitFreezeState();
-			PerPlayerOwnership.NotifyOwnershipChanged();
+
+			if (enabledChanged || pauseOrCycleChanged || resumed.Count > 0)
+				WorldTimelineService.SyncNativeConduitFreezeState();
+
+			if (secondaryClaimsChanged)
+				PerPlayerOwnership.NotifyOwnershipChanged();
+
+			for (int i = 0; i < flushedWhilePaused.Count; i++)
+			{
+				var (wid, accrued) = flushedWhilePaused[i];
+				WorldTimelineService.ApplyClientFlushedPauseDebt(wid, accrued);
+			}
 
 			for (int i = 0; i < resumed.Count; i++)
 			{
 				var (worldId, shift) = resumed[i];
-				if (shift > 0.01)
-					WorldTimelineService.ApplyTimeShiftToWorld(worldId, shift);
+				WorldTimelineService.ApplyTimeShiftToWorld(worldId, shift);
 			}
 
-			WorldTimelineUi.MarkDirty();
+			if (enabledChanged || autoGlobalChanged || secondaryClaimsChanged || pauseOrCycleChanged || resumed.Count > 0)
+				WorldTimelineUi.MarkDirty();
 		}
 	}
 }

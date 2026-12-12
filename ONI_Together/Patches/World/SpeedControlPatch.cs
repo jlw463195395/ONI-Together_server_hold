@@ -62,8 +62,9 @@ namespace ONI_Together.Patches
 
 		[HarmonyPatch(nameof(SpeedControlScreen.TogglePause))]
 		[HarmonyPostfix]
-		public static void TogglePause_Postfix()
+		public static void TogglePause_Postfix(bool __runOriginal)
 		{
+			if (!__runOriginal) return;
 			using var _ = Profiler.Scope();
 
 			try

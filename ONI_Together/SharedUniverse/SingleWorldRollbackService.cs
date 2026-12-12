@@ -126,9 +126,15 @@ namespace ONI_Together.SharedUniverse
 			if (!MultiplayerSession.IsHostInSession || packet == null)
 				return;
 
-			PlayerIdentityService.TryGetPlayerKey(packet.SenderId, out string key);
-			string requesterName = Utils.GetPlayerDisplayName(packet.SenderId);
-			bool isHost = packet.SenderId == MultiplayerSession.HostUserID;
+			ulong peerId = NetStats.CurrentRxPeer != 0 ? NetStats.CurrentRxPeer : packet.SenderId;
+			if (peerId == 0 || peerId == MultiplayerSession.HostUserID)
+			{
+				DebugConsole.LogWarning($"[WorldRollback] Rejected spoofed/invalid rollback request from peer={NetStats.CurrentRxPeer}, packetSender={packet.SenderId}.");
+				return;
+			}
+
+			PlayerIdentityService.TryGetPlayerKey(peerId, out string key);
+			string requesterName = Utils.GetPlayerDisplayName(peerId);
 
 			string targetFile = packet.CheckpointFileName ?? string.Empty;
 			if (targetFile.Equals("latest", StringComparison.OrdinalIgnoreCase)
@@ -145,8 +151,8 @@ namespace ONI_Together.SharedUniverse
 				}
 			}
 
-			bool ok = TryRollbackSingleWorld(packet.WorldId, targetFile, key, requesterName, isHost, out string message);
-			PacketSender.SendToPlayer(packet.SenderId, new SingleWorldRollbackResultPacket
+			bool ok = TryRollbackSingleWorld(packet.WorldId, targetFile, key, requesterName, isHost: false, out string message);
+			PacketSender.SendToPlayer(peerId, new SingleWorldRollbackResultPacket
 			{
 				Accepted = ok,
 				WorldId = packet.WorldId,
@@ -205,6 +211,40 @@ namespace ONI_Together.SharedUniverse
 				return false;
 			}
 
+			// 0. Fast in-memory pre-validation BEFORE saving PreReload (avoids wasting disk or pruning older checkpoints on rejected requests!).
+			byte[] histBytes;
+			try
+			{
+				histBytes = File.ReadAllBytes(histPath);
+				var histPreview = SingleWorldSaveSplicer.Parse(histBytes);
+				if (histPreview.SimSave.GridWidth != Grid.WidthInCells || histPreview.SimSave.GridHeight != Grid.HeightInCells)
+				{
+					message = $"历史检查点网格尺寸 ({histPreview.SimSave.GridWidth}x{histPreview.SimSave.GridHeight}) 与当前存档 ({Grid.WidthInCells}x{Grid.HeightInCells}) 不一致。";
+					return false;
+				}
+			}
+			catch (Exception ex)
+			{
+				message = $"历史检查点读取/校验失败：{ex.Message}";
+				return false;
+			}
+
+			// Pre-check live in-transit PodMail touching this world before writing PreReload.
+			var liveMail = PodMailState.Instance;
+			if (liveMail != null && liveMail.Model != null)
+			{
+				var shipments = liveMail.Model.Shipments;
+				for (int i = 0; i < shipments.Count; i++)
+				{
+					var s = shipments[i];
+					if (s.FromWorld == resolvedWorld || s.ToWorld == resolvedWorld)
+					{
+						message = $"单星回档被安全校验拦截：\n存在与本星相关的打印舱邮寄包裹仍在传输中（#{s.Id}），请等待包裹送达后再执行单星回档。";
+						return false;
+					}
+				}
+			}
+
 			// 1. Save live PreReload snapshot L (T1) right now so every other player's planet stays at exact live T1!
 			double liveGlobalTime = GameClock.Instance != null ? GameClock.Instance.GetTime() : 0.0;
 			var liveBackup = QuickCheckpointService.SaveCheckpoint(QuickCheckpointKind.PreReload, silent: true, protectedPath: histPath);
@@ -225,7 +265,6 @@ namespace ONI_Together.SharedUniverse
 			try
 			{
 				byte[] liveBytes = File.ReadAllBytes(liveBackup.FullPath);
-				byte[] histBytes = File.ReadAllBytes(histPath);
 
 				var rect = new WorldRect(
 					resolvedWorld,
@@ -235,18 +274,22 @@ namespace ONI_Together.SharedUniverse
 					world.WorldSize.y);
 
 				int gridWidth = Grid.WidthInCells;
-				var liveInteriorParents = SnapshotCurrentInteriorParents();
 
 				var options = new SingleWorldSpliceOptions
 				{
 					TargetWorld = rect,
-					LiveInteriorParentByWorld = liveInteriorParents,
-					SplicePrefixSection = (liveDir, histDir, livePrefix, histPrefix) =>
-						SplicePrefixWithKlei(liveDir, histDir, livePrefix, histPrefix, rect, gridWidth),
+					// Leave LiveInteriorParentByWorld/HistoricalInteriorParentByWorld symmetric: SingleWorldSaveSplicer reads
+					// ClustercraftExteriorDoor.targetWorldId & all RocketModuleCluster/RoboPilotModule records directly from BOTH saves!
+					IsSimCellOccupierPrefab = tag => Assets.GetPrefab(tag)?.GetComponent<SimCellOccupier>() != null,
+					IsClusterGridEntityPrefab = tag => Assets.GetPrefab(tag)?.GetComponent<ClusterGridEntity>() != null,
+					ReadMinionStorageTargetIds = ReadMinionStorageTargetIdsWithKlei,
+					ValidatePodMailConflict = ValidatePodMailConflictWithKlei,
+					SplicePrefixSectionWithMinUniqueId = (liveDir, histDir, livePrefix, histPrefix, minNextUniqueId) =>
+						SplicePrefixWithKlei(liveDir, histDir, livePrefix, histPrefix, rect, gridWidth, minNextUniqueId),
 					SpliceGameSaveDataSection = (liveDir, histDir, liveGsd, histGsd) =>
 						SpliceGameSaveDataWithKlei(liveDir, histDir, liveGsd, histGsd, rect, gridWidth),
 					SpliceSaveGameComponent = (liveDir, histDir, compName, liveComp, histComp) =>
-						SpliceSaveGameComponentWithKlei(liveDir, histDir, compName, liveComp, histComp, rect, gridWidth, timeDeltaT1MinusT0),
+						SpliceSaveGameComponentWithKlei(liveDir, histDir, compName, liveComp, histComp, rect, gridWidth, timeDeltaT1MinusT0, histGlobalTime),
 					GetExtraDirectoryBytes = CaptureCurrentKSerializationDirectory,
 				};
 
@@ -280,7 +323,7 @@ namespace ONI_Together.SharedUniverse
 
 				DebugConsole.Log($"[WorldRollback] Spliced w{resolvedWorld} ('{worldName}') from {safeName} in {spliceMs:F0} ms " +
 					$"(simCells={spliceResult.SplicedSimCells}, replacedEnts={spliceResult.ReplacedEntityCount}, keptOther={spliceResult.KeptOtherWorldEntityCount}, " +
-					$"dedupIds={spliceResult.DeduplicatedInstanceIds}, timeShift=+{timeDeltaT1MinusT0:F1}s)");
+					$"dedupIds={spliceResult.DeduplicatedInstanceIds}, maxId={spliceResult.OutputMaxInstanceId}, timeShift=+{timeDeltaT1MinusT0:F1}s)");
 
 				try
 				{
@@ -291,6 +334,7 @@ namespace ONI_Together.SharedUniverse
 				string overlayLabel = $"单星回档「{worldName}」→ {cpLabel}（其他星球保留）";
 				if (!QuickCheckpointService.ReloadSplicedCheckpoint(splicedPath, overlayLabel, out string reloadErr))
 				{
+					try { if (File.Exists(splicedPath)) File.Delete(splicedPath); } catch { }
 					message = $"启动拼接存档重载失败：{reloadErr}";
 					return false;
 				}
@@ -306,19 +350,109 @@ namespace ONI_Together.SharedUniverse
 			}
 		}
 
-		private static Dictionary<int, int> SnapshotCurrentInteriorParents()
+		private static List<int> ReadMinionStorageTargetIdsWithKlei(byte[] dirBytes, byte[] compRawBytes)
 		{
-			var map = new Dictionary<int, int>();
-			var cm = ClusterManager.Instance;
-			if (cm?.WorldContainers == null)
-				return map;
-			for (int i = 0; i < cm.WorldContainers.Count; i++)
+			var result = new List<int>();
+			if (compRawBytes == null || compRawBytes.Length == 0)
+				return result;
+			try
 			{
-				var w = cm.WorldContainers[i];
-				if (w != null && w.IsModuleInterior && w.ParentWorldId >= 0 && w.ParentWorldId != w.id)
-					map[w.id] = w.ParentWorldId;
+				LoadKSerializationDirectory(dirBytes);
+				var ms = DeserializeTypelessBlob<MinionStorage>(compRawBytes);
+				if (!ReferenceEquals(ms, null) && ms.serializedMinions != null)
+				{
+					for (int i = 0; i < ms.serializedMinions.Count; i++)
+					{
+						var r = ms.serializedMinions[i].serializedMinion;
+						if (r != null && r.id > 0)
+							result.Add(r.id);
+					}
+				}
 			}
-			return map;
+			catch (Exception ex)
+			{
+				DebugConsole.LogWarning($"[WorldRollback] Reading MinionStorage blob failed: {ex.Message}");
+			}
+			return result;
+		}
+
+		private static string ValidatePodMailConflictWithKlei(byte[] liveDir, byte[] histDir, byte[] liveBlob, byte[] histBlob, int worldId)
+		{
+			try
+			{
+				bool HasTouch(byte[] dir, byte[] blob, out int sampleId)
+				{
+					sampleId = 0;
+					if (blob == null || blob.Length == 0)
+						return false;
+					LoadKSerializationDirectory(dir);
+					var pm = DeserializeTypelessBlob<PodMailState>(blob);
+					if (ReferenceEquals(pm, null) || pm.ids == null)
+						return false;
+					int n = pm.ids.Count;
+					for (int i = 0; i < n; i++)
+					{
+						int fromW = i < (pm.fromWorlds?.Count ?? 0) ? pm.fromWorlds[i] : -1;
+						int toW = i < (pm.toWorlds?.Count ?? 0) ? pm.toWorlds[i] : -1;
+						if (fromW == worldId || toW == worldId)
+						{
+							sampleId = pm.ids[i];
+							return true;
+						}
+					}
+					return false;
+				}
+
+				if (HasTouch(liveDir, liveBlob, out int liveShipId))
+					return $"当前仍有与本星相关的打印舱包裹在途（#{liveShipId}），请等待包裹送达后再执行单星回档。";
+				if (HasTouch(histDir, histBlob, out int histShipId))
+					return $"目标历史检查点存在与本星相关的在途打印舱包裹（#{histShipId}），为避免跨星物品复制/丢失，请选择无在途包裹的检查点。";
+				return null;
+			}
+			finally
+			{
+				LoadKSerializationDirectory(liveDir);
+			}
+		}
+
+		// ---- Typed Klei KSerialization Splicers (exact Serialize vs SerializeTypeless wire match!) ---------
+
+		private static byte[] SplicePrefixWithKlei(
+			byte[] liveDir, byte[] histDir, byte[] livePrefix, byte[] histPrefix, WorldRect rect, int gridWidth, int minNextUniqueId)
+		{
+			try
+			{
+				LoadKSerializationDirectory(liveDir);
+				if (!TryReadPrefixObjects(livePrefix, out var liveRoot, out var liveSettings))
+					throw new InvalidDataException("无法解析当前存档的 world 前缀段。");
+
+				LoadKSerializationDirectory(histDir);
+				if (!TryReadPrefixObjects(histPrefix, out var histRoot, out var histSettings))
+					throw new InvalidDataException("无法解析历史检查点的 world 前缀段。");
+
+				LoadKSerializationDirectory(liveDir);
+
+				// 1. Splice GridVisible (byte[W*H]), GridSpawnable (byte[W*H]), GridDamage (float[W*H] = 4B/cell).
+				SpliceStreamedGridBytes(liveRoot.streamed, histRoot.streamed, "GridVisible", 1, rect, gridWidth);
+				SpliceStreamedGridBytes(liveRoot.streamed, histRoot.streamed, "GridSpawnable", 1, rect, gridWidth);
+				SpliceStreamedGridBytes(liveRoot.streamed, histRoot.streamed, "GridDamage", 4, rect, gridWidth);
+
+				// 2. Align Game.Settings.nextUniqueID strictly above BOTH saves AND any deduplicated InstanceIDs!
+				int maxBase = Math.Max(Math.Max(liveSettings.nextUniqueID, histSettings.nextUniqueID), minNextUniqueId);
+				liveSettings.nextUniqueID = maxBase + 256;
+
+				using var ms = new MemoryStream(livePrefix.Length + 256);
+				using var w = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true);
+				w.WriteKleiString("world");
+				Serializer.Serialize(liveRoot, w);
+				Serializer.Serialize(liveSettings, w);
+				w.Flush();
+				return ms.ToArray();
+			}
+			finally
+			{
+				LoadKSerializationDirectory(liveDir);
+			}
 		}
 
 		private static void LoadKSerializationDirectory(byte[] dirRawBytes)
@@ -335,49 +469,6 @@ namespace ONI_Together.SharedUniverse
 			KSerialization.Manager.SerializeDirectory(w);
 			w.Flush();
 			return ms.ToArray();
-		}
-
-		// ---- Typed Klei KSerialization Splicers (exact Serialize vs SerializeTypeless wire match!) ---------
-
-		private static byte[] SplicePrefixWithKlei(
-			byte[] liveDir, byte[] histDir, byte[] livePrefix, byte[] histPrefix, WorldRect rect, int gridWidth)
-		{
-			try
-			{
-				LoadKSerializationDirectory(liveDir);
-				if (!TryReadPrefixObjects(livePrefix, out var liveRoot, out var liveSettings))
-					return livePrefix;
-
-				LoadKSerializationDirectory(histDir);
-				if (!TryReadPrefixObjects(histPrefix, out var histRoot, out var histSettings))
-				{
-					LoadKSerializationDirectory(liveDir);
-					return livePrefix;
-				}
-				LoadKSerializationDirectory(liveDir);
-
-				// 1. Splice GridVisible (byte[W*H]), GridSpawnable (byte[W*H]), GridDamage (float[W*H] = 4B/cell).
-				SpliceStreamedGridBytes(liveRoot.streamed, histRoot.streamed, "GridVisible", 1, rect, gridWidth);
-				SpliceStreamedGridBytes(liveRoot.streamed, histRoot.streamed, "GridSpawnable", 1, rect, gridWidth);
-				SpliceStreamedGridBytes(liveRoot.streamed, histRoot.streamed, "GridDamage", 4, rect, gridWidth);
-
-				// 2. Ensure Game.Settings.nextUniqueID stays strictly above BOTH saves + headroom for any deduped IDs.
-				liveSettings.nextUniqueID = Math.Max(liveSettings.nextUniqueID, histSettings.nextUniqueID) + 256;
-
-				using var ms = new MemoryStream(livePrefix.Length + 256);
-				using var w = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true);
-				w.WriteKleiString("world");
-				Serializer.Serialize(liveRoot, w);
-				Serializer.Serialize(liveSettings, w);
-				w.Flush();
-				return ms.ToArray();
-			}
-			catch (Exception ex)
-			{
-				DebugConsole.LogWarning($"[WorldRollback] Prefix splice fell back to live: {ex.Message}");
-				LoadKSerializationDirectory(liveDir);
-				return livePrefix;
-			}
 		}
 
 		private static bool TryReadPrefixObjects(byte[] raw, out SaveFileRoot root, out Game.Settings settings)
@@ -450,7 +541,9 @@ namespace ONI_Together.SharedUniverse
 				SpliceConduitFlowData(liveData.gasConduitFlow, histData.gasConduitFlow, rect, gridWidth);
 				SpliceConduitFlowData(liveData.liquidConduitFlow, histData.liquidConduitFlow, rect, gridWidth);
 				SpliceFallingWaterData(liveData.fallingWater, histData.fallingWater, rect);
+				SpliceBubbleManagerData(liveData.bubbleManager, histData.bubbleManager, rect.WorldId);
 				SpliceUnstableGroundData(liveData.unstableGround, histData.unstableGround, rect);
+				SpliceSpaceScannerData(liveData.spaceScannerNetworkManager, histData.spaceScannerNetworkManager, rect.WorldId);
 
 				using var ms = new MemoryStream(liveBytes.Length + 1024);
 				using var w = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true);
@@ -458,12 +551,54 @@ namespace ONI_Together.SharedUniverse
 				w.Flush();
 				return ms.ToArray();
 			}
-			catch (Exception ex)
+			finally
 			{
-				DebugConsole.LogWarning($"[WorldRollback] GameSaveData splice fell back to live: {ex.Message}");
 				LoadKSerializationDirectory(liveDir);
-				return liveBytes;
 			}
+		}
+
+		private static void SpliceBubbleManagerData(BubbleManager live, BubbleManager hist, int worldId)
+		{
+			if (ReferenceEquals(live, null) || ReferenceEquals(hist, null))
+				return;
+			if (live.bubbles == null)
+				return;
+			var toRemove = new List<BubbleManager.WorldArchetype>();
+			foreach (var kv in live.bubbles)
+			{
+				if (kv.Key.worldIdx == worldId)
+					toRemove.Add(kv.Key);
+			}
+			for (int i = 0; i < toRemove.Count; i++)
+				live.bubbles.Remove(toRemove[i]);
+
+			if (hist.bubbles != null)
+			{
+				foreach (var kv in hist.bubbles)
+				{
+					if (kv.Key.worldIdx != worldId)
+						continue;
+					live.bubbles[kv.Key] = kv.Value;
+					if (live.archetypes != null && hist.archetypes != null
+						&& !live.archetypes.ContainsKey(kv.Key.archetype)
+						&& hist.archetypes.TryGetValue(kv.Key.archetype, out var arch))
+					{
+						live.archetypes[kv.Key.archetype] = arch;
+					}
+				}
+			}
+		}
+
+		private static void SpliceSpaceScannerData(SpaceScannerNetworkManager live, SpaceScannerNetworkManager hist, int worldId)
+		{
+			if (ReferenceEquals(live, null) || ReferenceEquals(hist, null))
+				return;
+			if (live.worldIdToDataMap == null)
+				return;
+			if (hist.worldIdToDataMap != null && hist.worldIdToDataMap.TryGetValue(worldId, out var histWorldData))
+				live.worldIdToDataMap[worldId] = histWorldData;
+			else
+				live.worldIdToDataMap.Remove(worldId);
 		}
 
 		private static void SpliceConduitFlowData(ConduitFlow live, ConduitFlow hist, WorldRect rect, int gridWidth)
@@ -575,7 +710,8 @@ namespace ONI_Together.SharedUniverse
 			byte[] histBytes,
 			WorldRect rect,
 			int gridWidth,
-			double timeDeltaT1MinusT0)
+			double timeDeltaT1MinusT0,
+			double histGlobalTime)
 		{
 			try
 			{
@@ -596,20 +732,19 @@ namespace ONI_Together.SharedUniverse
 
 				if (compName == typeof(WorldTimelineState).FullName && liveBytes != null)
 				{
-					return SpliceWorldTimelineStateBlob(liveDir, histDir, liveBytes, histBytes, rect.WorldId, timeDeltaT1MinusT0);
+					return SpliceWorldTimelineStateBlob(liveDir, histDir, liveBytes, histBytes, rect.WorldId, timeDeltaT1MinusT0, histGlobalTime);
 				}
 
 				if (compName == typeof(WorldImmigrationState).FullName && liveBytes != null && histBytes != null)
 				{
 					return SpliceWorldImmigrationStateBlob(liveDir, histDir, liveBytes, histBytes, rect.WorldId);
 				}
+				return liveBytes;
 			}
-			catch (Exception ex)
+			finally
 			{
-				DebugConsole.LogWarning($"[WorldRollback] SaveGame component '{compName}' splice fell back to live: {ex.Message}");
 				LoadKSerializationDirectory(liveDir);
 			}
-			return liveBytes;
 		}
 
 		private static byte[] SpliceEntombedItems(byte[] liveDir, byte[] histDir, byte[] liveBytes, byte[] histBytes, WorldRect rect, int gridWidth)
@@ -695,7 +830,8 @@ namespace ONI_Together.SharedUniverse
 			return SerializeTypelessBlob(live);
 		}
 
-		private static byte[] SpliceWorldTimelineStateBlob(byte[] liveDir, byte[] histDir, byte[] liveBytes, byte[] histBytes, int worldId, double pendingShiftSeconds)
+		private static byte[] SpliceWorldTimelineStateBlob(
+			byte[] liveDir, byte[] histDir, byte[] liveBytes, byte[] histBytes, int worldId, double pendingShiftSeconds, double histGlobalTime)
 		{
 			LoadKSerializationDirectory(liveDir);
 			var live = DeserializeTypelessBlob<WorldTimelineState>(liveBytes);
@@ -705,6 +841,8 @@ namespace ONI_Together.SharedUniverse
 			var liveModel = new WorldTimelineModel();
 			liveModel.Restore(ReadTimelineData(live));
 			double prevActive = liveModel.TryGetEntry(worldId, out var prevEntry) && prevEntry != null ? prevEntry.ActiveSeconds : -1.0;
+			double liveNow = GameClock.Instance != null ? GameClock.Instance.GetTime() : 0.0;
+			bool applied = false;
 
 			if (histBytes != null)
 			{
@@ -717,21 +855,29 @@ namespace ONI_Together.SharedUniverse
 					histModel.Restore(ReadTimelineData(hist));
 					if (histModel.TryGetEntry(worldId, out var histEntry) && histEntry != null)
 					{
+						// Fold any un-flushed historical pause duration from T0 so no pre-T0 pause debt is lost!
+						double histPauseDebt = 0.0;
+						if (histEntry.IsPaused && histEntry.PausedSinceGlobalTime >= 0.0 && histGlobalTime > histEntry.PausedSinceGlobalTime)
+							histPauseDebt = histGlobalTime - histEntry.PausedSinceGlobalTime;
+
 						var target = liveModel.GetOrCreate(worldId, histEntry.ActiveSeconds);
 						target.ActiveSeconds = histEntry.ActiveSeconds;
-						target.TotalPausedSeconds = histEntry.TotalPausedSeconds;
+						target.TotalPausedSeconds = histEntry.TotalPausedSeconds + histPauseDebt;
 						target.PauseReason = WorldPauseReason.Player;
-						target.PausedSinceGlobalTime = GameClock.Instance != null ? GameClock.Instance.GetTime() : 0.0;
-						target.PendingTimeShiftSeconds = Math.Max(0.0, pendingShiftSeconds);
-						DebugConsole.Log($"[WorldRollback] Timeline spliced for w{worldId}: active {prevActive:F1}s -> {target.ActiveSeconds:F1}s, paused=Player, pendingShift=+{target.PendingTimeShiftSeconds:F1}s.");
+						target.PausedSinceGlobalTime = liveNow;
+						target.PendingTimeShiftSeconds = Math.Max(0.0, pendingShiftSeconds + histPauseDebt);
+						applied = true;
+						DebugConsole.Log($"[WorldRollback] Timeline spliced for w{worldId}: active {prevActive:F1}s -> {target.ActiveSeconds:F1}s, paused=Player, pendingShift=+{target.PendingTimeShiftSeconds:F1}s (histDebt=+{histPauseDebt:F1}s).");
 					}
 				}
 			}
-			else
+
+			// Also handles worlds discovered after T0 (histBytes != null but missing worldId)!
+			if (!applied)
 			{
-				var target = liveModel.GetOrCreate(worldId);
+				var target = liveModel.GetOrCreate(worldId, histGlobalTime);
 				target.PauseReason = WorldPauseReason.Player;
-				target.PausedSinceGlobalTime = GameClock.Instance != null ? GameClock.Instance.GetTime() : 0.0;
+				target.PausedSinceGlobalTime = liveNow;
 				target.PendingTimeShiftSeconds = Math.Max(0.0, pendingShiftSeconds);
 			}
 
@@ -762,6 +908,16 @@ namespace ONI_Together.SharedUniverse
 						live.spawnIdx[lIdx] = hist.spawnIdx[hIdx];
 				}
 			}
+
+			// Sync availableWorldIds so pending printable care-package / dupe availability matches T0!
+			live.availableWorldIds ??= new List<int>();
+			bool histAvail = hist.availableWorldIds != null && hist.availableWorldIds.Contains(worldId);
+			bool liveAvail = live.availableWorldIds.Contains(worldId);
+			if (histAvail && !liveAvail)
+				live.availableWorldIds.Add(worldId);
+			else if (!histAvail && liveAvail)
+				live.availableWorldIds.Remove(worldId);
+
 			return SerializeTypelessBlob(live);
 		}
 
@@ -835,6 +991,15 @@ namespace ONI_Together.SharedUniverse
 
 		[HarmonyPatch(typeof(BubbleManager), "OnDeserialized")]
 		internal static class BubbleManager_OnDeserialized_Guard { private static bool Prefix() => SkipDuringSplice(); }
+
+		[HarmonyPatch(typeof(BubbleManager.InstanceData), "OnSerializing")]
+		internal static class BubbleManager_InstanceData_OnSerializing_Guard { private static bool Prefix() => SkipDuringSplice(); }
+
+		[HarmonyPatch(typeof(BubbleManager.InstanceData), "OnDeserialized")]
+		internal static class BubbleManager_InstanceData_OnDeserialized_Guard { private static bool Prefix() => SkipDuringSplice(); }
+
+		[HarmonyPatch(typeof(CustomGameSettings), "OnDeserialized")]
+		internal static class CustomGameSettings_OnDeserialized_Guard { private static bool Prefix() => SkipDuringSplice(); }
 
 		[HarmonyPatch(typeof(UnstableGroundManager), "OnSerializing")]
 		internal static class UnstableGround_OnSerializing_Guard { private static bool Prefix() => SkipDuringSplice(); }

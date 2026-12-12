@@ -127,6 +127,44 @@ namespace Shared.SharedUniverse
             blob.RawBytes = copy;
             return true;
         }
+
+        public bool TryReadClustercraftExteriorDoorTargetWorldId(out int targetWorldId)
+        {
+            targetWorldId = -1;
+            var blob = FindComponent("ClustercraftExteriorDoor");
+            if (blob == null || blob.RawBytes.Length < 4)
+                return false;
+            targetWorldId = BitConverter.ToInt32(blob.RawBytes, 0);
+            return targetWorldId >= 0;
+        }
+
+        public bool TryReadEquippableAssigneeId(int assigneeRefOffset, out int assigneeId)
+        {
+            assigneeId = -1;
+            var blob = FindComponent("Equippable");
+            if (blob == null || assigneeRefOffset < 0 || blob.RawBytes.Length < assigneeRefOffset + 4)
+                return false;
+            int refLen = BitConverter.ToInt32(blob.RawBytes, assigneeRefOffset);
+            if (refLen < 4 || blob.RawBytes.Length < assigneeRefOffset + 8)
+                return false;
+            assigneeId = BitConverter.ToInt32(blob.RawBytes, assigneeRefOffset + 4);
+            return true;
+        }
+
+        public bool TryWriteEquippableAssigneeId(int assigneeRefOffset, int newAssigneeId)
+        {
+            var blob = FindComponent("Equippable");
+            if (blob == null || assigneeRefOffset < 0 || blob.RawBytes.Length < assigneeRefOffset + 8)
+                return false;
+            int refLen = BitConverter.ToInt32(blob.RawBytes, assigneeRefOffset);
+            if (refLen < 4)
+                return false;
+            byte[] copy = (byte[])blob.RawBytes.Clone();
+            byte[] idBytes = BitConverter.GetBytes(newAssigneeId);
+            Buffer.BlockCopy(idBytes, 0, copy, assigneeRefOffset + 4, 4);
+            blob.RawBytes = copy;
+            return true;
+        }
     }
 
     public sealed class KsavPrefabGroup
@@ -194,7 +232,9 @@ namespace Shared.SharedUniverse
         public WorldRect TargetWorld;
         /// <summary>Optional KPrefabID InstanceID offset inside KPrefabID component blob (default 0).</summary>
         public int KPrefabInstanceIdOffset = 0;
-        /// <summary>Optional delegate to splice SaveFileRoot + Game.SaveSettings prefix bytes (args: liveDir, histDir, livePrefix, histPrefix).</summary>
+        /// <summary>Optional delegate to splice SaveFileRoot + Game.SaveSettings prefix bytes (args: liveDir, histDir, livePrefix, histPrefix, minNextUniqueId).</summary>
+        public Func<byte[], byte[], byte[], byte[], int, byte[]>? SplicePrefixSectionWithMinUniqueId;
+        /// <summary>Legacy 4-arg prefix splicer delegate kept for compatibility.</summary>
         public Func<byte[], byte[], byte[], byte[], byte[]>? SplicePrefixSection;
         /// <summary>Optional delegate to splice Game+GameSaveData bytes (args: liveDir, histDir, liveGsd, histGsd).</summary>
         public Func<byte[], byte[], byte[], byte[], byte[]>? SpliceGameSaveDataSection;
@@ -202,6 +242,14 @@ namespace Shared.SharedUniverse
         public Func<byte[], byte[], string, byte[]?, byte[]?, byte[]?>? SpliceSaveGameComponent;
         /// <summary>Optional delegate called AFTER all section splicers run to capture any newly registered KSerialization templates from runtime Serializer.Serialize calls.</summary>
         public Func<byte[]>? GetExtraDirectoryBytes;
+        /// <summary>Optional runtime predicate identifying prefabs that carry SimCellOccupier ([SkipSaveFileSerialization] so not present in KSAV blobs).</summary>
+        public Func<string, bool>? IsSimCellOccupierPrefab;
+        /// <summary>Optional runtime predicate identifying prefabs that carry ClusterGridEntity (starmap entities at (0,0,0)).</summary>
+        public Func<string, bool>? IsClusterGridEntityPrefab;
+        /// <summary>Optional runtime reader extracting StoredMinionIdentity KPrefabID InstanceIDs from a MinionStorage component blob (args: dirBytes, compRawBytes).</summary>
+        public Func<byte[], byte[], List<int>>? ReadMinionStorageTargetIds;
+        /// <summary>Optional cross-world PodMail safety validator (args: liveDir, histDir, livePodMailBlob, histPodMailBlob, targetWorldId) -> conflict message or null.</summary>
+        public Func<byte[], byte[], byte[]?, byte[]?, int, string?>? ValidatePodMailConflict;
         /// <summary>Optional world-id lookup for docked rocket interiors (rocket worldId -> parent worldId) in Live and Historical.</summary>
         public Dictionary<int, int>? LiveInteriorParentByWorld;
         public Dictionary<int, int>? HistoricalInteriorParentByWorld;
@@ -218,6 +266,7 @@ namespace Shared.SharedUniverse
         public int KeptOtherWorldEntityCount;
         public int DeduplicatedInstanceIds;
         public int MergedTemplateCount;
+        public int OutputMaxInstanceId;
     }
 
     /// <summary>
@@ -306,45 +355,75 @@ namespace Shared.SharedUniverse
 
         public static List<KSerializationTemplateEntry> MergeDirectories(
             IReadOnlyList<KSerializationTemplateEntry> liveTemplates,
-            IReadOnlyList<KSerializationTemplateEntry> historicalTemplates)
+            IReadOnlyList<KSerializationTemplateEntry> historicalTemplates,
+            bool strictSchemaCheck = true)
         {
             var merged = new List<KSerializationTemplateEntry>(liveTemplates.Count + 16);
-            var seen = new HashSet<string>(StringComparer.Ordinal);
+            var byName = new Dictionary<string, byte[]>(StringComparer.Ordinal);
             for (int i = 0; i < liveTemplates.Count; i++)
             {
                 var t = liveTemplates[i];
-                if (seen.Add(t.TypeName))
+                if (!byName.ContainsKey(t.TypeName))
+                {
+                    byName[t.TypeName] = t.RawBytes;
                     merged.Add(t);
+                }
             }
             for (int i = 0; i < historicalTemplates.Count; i++)
             {
                 var t = historicalTemplates[i];
-                if (seen.Add(t.TypeName))
-                    merged.Add(t);
+                if (byName.TryGetValue(t.TypeName, out byte[]? existingBytes))
+                {
+                    if (strictSchemaCheck && !BytesEqual(existingBytes, t.RawBytes))
+                    {
+                        throw new InvalidDataException($"KSerialization 模板 '{t.TypeName}' 结构在当前存档与历史检查点间不一致（可能经历过游戏版本或 Mod 变更），已中止单星拼接以防坏档。");
+                    }
+                    continue;
+                }
+                byName[t.TypeName] = t.RawBytes;
+                merged.Add(t);
             }
             return merged;
         }
 
+        private static bool BytesEqual(byte[]? a, byte[]? b)
+        {
+            if (ReferenceEquals(a, b))
+                return true;
+            if (a == null || b == null || a.Length != b.Length)
+                return false;
+            for (int i = 0; i < a.Length; i++)
+            {
+                if (a[i] != b[i])
+                    return false;
+            }
+            return true;
+        }
+
         /// <summary>
-        /// Validates whether any duplicant or rocket crossed <paramref name="targetWorld"/>'s boundary
-        /// between <paramref name="historical"/> (T0) and <paramref name="live"/> (T1).
+        /// Validates whether any duplicant (living or stored in MinionStorage), rocket interior/module,
+        /// or PodMail shipment crossed <paramref name="targetWorld"/>'s boundary between T0 and T1.
         /// </summary>
         public static CrossWorldConflictReport ValidateCrossWorldSafety(
             SaveFileDocument live,
             SaveFileDocument historical,
             WorldRect targetWorld,
             Dictionary<int, int>? liveInteriorParents = null,
-            Dictionary<int, int>? histInteriorParents = null)
+            Dictionary<int, int>? histInteriorParents = null,
+            Func<byte[], byte[], List<int>>? readMinionStorageTargetIds = null)
         {
             var report = new CrossWorldConflictReport();
 
+            var histStoredInTarget = CollectStoredMinionIdsInWorld(historical.Ksav, historical.DirectoryRawBytes, targetWorld, readMinionStorageTargetIds);
+            var liveStoredInTarget = CollectStoredMinionIdsInWorld(live.Ksav, live.DirectoryRawBytes, targetWorld, readMinionStorageTargetIds);
+
             var histDupesInTarget = new Dictionary<int, string>();
             var histDupesOutside = new Dictionary<int, string>();
-            CollectDuplicants(historical.Ksav, targetWorld, histDupesInTarget, histDupesOutside);
+            CollectDuplicants(historical.Ksav, targetWorld, histStoredInTarget, histDupesInTarget, histDupesOutside);
 
             var liveDupesInTarget = new Dictionary<int, string>();
             var liveDupesOutside = new Dictionary<int, string>();
-            CollectDuplicants(live.Ksav, targetWorld, liveDupesInTarget, liveDupesOutside);
+            CollectDuplicants(live.Ksav, targetWorld, liveStoredInTarget, liveDupesInTarget, liveDupesOutside);
 
             report.HistoricalWorldDupeIds.AddRange(histDupesInTarget.Keys);
             report.LiveWorldDupeIds.AddRange(liveDupesInTarget.Keys);
@@ -363,21 +442,34 @@ namespace Shared.SharedUniverse
                     report.Conflicts.Add($"复制人 {kv.Value} (ID={kv.Key}) 在该存档点之后从其他星球迁入本星，单独回档会导致该复制人消失。");
             }
 
-            // Case 3: Rocket launchpad / interior docking changes touching target world between T0 and T1.
-            var histRockets = CollectRocketInteriorsOnWorld(historical.Ksav, targetWorld, histInteriorParents);
-            var liveRockets = CollectRocketInteriorsOnWorld(live.Ksav, targetWorld, liveInteriorParents);
-            report.HistoricalWorldRocketIds.AddRange(histRockets);
-            report.LiveWorldRocketIds.AddRange(liveRockets);
+            // Case 3: Rocket interior worldIds AND rocket modules on targetWorld compared in SEPARATE sets (never mixing worldId & InstanceID!).
+            CollectRocketsOnWorld(historical.Ksav, targetWorld, histInteriorParents, out var histInteriorWorlds, out var histRocketModules);
+            CollectRocketsOnWorld(live.Ksav, targetWorld, liveInteriorParents, out var liveInteriorWorlds, out var liveRocketModules);
 
-            foreach (int rId in histRockets)
+            report.HistoricalWorldRocketIds.AddRange(histInteriorWorlds);
+            report.HistoricalWorldRocketIds.AddRange(histRocketModules);
+            report.LiveWorldRocketIds.AddRange(liveInteriorWorlds);
+            report.LiveWorldRocketIds.AddRange(liveRocketModules);
+
+            foreach (int intWid in histInteriorWorlds)
             {
-                if (!liveRockets.Contains(rId))
-                    report.Conflicts.Add($"火箭/舱室 (ID={rId}) 在该存档点之后离开或拆离了本星，无法安全单星回档。");
+                if (!liveInteriorWorlds.Contains(intWid))
+                    report.Conflicts.Add($"火箭内舱 (w{intWid}) 在该存档点之后离开或拆离了本星，无法安全单星回档。");
             }
-            foreach (int rId in liveRockets)
+            foreach (int intWid in liveInteriorWorlds)
             {
-                if (!histRockets.Contains(rId))
-                    report.Conflicts.Add($"火箭/舱室 (ID={rId}) 在该存档点之后降落或新建于本星，无法安全单星回档。");
+                if (!histInteriorWorlds.Contains(intWid))
+                    report.Conflicts.Add($"火箭内舱 (w{intWid}) 在该存档点之后降落或新建于本星，无法安全单星回档。");
+            }
+            foreach (int modId in histRocketModules)
+            {
+                if (!liveRocketModules.Contains(modId))
+                    report.Conflicts.Add($"火箭模块 (ID={modId}) 在该存档点之后起飞、拆离或改装，无法安全单星回档。");
+            }
+            foreach (int modId in liveRocketModules)
+            {
+                if (!histRocketModules.Contains(modId))
+                    report.Conflicts.Add($"火箭模块 (ID={modId}) 在该存档点之后降落、新建或改装于本星，无法安全单星回档。");
             }
 
             return report;
@@ -423,7 +515,20 @@ namespace Shared.SharedUniverse
             var conflict = ValidateCrossWorldSafety(
                 live, hist, options.TargetWorld,
                 options.LiveInteriorParentByWorld,
-                options.HistoricalInteriorParentByWorld);
+                options.HistoricalInteriorParentByWorld,
+                options.ReadMinionStorageTargetIds);
+
+            if (options.ValidatePodMailConflict != null)
+            {
+                var liveSg = FindSaveGameRecord(live.Ksav);
+                var histSg = FindSaveGameRecord(hist.Ksav);
+                var liveMail = FindPodMailBlob(liveSg);
+                var histMail = FindPodMailBlob(histSg);
+                string? mailErr = options.ValidatePodMailConflict(live.DirectoryRawBytes, hist.DirectoryRawBytes, liveMail, histMail, options.TargetWorld.WorldId);
+                if (!string.IsNullOrEmpty(mailErr))
+                    conflict.Conflicts.Add(mailErr!);
+            }
+
             result.ConflictReport = conflict;
             if (conflict.HasConflict)
             {
@@ -431,38 +536,82 @@ namespace Shared.SharedUniverse
                 return result;
             }
 
-            // 1. Merge KSerialization directories (union by type name).
-            var mergedTemplates = MergeDirectories(live.DirectoryTemplates, hist.DirectoryTemplates);
+            // 1. Merge KSerialization directories with strict schema check (rejects mismatched template byte layouts).
+            List<KSerializationTemplateEntry> mergedTemplates;
+            try
+            {
+                mergedTemplates = MergeDirectories(live.DirectoryTemplates, hist.DirectoryTemplates, strictSchemaCheck: true);
+            }
+            catch (Exception ex)
+            {
+                result.Error = ex.Message;
+                return result;
+            }
             result.MergedTemplateCount = mergedTemplates.Count;
 
             // 2. Splice SIMSAVE v15 native cell rectangle.
-            byte[] splicedSim = SpliceSimSaveRect(live.SimSave, hist.SimSave, options.TargetWorld, out int copiedCells);
+            byte[] splicedSim;
+            int copiedCells;
+            try
+            {
+                splicedSim = SpliceSimSaveRect(live.SimSave, hist.SimSave, options.TargetWorld, out copiedCells);
+            }
+            catch (Exception ex)
+            {
+                result.Error = ex.Message;
+                return result;
+            }
             result.SplicedSimCells = copiedCells;
 
-            // 3. Splice KSAV entities (keep SaveGame group 0 + non-target-world entities from Live; replace target-world entities from Hist).
+            // 3. Splice KSAV entities (SaveGame group 0 + 2-pass SimCellOccupier ordering + inline Storage/SolidConduit ID dedup + Equippable/StoredMinion pairing).
             Func<string, byte[]?, byte[]?, byte[]?>? boundCompSplicer = options.SpliceSaveGameComponent != null
                 ? (name, lc, hc) => options.SpliceSaveGameComponent(live.DirectoryRawBytes, hist.DirectoryRawBytes, name, lc, hc)
                 : null;
-            var splicedKsav = SpliceKsav(
-                live.Ksav,
-                hist.Ksav,
-                options.TargetWorld,
-                boundCompSplicer,
-                out int replacedCount,
-                out int keptCount,
-                out int dedupCount);
+            KsavSection splicedKsav;
+            int replacedCount, keptCount, dedupCount, outputMaxInstanceId;
+            try
+            {
+                splicedKsav = SpliceKsav(
+                    live,
+                    hist,
+                    options,
+                    boundCompSplicer,
+                    out replacedCount,
+                    out keptCount,
+                    out dedupCount,
+                    out outputMaxInstanceId);
+            }
+            catch (Exception ex)
+            {
+                result.Error = $"KSAV 实体拼接失败: {ex.Message}";
+                return result;
+            }
             result.ReplacedEntityCount = replacedCount;
             result.KeptOtherWorldEntityCount = keptCount;
             result.DeduplicatedInstanceIds = dedupCount;
+            result.OutputMaxInstanceId = outputMaxInstanceId;
 
-            // 4. Splice Prefix (SaveFileRoot + Game.SaveSettings) & GameSaveData via host callbacks when supplied.
-            byte[] splicedPrefix = options.SplicePrefixSection != null
-                ? options.SplicePrefixSection(live.DirectoryRawBytes, hist.DirectoryRawBytes, live.PrefixSection, hist.PrefixSection)
-                : live.PrefixSection;
+            // 4. Splice Prefix (SaveFileRoot + Game.SaveSettings with aligned nextUniqueID) & GameSaveData via host callbacks.
+            byte[] splicedPrefix;
+            byte[] splicedGameSaveData;
+            try
+            {
+                if (options.SplicePrefixSectionWithMinUniqueId != null)
+                    splicedPrefix = options.SplicePrefixSectionWithMinUniqueId(live.DirectoryRawBytes, hist.DirectoryRawBytes, live.PrefixSection, hist.PrefixSection, outputMaxInstanceId);
+                else if (options.SplicePrefixSection != null)
+                    splicedPrefix = options.SplicePrefixSection(live.DirectoryRawBytes, hist.DirectoryRawBytes, live.PrefixSection, hist.PrefixSection);
+                else
+                    splicedPrefix = live.PrefixSection;
 
-            byte[] splicedGameSaveData = options.SpliceGameSaveDataSection != null
-                ? options.SpliceGameSaveDataSection(live.DirectoryRawBytes, hist.DirectoryRawBytes, live.GameSaveDataSection, hist.GameSaveDataSection)
-                : live.GameSaveDataSection;
+                splicedGameSaveData = options.SpliceGameSaveDataSection != null
+                    ? options.SpliceGameSaveDataSection(live.DirectoryRawBytes, hist.DirectoryRawBytes, live.GameSaveDataSection, hist.GameSaveDataSection)
+                    : live.GameSaveDataSection;
+            }
+            catch (Exception ex)
+            {
+                result.Error = $"存档附加段拼接失败: {ex.Message}";
+                return result;
+            }
 
             // 5. Merge any additional KSerialization templates registered during host Serializer.Serialize calls.
             if (options.GetExtraDirectoryBytes != null)
@@ -473,7 +622,7 @@ namespace Shared.SharedUniverse
                     using var ems = new MemoryStream(extraDir, writable: false);
                     using var er = new BinaryReader(ems, Encoding.UTF8, leaveOpen: true);
                     var extraTemplates = ReadKSerializationDirectory(er);
-                    mergedTemplates = MergeDirectories(mergedTemplates, extraTemplates);
+                    mergedTemplates = MergeDirectories(mergedTemplates, extraTemplates, strictSchemaCheck: false);
                     result.MergedTemplateCount = mergedTemplates.Count;
                 }
             }
@@ -517,7 +666,7 @@ namespace Shared.SharedUniverse
             out int copiedCells)
         {
             if (live.Version != SimSaveSection.ExpectedVersion || historical.Version != SimSaveSection.ExpectedVersion)
-                throw new InvalidDataException($"Unsupported SIMSAVE version (live={live.Version}, hist={historical.Version})");
+                throw new InvalidDataException($"不兼容的 SIMSAVE 网格版本（当前={live.Version}，历史={historical.Version}，仅支持 v{SimSaveSection.ExpectedVersion}），游戏大版本升级后无法跨版本单星拼接。");
 
             int sw = live.SimWidth;
             int sh = live.SimHeight;
@@ -568,26 +717,40 @@ namespace Shared.SharedUniverse
         }
 
         private static KsavSection SpliceKsav(
-            KsavSection live,
-            KsavSection historical,
-            WorldRect targetWorld,
+            SaveFileDocument liveDoc,
+            SaveFileDocument histDoc,
+            SingleWorldSpliceOptions options,
             Func<string, byte[]?, byte[]?, byte[]?>? spliceSaveGameComponent,
             out int replacedCount,
             out int keptCount,
-            out int dedupCount)
+            out int dedupCount,
+            out int maxInstanceId)
         {
+            var live = liveDoc.Ksav;
+            var historical = histDoc.Ksav;
+            var targetWorld = options.TargetWorld;
+
             replacedCount = 0;
             keptCount = 0;
             dedupCount = 0;
 
-            // Collect MinionIdentity InstanceIDs inside target world in Live vs Historical so MinionAssignablesProxy
-            // (which sits at world-independent coordinates) is paired strictly with its owning duplicant!
-            var liveTargetDupeIds = new HashSet<int>();
-            var histTargetDupeIds = new HashSet<int>();
+            int liveStorageHeaderBytes = ComputeFixedPrefixSizeFromDirectory(liveDoc.DirectoryTemplates, "Storage", defaultSize: 10);
+            int histStorageHeaderBytes = ComputeFixedPrefixSizeFromDirectory(histDoc.DirectoryTemplates, "Storage", defaultSize: 10);
+            int liveEquipAssigneeOffset = ComputeFieldOffsetFromDirectory(liveDoc.DirectoryTemplates, "Equippable", "assignee_identityRef", defaultOffset: 3);
+            int histEquipAssigneeOffset = ComputeFieldOffsetFromDirectory(histDoc.DirectoryTemplates, "Equippable", "assignee_identityRef", defaultOffset: 3);
+
+            // Build paired ownership sets: living dupes + StoredMinionIdentity (via MinionStorage) -> MinionAssignablesProxy -> worn Equippable!
+            var liveStoredTargetIds = CollectStoredMinionIdsInWorld(live, liveDoc.DirectoryRawBytes, targetWorld, options.ReadMinionStorageTargetIds);
+            var histStoredTargetIds = CollectStoredMinionIdsInWorld(historical, histDoc.DirectoryRawBytes, targetWorld, options.ReadMinionStorageTargetIds);
+
+            var liveTargetDupeIds = new HashSet<int>(liveStoredTargetIds);
+            var histTargetDupeIds = new HashSet<int>(histStoredTargetIds);
             CollectDuplicantIdsInWorld(live, targetWorld, liveTargetDupeIds);
             CollectDuplicantIdsInWorld(historical, targetWorld, histTargetDupeIds);
 
-            // Preserve original group ordering from Live, then append any prefab tags that existed only in Historical.
+            var liveTargetProxyIds = CollectMinionProxyIdsForDupes(live, liveTargetDupeIds);
+            var histTargetProxyIds = CollectMinionProxyIdsForDupes(historical, histTargetDupeIds);
+
             var groupOrder = new List<string>(live.Groups.Count + 16);
             var groupMap = new Dictionary<string, List<SaveLoadRootRecord>>(StringComparer.Ordinal);
             void EnsureGroup(string tag)
@@ -615,21 +778,28 @@ namespace Shared.SharedUniverse
             }
 
             var usedInstanceIds = new HashSet<int>();
-            int maxInstanceId = 100000;
+            int localMaxId = 100000;
 
-            // 1. Splice Group 0 ("SaveGame") singleton components.
-            if (liveSaveGame != null)
+            void RegisterKeptRecordIds(SaveLoadRootRecord rec, int storageHeaderBytes)
             {
-                var mergedSaveGame = SpliceSaveGameRoot(liveSaveGame, histSaveGame, spliceSaveGameComponent);
-                groupMap["SaveGame"].Add(mergedSaveGame);
-                if (mergedSaveGame.TryReadKPrefabInstanceId(out int sgId) && sgId != 0)
+                if (rec.TryReadKPrefabInstanceId(out int id) && id != 0)
                 {
-                    usedInstanceIds.Add(sgId);
-                    if (sgId > maxInstanceId) maxInstanceId = sgId;
+                    usedInstanceIds.Add(id);
+                    if (id > localMaxId) localMaxId = id;
                 }
+                CollectInlineStorageIds(rec, storageHeaderBytes, usedInstanceIds, ref localMaxId);
             }
 
-            // 2. Keep all non-target-world records from Live.
+            // 1. Splice Group 0 ("SaveGame") singleton components (defer SolidConduitSerializer dedup until after entity IDs are known).
+            SaveLoadRootRecord? mergedSaveGame = null;
+            if (liveSaveGame != null)
+            {
+                mergedSaveGame = SpliceSaveGameRoot(liveSaveGame, histSaveGame, spliceSaveGameComponent);
+                groupMap["SaveGame"].Add(mergedSaveGame);
+                RegisterKeptRecordIds(mergedSaveGame, liveStorageHeaderBytes);
+            }
+
+            // 2. Keep all non-target-world records from Live (and register ALL their top-level + inline Storage InstanceIDs).
             foreach (var g in live.Groups)
             {
                 if (g.PrefabTag == "SaveGame")
@@ -639,20 +809,16 @@ namespace Shared.SharedUniverse
                 for (int i = 0; i < g.Records.Count; i++)
                 {
                     var rec = g.Records[i];
-                    if (IsRecordOwnedByTargetWorld(rec, targetWorld, liveTargetDupeIds))
+                    if (IsRecordOwnedByTargetWorld(rec, targetWorld, liveTargetDupeIds, liveTargetProxyIds, liveStoredTargetIds, liveEquipAssigneeOffset, options.IsClusterGridEntityPrefab))
                         continue;
 
                     dest.Add(rec);
                     keptCount++;
-                    if (rec.TryReadKPrefabInstanceId(out int id) && id != 0)
-                    {
-                        usedInstanceIds.Add(id);
-                        if (id > maxInstanceId) maxInstanceId = id;
-                    }
+                    RegisterKeptRecordIds(rec, liveStorageHeaderBytes);
                 }
             }
 
-            // 3. Collect all target-world records from Historical and resolve any colliding InstanceIDs.
+            // 3. Collect all target-world records from Historical.
             var histAdditions = new List<(string Tag, SaveLoadRootRecord Record)>();
             foreach (var g in historical.Groups)
             {
@@ -661,16 +827,34 @@ namespace Shared.SharedUniverse
                 for (int i = 0; i < g.Records.Count; i++)
                 {
                     var rec = g.Records[i];
-                    if (IsRecordOwnedByTargetWorld(rec, targetWorld, histTargetDupeIds))
+                    if (IsRecordOwnedByTargetWorld(rec, targetWorld, histTargetDupeIds, histTargetProxyIds, histStoredTargetIds, histEquipAssigneeOffset, options.IsClusterGridEntityPrefab))
                         histAdditions.Add((g.PrefabTag, rec));
                 }
             }
 
-            // Scan max ID across historical additions too so newly allocated dedup IDs never collide with anything.
+            // Scan max ID across historical additions (including inline Storage) so newly allocated IDs never collide!
+            var tempMaxScan = new HashSet<int>();
             for (int i = 0; i < histAdditions.Count; i++)
             {
-                if (histAdditions[i].Record.TryReadKPrefabInstanceId(out int id) && id > maxInstanceId)
-                    maxInstanceId = id;
+                var r = histAdditions[i].Record;
+                if (r.TryReadKPrefabInstanceId(out int id) && id > localMaxId)
+                    localMaxId = id;
+                CollectInlineStorageIds(r, histStorageHeaderBytes, tempMaxScan, ref localMaxId);
+            }
+
+            // Register kept Live SolidConduitSerializer inline item IDs into usedInstanceIds before deduping Historical entities!
+            int gridWidth = liveDoc.SimSave.GridWidth;
+            if (liveSaveGame != null)
+            {
+                var liveScs = liveSaveGame.FindComponent("SolidConduitSerializer");
+                if (liveScs != null && liveScs.RawBytes.Length >= 4)
+                {
+                    foreach (var item in ReadSolidConduitEntries(liveScs.RawBytes))
+                    {
+                        if (!targetWorld.ContainsCell(item.Cell, gridWidth))
+                            RegisterKeptRecordIds(item.Root, liveStorageHeaderBytes);
+                    }
+                }
             }
 
             var remappedIds = new Dictionary<int, int>();
@@ -681,24 +865,72 @@ namespace Shared.SharedUniverse
                 {
                     if (!usedInstanceIds.Add(id))
                     {
-                        int newId = ++maxInstanceId;
+                        int newId = ++localMaxId;
                         usedInstanceIds.Add(newId);
                         remappedIds[id] = newId;
                         rec.TryWriteKPrefabInstanceId(newId);
                         dedupCount++;
                     }
                 }
+                dedupCount += DeduplicateInlineStorageIds(rec, histStorageHeaderBytes, usedInstanceIds, ref localMaxId);
                 groupMap[tag].Add(rec);
                 replacedCount++;
             }
 
-            // If any restored MinionIdentity had its InstanceID remapped, update its paired MinionAssignablesProxy.target_instance_id.
-            if (remappedIds.Count > 0 && groupMap.TryGetValue("MinionAssignablesProxy", out var proxies))
+            // Also deduplicate any Historical conveyor-rail items inside mergedSaveGame.SolidConduitSerializer!
+            if (mergedSaveGame != null)
             {
-                for (int i = 0; i < proxies.Count; i++)
+                var scsBlob = mergedSaveGame.FindComponent("SolidConduitSerializer");
+                if (scsBlob != null && scsBlob.RawBytes.Length >= 4)
                 {
-                    if (proxies[i].TryReadMinionProxyTargetId(out int tid) && remappedIds.TryGetValue(tid, out int mappedTid))
-                        proxies[i].TryWriteMinionProxyTargetId(mappedTid);
+                    scsBlob.RawBytes = DeduplicateSolidConduitTargetEntries(
+                        scsBlob.RawBytes, targetWorld, gridWidth, histStorageHeaderBytes, usedInstanceIds, ref localMaxId, ref dedupCount);
+                }
+            }
+            maxInstanceId = localMaxId;
+
+            // If any restored MinionIdentity or MinionAssignablesProxy had its InstanceID remapped, update paired references!
+            if (remappedIds.Count > 0)
+            {
+                if (groupMap.TryGetValue("MinionAssignablesProxy", out var proxies))
+                {
+                    for (int i = 0; i < proxies.Count; i++)
+                    {
+                        if (proxies[i].TryReadMinionProxyTargetId(out int tid) && remappedIds.TryGetValue(tid, out int mappedTid))
+                            proxies[i].TryWriteMinionProxyTargetId(mappedTid);
+                    }
+                }
+                for (int i = 0; i < histAdditions.Count; i++)
+                {
+                    var rec = histAdditions[i].Record;
+                    if (rec.TryReadEquippableAssigneeId(histEquipAssigneeOffset, out int aid) && remappedIds.TryGetValue(aid, out int mappedAid))
+                        rec.TryWriteEquippableAssigneeId(histEquipAssigneeOffset, mappedAid);
+                }
+            }
+
+            // Replicate SaveManager.Save ordering strictly:
+            //   Group 0: "SaveGame"
+            //   Remaining tags: StickerBomb & UnderConstruction last, then TWO-PASS split:
+            //   Pass 1 = SimCellOccupier prefabs first, Pass 2 = all other prefabs second!
+            var nonSaveGameTags = new List<string>(groupOrder.Count);
+            for (int i = 0; i < groupOrder.Count; i++)
+            {
+                string tag = groupOrder[i];
+                if (tag != "SaveGame" && groupMap[tag].Count > 0)
+                    nonSaveGameTags.Add(tag);
+            }
+
+            var orderedTags = new List<string>(nonSaveGameTags.Count);
+            for (int pass = 0; pass < 3; pass++)
+            {
+                for (int i = 0; i < nonSaveGameTags.Count; i++)
+                {
+                    string t = nonSaveGameTags[i];
+                    bool isUnder = t.IndexOf("UnderConstruction", StringComparison.Ordinal) >= 0;
+                    bool isSticker = string.Equals(t, "StickerBomb", StringComparison.Ordinal);
+                    int bucket = isUnder ? 2 : (isSticker ? 1 : 0);
+                    if (bucket == pass)
+                        orderedTags.Add(t);
                 }
             }
 
@@ -707,19 +939,35 @@ namespace Shared.SharedUniverse
                 MajorVersion = live.MajorVersion,
                 MinorVersion = live.MinorVersion,
             };
-            for (int i = 0; i < groupOrder.Count; i++)
+            if (groupMap.TryGetValue("SaveGame", out var sgRecs) && sgRecs.Count > 0)
             {
-                string tag = groupOrder[i];
-                var recs = groupMap[tag];
-                if (recs.Count > 0)
+                outKsav.Groups.Add(new KsavPrefabGroup { PrefabTag = "SaveGame", Records = sgRecs });
+            }
+
+            if (options.IsSimCellOccupierPrefab != null)
+            {
+                for (int i = 0; i < orderedTags.Count; i++)
                 {
-                    outKsav.Groups.Add(new KsavPrefabGroup
-                    {
-                        PrefabTag = tag,
-                        Records = recs,
-                    });
+                    string tag = orderedTags[i];
+                    if (options.IsSimCellOccupierPrefab(tag))
+                        outKsav.Groups.Add(new KsavPrefabGroup { PrefabTag = tag, Records = groupMap[tag] });
+                }
+                for (int i = 0; i < orderedTags.Count; i++)
+                {
+                    string tag = orderedTags[i];
+                    if (!options.IsSimCellOccupierPrefab(tag))
+                        outKsav.Groups.Add(new KsavPrefabGroup { PrefabTag = tag, Records = groupMap[tag] });
                 }
             }
+            else
+            {
+                for (int i = 0; i < orderedTags.Count; i++)
+                {
+                    string tag = orderedTags[i];
+                    outKsav.Groups.Add(new KsavPrefabGroup { PrefabTag = tag, Records = groupMap[tag] });
+                }
+            }
+
             return outKsav;
         }
 
@@ -760,30 +1008,152 @@ namespace Shared.SharedUniverse
             return outRoot;
         }
 
+        private static SaveLoadRootRecord? FindSaveGameRecord(KsavSection ksav)
+        {
+            for (int g = 0; g < ksav.Groups.Count; g++)
+            {
+                if (ksav.Groups[g].PrefabTag == "SaveGame" && ksav.Groups[g].Records.Count > 0)
+                    return ksav.Groups[g].Records[0];
+            }
+            return null;
+        }
+
+        private static byte[]? FindPodMailBlob(SaveLoadRootRecord? saveGame)
+        {
+            if (saveGame == null)
+                return null;
+            for (int i = 0; i < saveGame.Components.Count; i++)
+            {
+                if (saveGame.Components[i].TypeName.EndsWith("PodMailState", StringComparison.Ordinal))
+                    return saveGame.Components[i].RawBytes;
+            }
+            return null;
+        }
+
         private static bool IsRecordOwnedByTargetWorld(
             SaveLoadRootRecord rec,
             WorldRect targetWorld,
-            HashSet<int> targetWorldDupeIds)
+            HashSet<int> targetWorldDupeIds,
+            HashSet<int> targetWorldProxyIds,
+            HashSet<int> targetWorldStoredMinionIds,
+            int equippableAssigneeRefOffset,
+            Func<string, bool>? isClusterGridEntityPrefab)
         {
-            // Global singletons/cluster-map objects are never spliced by tile bounds.
+            // 1. Global singletons & all starmap ClusterGridEntity subclasses (which sit at (0,0,0)!) are never spliced by tile bounds.
             if (rec.PrefabTag == "SaveGame"
                 || rec.PrefabTag == "Asteroid"
                 || rec.PrefabTag == "TemporalTear"
                 || rec.PrefabTag == "Clustercraft"
                 || rec.PrefabTag == "ClusterGridEntity"
+                || rec.PrefabTag == "StarmapHexCellInventory"
+                || rec.PrefabTag == "RailGunPayload"
+                || rec.PrefabTag.StartsWith("HarvestableSpacePOI_", StringComparison.Ordinal)
+                || rec.PrefabTag.StartsWith("ArtifactSpacePOI_", StringComparison.Ordinal)
+                || rec.PrefabTag.StartsWith("ClusterMapMeteorShower_", StringComparison.Ordinal)
+                || (isClusterGridEntityPrefab != null && isClusterGridEntityPrefab(rec.PrefabTag))
                 || rec.FindComponent("WorldContainer") != null
-                || rec.FindComponent("ClusterManager") != null)
+                || rec.FindComponent("ClusterManager") != null
+                || rec.FindComponent("ClusterGridEntity") != null
+                || rec.FindComponent("Clustercraft") != null
+                || rec.FindComponent("ClusterTraveler") != null
+                || rec.FindComponent("ClusterDestinationSelector") != null
+                || rec.FindComponent("HarvestablePOIClusterGridEntity") != null
+                || rec.FindComponent("ArtifactPOIClusterGridEntity") != null
+                || rec.FindComponent("StarmapHexCellInventory") != null)
             {
                 return false;
             }
 
-            // MinionAssignablesProxy is positioned outside world bounds; pair strictly by target_instance_id!
+            // 2. MinionAssignablesProxy lives at (0,0,0); pair strictly by target_instance_id!
             if (rec.PrefabTag == "MinionAssignablesProxy" || rec.FindComponent("MinionAssignablesProxy") != null)
             {
                 return rec.TryReadMinionProxyTargetId(out int targetId) && targetWorldDupeIds.Contains(targetId);
             }
 
+            // 3. StoredMinionIdentity (cryotank / rocket capsule) lives at (0,0,0); pair strictly by owning MinionStorage!
+            if (rec.FindComponent("StoredMinionIdentity") != null)
+            {
+                return rec.TryReadKPrefabInstanceId(out int sid) && targetWorldStoredMinionIds.Contains(sid);
+            }
+
+            // 4. Worn Equippable (Atmo/Jet/Lead suits, masks, clothing) lives at (0,0,0) under MinionAssignablesProxy!
+            //    If assigned, pair strictly by assignee_identityRef; if unassigned (on the floor), fall through to tile position.
+            if (rec.FindComponent("Equippable") != null
+                && rec.TryReadEquippableAssigneeId(equippableAssigneeRefOffset, out int assigneeId)
+                && assigneeId > 0)
+            {
+                return targetWorldProxyIds.Contains(assigneeId) || targetWorldDupeIds.Contains(assigneeId);
+            }
+
+            // 5. Guard World 0 rollback against unknown 3rd-party mod singleton managers parked at exact (0,0,0) without physical components.
+            if (rec.PosX == 0f && rec.PosY == 0f && rec.PosZ == 0f
+                && rec.FindComponent("PrimaryElement") == null
+                && rec.FindComponent("BuildingComplete") == null
+                && rec.FindComponent("BuildingUnderConstruction") == null
+                && rec.FindComponent("MinionIdentity") == null
+                && rec.FindComponent("Equippable") == null
+                && rec.FindComponent("Pickupable") == null
+                && rec.FindComponent("Diggable") == null)
+            {
+                return false;
+            }
+
             return targetWorld.ContainsPosition(rec.PosX, rec.PosY);
+        }
+
+        private static HashSet<int> CollectStoredMinionIdsInWorld(
+            KsavSection ksav,
+            byte[] dirRawBytes,
+            WorldRect targetWorld,
+            Func<byte[], byte[], List<int>>? readMinionStorageTargetIds)
+        {
+            var dest = new HashSet<int>();
+            if (readMinionStorageTargetIds == null)
+                return dest;
+            for (int g = 0; g < ksav.Groups.Count; g++)
+            {
+                var grp = ksav.Groups[g];
+                for (int i = 0; i < grp.Records.Count; i++)
+                {
+                    var rec = grp.Records[i];
+                    var msBlob = rec.FindComponent("MinionStorage");
+                    if (msBlob == null || !targetWorld.ContainsPosition(rec.PosX, rec.PosY))
+                        continue;
+                    var ids = readMinionStorageTargetIds(dirRawBytes, msBlob.RawBytes);
+                    if (ids != null)
+                    {
+                        for (int k = 0; k < ids.Count; k++)
+                        {
+                            if (ids[k] > 0)
+                                dest.Add(ids[k]);
+                        }
+                    }
+                }
+            }
+            return dest;
+        }
+
+        private static HashSet<int> CollectMinionProxyIdsForDupes(KsavSection ksav, HashSet<int> dupeIds)
+        {
+            var proxyIds = new HashSet<int>();
+            if (dupeIds.Count == 0)
+                return proxyIds;
+            for (int g = 0; g < ksav.Groups.Count; g++)
+            {
+                var grp = ksav.Groups[g];
+                if (grp.PrefabTag != "MinionAssignablesProxy")
+                    continue;
+                for (int i = 0; i < grp.Records.Count; i++)
+                {
+                    var rec = grp.Records[i];
+                    if (rec.TryReadMinionProxyTargetId(out int tid) && dupeIds.Contains(tid)
+                        && rec.TryReadKPrefabInstanceId(out int pid) && pid != 0)
+                    {
+                        proxyIds.Add(pid);
+                    }
+                }
+            }
+            return proxyIds;
         }
 
         private static void CollectDuplicantIdsInWorld(KsavSection ksav, WorldRect targetWorld, HashSet<int> dest)
@@ -794,7 +1164,7 @@ namespace Shared.SharedUniverse
                 for (int i = 0; i < grp.Records.Count; i++)
                 {
                     var rec = grp.Records[i];
-                    if (rec.FindComponent("MinionIdentity") == null && rec.FindComponent("StoredMinionIdentity") == null)
+                    if (rec.FindComponent("MinionIdentity") == null)
                         continue;
                     if (!targetWorld.ContainsPosition(rec.PosX, rec.PosY))
                         continue;
@@ -807,6 +1177,7 @@ namespace Shared.SharedUniverse
         private static void CollectDuplicants(
             KsavSection ksav,
             WorldRect targetWorld,
+            HashSet<int> storedMinionIdsInTarget,
             Dictionary<int, string> inTarget,
             Dictionary<int, string> outside)
         {
@@ -816,12 +1187,17 @@ namespace Shared.SharedUniverse
                 for (int i = 0; i < grp.Records.Count; i++)
                 {
                     var rec = grp.Records[i];
-                    if (rec.FindComponent("MinionIdentity") == null && rec.FindComponent("StoredMinionIdentity") == null)
+                    bool isLiving = rec.FindComponent("MinionIdentity") != null;
+                    bool isStored = !isLiving && rec.FindComponent("StoredMinionIdentity") != null;
+                    if (!isLiving && !isStored)
                         continue;
                     if (!rec.TryReadKPrefabInstanceId(out int id) || id == 0)
                         continue;
                     string label = rec.PrefabTag;
-                    if (targetWorld.ContainsPosition(rec.PosX, rec.PosY))
+                    bool inside = isLiving
+                        ? targetWorld.ContainsPosition(rec.PosX, rec.PosY)
+                        : storedMinionIdsInTarget.Contains(id);
+                    if (inside)
                         inTarget[id] = label;
                     else
                         outside[id] = label;
@@ -829,37 +1205,286 @@ namespace Shared.SharedUniverse
             }
         }
 
-        private static HashSet<int> CollectRocketInteriorsOnWorld(
+        private static void CollectRocketsOnWorld(
             KsavSection ksav,
             WorldRect targetWorld,
-            Dictionary<int, int>? interiorParents)
+            Dictionary<int, int>? interiorParents,
+            out HashSet<int> interiorWorldIds,
+            out HashSet<int> moduleInstanceIds)
         {
-            var ids = new HashSet<int>();
+            interiorWorldIds = new HashSet<int>();
+            moduleInstanceIds = new HashSet<int>();
+
             if (interiorParents != null)
             {
                 foreach (var kv in interiorParents)
                 {
                     if (kv.Value == targetWorld.WorldId)
-                        ids.Add(kv.Key);
+                        interiorWorldIds.Add(kv.Key);
                 }
             }
 
-            // Also track rocket base modules (LaunchPad / RocketModuleCluster / PassengerRocketModule) physically on targetWorld.
+            // Read ClustercraftExteriorDoor.targetWorldId & ALL rocket modules (incl. RoboPilotModule & RocketModuleCluster) physically inside targetWorld!
             for (int g = 0; g < ksav.Groups.Count; g++)
             {
                 var grp = ksav.Groups[g];
                 for (int i = 0; i < grp.Records.Count; i++)
                 {
                     var rec = grp.Records[i];
-                    if (rec.FindComponent("ClustercraftExteriorDoor") == null && rec.FindComponent("PassengerRocketModule") == null)
-                        continue;
                     if (!targetWorld.ContainsPosition(rec.PosX, rec.PosY))
                         continue;
-                    if (rec.TryReadKPrefabInstanceId(out int id) && id != 0)
-                        ids.Add(id);
+
+                    if (rec.TryReadClustercraftExteriorDoorTargetWorldId(out int doorInteriorWid))
+                        interiorWorldIds.Add(doorInteriorWid);
+
+                    if (rec.FindComponent("ClustercraftExteriorDoor") != null
+                        || rec.FindComponent("PassengerRocketModule") != null
+                        || rec.FindComponent("RoboPilotModule") != null
+                        || rec.FindComponent("RocketModuleCluster") != null)
+                    {
+                        if (rec.TryReadKPrefabInstanceId(out int modId) && modId != 0)
+                            moduleInstanceIds.Add(modId);
+                    }
                 }
             }
-            return ids;
+        }
+
+        // ---- Inline Storage & SolidConduitSerializer InstanceID scanning / deduplication -------------------
+
+        private static void CollectInlineStorageIds(SaveLoadRootRecord rec, int storageHeaderBytes, HashSet<int> usedIds, ref int maxId)
+        {
+            for (int c = 0; c < rec.Components.Count; c++)
+            {
+                var comp = rec.Components[c];
+                if (comp.TypeName != "Storage" || comp.RawBytes.Length < storageHeaderBytes + 4)
+                    continue;
+                try
+                {
+                    using var ms = new MemoryStream(comp.RawBytes, storageHeaderBytes, comp.RawBytes.Length - storageHeaderBytes, writable: false);
+                    using var r = new BinaryReader(ms, Encoding.UTF8, leaveOpen: true);
+                    int count = r.ReadInt32();
+                    if (count <= 0 || count > 100000)
+                        continue;
+                    for (int i = 0; i < count; i++)
+                    {
+                        string tag = ReadKleiString(r) ?? string.Empty;
+                        var child = ReadSaveLoadRoot(r, tag);
+                        if (child.TryReadKPrefabInstanceId(out int cid) && cid != 0)
+                        {
+                            usedIds.Add(cid);
+                            if (cid > maxId) maxId = cid;
+                        }
+                        CollectInlineStorageIds(child, storageHeaderBytes, usedIds, ref maxId);
+                    }
+                }
+                catch
+                {
+                    // Skip custom-layout storage blobs cleanly without crashing parse.
+                }
+            }
+        }
+
+        private static int DeduplicateInlineStorageIds(SaveLoadRootRecord rec, int storageHeaderBytes, HashSet<int> usedIds, ref int maxId)
+        {
+            int dedup = 0;
+            for (int c = 0; c < rec.Components.Count; c++)
+            {
+                var comp = rec.Components[c];
+                if (comp.TypeName != "Storage" || comp.RawBytes.Length < storageHeaderBytes + 4)
+                    continue;
+                try
+                {
+                    using var ms = new MemoryStream(comp.RawBytes, storageHeaderBytes, comp.RawBytes.Length - storageHeaderBytes, writable: false);
+                    using var r = new BinaryReader(ms, Encoding.UTF8, leaveOpen: true);
+                    int count = r.ReadInt32();
+                    if (count <= 0 || count > 100000)
+                        continue;
+
+                    var children = new List<(string Tag, SaveLoadRootRecord Root)>(count);
+                    bool changed = false;
+                    for (int i = 0; i < count; i++)
+                    {
+                        string tag = ReadKleiString(r) ?? string.Empty;
+                        var child = ReadSaveLoadRoot(r, tag);
+                        if (child.TryReadKPrefabInstanceId(out int cid) && cid != 0)
+                        {
+                            if (!usedIds.Add(cid))
+                            {
+                                int newId = ++maxId;
+                                usedIds.Add(newId);
+                                child.TryWriteKPrefabInstanceId(newId);
+                                dedup++;
+                                changed = true;
+                            }
+                        }
+                        int nestedDedup = DeduplicateInlineStorageIds(child, storageHeaderBytes, usedIds, ref maxId);
+                        if (nestedDedup > 0)
+                        {
+                            dedup += nestedDedup;
+                            changed = true;
+                        }
+                        children.Add((tag, child));
+                    }
+
+                    if (changed && ms.Position == ms.Length)
+                    {
+                        using var outMs = new MemoryStream(comp.RawBytes.Length + 64);
+                        using var w = new BinaryWriter(outMs, Encoding.UTF8, leaveOpen: true);
+                        w.Write(comp.RawBytes, 0, storageHeaderBytes);
+                        w.Write(children.Count);
+                        for (int i = 0; i < children.Count; i++)
+                        {
+                            WriteKleiString(w, children[i].Tag);
+                            WriteSaveLoadRoot(w, children[i].Root);
+                        }
+                        w.Flush();
+                        comp.RawBytes = outMs.ToArray();
+                    }
+                }
+                catch
+                {
+                    // Keep original bytes if custom layout.
+                }
+            }
+            return dedup;
+        }
+
+        private static byte[] DeduplicateSolidConduitTargetEntries(
+            byte[] raw,
+            WorldRect targetWorld,
+            int gridWidth,
+            int storageHeaderBytes,
+            HashSet<int> usedIds,
+            ref int maxId,
+            ref int dedupCount)
+        {
+            var entries = ReadSolidConduitEntries(raw);
+            bool changed = false;
+            for (int i = 0; i < entries.Count; i++)
+            {
+                if (!targetWorld.ContainsCell(entries[i].Cell, gridWidth))
+                    continue;
+                var root = entries[i].Root;
+                if (root.TryReadKPrefabInstanceId(out int id) && id != 0)
+                {
+                    if (!usedIds.Add(id))
+                    {
+                        int newId = ++maxId;
+                        usedIds.Add(newId);
+                        root.TryWriteKPrefabInstanceId(newId);
+                        dedupCount++;
+                        changed = true;
+                    }
+                }
+                int nested = DeduplicateInlineStorageIds(root, storageHeaderBytes, usedIds, ref maxId);
+                if (nested > 0)
+                {
+                    dedupCount += nested;
+                    changed = true;
+                }
+            }
+            if (!changed)
+                return raw;
+
+            using var ms = new MemoryStream(raw.Length + 64);
+            using var w = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true);
+            w.Write(entries.Count);
+            for (int i = 0; i < entries.Count; i++)
+            {
+                w.Write(entries[i].Cell);
+                WriteKleiString(w, entries[i].Tag);
+                WriteSaveLoadRoot(w, entries[i].Root);
+            }
+            w.Flush();
+            return ms.ToArray();
+        }
+
+        private static int ComputeFixedPrefixSizeFromDirectory(IReadOnlyList<KSerializationTemplateEntry> templates, string typeName, int defaultSize)
+        {
+            for (int i = 0; i < templates.Count; i++)
+            {
+                if (!string.Equals(templates[i].TypeName, typeName, StringComparison.Ordinal))
+                    continue;
+                try
+                {
+                    using var ms = new MemoryStream(templates[i].RawBytes, writable: false);
+                    using var r = new BinaryReader(ms, Encoding.UTF8, leaveOpen: true);
+                    ReadKleiString(r);
+                    int fc = r.ReadInt32();
+                    int pc = r.ReadInt32();
+                    int total = 0;
+                    for (int f = 0; f < fc; f++)
+                    {
+                        ReadKleiString(r);
+                        int sz = ReadFixedPrimitiveSize(r);
+                        if (sz < 0) return defaultSize;
+                        total += sz;
+                    }
+                    for (int p = 0; p < pc; p++)
+                    {
+                        ReadKleiString(r);
+                        int sz = ReadFixedPrimitiveSize(r);
+                        if (sz < 0) return defaultSize;
+                        total += sz;
+                    }
+                    return total;
+                }
+                catch { return defaultSize; }
+            }
+            return defaultSize;
+        }
+
+        private static int ComputeFieldOffsetFromDirectory(IReadOnlyList<KSerializationTemplateEntry> templates, string typeName, string fieldName, int defaultOffset)
+        {
+            for (int i = 0; i < templates.Count; i++)
+            {
+                if (!string.Equals(templates[i].TypeName, typeName, StringComparison.Ordinal))
+                    continue;
+                try
+                {
+                    using var ms = new MemoryStream(templates[i].RawBytes, writable: false);
+                    using var r = new BinaryReader(ms, Encoding.UTF8, leaveOpen: true);
+                    ReadKleiString(r);
+                    int fc = r.ReadInt32();
+                    r.ReadInt32(); // pc
+                    int offset = 0;
+                    for (int f = 0; f < fc; f++)
+                    {
+                        string fn = ReadKleiString(r) ?? string.Empty;
+                        if (string.Equals(fn, fieldName, StringComparison.Ordinal))
+                            return offset;
+                        int sz = ReadFixedPrimitiveSize(r);
+                        if (sz < 0) return defaultOffset;
+                        offset += sz;
+                    }
+                }
+                catch { return defaultOffset; }
+            }
+            return defaultOffset;
+        }
+
+        private static int ReadFixedPrimitiveSize(BinaryReader r)
+        {
+            byte t = r.ReadByte();
+            int info = t & 0x3F;
+            if ((t & 0x80) != 0)
+            {
+                if (info == 0) ReadKleiString(r);
+                byte sc = r.ReadByte();
+                for (int i = 0; i < sc; i++) SkipSerializationTypeInfo(r);
+                return -1;
+            }
+            switch (info)
+            {
+                case 1: case 2: case 3: return 1;      // SByte, Byte, Boolean
+                case 4: case 5: return 2;              // Int16, UInt16
+                case 6: case 7: case 10: return 4;     // Int32, UInt32, Single
+                case 8: case 9: case 11: return 8;     // Int64, UInt64, Double
+                case 13: ReadKleiString(r); return 4;  // Enum (Int32)
+                case 0: ReadKleiString(r); return -1;  // UserDefined
+                case 17: SkipSerializationTypeInfo(r); return -1; // Array
+                default: return -1;
+            }
         }
 
         /// <summary>
@@ -1225,7 +1850,18 @@ namespace Shared.SharedUniverse
             using var deflate = new DeflateStream(src, CompressionMode.Decompress);
             using var dst = new MemoryStream(deflateLen * 4);
             deflate.CopyTo(dst);
-            return dst.ToArray();
+            byte[] raw = dst.ToArray();
+
+            // Verify trailing 4-byte RFC 1950 big-endian Adler-32 checksum to catch truncated/corrupted saves immediately.
+            int adlerOff = offset + length - 4;
+            uint expectedAdler = ((uint)data[adlerOff] << 24)
+                | ((uint)data[adlerOff + 1] << 16)
+                | ((uint)data[adlerOff + 2] << 8)
+                | data[adlerOff + 3];
+            uint actualAdler = ComputeAdler32(raw);
+            if (actualAdler != expectedAdler)
+                throw new InvalidDataException($"Zlib Adler-32 checksum mismatch (actual=0x{actualAdler:X8}, expected=0x{expectedAdler:X8}).");
+            return raw;
         }
 
         public static byte[] ZlibCompress(byte[] raw)
@@ -1248,13 +1884,25 @@ namespace Shared.SharedUniverse
 
         public static uint ComputeAdler32(byte[] data)
         {
+            // RFC 1950 chunked Adler-32 (NMAX = 5552 bytes before uint32 overflow -> ~8-10x faster than per-byte modulo!).
             const uint ModAdler = 65521;
+            const int NMax = 5552;
             uint a = 1;
             uint b = 0;
-            for (int i = 0; i < data.Length; i++)
+            int idx = 0;
+            int len = data.Length;
+            while (len > 0)
             {
-                a = (a + data[i]) % ModAdler;
-                b = (b + a) % ModAdler;
+                int chunk = len < NMax ? len : NMax;
+                len -= chunk;
+                int end = idx + chunk;
+                for (; idx < end; idx++)
+                {
+                    a += data[idx];
+                    b += a;
+                }
+                a %= ModAdler;
+                b %= ModAdler;
             }
             return (b << 16) | a;
         }

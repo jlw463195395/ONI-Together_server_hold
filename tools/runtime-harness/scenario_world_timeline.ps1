@@ -153,6 +153,41 @@ try {
         $globalDelta -gt 8.0 -and $hostDelta -gt 8.0 -and $clientDelta -lt 0.5
     ) ("global=+{0:N1}s host_w{1}=+{2:N1}s client_w{3}=+{4:N1}s" -f $globalDelta, $wHost, $hostDelta, $wClient, $clientDelta)
 
+    # 2b. Test A2: Save-While-Paused pre-flush (Gap #2) + All-worlds-paused auto-global-pause sync (P0-3) + Host HUD Global Pause (P0-16)!
+    $slPausedSave = Invoke-Oni host 'sl save manual' 40
+    Check 'Save-While-Paused succeeded without conduit 0K errors' ($slPausedSave -match 'saved cp_manual_') $slPausedSave
+    $hostLogPreFlush = Get-Content "$script:OniRoot\host\Player.log" -Raw -ErrorAction SilentlyContinue
+    Check 'Save-While-Paused flushed paused debt before saving' ($hostLogPreFlush -match "Pre-save flushed \+.*paused debt for w$wClient") "checked host Player.log"
+
+    # Pause wHost too so ALL discovered worlds are paused -> autoGlobal=True synced to client, then client resumes its world!
+    Invoke-Oni host "worldpause pause $wHost" 20 | Out-Null
+    $wpAllH = Wait-WorldPause host $wHost $true 15
+    Start-Sleep -Seconds 3
+    $wpAllC = Invoke-Oni client 'worldpause status' 20
+    $hAutoStatus = Invoke-Oni host 'status' 20
+    Check 'all worlds paused synced autoGlobal=True to client and engaged global pause' (
+        $wpAllH.Ok -and ($wpAllH.Raw -match 'autoGlobal=True') -and ($wpAllC -match 'autoGlobal=True') -and ((Get-Field $hAutoStatus 'paused') -eq 'True')
+    ) "H=$($wpAllH.Raw) | C=$wpAllC | S=$hAutoStatus"
+
+    # Resume wHost while wClient stays paused -> auto global pause lifts cleanly and ONLY wHost runs!
+    Invoke-Oni host "worldpause resume $wHost" 20 | Out-Null
+    $wpHostRes = Wait-WorldPause host $wHost $false 15
+    Start-Sleep -Seconds 2
+    $hAfterAutoLift = Invoke-Oni host 'status' 20
+    Check 'resuming wHost lifted auto global pause cleanly' ($wpHostRes.Ok -and ((Get-Field $hAfterAutoLift 'paused') -eq 'False')) "H=$($wpHostRes.Raw) | S=$hAfterAutoLift"
+
+    # Test Host HUD ToggleGlobalPause button (must toggle global pause without self-hijacking into single-world pause!)
+    $gToggle1 = Invoke-Oni host 'worldpause global' 20
+    Start-Sleep -Seconds 1
+    $hStatG1 = Invoke-Oni host 'status' 20
+    $wpStatG1 = Invoke-Oni host 'worldpause status' 20
+    $gToggle2 = Invoke-Oni host 'worldpause global' 20
+    Start-Sleep -Seconds 1
+    $hStatG2 = Invoke-Oni host 'status' 20
+    Check 'Host ToggleGlobalPause toggles global pause cleanly without hijacking wHost' (
+        (Get-Field $hStatG1 'paused') -eq 'True' -and (-not (Parse-WorldEntry $wpStatG1 $wHost).Paused) -and (Get-Field $hStatG2 'paused') -eq 'False'
+    ) "t1=$gToggle1($hStatG1) | t2=$gToggle2($hStatG2)"
+
     # 3. Test B: PodMail sent from wHost -> paused wClient waits until wClient resumes!
     Invoke-Oni host "mail fill $wHost Iron 25" 20 | Out-Null
     Invoke-Oni host "mail dest $wHost $wClient" 20 | Out-Null
@@ -180,7 +215,7 @@ try {
 
     # Verify timestamp shift logged on host
     $hostLogNow = Get-Content "$script:OniRoot\host\Player.log" -Raw -ErrorAction SilentlyContinue
-    Check 'unfreeze timestamp shift executed for wClient' ($hostLogNow -match "Shifted w$wClient timestamps by \+") "checked host Player.log"
+    Check 'unfreeze timestamp shift executed for wClient' ($hostLogNow -match "Shifted w$wClient timestamps ") "checked host Player.log"
 
     # 4. Test C: Save checkpoint C0, advance BOTH worlds, then Client triggers Self-Service Single-Planet Rollback of wClient ONLY!
     Start-Sleep -Seconds 2
@@ -229,6 +264,37 @@ try {
     "ENTDIFF $diff"
     $div = if ($diff -match 'divergent=(\d+)') { [int]$Matches[1] } else { -1 }
     Check 'per-entity diff divergent=0 after single-world spliced reload' ($div -eq 0) $diff
+
+    # 4b. Test C2: Host rolls back w0 (World 0!) -> verifies (0,0,0) starmap/proxy/global entities survive w0 splice cleanly!
+    $hPreW0 = Invoke-Oni host 'status' 20
+    if ((Get-Field $hPreW0 'paused') -eq 'True') { Invoke-Oni host 'toggle' 20 | Out-Null }
+    Invoke-Oni client "worldpause resume $wClient" 20 | Out-Null
+    Wait-WorldPause host $wClient $false 15 | Out-Null
+    Invoke-Oni host 'speed 2' 20 | Out-Null
+    Start-Sleep -Seconds 6
+    $wpBeforeW0Rb = Invoke-Oni host 'worldpause status' 20
+    $tClientBeforeW0Rb = (Parse-WorldEntry $wpBeforeW0Rb $wClient).Time
+    $w0Rb = Invoke-Oni host "sl world $wHost latest" 40
+    Check 'host initiated single-world rollback of w0 (World 0)' ($w0Rb -match 'reloading|已开始独立回档') $w0Rb
+    Start-Sleep -Seconds 10
+    $hBackW0 = Wait-Status host 'inSession=True.*inGame=True' 240
+    $cBackW0 = Wait-Status client 'client=InGame' 300
+    Start-Sleep -Seconds 4
+    $wpAfterW0Rb = Invoke-Oni host 'worldpause status' 20
+    $eHostW0 = Parse-WorldEntry $wpAfterW0Rb $wHost
+    $eClientW0 = Parse-WorldEntry $wpAfterW0Rb $wClient
+    Check 'w0 rollback preserved client live progress and paused w0 cleanly' (
+        $hBackW0.Ok -and $cBackW0.Ok -and $eHostW0.Paused -and ($eClientW0.Time -ge ($tClientBeforeW0Rb - 2.5))
+    ) "afterW0=$wpAfterW0Rb (clientBefore=$tClientBeforeW0Rb)"
+    Invoke-Oni host 'entities p28w0_h' 60 | Out-Null
+    Invoke-Oni client 'entities p28w0_c' 60 | Out-Null
+    $diffW0 = Invoke-Oni host "entdiff $script:OniRoot\host\harness\entities_p28w0_h.json $script:OniRoot\client\harness\entities_p28w0_c.json p28w0 150" 60
+    $divW0 = if ($diffW0 -match 'divergent=(\d+)') { [int]$Matches[1] } else { -1 }
+    Check 'per-entity diff divergent=0 after w0 rollback' ($divW0 -eq 0) $diffW0
+
+    # Resume wHost before Test D (Offline Auto-Freeze)
+    Invoke-Oni host "worldpause resume $wHost" 20 | Out-Null
+    Wait-WorldPause host $wHost $false 15 | Out-Null
 
     # 5. Test D: Offline Auto-Freeze! Unpause global if paused, resume wClient, then abruptly disconnect client -> Host stays RUNNING, ONLY wClient freezes!
     $hPreD = Invoke-Oni host 'status' 20

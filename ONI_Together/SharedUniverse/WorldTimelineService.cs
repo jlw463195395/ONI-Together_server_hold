@@ -28,20 +28,18 @@ namespace ONI_Together.SharedUniverse
 		private static volatile bool _hasAnyPausedWorld;
 		private static volatile bool _featureActive;
 
-		// Saved native ConduitTemperatureManager masses while a world is paused: handleIndex -> (handle, elementIdx, mass, temp, contentsMass).
-		private struct FrozenConduitPipe
-		{
-			public HandleVector<int>.Handle Handle;
-			public int WorldId;
-			public ConduitType Type;
-			public int Cell;
-			public float Mass;
-			public float Temperature;
-			public SimHashes Element;
-		}
+		// Bypass flag so Host HUD "Global Pause" button / Ctrl+Space does not self-hijack into single-world pause.
+		internal static bool SuppressSpacebarIntercept;
 
-		private static readonly Dictionary<int, List<FrozenConduitPipe>> _frozenConduitsByWorld = new Dictionary<int, List<FrozenConduitPipe>>();
-		private static bool _conduitsTemporarilyRestoredForSave;
+		// Pause duration already flushed into persisted components (Geyser/Durability/etc.) during Save-While-Paused,
+		// kept purely in RAM so in-memory GameScheduler still receives the full shift on live resume without double-shifting on reload.
+		private static readonly Dictionary<int, double> _flushedSchedulerDebtByWorld = new Dictionary<int, double>();
+
+		// Components/SMIs whose rollback shift was already applied pre-StartSM() during OnSpawn/StartSM.
+		private static readonly HashSet<object> _preShiftedOnSpawn = new HashSet<object>();
+
+		// Cached FieldInfo[] for compiler-generated closure types inspected by TryResolveSchedulerEntryWorldId.
+		private static readonly Dictionary<Type, System.Reflection.FieldInfo[]> _closureFieldCache = new Dictionary<Type, System.Reflection.FieldInfo[]>();
 
 		// Suspended GameScheduler entries belonging to paused worlds, restored with +elapsedPausedSeconds on unfreeze.
 		private sealed class SuspendedSchedulerItem
@@ -52,22 +50,30 @@ namespace ONI_Together.SharedUniverse
 
 		private static readonly Dictionary<int, List<SuspendedSchedulerItem>> _suspendedSchedulerByWorld = new Dictionary<int, List<SuspendedSchedulerItem>>();
 
-		// Tracks whether global pause was auto-engaged solely because every discovered world became paused.
+		// Tracks whether global pause was auto-engaged solely because every active world became paused (synced Host -> Clients).
 		private static bool _autoGlobalPauseFromAllWorlds;
 
-		public static bool HasAnyPausedWorld => _hasAnyPausedWorld;
+		public static bool HasAnyPausedWorld => _hasAnyPausedWorld && MultiplayerSession.InActiveSession;
 
 		public static bool IsPerWorldPauseActive => _featureActive && MultiplayerSession.InActiveSession;
+
+		public static bool AutoGlobalPauseFromAllWorlds
+		{
+			get => _autoGlobalPauseFromAllWorlds;
+			internal set => _autoGlobalPauseFromAllWorlds = value;
+		}
 
 		public static void ResetRuntimeCaches()
 		{
 			Array.Clear(_pausedWorlds, 0, _pausedWorlds.Length);
 			_hasAnyPausedWorld = false;
 			_featureActive = false;
-			_frozenConduitsByWorld.Clear();
+			SuppressSpacebarIntercept = false;
+			_flushedSchedulerDebtByWorld.Clear();
+			_preShiftedOnSpawn.Clear();
 			_suspendedSchedulerByWorld.Clear();
-			_conduitsTemporarilyRestoredForSave = false;
 			_autoGlobalPauseFromAllWorlds = false;
+			WorldTimelineSimPatches.ClearStaticBuffers();
 		}
 
 		public static void RebuildFastLookupFromModel(WorldTimelineModel model, bool enabled)
@@ -93,7 +99,7 @@ namespace ONI_Together.SharedUniverse
 
 		public static bool IsWorldPaused(int worldId)
 		{
-			if (!_hasAnyPausedWorld)
+			if (!HasAnyPausedWorld)
 				return false;
 			if (worldId < 0 || worldId >= MaxWorldSlots)
 				return false;
@@ -112,7 +118,7 @@ namespace ONI_Together.SharedUniverse
 
 		public static bool IsCellPaused(int cell)
 		{
-			if (!_hasAnyPausedWorld || !Grid.IsValidCell(cell))
+			if (!HasAnyPausedWorld || !Grid.IsValidCell(cell))
 				return false;
 			int wid = Grid.WorldIdx[cell];
 			return wid != ClusterManager.INVALID_WORLD_IDX && IsWorldPaused(wid);
@@ -120,7 +126,7 @@ namespace ONI_Together.SharedUniverse
 
 		public static bool IsPositionPaused(Vector2 pos)
 		{
-			if (!_hasAnyPausedWorld)
+			if (!HasAnyPausedWorld)
 				return false;
 			int cell = Grid.PosToCell(pos);
 			return IsCellPaused(cell);
@@ -128,7 +134,7 @@ namespace ONI_Together.SharedUniverse
 
 		public static bool IsPositionPaused(Vector3 pos)
 		{
-			if (!_hasAnyPausedWorld)
+			if (!HasAnyPausedWorld)
 				return false;
 			int cell = Grid.PosToCell(pos);
 			return IsCellPaused(cell);
@@ -150,12 +156,95 @@ namespace ONI_Together.SharedUniverse
 				return true;
 			if (SpeedControlScreen.Instance != null && ReferenceEquals(go, SpeedControlScreen.Instance.gameObject))
 				return true;
+			if (GameScheduler.Instance != null && ReferenceEquals(go, GameScheduler.Instance.gameObject))
+				return true;
+			if (Global.Instance != null && ReferenceEquals(go, Global.Instance.gameObject))
+				return true;
+			if (CameraController.Instance != null && ReferenceEquals(go, CameraController.Instance.gameObject))
+				return true;
 			return false;
+		}
+
+		/// <summary>
+		/// Resolves the true owning worldId of any GameObject, correctly handling ONI's (0,0,0) objects:
+		/// Asteroid WorldContainers (W0..W15), ClusterGridEntity (Clustercraft, MeteorShowers, POIs, RailGunPayload),
+		/// MinionAssignablesProxy, worn Equippable gear, StoredMinionIdentity, and global singletons.
+		/// Returns -1 for global/space/unowned objects so pausing World 0 never freezes them.
+		/// </summary>
+		public static int TryResolveGameObjectWorldId(GameObject go, int depth = 0)
+		{
+			if (go == null || depth > 3 || IsGlobalManagerObject(go))
+				return -1;
+
+			// 1. Asteroid/Interior WorldContainer GOs all sit at (0,0,0) -> read wc.id directly!
+			if (go.TryGetComponent<WorldContainer>(out var wc))
+				return wc.id;
+
+			// 2. Starmap ClusterGridEntities (Clustercraft, MeteorShowers, Impactor, POIs, RailGunPayload) sit at (0,0,0).
+			if (go.TryGetComponent<ClusterGridEntity>(out var cge))
+			{
+				if (cge is Clustercraft craft)
+				{
+					if (craft.Status == Clustercraft.CraftStatus.Grounded)
+					{
+						var interior = craft.ModuleInterface?.GetInteriorWorld();
+						if (interior != null && interior.ParentWorldId >= 0 && interior.ParentWorldId != interior.id && interior.ParentWorldId != ClusterManager.INVALID_WORLD_IDX)
+							return interior.ParentWorldId;
+						if (ClusterGrid.Instance != null)
+						{
+							var asteroid = ClusterGrid.Instance.GetVisibleEntityOfLayerAtCell(craft.Location, EntityLayer.Asteroid);
+							if (asteroid != null && asteroid.TryGetComponent<WorldContainer>(out var landedWc))
+								return landedWc.id;
+						}
+					}
+					// In-flight / launching / landing rockets live in space, never in World 0.
+					return -1;
+				}
+
+				var meteor = go.GetSMI<ClusterMapMeteorShower.Instance>();
+				if (meteor != null)
+					return meteor.DestinationWorldID;
+
+				// Non-Clustercraft ClusterTraveler hazards (e.g. Demolior / resource meteor) bind to destination asteroid;
+				// RailGunPayload & static POIs stay unpaused in space.
+				if (go.TryGetComponent<ClusterTraveler>(out var traveler) && go.GetComponent<RailGunPayload>() == null)
+				{
+					int destWid = traveler.GetDestinationWorldID();
+					if (destWid >= 0 && destWid != ClusterManager.INVALID_WORLD_IDX)
+						return destWid;
+				}
+				return -1;
+			}
+
+			// 3. MinionAssignablesProxy sits at (0,0,0) -> delegate to actual duplicant GameObject.
+			if (go.TryGetComponent<MinionAssignablesProxy>(out var proxy))
+			{
+				var target = proxy.GetTargetGameObject();
+				if (target != null && !ReferenceEquals(target, go))
+					return TryResolveGameObjectWorldId(target, depth + 1);
+				return -1;
+			}
+
+			// 4. Worn Equippable (Atmo/Jet/Lead suits, masks, clothing) is parented under MinionAssignablesProxy at (0,0,0).
+			if (go.TryGetComponent<Equippable>(out var eq) && eq.assignee != null)
+			{
+				var owner = eq.assignee.GetSoleOwner();
+				var ownerGo = owner != null ? owner.gameObject : null;
+				if (ownerGo != null && !ReferenceEquals(ownerGo, go))
+					return TryResolveGameObjectWorldId(ownerGo, depth + 1);
+			}
+
+			// 5. StoredMinionIdentity (cryotank / rocket capsule) sits at (0,0,0) when detached -> never falsely bind to World 0.
+			if (go.TryGetComponent<StoredMinionIdentity>(out _))
+				return -1;
+
+			int wid = go.GetMyWorldId();
+			return wid == ClusterManager.INVALID_WORLD_IDX ? -1 : wid;
 		}
 
 		public static bool IsComponentPaused(Component component)
 		{
-			if (!_hasAnyPausedWorld || component == null)
+			if (!HasAnyPausedWorld || component == null)
 				return false;
 			if (component is GameClock || component is Game || component is Immigration || component is SaveGame
 				|| component is ClusterManager || component is ScheduleManager || component is Research
@@ -164,24 +253,21 @@ namespace ONI_Together.SharedUniverse
 				|| component is WorldInventory || component is ClusterGrid || component is GameScheduler
 				|| component is WorldTimelineState || component is PodMailState || component is WorldImmigrationState)
 				return false;
-			var go = component.gameObject;
-			if (IsGlobalManagerObject(go))
-				return false;
-			int wid = go.GetMyWorldId();
-			return wid != ClusterManager.INVALID_WORLD_IDX && IsWorldPaused(wid);
+			int wid = TryResolveGameObjectWorldId(component.gameObject);
+			return wid >= 0 && IsWorldPaused(wid);
 		}
 
 		public static bool IsGameObjectPaused(GameObject go)
 		{
-			if (!_hasAnyPausedWorld || IsGlobalManagerObject(go))
+			if (!HasAnyPausedWorld || go == null)
 				return false;
-			int wid = go.GetMyWorldId();
-			return wid != ClusterManager.INVALID_WORLD_IDX && IsWorldPaused(wid);
+			int wid = TryResolveGameObjectWorldId(go);
+			return wid >= 0 && IsWorldPaused(wid);
 		}
 
 		public static bool IsObjectPaused(object obj)
 		{
-			if (!_hasAnyPausedWorld || obj == null)
+			if (!HasAnyPausedWorld || obj == null)
 				return false;
 			if (obj is RoomProber || obj is ScenePartitioner || obj is SpaceScannerNetworkManager)
 				return false;
@@ -198,36 +284,79 @@ namespace ONI_Together.SharedUniverse
 
 		public static bool IsStateMachinePaused(StateMachine.Instance smi)
 		{
-			if (!_hasAnyPausedWorld || smi == null)
+			if (!HasAnyPausedWorld || smi == null)
 				return false;
-			// Special global masters that target a specific world:
 			if (smi is ClusterMapMeteorShower.Instance meteor)
 				return IsWorldPaused(meteor.DestinationWorldID);
 
-			int wid = smi.GetMyWorldId();
-			return wid != ClusterManager.INVALID_WORLD_IDX && IsWorldPaused(wid);
+			var go = smi.gameObject;
+			if (go == null)
+				return false;
+			int wid = TryResolveGameObjectWorldId(go);
+			return wid >= 0 && IsWorldPaused(wid);
 		}
 
 		public static int TryResolveWorldId(object obj)
 		{
 			if (obj == null)
 				return -1;
-			if (obj is Component comp && comp != null && comp.gameObject != null)
-			{
-				int wid = comp.gameObject.GetMyWorldId();
-				return wid == ClusterManager.INVALID_WORLD_IDX ? -1 : wid;
-			}
-			if (obj is GameObject go && go != null)
-			{
-				int wid = go.GetMyWorldId();
-				return wid == ClusterManager.INVALID_WORLD_IDX ? -1 : wid;
-			}
+			if (obj is Component comp)
+				return comp != null ? TryResolveGameObjectWorldId(comp.gameObject) : -1;
+			if (obj is GameObject go)
+				return go != null ? TryResolveGameObjectWorldId(go) : -1;
 			if (obj is StateMachine.Instance smi)
 			{
 				if (smi is ClusterMapMeteorShower.Instance meteor)
 					return meteor.DestinationWorldID;
-				int wid = smi.GetMyWorldId();
-				return wid == ClusterManager.INVALID_WORLD_IDX ? -1 : wid;
+				return smi.gameObject != null ? TryResolveGameObjectWorldId(smi.gameObject) : -1;
+			}
+			if (obj is AmountInstance ai)
+				return ai.gameObject != null ? TryResolveGameObjectWorldId(ai.gameObject) : -1;
+			return -1;
+		}
+
+		private static int TryResolveClosureWorldId(object target, int depth = 0)
+		{
+			if (target == null || depth > 2)
+				return -1;
+			int direct = TryResolveWorldId(target);
+			if (direct >= 0)
+				return direct;
+
+			var type = target.GetType();
+			if (!type.IsDefined(typeof(System.Runtime.CompilerServices.CompilerGeneratedAttribute), false)
+				&& !type.Name.Contains("DisplayClass"))
+				return -1;
+
+			if (!_closureFieldCache.TryGetValue(type, out var fields))
+			{
+				var all = type.GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
+				var relevant = new List<System.Reflection.FieldInfo>(all.Length);
+				for (int i = 0; i < all.Length; i++)
+				{
+					var ft = all[i].FieldType;
+					if (typeof(Component).IsAssignableFrom(ft)
+						|| ft == typeof(GameObject)
+						|| typeof(StateMachine.Instance).IsAssignableFrom(ft)
+						|| typeof(AmountInstance).IsAssignableFrom(ft)
+						|| ft.IsDefined(typeof(System.Runtime.CompilerServices.CompilerGeneratedAttribute), false)
+						|| ft.Name.Contains("DisplayClass"))
+					{
+						relevant.Add(all[i]);
+					}
+				}
+				fields = relevant.ToArray();
+				_closureFieldCache[type] = fields;
+			}
+
+			for (int i = 0; i < fields.Length; i++)
+			{
+				object val = fields[i].GetValue(target);
+				if (val == null)
+					continue;
+				int wid = TryResolveClosureWorldId(val, depth + 1);
+				if (wid >= 0)
+					return wid;
 			}
 			return -1;
 		}
@@ -241,7 +370,7 @@ namespace ONI_Together.SharedUniverse
 				return wid;
 			var cb = entry.details.callback;
 			if (cb != null && cb.Target != null)
-				return TryResolveWorldId(cb.Target);
+				return TryResolveClosureWorldId(cb.Target);
 			return -1;
 		}
 
@@ -317,311 +446,410 @@ namespace ONI_Together.SharedUniverse
 			return info?.Find(worldId) != null;
 		}
 
-		// ---- Native ConduitTemperatureManager freeze/unfreeze ----------------------------------------------
+		// ---- Stateless Native ConduitTemperatureManager Sync (SimDLL mass=0, T preserved) ------------------
 
-		public static void SyncNativeConduitFreezeState()
-		{
-			if (_conduitsTemporarilyRestoredForSave)
-				return;
-
-			var game = Game.Instance;
-			if (game == null || game.conduitTemperatureManager == null)
-				return;
-
-			// Unfreeze any world that is no longer paused.
-			var toUnfreeze = new List<int>();
-			foreach (int wid in _frozenConduitsByWorld.Keys)
-			{
-				if (!IsWorldPaused(wid))
-					toUnfreeze.Add(wid);
-			}
-			for (int i = 0; i < toUnfreeze.Count; i++)
-				RestoreConduitsForWorld(toUnfreeze[i]);
-
-			// Freeze any newly paused world.
-			if (!_hasAnyPausedWorld)
-				return;
-			for (int wid = 0; wid < MaxWorldSlots; wid++)
-			{
-				if (_pausedWorlds[wid] && !_frozenConduitsByWorld.ContainsKey(wid))
-					FreezeConduitsForWorld(wid);
-			}
-		}
-
-		public static void BeginSaveRestoreConduits()
-		{
-			if (_conduitsTemporarilyRestoredForSave || _frozenConduitsByWorld.Count == 0)
-				return;
-			_conduitsTemporarilyRestoredForSave = true;
-			var worlds = new List<int>(_frozenConduitsByWorld.Keys);
-			for (int i = 0; i < worlds.Count; i++)
-				RestoreConduitsForWorld(worlds[i], keepKey: true);
-		}
-
-		public static void EndSaveRefreezeConduits()
-		{
-			if (!_conduitsTemporarilyRestoredForSave)
-				return;
-			_conduitsTemporarilyRestoredForSave = false;
-			_frozenConduitsByWorld.Clear();
-			SyncNativeConduitFreezeState();
-		}
-
-		private static void FreezeConduitsForWorld(int worldId)
+		/// <summary>
+		/// Pushes every pipe's current contents through <see cref="ConduitTemperatureManager.SetData"/> so
+		/// <see cref="WorldTimelineSimPatches.ConduitTemperatureManager_SetData_Patch"/> atomically writes
+		/// (mass=0, T=preserved) for paused cells (including docked rocket interiors) and real (mass, T) for
+		/// running cells. Completely stateless: immune to RebuildConnections, EndFrame, SaveLoader.Save, and tooltips.
+		/// </summary>
+		public static void SyncNativeConduitFreezeState(int onlyWorldId = -1)
 		{
 			var game = Game.Instance;
 			var ctm = game?.conduitTemperatureManager;
 			if (ctm == null)
 				return;
 
-			var list = new List<FrozenConduitPipe>();
-			FreezeFlowConduits(game.gasConduitFlow, ConduitType.Gas, ctm, worldId, list);
-			FreezeFlowConduits(game.liquidConduitFlow, ConduitType.Liquid, ctm, worldId, list);
-			_frozenConduitsByWorld[worldId] = list;
+			HashSet<int> filterWorlds = onlyWorldId >= 0 ? GetWorldWithDockedInteriors(onlyWorldId) : null;
+			ResyncFlowConduits(game.gasConduitFlow, ctm, filterWorlds);
+			ResyncFlowConduits(game.liquidConduitFlow, ctm, filterWorlds);
 		}
 
-		private static void FreezeFlowConduits(ConduitFlow flow, ConduitType type, ConduitTemperatureManager ctm, int worldId, List<FrozenConduitPipe> dest)
+		private static void ResyncFlowConduits(ConduitFlow flow, ConduitTemperatureManager ctm, HashSet<int> filterWorlds)
 		{
-			if (flow == null)
-				return;
-			var soa = flow.soaInfo;
+			var soa = flow?.soaInfo;
 			if (soa == null)
 				return;
 			int count = soa.NumEntries;
 			for (int i = 0; i < count; i++)
 			{
 				int cell = soa.GetCell(i);
-				if (!Grid.IsValidCell(cell) || Grid.WorldIdx[cell] != worldId)
+				if (!Grid.IsValidCell(cell))
 					continue;
-				var contents = flow.GetContents(cell);
-				if (contents.mass <= 0f)
+				if (filterWorlds != null && !filterWorlds.Contains(Grid.WorldIdx[cell]))
 					continue;
 				var tempHandle = soa.temperatureHandles[i];
 				if (!tempHandle.IsValid())
 					continue;
-				dest.Add(new FrozenConduitPipe
-				{
-					Handle = tempHandle,
-					WorldId = worldId,
-					Type = type,
-					Cell = cell,
-					Mass = contents.mass,
-					Temperature = contents.temperature,
-					Element = contents.element,
-				});
-				// Setting empty contents (mass = 0) causes SimDLL ConduitTemperatureManager_Update (0x3996) to skip thermal exchange & freezing/melting!
-				var zeroed = ConduitFlow.ConduitContents.Empty;
-				ctm.SetData(tempHandle, ref zeroed);
+				var contents = flow.grid[cell].contents;
+				if (contents.mass <= 0f)
+					continue;
+				float cachedTemp = ctm.GetTemperature(tempHandle);
+				if (cachedTemp > 0f)
+					contents.temperature = cachedTemp;
+				if (contents.temperature <= 0f)
+					continue;
+				// Note: SetData Prefix handles paused cells by writing (mass=0f, temperature=T) to SimDLL without touching contents.mass.
+				ctm.SetData(tempHandle, ref contents);
 			}
 		}
 
-		private static void RestoreConduitsForWorld(int worldId, bool keepKey = false)
+		// ---- Save-While-Paused & Pre-Spawn Rollback Helpers ------------------------------------------------
+
+		public static HashSet<int> GetWorldWithDockedInteriors(int worldId)
 		{
-			if (!_frozenConduitsByWorld.TryGetValue(worldId, out var list))
-				return;
-			var game = Game.Instance;
-			var ctm = game?.conduitTemperatureManager;
-			if (ctm != null)
+			var set = new HashSet<int> { worldId };
+			var cm = ClusterManager.Instance;
+			if (cm?.WorldContainers != null)
 			{
-				for (int i = 0; i < list.Count; i++)
+				for (int i = 0; i < cm.WorldContainers.Count; i++)
 				{
-					var item = list[i];
-					if (!item.Handle.IsValid())
-						continue;
-					var flow = item.Type == ConduitType.Gas ? game.gasConduitFlow : game.liquidConduitFlow;
-					if (flow == null)
-						continue;
-					var contents = flow.GetContents(item.Cell);
-					if (contents.mass > 0f)
-						ctm.SetData(item.Handle, ref contents);
+					var w = cm.WorldContainers[i];
+					if (w != null && w.IsModuleInterior && w.ParentWorldId == worldId && w.ParentWorldId != w.id)
+						set.Add(w.id);
 				}
 			}
-			if (!keepKey)
-				_frozenConduitsByWorld.Remove(worldId);
+			return set;
+		}
+
+		/// <summary>
+		/// Called from SaveLoader.Save Prefix on Host: flushes accrued pause time into persisted fields
+		/// (Geyser.serializedTimeShift, Durability, RecreationTimeMonitor, etc.) BEFORE serialization so
+		/// reloading a save taken while paused never desyncs Geysers/Morale or double-shifts on resume.
+		/// </summary>
+		public static void OnBeforeSaveFlushPausedWorlds()
+		{
+			if (SingleWorldRollbackService.IsSplicingSave)
+				return;
+			if (!MultiplayerSession.IsHost || !IsPerWorldPauseActive || !HasAnyPausedWorld)
+				return;
+			var state = WorldTimelineState.Instance;
+			if (state == null || GameClock.Instance == null)
+				return;
+
+			double now = GameClock.Instance.GetTime();
+			var flushed = state.Model.FlushPausedWorldsAtSave(now);
+			if (flushed.Count == 0)
+				return;
+
+			for (int i = 0; i < flushed.Count; i++)
+			{
+				var (wid, accrued) = flushed[i];
+				ApplyTimeShiftToWorld(wid, accrued, shiftScheduler: false, shiftPersisted: true, isRollback: false);
+				AddFlushedSchedulerDebt(wid, accrued);
+				DebugConsole.Log($"[WorldTimeline] Pre-save flushed +{accrued:F1}s paused debt for w{wid}.");
+			}
+			state.MarkDirty();
+		}
+
+		public static void ApplyClientFlushedPauseDebt(int worldId, double accruedSeconds)
+		{
+			if (worldId < 0 || accruedSeconds <= 0.01)
+				return;
+			ApplyTimeShiftToWorld(worldId, accruedSeconds, shiftScheduler: false, shiftPersisted: true, isRollback: false);
+			AddFlushedSchedulerDebt(worldId, accruedSeconds);
+		}
+
+		private static void AddFlushedSchedulerDebt(int worldId, double accrued)
+		{
+			if (accrued <= 0.0)
+				return;
+			if (_flushedSchedulerDebtByWorld.TryGetValue(worldId, out double existing))
+				_flushedSchedulerDebtByWorld[worldId] = existing + accrued;
+			else
+				_flushedSchedulerDebtByWorld[worldId] = accrued;
+		}
+
+		private static double TakeFlushedSchedulerDebt(int worldId)
+		{
+			if (_flushedSchedulerDebtByWorld.TryGetValue(worldId, out double debt))
+			{
+				_flushedSchedulerDebtByWorld.Remove(worldId);
+				return debt;
+			}
+			return 0.0;
+		}
+
+		/// <summary>
+		/// Allows Geyser.OnSpawn() and RecreationTimeMonitor.Instance.StartSM() Prefixes to apply a pending
+		/// single-world rollback time shift BEFORE StartSM()/RefreshTimes() runs, preventing morale purge and
+		/// wrong geyser schedules during the initial load frame.
+		/// </summary>
+		public static bool TryTakePreSpawnRollbackShift(object target, int worldId, out double shiftSeconds)
+		{
+			shiftSeconds = 0.0;
+			if (target == null || worldId < 0 || !MultiplayerSession.InActiveSession)
+				return false;
+			var state = WorldTimelineState.Instance;
+			if (state == null)
+				return false;
+			int homeOrParent = ResolveParentOrSelfWorldId(worldId);
+			if (!state.Model.TryGetEntry(homeOrParent, out var entry) || entry == null || entry.PendingTimeShiftSeconds <= 0.01)
+				return false;
+			if (!_preShiftedOnSpawn.Add(target))
+				return false;
+			shiftSeconds = entry.PendingTimeShiftSeconds;
+			return true;
+		}
+
+		public static void ClearPreShiftedOnSpawn() => _preShiftedOnSpawn.Clear();
+
+		private static int ResolveParentOrSelfWorldId(int worldId)
+		{
+			var cm = ClusterManager.Instance;
+			var w = cm != null ? cm.GetWorld(worldId) : null;
+			if (w != null && w.IsModuleInterior && w.ParentWorldId >= 0 && w.ParentWorldId != w.id && w.ParentWorldId != ClusterManager.INVALID_WORLD_IDX)
+				return w.ParentWorldId;
+			return worldId;
 		}
 
 		// ---- Complete Unfreeze / Rollback Timestamp Compensation (~10 absolute-GameClock consumers) --------
 
-		public static void ApplyTimeShiftToWorld(int worldId, double deltaSeconds)
+		public static void ApplyTimeShiftToWorld(
+			int worldId,
+			double deltaSeconds,
+			bool shiftScheduler = true,
+			bool shiftPersisted = true,
+			bool isRollback = false)
 		{
-			if (worldId < 0 || deltaSeconds <= 0.01 || double.IsNaN(deltaSeconds) || double.IsInfinity(deltaSeconds))
+			if (worldId < 0 || double.IsNaN(deltaSeconds) || double.IsInfinity(deltaSeconds))
+				return;
+
+			double schedDelta = shiftScheduler ? Math.Max(0.0, deltaSeconds) + TakeFlushedSchedulerDebt(worldId) : 0.0;
+			bool doPersisted = shiftPersisted && deltaSeconds > 0.01;
+			bool doScheduler = shiftScheduler && schedDelta > 0.01;
+			if (!doPersisted && !doScheduler)
 				return;
 
 			float deltaF = (float)deltaSeconds;
 			float deltaCycles = (float)(deltaSeconds / WorldTimelineModel.SecondsPerCycle);
-			int shiftedSuits = 0, shiftedGeysers = 0, shiftedCritters = 0, shiftedScheduler = 0, shiftedSeasons = 0;
+			var targetWorlds = GetWorldWithDockedInteriors(worldId);
+			int shiftedSuits = 0, shiftedGeysers = 0, shiftedCritters = 0, shiftedDupes = 0, shiftedScheduler = 0, shiftedSeasons = 0;
 
-			try
+			if (doPersisted)
 			{
-				// 1. Durability (Atmo Suits, Jet Suits, Lead Suits, Oxygen Masks) — prevents instant 0% shatter!
-				foreach (var durable in UnityEngine.Object.FindObjectsByType<Durability>(FindObjectsSortMode.None))
+				try
 				{
-					if (durable == null || durable.GetMyWorldId() != worldId)
-						continue;
-					if (durable.TimeEquipped > 0f)
+					// 1. Durability (Atmo/Jet/Lead Suits, Masks): walk LiveMinionIdentities on targetWorlds (incl. docked interiors)
+					//    and check Durability.isEquipped — worn Equippables live at (0,0,0) under MinionAssignablesProxy!
+					foreach (int wid in targetWorlds)
 					{
-						durable.TimeEquipped += deltaCycles;
-						shiftedSuits++;
-					}
-				}
-			}
-			catch (Exception ex) { DebugConsole.LogWarning($"[WorldTimeline] Durability shift error on w{worldId}: {ex.Message}"); }
-
-			try
-			{
-				// 2. Geysers — keeps eruption / dormancy cycle phase exact.
-				foreach (var geyser in UnityEngine.Object.FindObjectsByType<Geyser>(FindObjectsSortMode.None))
-				{
-					if (geyser == null || geyser.GetMyWorldId() != worldId)
-						continue;
-					geyser.AlterTime(-deltaF);
-					shiftedGeysers++;
-				}
-			}
-			catch (Exception ex) { DebugConsole.LogWarning($"[WorldTimeline] Geyser shift error on w{worldId}: {ex.Message}"); }
-
-			try
-			{
-				// 3. Critters: CreatureCalorieMonitor starvation & meal timestamps + BaggedStates escape timer.
-				foreach (var brain in global::Components.Brains.Items)
-				{
-					if (brain == null || brain.GetMyWorldId() != worldId)
-						continue;
-					var calSmi = brain.GetSMI<CreatureCalorieMonitor.Instance>();
-					if (calSmi != null)
-					{
-						calSmi.lastMealOrPoopTime += deltaF;
-						if (calSmi.sm?.starvationStartTime != null)
-						{
-							float starv = calSmi.sm.starvationStartTime.Get(calSmi);
-							if (starv > 0f)
-								calSmi.sm.starvationStartTime.Set(starv + deltaF, calSmi);
-						}
-						shiftedCritters++;
-					}
-					var bagSmi = brain.GetSMI<BaggedStates.Instance>();
-					if (bagSmi != null && bagSmi.baggedTime > 0f)
-					{
-						bagSmi.baggedTime += deltaF;
-					}
-				}
-			}
-			catch (Exception ex) { DebugConsole.LogWarning($"[WorldTimeline] Critter shift error on w{worldId}: {ex.Message}"); }
-
-			try
-			{
-				// 4. Duplicants: RecreationTimeMonitor morale bonus timestamps & GermExposureMonitor.
-				var dupes = global::Components.LiveMinionIdentities.GetWorldItems(worldId);
-				if (dupes != null)
-				{
-					for (int i = 0; i < dupes.Count; i++)
-					{
-						var mi = dupes[i];
-						if (mi == null)
+						var dupes = global::Components.LiveMinionIdentities.GetWorldItems(wid);
+						if (dupes == null)
 							continue;
-						var recSmi = mi.GetSMI<RecreationTimeMonitor.Instance>();
-						if (recSmi?.moraleAddedTimes != null)
+						for (int i = 0; i < dupes.Count; i++)
 						{
-							for (int k = 0; k < recSmi.moraleAddedTimes.Count; k++)
-								recSmi.moraleAddedTimes[k] += deltaF;
-						}
-					}
-				}
-			}
-			catch (Exception ex) { DebugConsole.LogWarning($"[WorldTimeline] Dupe morale shift error on w{worldId}: {ex.Message}"); }
-
-			try
-			{
-				// 5. GameScheduler: re-insert suspended entries AND shift remaining live entries for worldId by +deltaSeconds.
-				var scheduler = GameScheduler.Instance?.GetScheduler();
-				if (scheduler != null)
-				{
-					if (_suspendedSchedulerByWorld.TryGetValue(worldId, out var held))
-					{
-						for (int i = 0; i < held.Count; i++)
-						{
-							var item = held[i];
-							if (item.Entry.details == null || item.Entry.details.callback == null)
+							var mi = dupes[i];
+							if (mi == null)
 								continue;
-							var shifted = item.Entry;
-							shifted.time = item.OriginalTime + deltaSeconds;
-							scheduler.entries.Enqueue(shifted.time, shifted);
-							shiftedScheduler++;
-						}
-						_suspendedSchedulerByWorld.Remove(worldId);
-					}
-
-					// Shift any still-queued future entries belonging to worldId.
-					if (scheduler.entries != null && scheduler.entries.Count > 0)
-					{
-						var temp = new List<KeyValuePair<double, SchedulerEntry>>(scheduler.entries.Count);
-						while (scheduler.entries.Count > 0)
-							temp.Add(scheduler.entries.Dequeue());
-						for (int i = 0; i < temp.Count; i++)
-						{
-							var kv = temp[i];
-							double key = kv.Key;
-							var entry = kv.Value;
-							if (TryResolveSchedulerEntryWorldId(entry) == worldId)
+							var eq = mi.GetEquipment();
+							if (eq?.Slots == null)
+								continue;
+							for (int s = 0; s < eq.Slots.Count; s++)
 							{
-								key += deltaSeconds;
-								entry.time += deltaSeconds;
-								shiftedScheduler++;
-							}
-							scheduler.entries.Enqueue(key, entry);
-						}
-					}
-				}
-			}
-			catch (Exception ex) { DebugConsole.LogWarning($"[WorldTimeline] Scheduler shift error on w{worldId}: {ex.Message}"); }
-
-			try
-			{
-				// 6. GameplaySeasonInstance (meteor seasons on WorldContainer) & ClusterMapMeteorShower targeting worldId.
-				var cm = ClusterManager.Instance;
-				var world = cm != null ? cm.GetWorld(worldId) : null;
-				if (world != null)
-				{
-					var seasonsSmi = world.GetSMI<GameplaySeasonManager.Instance>();
-					if (seasonsSmi?.activeSeasons != null)
-					{
-						for (int i = 0; i < seasonsSmi.activeSeasons.Count; i++)
-						{
-							var s = seasonsSmi.activeSeasons[i];
-							if (s == null)
-								continue;
-							if (s.nextPeriodTime > 0f) s.nextPeriodTime += deltaCycles;
-							if (s.randomizedNextTime > 0f) s.randomizedNextTime += deltaCycles;
-							shiftedSeasons++;
-						}
-					}
-				}
-
-				// Shift incoming ClusterMapMeteorShower arrival time for showers targeting worldId.
-				if (ClusterGrid.Instance?.cellContents != null)
-				{
-					foreach (var list in ClusterGrid.Instance.cellContents.Values)
-					{
-						if (list == null)
-							continue;
-						for (int i = 0; i < list.Count; i++)
-						{
-							var entity = list[i];
-							if (entity == null)
-								continue;
-							var shower = entity.GetSMI<ClusterMapMeteorShower.Instance>();
-							if (shower != null && shower.DestinationWorldID == worldId)
-							{
-								shower.ArrivalTime += deltaF;
-								shiftedSeasons++;
+								var assignable = eq.Slots[s]?.assignable;
+								if (assignable != null && assignable.TryGetComponent<Durability>(out var durable) && durable.isEquipped)
+								{
+									durable.TimeEquipped += deltaCycles;
+									shiftedSuits++;
+								}
 							}
 						}
 					}
 				}
-			}
-			catch (Exception ex) { DebugConsole.LogWarning($"[WorldTimeline] Season/Meteor shift error on w{worldId}: {ex.Message}"); }
+				catch (Exception ex) { DebugConsole.LogWarning($"[WorldTimeline] Durability shift error on w{worldId}: {ex.Message}"); }
 
-			DebugConsole.Log($"[WorldTimeline] Shifted w{worldId} timestamps by +{deltaSeconds:F1}s (suits={shiftedSuits}, geysers={shiftedGeysers}, critters={shiftedCritters}, sched={shiftedScheduler}, seasons={shiftedSeasons}).");
+				try
+				{
+					// 2. Geysers (including buried Uncoverable geysers): directly accumulate timeShift + serializedTimeShift
+					//    WITHOUT calling AlterTime() (avoids false erupt.overpressure / post_erupt cascades!).
+					float minShift = GameClock.Instance != null ? -GameClock.Instance.GetTime() : float.NegativeInfinity;
+					foreach (int wid in targetWorlds)
+					{
+						var geysers = global::Components.Geysers.GetItems(wid);
+						if (geysers == null)
+							continue;
+						for (int i = 0; i < geysers.Count; i++)
+						{
+							var geyser = geysers[i];
+							if (geyser == null || (isRollback && _preShiftedOnSpawn.Contains(geyser)))
+								continue;
+							float nextShift = Mathf.Max(geyser.timeShift - deltaF, minShift);
+							geyser.timeShift = nextShift;
+							geyser.serializedTimeShift = nextShift;
+							shiftedGeysers++;
+						}
+					}
+				}
+				catch (Exception ex) { DebugConsole.LogWarning($"[WorldTimeline] Geyser shift error on w{worldId}: {ex.Message}"); }
+
+				try
+				{
+					// 3. Critters: starvationStartTime & BaggedStates escape timer (NOT lastMealOrPoopTime which uses Time.time!).
+					foreach (var brain in global::Components.Brains.Items)
+					{
+						if (brain == null)
+							continue;
+						int bw = TryResolveGameObjectWorldId(brain.gameObject);
+						if (!targetWorlds.Contains(bw))
+							continue;
+						var calSmi = brain.GetSMI<CreatureCalorieMonitor.Instance>();
+						if (calSmi != null)
+						{
+							if (calSmi.sm?.starvationStartTime != null)
+							{
+								float starv = calSmi.sm.starvationStartTime.Get(calSmi);
+								if (starv > 0f)
+									calSmi.sm.starvationStartTime.Set(starv + deltaF, calSmi);
+							}
+							shiftedCritters++;
+						}
+						var bagSmi = brain.GetSMI<BaggedStates.Instance>();
+						if (bagSmi != null && bagSmi.baggedTime > 0f)
+							bagSmi.baggedTime += deltaF;
+					}
+				}
+				catch (Exception ex) { DebugConsole.LogWarning($"[WorldTimeline] Critter shift error on w{worldId}: {ex.Message}"); }
+
+				try
+				{
+					// 4. Duplicants: RecreationTimeMonitor morale timestamps & GermExposureMonitor.lastExposureTime.
+					foreach (int wid in targetWorlds)
+					{
+						var dupes = global::Components.LiveMinionIdentities.GetWorldItems(wid);
+						if (dupes == null)
+							continue;
+						for (int i = 0; i < dupes.Count; i++)
+						{
+							var mi = dupes[i];
+							if (mi == null)
+								continue;
+							var recSmi = mi.GetSMI<RecreationTimeMonitor.Instance>();
+							if (recSmi?.moraleAddedTimes != null && !(isRollback && _preShiftedOnSpawn.Contains(recSmi)))
+							{
+								for (int k = 0; k < recSmi.moraleAddedTimes.Count; k++)
+									recSmi.moraleAddedTimes[k] += deltaF;
+								shiftedDupes++;
+							}
+							var germSmi = mi.GetSMI<GermExposureMonitor.Instance>();
+							if (germSmi?.lastExposureTime != null && germSmi.lastExposureTime.Count > 0)
+							{
+								var keys = new List<HashedString>(germSmi.lastExposureTime.Keys);
+								for (int k = 0; k < keys.Count; k++)
+								{
+									var key = keys[k];
+									if (germSmi.lastExposureTime[key] > 0f)
+										germSmi.lastExposureTime[key] += deltaF;
+								}
+							}
+						}
+					}
+				}
+				catch (Exception ex) { DebugConsole.LogWarning($"[WorldTimeline] Dupe morale/germ shift error on w{worldId}: {ex.Message}"); }
+
+				if (!isRollback)
+				{
+					try
+					{
+						// 6. GameplaySeasonInstance (ONLY nextPeriodTime — randomizedNextTime is relative jitter!) & incoming meteor showers.
+						//    Skipped on single-world rollback because Asteroid/Starmap entities stayed at live T1!
+						var cm = ClusterManager.Instance;
+						var world = cm != null ? cm.GetWorld(worldId) : null;
+						if (world != null)
+						{
+							var seasonsSmi = world.GetSMI<GameplaySeasonManager.Instance>();
+							if (seasonsSmi?.activeSeasons != null)
+							{
+								for (int i = 0; i < seasonsSmi.activeSeasons.Count; i++)
+								{
+									var s = seasonsSmi.activeSeasons[i];
+									if (s != null && s.nextPeriodTime > 0f)
+									{
+										s.nextPeriodTime += deltaCycles;
+										shiftedSeasons++;
+									}
+								}
+							}
+						}
+
+						if (ClusterGrid.Instance?.cellContents != null)
+						{
+							foreach (var list in ClusterGrid.Instance.cellContents.Values)
+							{
+								if (list == null)
+									continue;
+								for (int i = 0; i < list.Count; i++)
+								{
+									var entity = list[i];
+									if (entity == null)
+										continue;
+									var shower = entity.GetSMI<ClusterMapMeteorShower.Instance>();
+									if (shower != null && shower.DestinationWorldID == worldId)
+									{
+										shower.ArrivalTime += deltaF;
+										shiftedSeasons++;
+									}
+								}
+							}
+						}
+					}
+					catch (Exception ex) { DebugConsole.LogWarning($"[WorldTimeline] Season/Meteor shift error on w{worldId}: {ex.Message}"); }
+				}
+			}
+
+			if (doScheduler)
+			{
+				try
+				{
+					// 5. GameScheduler: re-insert suspended entries AND shift remaining live entries for targetWorlds by +schedDelta.
+					var scheduler = GameScheduler.Instance?.GetScheduler();
+					if (scheduler != null)
+					{
+						foreach (int wid in targetWorlds)
+						{
+							if (_suspendedSchedulerByWorld.TryGetValue(wid, out var held))
+							{
+								for (int i = 0; i < held.Count; i++)
+								{
+									var item = held[i];
+									if (item.Entry.details == null || item.Entry.details.callback == null)
+										continue;
+									var shifted = item.Entry;
+									shifted.time = item.OriginalTime + schedDelta;
+									scheduler.entries.Enqueue(shifted.time, shifted);
+									shiftedScheduler++;
+								}
+								_suspendedSchedulerByWorld.Remove(wid);
+							}
+						}
+
+						if (scheduler.entries != null && scheduler.entries.Count > 0)
+						{
+							var temp = new List<KeyValuePair<double, SchedulerEntry>>(scheduler.entries.Count);
+							while (scheduler.entries.Count > 0)
+								temp.Add(scheduler.entries.Dequeue());
+							for (int i = 0; i < temp.Count; i++)
+							{
+								var kv = temp[i];
+								double key = kv.Key;
+								var entry = kv.Value;
+								int entryWid = TryResolveSchedulerEntryWorldId(entry);
+								if (entryWid >= 0 && targetWorlds.Contains(entryWid))
+								{
+									key += schedDelta;
+									entry.time += schedDelta;
+									shiftedScheduler++;
+								}
+								scheduler.entries.Enqueue(key, entry);
+							}
+						}
+					}
+				}
+				catch (Exception ex) { DebugConsole.LogWarning($"[WorldTimeline] Scheduler shift error on w{worldId}: {ex.Message}"); }
+			}
+
+			DebugConsole.Log($"[WorldTimeline] Shifted w{worldId} timestamps (persisted={doPersisted}:+{deltaSeconds:F1}s, sched={doScheduler}:+{schedDelta:F1}s, rollback={isRollback}; suits={shiftedSuits}, geysers={shiftedGeysers}, critters={shiftedCritters}, dupes={shiftedDupes}, schedEntries={shiftedScheduler}, seasons={shiftedSeasons}).");
 		}
 
 		// ---- High-level User / Network / Offline Actions ---------------------------------------------------
@@ -632,20 +860,29 @@ namespace ONI_Together.SharedUniverse
 		/// </summary>
 		public static bool TryInterceptSpacebarToggle()
 		{
-			if (!IsPerWorldPauseActive)
+			if (!IsPerWorldPauseActive || SuppressSpacebarIntercept)
 				return false;
 			if (SpeedControlScreen_SendSpeedPacketPatch.IsSyncing)
 				return false;
 			if (MultiplayerSession.IsClient && GameClient.State != Networking.States.ClientState.InGame)
 				return false;
 
-			// Ctrl+Space always executes Global Server Pause (Host only; clients get toast if they try).
+			// Ctrl+Space executes Global Server Pause (Host only; clients are blocked with toast).
 			bool ctrl = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
 			if (ctrl)
+			{
+				if (!MultiplayerSession.IsHost)
+				{
+					ShowLocalToast("仅房主可以切换全服总暂停（Ctrl+空格）。");
+					return true;
+				}
+				_autoGlobalPauseFromAllWorlds = false;
 				return false;
+			}
 
 			// If the entire server is currently globally paused (e.g. startup/load or manual global pause)
-			// and NOT auto-paused solely because all worlds are paused, let Spacebar unpause global first!
+			// and NOT auto-paused solely because all worlds are paused, let Host unpause global first;
+			// clients see a toast instead of accidentally unpausing a Host manual global pause.
 			var speed = SpeedControlScreen.Instance;
 			if (speed != null && speed.IsPaused && !_autoGlobalPauseFromAllWorlds)
 				return false;
@@ -700,10 +937,15 @@ namespace ONI_Together.SharedUniverse
 			if (!MultiplayerSession.IsHost || packet == null)
 				return;
 
-			PlayerIdentityService.TryGetPlayerKey(packet.SenderId, out string key);
-			string name = Utils.GetPlayerDisplayName(packet.SenderId);
-			bool isHost = packet.SenderId == MultiplayerSession.HostUserID;
-			ExecuteHostOp(packet.SenderId, key, name, packet.Op, packet.WorldId, isHost);
+			ulong peerId = NetStats.CurrentRxPeer != 0 ? NetStats.CurrentRxPeer : packet.SenderId;
+			if (peerId == 0 || peerId == MultiplayerSession.HostUserID)
+			{
+				DebugConsole.LogWarning($"[WorldTimeline] Rejected spoofed/invalid pause request from peer={NetStats.CurrentRxPeer}, packetSender={packet.SenderId}.");
+				return;
+			}
+			PlayerIdentityService.TryGetPlayerKey(peerId, out string key);
+			string name = Utils.GetPlayerDisplayName(peerId);
+			ExecuteHostOp(peerId, key, name, packet.Op, packet.WorldId, isHost: false);
 		}
 
 		public static string ExecuteHostOp(ulong requesterConnId, string requesterKey, string requesterName, WorldPauseOpKind op, int worldId, bool isHost)
@@ -726,10 +968,12 @@ namespace ONI_Together.SharedUniverse
 					var speed = SpeedControlScreen.Instance;
 					if (speed != null)
 					{
-						speed.TogglePause();
-						var newState = speed.IsPaused ? (int)GameSpeedSyncer.SpeedState.Paused : speed.GetSpeed();
-						GameSpeedSyncer.Instance?.RequestSetSpeed(newState);
+						SuppressSpacebarIntercept = true;
+						try { speed.TogglePause(); }
+						finally { SuppressSpacebarIntercept = false; }
 					}
+					state.BroadcastNow();
+					WorldTimelineUi.MarkDirty();
 					return "global toggled";
 				}
 				case WorldPauseOpKind.ClaimSecondary:
@@ -760,9 +1004,10 @@ namespace ONI_Together.SharedUniverse
 					if (model.ResumeWorld(worldId, WorldPauseReason.Player | WorldPauseReason.Offline | WorldPauseReason.Host, now, out double shift))
 					{
 						RebuildFastLookupFromModel(model, true);
-						SyncNativeConduitFreezeState();
+						SyncNativeConduitFreezeState(worldId);
 						ApplyTimeShiftToWorld(worldId, shift);
 						PodMailState.Instance?.DeliverDue("world released");
+						SyncAutoGlobalPauseWhenAllWorldsFrozen(model);
 					}
 					PerPlayerOwnership.NotifyOwnershipChanged();
 					state.BroadcastNow();
@@ -859,7 +1104,7 @@ namespace ONI_Together.SharedUniverse
 		/// if every discovered world is paused simultaneously, pause global SpeedControlScreen automatically;
 		/// as soon as any world resumes, lift that automatic global pause.
 		/// </summary>
-		private static void SyncAutoGlobalPauseWhenAllWorldsFrozen(WorldTimelineModel model)
+		public static void SyncAutoGlobalPauseWhenAllWorldsFrozen(WorldTimelineModel model)
 		{
 			if (!MultiplayerSession.IsHost)
 				return;
@@ -869,14 +1114,23 @@ namespace ONI_Together.SharedUniverse
 				return;
 
 			var discovered = new List<int>(cm.WorldContainers.Count);
+			bool hasFlyingRocketInterior = false;
 			for (int i = 0; i < cm.WorldContainers.Count; i++)
 			{
 				var w = cm.WorldContainers[i];
-				if (w != null && !w.IsModuleInterior && w.IsDiscovered)
-					discovered.Add(w.id);
+				if (w == null || !w.IsDiscovered)
+					continue;
+				if (w.IsModuleInterior)
+				{
+					// Flying rocket interior has ParentWorldId == w.id (ClustercraftExteriorDoor.OnLaunch) or INVALID_WORLD_IDX.
+					if (w.ParentWorldId == w.id || w.ParentWorldId == ClusterManager.INVALID_WORLD_IDX)
+						hasFlyingRocketInterior = true;
+					continue;
+				}
+				discovered.Add(w.id);
 			}
 
-			bool allFrozen = model.ShouldPauseGlobalSim(discovered);
+			bool allFrozen = !hasFlyingRocketInterior && model.ShouldPauseGlobalSim(discovered);
 			if (allFrozen && !speed.IsPaused)
 			{
 				_autoGlobalPauseFromAllWorlds = true;
@@ -1019,8 +1273,11 @@ namespace ONI_Together.SharedUniverse
 				case "resumeall":
 					RequestWorldOp(WorldPauseOpKind.ResumeAllMine, -1);
 					return "requested ResumeAllMine";
+				case "global":
+					RequestWorldOp(WorldPauseOpKind.ToggleGlobalPause, -1);
+					return $"requested ToggleGlobalPause globalPaused={(SpeedControlScreen.Instance != null && SpeedControlScreen.Instance.IsPaused)}";
 				default:
-					return "usage: worldpause [status|pause W|resume W|toggle W|claim W|release W|pauseall|resumeall]";
+					return "usage: worldpause [status|pause W|resume W|toggle W|claim W|release W|pauseall|resumeall|global]";
 			}
 		}
 	}

@@ -278,8 +278,9 @@ namespace ONI_Together.ServerMode
 		// Runs before SpeedControlScreen_SendSpeedPacketPatch, so it broadcasts the final state.
 		[HarmonyPostfix]
 		[HarmonyPriority(Priority.First)]
-		private static void Postfix(SpeedControlScreen __instance, bool __state, bool playsound)
+		private static void Postfix(SpeedControlScreen __instance, bool __state, bool playsound, bool __runOriginal)
 		{
+			if (!__runOriginal) return;
 			try
 			{
 				MultiplayerPauseHold.OnToggled(__instance, __state, playsound);

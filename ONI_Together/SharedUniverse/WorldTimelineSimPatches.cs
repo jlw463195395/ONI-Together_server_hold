@@ -15,17 +15,28 @@ namespace ONI_Together.SharedUniverse
 	/// </summary>
 	internal static class WorldTimelineSimPatches
 	{
+		internal static void ClearStaticBuffers()
+		{
+			AmountInstance_BatchUpdate_Patch.ClearBuffer();
+			SolidTransferArm_BatchUpdate_Patch.ClearBuffer();
+		}
+
 		// ---- 1. Native C++ SimDLL activeRegions gating (freezes gases/liquids/heat/phase/disease/rad/7 SimComponents) ----
 
 		[HarmonyPatch(typeof(SimMessages), nameof(SimMessages.NewGameFrame))]
 		internal static class SimMessages_NewGameFrame_Patch
 		{
 			[HarmonyPrefix]
-			private static bool Prefix(float elapsed_seconds, List<Game.SimActiveRegion> activeRegions)
+			private static bool Prefix(ref float elapsed_seconds, List<Game.SimActiveRegion> activeRegions)
 			{
 				if (!WorldTimelineService.HasAnyPausedWorld || activeRegions == null || activeRegions.Count == 0)
 					return true;
 
+				// Never strip regions or swallow dt<=0 idle frames (Game.UnsafeSim200ms pairs NewGameFrame(0f) with StepTheSim(0f)).
+				if (elapsed_seconds <= 0f)
+					return true;
+
+				var fallback = activeRegions[0];
 				for (int i = activeRegions.Count - 1; i >= 0; i--)
 				{
 					var region = activeRegions[i].region;
@@ -34,8 +45,14 @@ namespace ONI_Together.SharedUniverse
 						activeRegions.RemoveAt(i);
 				}
 
-				// Never call into SimMessages.NewGameFrame with 0 regions (triggers Debug.Assert inside Klei).
-				return activeRegions.Count > 0;
+				// SimMessages.NewGameFrame asserts activeRegions.Count > 0 and uses stackalloc;
+				// if all regions were paused, keep 1 fallback region and set elapsed_seconds = 0f so SimDLL advances 0s cleanly!
+				if (activeRegions.Count == 0)
+				{
+					activeRegions.Add(fallback);
+					elapsed_seconds = 0f;
+				}
+				return true;
 			}
 		}
 
@@ -83,6 +100,8 @@ namespace ONI_Together.SharedUniverse
 		{
 			private static readonly List<UpdateBucketWithUpdater<ISim200ms>.Entry> _filtered = new List<UpdateBucketWithUpdater<ISim200ms>.Entry>(512);
 
+			internal static void ClearBuffer() => _filtered.Clear();
+
 			private static void Prefix(ref List<UpdateBucketWithUpdater<ISim200ms>.Entry> amount_instances)
 			{
 				if (!WorldTimelineService.HasAnyPausedWorld || amount_instances == null || amount_instances.Count == 0)
@@ -101,12 +120,16 @@ namespace ONI_Together.SharedUniverse
 				}
 				amount_instances = _filtered;
 			}
+
+			private static void Finalizer() => _filtered.Clear();
 		}
 
 		[HarmonyPatch(typeof(SolidTransferArm), nameof(SolidTransferArm.BatchUpdate))]
 		internal static class SolidTransferArm_BatchUpdate_Patch
 		{
 			private static readonly List<UpdateBucketWithUpdater<ISim1000ms>.Entry> _filtered = new List<UpdateBucketWithUpdater<ISim1000ms>.Entry>(64);
+
+			internal static void ClearBuffer() => _filtered.Clear();
 
 			private static void Prefix(ref List<UpdateBucketWithUpdater<ISim1000ms>.Entry> solid_transfer_arms)
 			{
@@ -123,6 +146,8 @@ namespace ONI_Together.SharedUniverse
 				}
 				solid_transfer_arms = _filtered;
 			}
+
+			private static void Finalizer() => _filtered.Clear();
 		}
 
 		[HarmonyPatch(typeof(ReachabilityMonitor.UpdateReachabilityCB), nameof(ReachabilityMonitor.UpdateReachabilityCB.Update))]
@@ -193,29 +218,39 @@ namespace ONI_Together.SharedUniverse
 				}
 
 				var dataList = entries.GetDataList();
+				int num = dataList.Count;
 				if (bucket.batch_update_delegate != null)
 				{
-					// Rare batch SM updater: fall back to filtered list.
-					var active = new List<UpdateBucketWithUpdater<StateMachine.Instance>.Entry>(dataList.Count);
-					for (int i = 0; i < dataList.Count; i++)
+					var active = new List<UpdateBucketWithUpdater<StateMachine.Instance>.Entry>(num);
+					var activeIndices = new List<int>(num);
+					for (int i = 0; i < num; i++)
 					{
 						var e = dataList[i];
 						if (e.data != null && WorldTimelineService.IsStateMachinePaused(e.data))
 							continue;
 						active.Add(e);
+						activeIndices.Add(i);
 					}
 					bucket.batch_update_delegate(active, dt);
+					int writeBack = Math.Min(active.Count, activeIndices.Count);
+					for (int k = 0; k < writeBack; k++)
+					{
+						int idx = activeIndices[k];
+						if (idx < dataList.Count)
+							dataList[idx] = active[k];
+					}
 					return;
 				}
 
-				for (int i = 0; i < dataList.Count; i++)
+				for (int i = 0; i < num; i++)
 				{
 					var entry = dataList[i];
 					if (entry.updater == null)
 						continue;
 					if (entry.data != null && WorldTimelineService.IsStateMachinePaused(entry.data))
 						continue;
-					entry.updater.Update(entry.data, dt + entry.lastUpdateTime);
+					// Vanilla UpdateBucketWithUpdater<T>.Update computes (dt - entry.lastUpdateTime) and resets lastUpdateTime = 0f.
+					entry.updater.Update(entry.data, dt - entry.lastUpdateTime);
 					entry.lastUpdateTime = 0f;
 					dataList[i] = entry;
 				}
@@ -244,7 +279,9 @@ namespace ONI_Together.SharedUniverse
 					return false;
 				__instance.previousTime = now;
 
-				while (__instance.entries.Count > 0)
+				// Match vanilla Scheduler.Update: snapshot entry count so 0-delay self-rescheduling callbacks cannot spin forever!
+				int count = __instance.entries.Count;
+				for (int i = 0; i < count && __instance.entries.Count > 0; i++)
 				{
 					var top = __instance.entries.Peek();
 					if (top.Key > now)
@@ -263,6 +300,60 @@ namespace ONI_Together.SharedUniverse
 					entry.callback(entry.callbackData);
 				}
 				return false;
+			}
+		}
+
+		// ---- 5b. Stateless ConduitTemperatureManager freeze (SimDLL mass=0f, temperature=T preserved) ----
+
+		[HarmonyPatch(typeof(ConduitTemperatureManager), nameof(ConduitTemperatureManager.SetData))]
+		internal static class ConduitTemperatureManager_SetData_Patch
+		{
+			private static bool Prefix(ConduitTemperatureManager __instance, HandleVector<int>.Handle handle, ref ConduitFlow.ConduitContents contents)
+			{
+				if (!WorldTimelineService.HasAnyPausedWorld || __instance == null || !handle.IsValid() || contents.mass <= 0f)
+					return true;
+
+				int hIdx = Sim.GetHandleIndex(handle.index);
+				if (__instance.conduitInfo == null || hIdx < 0 || hIdx >= __instance.conduitInfo.Length)
+					return true;
+				var ci = __instance.conduitInfo[hIdx];
+				var flow = Conduit.GetFlowManager(ci.type);
+				if (flow == null || ci.idx < 0 || ci.idx >= flow.soaInfo.NumEntries)
+					return true;
+
+				int cell = flow.soaInfo.GetCell(ci.idx);
+				if (!WorldTimelineService.IsCellPaused(cell))
+					return true;
+
+				// Keep managed temperatures[hIdx] = contents.temperature (tooltips & saves read T intact!)
+				// and pass mass = 0f with T preserved to native SimDLL (0x180003510 skips heat transfer & phase change while preserving outputTemperatures[hIdx] = T).
+				// NEVER mutate ref contents.mass!
+				__instance.temperatures[hIdx] = contents.temperature;
+				ConduitTemperatureManager.ConduitTemperatureManager_Set(handle.index, contents.temperature, 0f, (int)contents.element);
+				return false;
+			}
+		}
+
+		[HarmonyPatch(typeof(ConduitTemperatureManager), nameof(ConduitTemperatureManager.Allocate))]
+		internal static class ConduitTemperatureManager_Allocate_Patch
+		{
+			private static void Postfix(
+				ConduitTemperatureManager __instance,
+				ConduitType conduit_type,
+				int conduit_idx,
+				ref ConduitFlow.ConduitContents contents,
+				HandleVector<int>.Handle __result)
+			{
+				if (!WorldTimelineService.HasAnyPausedWorld || __instance == null || !__result.IsValid() || contents.mass <= 0f)
+					return;
+				var flow = Conduit.GetFlowManager(conduit_type);
+				if (flow == null || conduit_idx < 0 || conduit_idx >= flow.soaInfo.NumEntries)
+					return;
+				int cell = flow.soaInfo.GetCell(conduit_idx);
+				if (WorldTimelineService.IsCellPaused(cell))
+				{
+					ConduitTemperatureManager.ConduitTemperatureManager_Set(__result.index, contents.temperature, 0f, (int)contents.element);
+				}
 			}
 		}
 
@@ -495,6 +586,8 @@ namespace ONI_Together.SharedUniverse
 				public List<Battery> Bats;
 				public List<Battery> InT;
 				public List<Generator> OutT;
+				public float WattsUsed;
+				public float MinBatteryPercentFull;
 			}
 
 			private static void Prefix(CircuitManager __instance, out List<SavedCircuit> __state)
@@ -517,6 +610,8 @@ namespace ONI_Together.SharedUniverse
 						Bats = ci.batteries,
 						InT = ci.inputTransformers,
 						OutT = ci.outputTransformers,
+						WattsUsed = ci.wattsUsed,
+						MinBatteryPercentFull = ci.minBatteryPercentFull,
 					});
 					ci.generators = EmptyGens;
 					ci.consumers = EmptyCons;
@@ -542,11 +637,13 @@ namespace ONI_Together.SharedUniverse
 					ci.batteries = s.Bats;
 					ci.inputTransformers = s.InT;
 					ci.outputTransformers = s.OutT;
+					ci.wattsUsed = s.WattsUsed;
+					ci.minBatteryPercentFull = s.MinBatteryPercentFull;
 					__instance.circuitInfo[s.Index] = ci;
 				}
 			}
 
-			private static bool IsCircuitInPausedWorld(CircuitManager.CircuitInfo ci)
+			internal static bool IsCircuitInPausedWorld(CircuitManager.CircuitInfo ci)
 			{
 				if (ci.generators != null && ci.generators.Count > 0 && ci.generators[0] != null)
 					return WorldTimelineService.IsComponentPaused(ci.generators[0]);
@@ -559,6 +656,116 @@ namespace ONI_Together.SharedUniverse
 				if (ci.outputTransformers != null && ci.outputTransformers.Count > 0 && ci.outputTransformers[0] != null)
 					return WorldTimelineService.IsComponentPaused(ci.outputTransformers[0]);
 				return false;
+			}
+		}
+
+		[HarmonyPatch(typeof(CircuitManager), "CheckCircuitOverloaded")]
+		internal static class CircuitManager_CheckCircuitOverloaded_Patch
+		{
+			private static bool Prefix(CircuitManager __instance, int id)
+			{
+				if (!WorldTimelineService.HasAnyPausedWorld || __instance?.circuitInfo == null)
+					return true;
+				if (id >= 0 && id < __instance.circuitInfo.Count && CircuitManager_Sim200msLast_Patch.IsCircuitInPausedWorld(__instance.circuitInfo[id]))
+					return false;
+				return true;
+			}
+		}
+
+		internal static class LogicCircuitPauseHelper
+		{
+			public static bool IsLogicNetworkPaused(LogicCircuitNetwork net)
+			{
+				if (net == null)
+					return false;
+				if (net.wireGroups != null)
+				{
+					for (int i = 0; i < net.wireGroups.Length; i++)
+					{
+						var grp = net.wireGroups[i];
+						if (grp != null && grp.Count > 0 && grp[0] != null)
+							return WorldTimelineService.IsComponentPaused(grp[0]);
+					}
+				}
+				if (net.Senders != null && net.Senders.Count > 0 && net.Senders[0] != null)
+					return WorldTimelineService.IsCellPaused(net.Senders[0].GetLogicCell());
+				if (net.Receivers != null && net.Receivers.Count > 0 && net.Receivers[0] != null)
+					return WorldTimelineService.IsCellPaused(net.Receivers[0].GetLogicCell());
+				return false;
+			}
+		}
+
+		[HarmonyPatch(typeof(LogicCircuitManager), "PropagateSignals")]
+		internal static class LogicCircuitManager_PropagateSignals_Patch
+		{
+			private static bool Prefix(bool force_send_events)
+			{
+				if (!WorldTimelineService.HasAnyPausedWorld || Game.Instance?.logicCircuitSystem == null)
+					return true;
+
+				var networks = Game.Instance.logicCircuitSystem.GetNetworks();
+				for (int i = 0; i < networks.Count; i++)
+				{
+					if (networks[i] is LogicCircuitNetwork lcn && !LogicCircuitPauseHelper.IsLogicNetworkPaused(lcn))
+						lcn.UpdateLogicValue();
+				}
+				for (int j = 0; j < networks.Count; j++)
+				{
+					if (networks[j] is LogicCircuitNetwork lcn && !LogicCircuitPauseHelper.IsLogicNetworkPaused(lcn))
+						lcn.SendLogicEvents(force_send_events, lcn.id);
+				}
+				return false;
+			}
+		}
+
+		[HarmonyPatch(typeof(LogicCircuitManager), "CheckCircuitOverloaded")]
+		internal static class LogicCircuitManager_CheckCircuitOverloaded_Patch
+		{
+			private static bool Prefix(int id)
+			{
+				if (!WorldTimelineService.HasAnyPausedWorld || Game.Instance?.logicCircuitSystem == null)
+					return true;
+				if (Game.Instance.logicCircuitSystem.GetNetworkByID(id) is LogicCircuitNetwork lcn && LogicCircuitPauseHelper.IsLogicNetworkPaused(lcn))
+					return false;
+				return true;
+			}
+		}
+
+		[HarmonyPatch(typeof(LogicCircuitManager), "Refresh")]
+		internal static class LogicCircuitManager_Refresh_Patch
+		{
+			private static void Prefix(LogicCircuitManager __instance, out System.Action __state)
+			{
+				__state = null;
+				if (!WorldTimelineService.HasAnyPausedWorld || __instance?.onLogicTick == null)
+					return;
+				var list = __instance.onLogicTick.GetInvocationList();
+				bool anyPaused = false;
+				for (int i = 0; i < list.Length; i++)
+				{
+					if (list[i].Target != null && WorldTimelineService.IsObjectPaused(list[i].Target))
+					{
+						anyPaused = true;
+						break;
+					}
+				}
+				if (!anyPaused)
+					return;
+
+				__state = __instance.onLogicTick;
+				System.Action filtered = null;
+				for (int i = 0; i < list.Length; i++)
+				{
+					if (list[i].Target == null || !WorldTimelineService.IsObjectPaused(list[i].Target))
+						filtered += (System.Action)list[i];
+				}
+				__instance.onLogicTick = filtered;
+			}
+
+			private static void Finalizer(LogicCircuitManager __instance, System.Action __state)
+			{
+				if (__state != null && __instance != null)
+					__instance.onLogicTick = __state;
 			}
 		}
 
@@ -632,127 +839,266 @@ namespace ONI_Together.SharedUniverse
 			}
 		}
 
-		[HarmonyPatch(typeof(PlantElementAbsorbers), nameof(PlantElementAbsorbers.Sim200ms))]
-		internal static class PlantElementAbsorbers_Sim200ms_Patch
+		[HarmonyPatch(typeof(BubbleManager), nameof(BubbleManager.Sim33ms))]
+		internal static class BubbleManager_Sim33ms_Patch
 		{
-			private struct SavedAbsorber
-			{
-				public int Idx;
-				public float LocalRate;
-				public float[] ConsumedRates;
-			}
-
-			private static void Prefix(PlantElementAbsorbers __instance, out List<SavedAbsorber> __state)
+			private static void Prefix(BubbleManager __instance, out List<KeyValuePair<BubbleManager.WorldArchetype, BubbleManager.InstanceData>> __state)
 			{
 				__state = null;
-				if (!WorldTimelineService.HasAnyPausedWorld || __instance == null)
+				if (!WorldTimelineService.HasAnyPausedWorld || __instance?.bubbles == null || __instance.bubbles.Count == 0)
 					return;
-				var list = __instance.data;
-				if (list == null || list.Count == 0)
-					return;
-				for (int i = 0; i < list.Count; i++)
+
+				foreach (var kv in __instance.bubbles)
 				{
-					var item = list[i];
-					if (item.storage != null && WorldTimelineService.IsComponentPaused(item.storage))
+					if (WorldTimelineService.IsWorldPaused(kv.Key.worldIdx))
 					{
-						__state ??= new List<SavedAbsorber>();
-						float[] subRates = null;
-						if (item.consumedElements != null && item.consumedElements.Length > 0)
-						{
-							subRates = new float[item.consumedElements.Length];
-							for (int k = 0; k < item.consumedElements.Length; k++)
-							{
-								subRates[k] = item.consumedElements[k].massConsumptionRate;
-								item.consumedElements[k].massConsumptionRate = 0f;
-							}
-						}
-						__state.Add(new SavedAbsorber
-						{
-							Idx = i,
-							LocalRate = item.localInfo.massConsumptionRate,
-							ConsumedRates = subRates,
-						});
-						item.localInfo.massConsumptionRate = 0f;
-						list[i] = item;
+						__state ??= new List<KeyValuePair<BubbleManager.WorldArchetype, BubbleManager.InstanceData>>();
+						__state.Add(kv);
+					}
+				}
+				if (__state != null)
+				{
+					for (int i = 0; i < __state.Count; i++)
+						__instance.bubbles.Remove(__state[i].Key);
+				}
+			}
+
+			private static void Finalizer(BubbleManager __instance, List<KeyValuePair<BubbleManager.WorldArchetype, BubbleManager.InstanceData>> __state)
+			{
+				if (__state == null || __instance?.bubbles == null)
+					return;
+				for (int i = 0; i < __state.Count; i++)
+					__instance.bubbles[__state[i].Key] = __state[i].Value;
+			}
+		}
+
+		[HarmonyPatch(typeof(WorldDamage), nameof(WorldDamage.ApplyDamage), new[] { typeof(int), typeof(float), typeof(int), typeof(WorldDamage.DamageType), typeof(string), typeof(string) })]
+		internal static class WorldDamage_ApplyDamage_Patch
+		{
+			private static bool Prefix(int cell, ref float __result)
+			{
+				if (!WorldTimelineService.HasAnyPausedWorld || !WorldTimelineService.IsCellPaused(cell))
+					return true;
+				__result = 0f;
+				return false;
+			}
+		}
+
+		[HarmonyPatch(typeof(GravityComponents), nameof(GravityComponents.FixedUpdate))]
+		internal static class GravityComponents_FixedUpdate_Patch
+		{
+			private const float PausedSentinelOffset = 1000000f;
+
+			private static void Prefix(GravityComponents __instance, out bool __state)
+			{
+				__state = false;
+				if (!WorldTimelineService.HasAnyPausedWorld || __instance?.data == null || __instance.data.Count == 0)
+					return;
+				var data = __instance.data;
+				for (int i = 0; i < data.Count; i++)
+				{
+					var gc = data[i];
+					if (gc.elapsedTime >= 0f && gc.transform != null && WorldTimelineService.IsGameObjectPaused(gc.transform.gameObject))
+					{
+						// GravityComponents.FixedUpdate skips items with elapsedTime < 0f; encoding original value inside the struct is 100% immune to swap-and-pop!
+						gc.elapsedTime = -PausedSentinelOffset - gc.elapsedTime;
+						data[i] = gc;
+						__state = true;
 					}
 				}
 			}
 
-			private static void Finalizer(PlantElementAbsorbers __instance, List<SavedAbsorber> __state)
+			private static void Finalizer(GravityComponents __instance, bool __state)
 			{
-				if (__state == null || __instance?.data == null)
+				if (!__state || __instance?.data == null)
 					return;
-				for (int i = 0; i < __state.Count; i++)
+				var data = __instance.data;
+				for (int i = 0; i < data.Count; i++)
 				{
-					var saved = __state[i];
-					if (saved.Idx < __instance.data.Count)
+					var gc = data[i];
+					if (gc.elapsedTime <= -(PausedSentinelOffset - 1f))
 					{
-						var item = __instance.data[saved.Idx];
-						item.localInfo.massConsumptionRate = saved.LocalRate;
-						if (saved.ConsumedRates != null && item.consumedElements != null)
-						{
-							int n = Math.Min(saved.ConsumedRates.Length, item.consumedElements.Length);
-							for (int k = 0; k < n; k++)
-								item.consumedElements[k].massConsumptionRate = saved.ConsumedRates[k];
-						}
-						__instance.data[saved.Idx] = item;
+						gc.elapsedTime = Math.Max(0f, -(gc.elapsedTime + PausedSentinelOffset));
+						data[i] = gc;
 					}
 				}
 			}
 		}
 
-		// ---- 9. Animations freeze cleanly on paused worlds (still rendered statically!) ----
+		[HarmonyPatch(typeof(PlantElementAbsorbers), nameof(PlantElementAbsorbers.Sim200ms))]
+		internal static class PlantElementAbsorbers_Sim200ms_Patch
+		{
+			private static bool Prefix(PlantElementAbsorbers __instance, float dt)
+			{
+				if (!WorldTimelineService.HasAnyPausedWorld || __instance == null)
+					return true;
+
+				// Run exact vanilla loop while cleanly skipping paused plants without mutating shared consumedElements or breaking KCompactedVector swap-and-pop!
+				int count = __instance.data.Count;
+				__instance.updating = true;
+				var pooledList = ListPool<PlantElementAbsorber.Planner.ConsumeCommand, PlantElementAbsorbers>.Allocate();
+				try
+				{
+					for (int i = 0; i < count; i++)
+					{
+						PlantElementAbsorber value = __instance.data[i];
+						if (value.storage != null && WorldTimelineService.IsComponentPaused(value.storage))
+							continue;
+						pooledList.Clear();
+						if (!value.PlanConsume(dt, pooledList))
+							continue;
+						foreach (var item in pooledList)
+						{
+							item.primaryElement.Mass -= item.deltaMass;
+							value.storage.Trigger(-1697596308, item.primaryElement.gameObject);
+						}
+						__instance.data[i] = value;
+					}
+				}
+				finally
+				{
+					pooledList.Recycle();
+					__instance.updating = false;
+				}
+				for (int j = 0; j < __instance.queuedRemoves.Count; j++)
+					__instance.Remove(__instance.queuedRemoves[j]);
+				__instance.queuedRemoves.Clear();
+				return false;
+			}
+		}
+
+		// ---- 9. Animations freeze cleanly on paused worlds (preserves list cleanup, UI anims, and paused blueprint forceRebuild!) ----
 
 		[HarmonyPatch(typeof(KBatchedAnimUpdater), nameof(KBatchedAnimUpdater.UpdateRegisteredAnims))]
 		internal static class KBatchedAnimUpdater_Patch
 		{
-			private static readonly List<KBatchedAnimController> _filtered = new List<KBatchedAnimController>(256);
-
-			private static void Prefix(ref List<KBatchedAnimController> list)
+			private static bool Prefix(List<KBatchedAnimController> list, float dt)
 			{
 				if (!WorldTimelineService.HasAnyPausedWorld || list == null || list.Count == 0)
-					return;
+					return true;
 
-				_filtered.Clear();
-				if (_filtered.Capacity < list.Count)
-					_filtered.Capacity = list.Count;
-
-				for (int i = 0; i < list.Count; i++)
+				for (int num = list.Count - 1; num >= 0; num--)
 				{
-					var anim = list[i];
-					if (anim != null && WorldTimelineService.IsComponentPaused(anim))
-						continue;
-					_filtered.Add(anim);
+					KBatchedAnimController ctrl = list[num];
+					if (ctrl == null)
+					{
+						list[num] = list[list.Count - 1];
+						list.RemoveAt(list.Count - 1);
+					}
+					else if (ctrl.updateRegistrationState != KBatchedAnimUpdater.RegistrationState.Registered)
+					{
+						ctrl.updateRegistrationState = KBatchedAnimUpdater.RegistrationState.Unregistered;
+						list[num] = list[list.Count - 1];
+						list.RemoveAt(list.Count - 1);
+					}
+					else if (ctrl.GetComponent<RectTransform>() == null && WorldTimelineService.IsComponentPaused(ctrl))
+					{
+						// Keep newly placed dig/build blueprint first-frame mesh submission working while paused without advancing animation time!
+						if (ctrl.forceRebuild)
+							ctrl.UpdateAnim(0f);
+					}
+					else if (ctrl.forceUseGameTime)
+					{
+						ctrl.UpdateAnim(Time.deltaTime);
+					}
+					else
+					{
+						ctrl.UpdateAnim(dt);
+					}
 				}
-				list = _filtered;
+				return false;
 			}
 		}
 
-		// ---- 10. Suppress NewDay / Nighttime / NewBlock events targeting paused WorldContainers ----
+		// ---- 10. Suppress schedule ticks & night-time germ checks for paused worlds (zero global Trigger hook overhead!) ----
 
-		[HarmonyPatch(typeof(KMonoBehaviour), nameof(KMonoBehaviour.Trigger), new[] { typeof(int), typeof(object) })]
-		internal static class WorldContainer_ClockEventSuppression_Patch
+		[HarmonyPatch(typeof(Schedule), nameof(Schedule.Tick))]
+		internal static class Schedule_Tick_Patch
 		{
-			private static bool Prefix(KMonoBehaviour __instance, int hash)
+			private static void Prefix(Schedule __instance, out List<Ref<Schedulable>> __state)
 			{
-				if (!WorldTimelineService.HasAnyPausedWorld)
-					return true;
-				if (hash != (int)GameHashes.NewDay && hash != (int)GameHashes.Nighttime && hash != (int)GameHashes.NewBlock)
-					return true;
-				if (__instance is WorldContainer wc && WorldTimelineService.IsWorldPaused(wc.id))
-					return false;
-				return true;
+				__state = null;
+				if (!WorldTimelineService.HasAnyPausedWorld || __instance?.assigned == null || __instance.assigned.Count == 0)
+					return;
+				for (int i = __instance.assigned.Count - 1; i >= 0; i--)
+				{
+					var r = __instance.assigned[i];
+					var schedulable = r?.Get();
+					if (schedulable != null && WorldTimelineService.IsComponentPaused(schedulable))
+					{
+						__state ??= new List<Ref<Schedulable>>();
+						__state.Add(r);
+						__instance.assigned.RemoveAt(i);
+					}
+				}
+			}
+
+			private static void Finalizer(Schedule __instance, List<Ref<Schedulable>> __state)
+			{
+				if (__state == null || __instance?.assigned == null)
+					return;
+				for (int i = __state.Count - 1; i >= 0; i--)
+					__instance.assigned.Add(__state[i]);
 			}
 		}
 
-		// ---- 11. Block incoming rocket landings onto a paused planet (holds in orbit safely!) ----
+		[HarmonyPatch(typeof(GermExposureMonitor.Instance), "OnNightTime")]
+		internal static class GermExposureMonitor_OnNightTime_Patch
+		{
+			private static bool Prefix(GermExposureMonitor.Instance __instance) =>
+				!WorldTimelineService.HasAnyPausedWorld || !WorldTimelineService.IsStateMachinePaused(__instance);
+		}
+
+		// ---- 10b. Pre-StartSM rollback timestamp shifts (prevents morale purge & wrong geyser phase on rollback load!) ----
+
+		[HarmonyPatch(typeof(Geyser), "OnSpawn")]
+		internal static class Geyser_OnSpawn_Patch
+		{
+			private static void Prefix(Geyser __instance)
+			{
+				if (__instance == null || GameClock.Instance == null)
+					return;
+				int wid = __instance.GetMyWorldId();
+				if (WorldTimelineService.TryTakePreSpawnRollbackShift(__instance, wid, out double shift))
+				{
+					float minShift = -GameClock.Instance.GetTime();
+					__instance.serializedTimeShift = Mathf.Max(__instance.serializedTimeShift - (float)shift, minShift);
+				}
+			}
+		}
+
+		[HarmonyPatch(typeof(RecreationTimeMonitor.Instance), nameof(RecreationTimeMonitor.Instance.StartSM))]
+		internal static class RecreationTimeMonitor_StartSM_Patch
+		{
+			private static void Prefix(RecreationTimeMonitor.Instance __instance)
+			{
+				if (__instance?.moraleAddedTimes == null || __instance.moraleAddedTimes.Count == 0)
+					return;
+				int wid = WorldTimelineService.TryResolveWorldId(__instance);
+				if (WorldTimelineService.TryTakePreSpawnRollbackShift(__instance, wid, out double shift))
+				{
+					float deltaF = (float)shift;
+					for (int i = 0; i < __instance.moraleAddedTimes.Count; i++)
+						__instance.moraleAddedTimes[i] += deltaF;
+				}
+			}
+		}
+
+		// ---- 11. Hold incoming meteors/impactors & rocket landings targeting a paused planet ----
+
+		[HarmonyPatch(typeof(ClusterTraveler), nameof(ClusterTraveler.Sim200ms))]
+		internal static class ClusterTraveler_Sim200ms_Patch
+		{
+			private static bool Prefix(ClusterTraveler __instance) =>
+				!WorldTimelineService.HasAnyPausedWorld || !WorldTimelineService.IsComponentPaused(__instance);
+		}
 
 		[HarmonyPatch(typeof(Clustercraft), nameof(Clustercraft.CanLandAtAsteroid))]
 		internal static class Clustercraft_CanLandAtAsteroid_Patch
 		{
-			private static void Postfix(AxialI location, ref bool __result)
+			private static void Postfix(AxialI location, bool mustLandImmediately, ref bool __result)
 			{
-				if (!__result || !WorldTimelineService.HasAnyPausedWorld || ClusterGrid.Instance == null)
+				if (!__result || !mustLandImmediately || !WorldTimelineService.HasAnyPausedWorld || ClusterGrid.Instance == null)
 					return;
 				var entity = ClusterGrid.Instance.GetVisibleEntityOfLayerAtCell(location, EntityLayer.Asteroid);
 				if (entity != null && entity.TryGetComponent<WorldContainer>(out var wc) && WorldTimelineService.IsWorldPaused(wc.id))
@@ -769,19 +1115,19 @@ namespace ONI_Together.SharedUniverse
 					return;
 				if (__result == Clustercraft.PadLandingStatus.CanLandImmediately && WorldTimelineService.IsComponentPaused(pad))
 				{
-					__result = Clustercraft.PadLandingStatus.CanNeverLand;
-					failReason = "目标星球已暂停，解冻后方可着陆。";
+					// CanLandEventually keeps the rocket safely holding in orbit & lets players pre-select pads without false Stranded warnings.
+					__result = Clustercraft.PadLandingStatus.CanLandEventually;
+					failReason = "目标星球已暂停，解冻后自动着陆。";
 				}
 			}
 		}
 
-		// ---- 12. Temporarily restore frozen ConduitTemperatureManager masses during SaveLoader.Save ----
+		// ---- 12. Flush accrued pause debt to persisted fields before SaveLoader.Save (Save-While-Paused safety!) ----
 
 		[HarmonyPatch(typeof(SaveLoader), nameof(SaveLoader.Save), new[] { typeof(string), typeof(bool), typeof(bool) })]
-		internal static class SaveLoader_Save_ConduitFreezeGuard_Patch
+		internal static class SaveLoader_Save_PreFlushPausedWorlds_Patch
 		{
-			private static void Prefix() => WorldTimelineService.BeginSaveRestoreConduits();
-			private static void Finalizer() => WorldTimelineService.EndSaveRefreezeConduits();
+			private static void Prefix() => WorldTimelineService.OnBeforeSaveFlushPausedWorlds();
 		}
 	}
 }

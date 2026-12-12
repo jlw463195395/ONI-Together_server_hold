@@ -31,8 +31,20 @@ namespace ONI_Together.ServerMode
 		private static int _selectedWorldId = -1;
 		private static List<CheckpointTimelineMeta> _clientCheckpoints = new List<CheckpointTimelineMeta>();
 		private static bool _clientWaitingList;
+		private static bool _clientRollbackPending;
 
 		public static bool IsOpen => _dialog != null;
+
+		public static void OnSessionEnded()
+		{
+			_clientCheckpoints.Clear();
+			_clientWaitingList = false;
+			_clientRollbackPending = false;
+			_pendingConfirm = null;
+			_statusNote = null;
+			_selectedWorldId = -1;
+			DestroyDialog();
+		}
 
 		public static void Toggle()
 		{
@@ -81,6 +93,7 @@ namespace ONI_Together.ServerMode
 		public static void OnClientRollbackResult(bool accepted, int worldId, string message)
 		{
 			_pendingConfirm = null;
+			_clientRollbackPending = false;
 			_statusNote = string.IsNullOrEmpty(message)
 				? (accepted ? "主机已受理单星回档请求，即将重载..." : "单星回档请求被主机拒绝。")
 				: message;
@@ -97,6 +110,7 @@ namespace ONI_Together.ServerMode
 			_pendingConfirm = null;
 			_statusNote = null;
 			_clientWaitingList = false;
+			_clientRollbackPending = false;
 			DestroyDialog();
 			DebugConsole.Log($"[QuickSL] Checkpoint dialog closed ({why}).");
 		}
@@ -199,7 +213,7 @@ namespace ONI_Together.ServerMode
 			{
 				modeBar.AddChild(MakeButton("WorldPickBtn",
 					$"目标星球：{targetWorldName}" + (selectableWorlds.Count > 1 ? " (点击切换)" : string.Empty),
-					pink: false, enabled: selectableWorlds.Count > 1, onClick: () =>
+					pink: false, enabled: selectableWorlds.Count > 1 && !_clientRollbackPending, onClick: () =>
 					{
 						int idx = selectableWorlds.IndexOf(_selectedWorldId);
 						_selectedWorldId = selectableWorlds[(idx + 1) % selectableWorlds.Count];
@@ -208,9 +222,9 @@ namespace ONI_Together.ServerMode
 						Build();
 					}));
 			}
-			else if (!isHost)
+			if (!isHost)
 			{
-				modeBar.AddChild(MakeButton("RefreshBtn", "刷新主机存档列表", pink: false, enabled: true, onClick: () =>
+				modeBar.AddChild(MakeButton("RefreshBtn", "刷新主机存档列表", pink: false, enabled: !_clientWaitingList && !_clientRollbackPending, onClick: () =>
 				{
 					_clientWaitingList = true;
 					PacketSender.SendToHost(new CheckpointListRequestPacket { SenderId = MultiplayerSession.LocalUserID });
@@ -301,7 +315,7 @@ namespace ONI_Together.ServerMode
 				var target = _pendingConfirm;
 				int targetWid = _selectedWorldId;
 				bool doSingle = _singleWorldMode;
-				confirmButtons.AddChild(MakeButton("ConfirmYes", SM.QUICK_SL_CONFIRM_YES, pink: true, enabled: true, onClick: () =>
+				confirmButtons.AddChild(MakeButton("ConfirmYes", SM.QUICK_SL_CONFIRM_YES, pink: true, enabled: !QuickCheckpointService.IsReloading && !_clientRollbackPending, onClick: () =>
 				{
 					if (doSingle)
 					{
@@ -317,6 +331,9 @@ namespace ONI_Together.ServerMode
 						}
 						else
 						{
+							if (_clientRollbackPending)
+								return;
+							_clientRollbackPending = true;
 							_pendingConfirm = null;
 							_statusNote = "已向主机提交单星独立回档请求，等待安全校验与拼接...";
 							PacketSender.SendToHost(new SingleWorldRollbackRequestPacket
