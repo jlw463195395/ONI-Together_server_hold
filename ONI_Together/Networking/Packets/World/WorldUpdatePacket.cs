@@ -149,6 +149,20 @@ namespace ONI_Together.Networking.Packets.World
 				float defaultTemp = elem != null ? elem.defaultValues.temperature : Shared.Sync.CellSyncSanitizer.FallbackTemperatureK;
 				float temperature = Shared.Sync.CellSyncSanitizer.SanitizeTemperature(isZeroTempAllowed, mass, u.Temperature, defaultTemp);
 
+				// Avoid calling SimMessages.ModifyCell with T=0f, M>0f on unchanged 0K Unobtanium (Neutronium),
+				// which triggers ONI's "zero temp with non-zero mass" warning and defaultValues.temperature overwrite.
+				if (Shared.Sync.CellSyncSanitizer.ShouldSkipUnchangedZeroKPositiveMassCell(
+					isZeroTempAllowed,
+					Grid.ElementIdx[u.Cell],
+					u.ElementIdx,
+					Grid.Mass[u.Cell],
+					mass,
+					Grid.Temperature[u.Cell],
+					temperature))
+				{
+					continue;
+				}
+
 				// Unreliable mass/temperature packets must never overwrite a cell that just received
 				// a newer reliable element change (prevents out-of-order UDP mass deltas from erasing
 				// a 700g liquid/solid update), while still allowing genuine client drift to self-heal

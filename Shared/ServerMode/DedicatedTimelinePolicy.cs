@@ -163,7 +163,8 @@ namespace Shared.ServerMode
             bool manualGlobalPauseByOp,
             bool isDedicatedServer,
             int activeFrameRate,
-            int idleFrameRate)
+            int idleFrameRate,
+            bool manualGlobalPauseByClient = false)
         {
             int activeFps = activeFrameRate > 0 ? activeFrameRate : DedicatedServerConfigData.DefaultActiveFrameRate;
             int idleFps = idleFrameRate > 0 ? Math.Min(idleFrameRate, activeFps) : DedicatedServerConfigData.DefaultIdleFrameRate;
@@ -205,6 +206,18 @@ namespace Shared.ServerMode
                     shouldWakeFrameSleep: isDedicatedServer);
             }
 
+            // P0-3 (a): In a 0-claimed-home Shared Universe dedicated server, respect an explicit client global pause
+            // instead of immediately draining pause on the next tick.
+            if (manualGlobalPauseByClient && speedCurrentlyPaused)
+            {
+                return new DedicatedGlobalPauseDecision(
+                    allFrozen: false,
+                    nextAutoGlobalPauseFromAllWorlds: false,
+                    transition: GlobalPauseTransition.None,
+                    targetFrameRate: isDedicatedServer ? idleFps : activeFps,
+                    shouldWakeFrameSleep: false);
+            }
+
             bool shouldUnpause = speedCurrentlyPaused && (currentlyAutoGlobalPaused || isDedicatedServer);
             return new DedicatedGlobalPauseDecision(
                 allFrozen: false,
@@ -242,14 +255,21 @@ namespace Shared.ServerMode
 
         /// <summary>
         /// P0-3 (b): Releasing <see cref="PauseHoldReason.SnapshotCapture"/> may ONLY resume the simulation
-        /// if the simulation was genuinely running before capture started and is neither all-frozen nor OP-paused.
+        /// if the simulation was genuinely running before capture started and is not all-frozen, OP-paused,
+        /// player-paused, or an empty dedicated server.
         /// </summary>
         public static bool ShouldResumeAfterSnapshotCapture(
             bool wasRunningBeforeCapture,
             bool isAllFrozen,
-            bool isManualGlobalPauseByOp)
+            bool isManualGlobalPauseByOp,
+            bool isEmptyDedicatedServer = false,
+            bool isPlayerPaused = false)
         {
-            return wasRunningBeforeCapture && !isAllFrozen && !isManualGlobalPauseByOp;
+            return wasRunningBeforeCapture
+                && !isAllFrozen
+                && !isManualGlobalPauseByOp
+                && !isEmptyDedicatedServer
+                && !isPlayerPaused;
         }
     }
 }

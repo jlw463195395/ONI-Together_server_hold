@@ -20,7 +20,7 @@ namespace ONI_Together.Networking
 			SteamLobby.OnLobbyMembersRefreshed += UpdateReadyStateTracking;
 		}
 
-		public static void SendAllReadyPacket()
+		public static void SendAllReadyPacket(ulong excludePlayerId = 0)
 		{
 			using var _ = Profiler.Scope();
 
@@ -28,7 +28,10 @@ namespace ONI_Together.Networking
 				return;
 
 			//CoroutineRunner.RunOne(DelayAllReadyBroadcast());
-			PacketSender.SendToAllClients(new AllClientsReadyPacket());
+			if (excludePlayerId != 0)
+				PacketSender.SendToAllExcluding(new AllClientsReadyPacket(), new System.Collections.Generic.HashSet<ulong> { excludePlayerId });
+			else
+				PacketSender.SendToAllClients(new AllClientsReadyPacket());
 			AllClientsReadyPacket.ProcessAllReady();
 		}
 
@@ -226,7 +229,7 @@ namespace ONI_Together.Networking
 			return MultiplayerSession.HasRemotePlayers;
 		}
 
-		internal static void RefreshReadyState()
+		internal static void RefreshReadyState(ulong excludeAllReadyPlayerId = 0)
 		{
 			using var _ = Profiler.Scope();
 
@@ -246,7 +249,7 @@ namespace ONI_Together.Networking
 			bool allReady = ReadyManager.IsEveryoneReady();
 			if (allReady)
 			{
-				ReadyManager.SendAllReadyPacket();
+				ReadyManager.SendAllReadyPacket(excludeAllReadyPlayerId);
 			}
 			else
 			{

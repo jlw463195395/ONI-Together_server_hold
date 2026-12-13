@@ -91,14 +91,20 @@ namespace ONI_Together.Networking.Synchronization
 			}
 
 			// Slots where a replacement building is about to be built via BuildCompletePacket:
-			// hand over the existing Grid.Objects entry to BuildCompletePacket.TryReplaceExistingBuilding
+			// hand over the existing Grid.Objects entry (on ObjectLayer or TileLayer for cross-layer
+			// replacements like Tile <-> WireBridgeHighWattage) to BuildCompletePacket.TryReplaceExistingBuilding
 			// so solid tiles (SimCellOccupier) and utilities replace cleanly without Vacuum self-destruction.
-			var replacementSlots = new HashSet<(int Cell, int ObjectLayer)>();
+			var replacementSlots = new HashSet<(int Cell, int Layer)>();
 			foreach (var b in state.Buildings)
 			{
 				var key = new BuildingReconcileKey(b.Cell, b.ObjectLayer, b.PrefabId, b.Orientation);
 				if (!localBuildings.Contains(key))
+				{
 					replacementSlots.Add((b.Cell, b.ObjectLayer));
+					var targetDef = Assets.GetBuildingDef(b.PrefabId);
+					if (targetDef != null && targetDef.TileLayer != ObjectLayer.NumLayers)
+						replacementSlots.Add((b.Cell, (int)targetDef.TileLayer));
+				}
 			}
 
 			var hostItems = new HashSet<int>(state.Items.Select(i => i.NetId));
@@ -113,9 +119,13 @@ namespace ONI_Together.Networking.Synchronization
 			{
 				var go = entry.Go;
 				if (go == null) continue;
-				if (replacementSlots.Contains((entry.Cell, entry.ObjectLayer))
+				bool isReplacedSlot = replacementSlots.Contains((entry.Cell, entry.ObjectLayer));
+				if (!isReplacedSlot && go.TryGetComponent<BuildingComplete>(out var extraBc) && extraBc != null && extraBc.Def != null && extraBc.Def.TileLayer != ObjectLayer.NumLayers)
+					isReplacedSlot = replacementSlots.Contains((entry.Cell, (int)extraBc.Def.TileLayer));
+				if (isReplacedSlot
 					&& Grid.IsValidCell(entry.Cell)
-					&& Grid.Objects[entry.Cell, entry.ObjectLayer] == go
+					&& (Grid.Objects[entry.Cell, entry.ObjectLayer] == go
+						|| (go.TryGetComponent<BuildingComplete>(out var extraBc2) && extraBc2?.Def != null && extraBc2.Def.TileLayer != ObjectLayer.NumLayers && Grid.Objects[entry.Cell, (int)extraBc2.Def.TileLayer] == go))
 					&& (go.GetComponent<SimCellOccupier>() != null || go.GetComponent<IHaveUtilityNetworkMgr>() != null))
 				{
 					// Leave for BuildCompletePacket's safe replacement path below.

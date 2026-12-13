@@ -179,12 +179,14 @@ namespace ONI_Together.ServerMode
 				return;
 			}
 
-			// P0-3 (b): Never force-unpause an already-paused or cold-booted server on Release(SnapshotCapture).
+			// P0-3 (b): Never force-unpause an already-paused, player-paused, empty dedicated, or cold-booted server on Release(SnapshotCapture).
 			bool resumeSnapshot = releasingSnapshotCapture
 				&& DedicatedTimelinePolicy.ShouldResumeAfterSnapshotCapture(
 					wasRunningBeforeSnapshot,
 					isAllFrozen: ONI_Together.SharedUniverse.WorldTimelineService.AutoGlobalPauseFromAllWorlds,
-					isManualGlobalPauseByOp: ONI_Together.SharedUniverse.WorldTimelineService.IsManualGlobalPauseByOp);
+					isManualGlobalPauseByOp: ONI_Together.SharedUniverse.WorldTimelineService.IsManualGlobalPauseByOp,
+					isEmptyDedicatedServer: MultiplayerSession.IsDedicatedServer && !HasRemotePlayers(),
+					isPlayerPaused: Hold.PlayerPaused);
 			bool resume = reason == PauseHoldReason.SnapshotCapture
 				? resumeSnapshot
 				: (ResumeWhenAllReady || resumeSnapshot);
@@ -247,7 +249,7 @@ namespace ONI_Together.ServerMode
 			{
 				using (DedicatedPauseGuard.AuthorizedScope())
 					screen.TogglePause(false);
-				GameSpeedSyncer.Instance?.RequestSetSpeed((int)GameSpeedSyncer.SpeedState.Paused);
+				GameSpeedSyncer.Instance?.ApplyHostSpeed(GameSpeedSyncer.SpeedState.Paused);
 			}
 			Hold.MarkPlayerPaused();
 
@@ -367,7 +369,7 @@ namespace ONI_Together.ServerMode
 			if (SpeedControlScreen_SendSpeedPacketPatch.IsSyncing)
 				return;
 
-			GameSpeedSyncer.Instance?.RequestSetSpeed((int)GameSpeedSyncer.SpeedState.Paused);
+			GameSpeedSyncer.Instance?.ApplyHostSpeed(GameSpeedSyncer.SpeedState.Paused);
 		}
 
 		private static AccessTools.FieldRef<SpeedControlScreen, int> CreatePauseCountRef()

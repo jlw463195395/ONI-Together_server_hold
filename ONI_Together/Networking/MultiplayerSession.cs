@@ -72,6 +72,31 @@ namespace ONI_Together.Networking
 			}
 		}
 
+		/// <summary>
+		/// HOST: number of connected remote players who have finished loading and are actively in-game (<c>Ready</c>).
+		/// Excludes clients still in the main menu downloading/loading the save so empty/post-QuickSL dedicated servers
+		/// do not unpause simulation prematurely before any player is actually in game.
+		/// </summary>
+		public static int ReadyRemotePlayerCount
+		{
+			get
+			{
+				int count = 0;
+				ulong hostId = HostUserID;
+				foreach (var kv in ConnectedPlayers)
+				{
+					if (kv.Key != hostId
+						&& kv.Value != null
+						&& kv.Value.Connection != null
+						&& kv.Value.readyState == ClientReadyState.Ready)
+					{
+						count++;
+					}
+				}
+				return count;
+			}
+		}
+
 		/// <summary>HOST: true when at least one remote client (Key != HostUserID) is connected.</summary>
 		public static bool HasRemotePlayers
 		{
@@ -240,6 +265,7 @@ namespace ONI_Together.Networking
 			ONI_Together.Networking.Components.ConduitFlowSyncer.ForgetPlayer(id);
 			SaveFileTransferManager.ForgetPlayer(id);
 			ONI_Together.Networking.Packets.World.SyncProgressPacket.RemoveClientProgress(id);
+			ONI_Together.ServerMode.DedicatedCommandHandler.ClearPendingKick(id);
 			bool removed = ConnectedPlayers.Remove(id);
 			if (!string.IsNullOrEmpty(removedKey))
 				ONI_Together.Networking.OxySync.Components.GameSpeedSyncer.OnPlayerDisconnected(removedKey);

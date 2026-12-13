@@ -15,7 +15,7 @@ namespace ONI_Together.Patches.World
 	/// </summary>
 	internal static class ClientSimWorldGuards2
 	{
-		private static bool IsClientInSession() => MultiplayerSession.InActiveSession && MultiplayerSession.IsClient;
+		private static bool IsClientInSession() => MultiplayerSession.IsClientOrLoadingMultiplayer;
 
 		// =====================================================================
 		// A. Duplicant / Suit / Bot Respiration & Exhaust

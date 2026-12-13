@@ -9,7 +9,7 @@ namespace Shared.Sync
     /// </summary>
     public static class CellSyncSanitizer
     {
-        public const float MinPositiveMassTemperatureK = 1f;
+        public const float MaxValidTemperatureK = 10000f;
         public const float FallbackTemperatureK = 293.15f;
 
         public static float SanitizeTemperature(
@@ -23,16 +23,17 @@ namespace Shared.Sync
 
             if (isZeroTempAllowedElement)
             {
-                if (float.IsNaN(temperature) || float.IsInfinity(temperature) || temperature < 0f)
+                if (float.IsNaN(temperature) || float.IsInfinity(temperature) || temperature < 0f || temperature > MaxValidTemperatureK)
                     return 0f;
                 return temperature;
             }
 
-            if (float.IsNaN(temperature) || float.IsInfinity(temperature) || temperature <= MinPositiveMassTemperatureK)
+            if (float.IsNaN(temperature) || float.IsInfinity(temperature) || temperature <= 0f || temperature > MaxValidTemperatureK)
             {
                 if (!float.IsNaN(elementDefaultTemp)
                     && !float.IsInfinity(elementDefaultTemp)
-                    && elementDefaultTemp > MinPositiveMassTemperatureK)
+                    && elementDefaultTemp > 0f
+                    && elementDefaultTemp <= MaxValidTemperatureK)
                 {
                     return elementDefaultTemp;
                 }
@@ -40,6 +41,29 @@ namespace Shared.Sync
             }
 
             return temperature;
+        }
+
+        /// <summary>
+        /// ONI's <c>SimMessages.ModifyCell</c> logs a warning and overwrites temperature to
+        /// <c>element.defaultValues.temperature</c> whenever <c>temperature == 0f &amp;&amp; mass &gt; 0f</c>
+        /// (which happens for every 0K Neutronium / <c>Unobtanium</c> cell). Skip redundant writes when
+        /// the client cell already holds the exact same 0K <c>Unobtanium</c> mass &amp; temperature.
+        /// </summary>
+        public static bool ShouldSkipUnchangedZeroKPositiveMassCell(
+            bool isZeroTempAllowedElement,
+            ushort currentElementIdx,
+            ushort targetElementIdx,
+            float currentMass,
+            float targetMass,
+            float currentTemperature,
+            float targetTemperature)
+        {
+            return isZeroTempAllowedElement
+                && targetMass > 0f
+                && targetTemperature == 0f
+                && currentElementIdx == targetElementIdx
+                && currentTemperature == 0f
+                && System.Math.Abs(currentMass - targetMass) <= 0.01f;
         }
     }
 }

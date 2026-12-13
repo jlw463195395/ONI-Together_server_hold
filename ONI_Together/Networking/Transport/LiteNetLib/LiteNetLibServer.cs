@@ -31,7 +31,7 @@ namespace ONI_Together.Networking.Transport.Lan
         private TcpFileTransferServer _tcpTransfer;
         private readonly Dictionary<ulong, NetPeer> _peersByClientId = new Dictionary<ulong, NetPeer>();
         private readonly Dictionary<int, ulong> _clientIdByPeerId = new Dictionary<int, ulong>();
-        private readonly ConcurrentQueue<(ulong clientId, byte[] data, bool reliable)> _incomingPackets = new ConcurrentQueue<(ulong, byte[], bool)>();
+        private readonly ConcurrentQueue<(ulong clientId, NetPeer peer, byte[] data, bool reliable)> _incomingPackets = new ConcurrentQueue<(ulong, NetPeer, byte[], bool)>();
         private readonly ConcurrentQueue<ServerNetEvent> _serverEvents = new ConcurrentQueue<ServerNetEvent>();
         private int _cachedMaxRemotePeers = 16;
 
@@ -576,7 +576,7 @@ namespace ONI_Together.Networking.Transport.Lan
                             && _peersByClientId.TryGetValue(clientId, out var currentPeer)
                             && (ev.Peer == null || ReferenceEquals(currentPeer, ev.Peer)))
                         {
-                            _incomingPackets.Enqueue((clientId, ev.Data, ev.Reliable));
+                            _incomingPackets.Enqueue((clientId, currentPeer, ev.Data, ev.Reliable));
                         }
                         break;
                     case ServerNetEventKind.PeerDisconnected:
@@ -664,6 +664,13 @@ namespace ONI_Together.Networking.Transport.Lan
 
             while (processed < MaxMessagesPerFrame && _incomingPackets.TryDequeue(out var packet))
             {
+                // P1-12: Drop stale queued packets from a disconnected/kicked peer even if peer.Id was reused mid-frame.
+                if (packet.peer != null
+                    && (!_peersByClientId.TryGetValue(packet.clientId, out var activePeer) || !ReferenceEquals(activePeer, packet.peer)))
+                {
+                    continue;
+                }
+
                 processed++;
                 try
                 {
@@ -693,6 +700,11 @@ namespace ONI_Together.Networking.Transport.Lan
                 _peersByClientId.Remove(clientId);
                 _clientIdByPeerId.Remove(peer.Id);
                 ClientList.Remove(clientId);
+                for (int i = _loadingClients.Count - 1; i >= 0; i--)
+                {
+                    if (_loadingClients[i].ClientId == clientId)
+                        _loadingClients.RemoveAt(i);
+                }
                 _tcpTransfer?.CancelTransfer(clientId);
                 PacketSender.ForgetConnection(peer);
                 MultiplayerSession.RemoveConnectedPlayer(clientId);

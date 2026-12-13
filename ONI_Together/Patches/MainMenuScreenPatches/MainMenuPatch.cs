@@ -64,6 +64,8 @@ internal static class MainMenuPatch
 		}
 
 		SaveHelper.ClearMultiplayerSaveLoad();
+		if (!GameClient.IsWaitingForHostReload)
+			GameClient.ClearCachedConnection();
 		ONI_Together.ServerMode.QuickCheckpointService.ResetReloadState();
 		ONI_Together.SharedUniverse.WorldTimelineService.ClearHotReloadTransition();
 		ONI_Together.ServerMode.QuickCheckpointScreen.OnSessionEnded();

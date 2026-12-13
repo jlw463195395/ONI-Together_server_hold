@@ -40,6 +40,12 @@ namespace ONI_Together.ServerMode
 
         public static void ClearPendingKicks() => PendingKickPeers.Clear();
 
+        public static void ClearPendingKick(ulong peerId)
+        {
+            if (peerId != 0)
+                PendingKickPeers.Remove(peerId);
+        }
+
         /// <summary>
         /// Called from <see cref="OxySyncChat.CmdSendMessage"/> on the host.
         /// Returns true if the message started with '/' and was handled (suppressing public chat broadcast).
@@ -394,12 +400,14 @@ namespace ONI_Together.ServerMode
 
             // P2-3: Block further inputs/commands from this peer immediately while deferring the
             // actual transport Disconnect by ~150 ms so the kick toast flushes cleanly to the client.
+            // Capture the exact connection object so a reused LiteNetLib peer ID can never be kicked by mistake.
+            object? expectedConnection = MultiplayerSession.GetPlayer(targetId)?.Connection;
             PendingKickPeers.Add(targetId);
             WorldTimelineService.TryFreezeDisconnectedPlayer(kickedKey, targetName);
 
             try
             {
-                CoroutineRunner.RunOne(DelayedKickCoroutine(targetId));
+                CoroutineRunner.RunOne(DelayedKickCoroutine(targetId, expectedConnection));
             }
             catch
             {
@@ -414,10 +422,18 @@ namespace ONI_Together.ServerMode
             return $"已踢出玩家 {targetName} (conn={targetId})。";
         }
 
-        private static IEnumerator DelayedKickCoroutine(ulong targetId)
+        private static IEnumerator DelayedKickCoroutine(ulong targetId, object? expectedConnection)
         {
             yield return new WaitForSecondsRealtime(0.15f);
             PendingKickPeers.Remove(targetId);
+
+            if (!MultiplayerSession.ConnectedPlayers.TryGetValue(targetId, out var currentPlayer)
+                || (expectedConnection != null && !ReferenceEquals(currentPlayer?.Connection, expectedConnection)))
+            {
+                // Peer already disconnected or ID was reused by a different connection — never kick an innocent peer!
+                yield break;
+            }
+
             try
             {
                 NetworkConfig.TransportServer?.KickClient(targetId);

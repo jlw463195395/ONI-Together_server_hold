@@ -155,6 +155,7 @@ namespace ONI_Together.Networking
             ONI_Together.SharedUniverse.WorldTimelineService.ResetRuntimeCaches();
             ONI_Together.SharedUniverse.WorldTimelineUi.DestroyUi();
             GameClient.CancelHostReloadWait();
+            GameClient.ClearCachedConnection();
             GameClient.IsHardSyncInProgress = false;
 
             switch(transport)

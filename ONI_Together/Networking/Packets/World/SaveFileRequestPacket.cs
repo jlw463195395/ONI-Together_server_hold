@@ -95,9 +95,9 @@ namespace ONI_Together.Networking.Packets.World
 			// Coalesce concurrent join requests arriving while an async snapshot capture/compression is already in flight.
 			if (_snapshotInProgress)
 			{
-				// P1-9: Never coalesce a forceStandardPause fallback request onto an active hot-join snapshot!
+				// P1-9: Never coalesce a forceStandardPause fallback request onto a non-paused (hot-join or empty-direct) snapshot!
 				// Queue it so it runs cleanly with full standard-pause barrier right after the active batch completes.
-				if (forceStandardPause && _activeSnapshotUsesHotJoin)
+				if (forceStandardPause && !_activeSnapshotHoldsJoiningLock)
 				{
 					if (!_pendingStandardPauseRequesters.Contains(requester))
 						_pendingStandardPauseRequesters.Add(requester);
@@ -214,6 +214,7 @@ namespace ONI_Together.Networking.Packets.World
 				}
 				if (heldJoining)
 					ReleaseFailedJoinLock("host stopped or empty snapshot");
+				DrainPendingStandardPauseRequests();
 				return;
 			}
 
@@ -355,7 +356,7 @@ namespace ONI_Together.Networking.Packets.World
 						{
 							JoinReplayManager.BeginSession(requester, playerKey, playerName);
 							string name = SaveHelper.WorldName;
-							data = SaveHelper.GetWorldSave(requester);
+							data = SaveHelper.GetWorldSave(requester, playerKey);
 							fileName = name + ".sav";
 						}
 						finally
@@ -367,7 +368,7 @@ namespace ONI_Together.Networking.Packets.World
 					{
 						JoinReplayManager.CancelSession(requester, playerKey, playerName);
 						string name = SaveHelper.WorldName;
-						data = SaveHelper.GetWorldSave(requester);
+						data = SaveHelper.GetWorldSave(requester, playerKey);
 						fileName = name + ".sav";
 					}
 				}

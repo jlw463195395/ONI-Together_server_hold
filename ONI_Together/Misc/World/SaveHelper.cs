@@ -245,22 +245,29 @@ public static class SaveHelper
 		using var _ = Profiler.Scope();
 
 		var mng = Global.Instance.modManager;
-		foreach (var mod in Global.Instance.modManager.mods)
+		// Prefer Steam copy when both Steam and Local copies of the same numeric Workshop ID exist,
+		// so enabling a missing Workshop mod never enables two duplicate copies simultaneously.
+		var enabledOnce = new HashSet<ulong>();
+		foreach (var pass in new[] { KMod.Label.DistributionPlatform.Steam, KMod.Label.DistributionPlatform.Local })
 		{
-			bool isSteamOrLocal = mod.label.distribution_platform == KMod.Label.DistributionPlatform.Steam
-				|| mod.label.distribution_platform == KMod.Label.DistributionPlatform.Local;
-			if (!Shared.ServerMode.WorkshopModSyncRules.TryExtractWorkshopId(isSteamOrLocal, mod.label.id, out var localId))
-				continue;
-			if (notDisabled.Contains(localId))
-				mod.SetEnabledForActiveDlc(false);
-			else if (notEnabled.Contains(localId))
-				mod.SetEnabledForActiveDlc(true);
+			foreach (var mod in Global.Instance.modManager.mods)
+			{
+				if (mod.label.distribution_platform != pass)
+					continue;
+				if (!Shared.ServerMode.WorkshopModSyncRules.TryExtractWorkshopId(true, mod.label.id, out var localId))
+					continue;
+				if (notDisabled.Contains(localId))
+					mod.SetEnabledForActiveDlc(false);
+				else if (notEnabled.Contains(localId) && enabledOnce.Add(localId))
+					mod.SetEnabledForActiveDlc(true);
+			}
 		}
 		MissingModIds = missingMods;
 		mng.Save();
 		if (!MissingModIds.Any())
 			App.instance.Restart();
-		SubToAllMissing();
+		else
+			SubToAllMissing();
 	}
 	public static void SubToAllMissing()
 	{
@@ -445,13 +452,13 @@ public static class SaveHelper
 		}
 	}
 
-	public static byte[] GetWorldSave(ulong forPlayer = 0)
+	public static byte[] GetWorldSave(ulong forPlayer = 0, string playerKey = null)
 	{
 		using var _ = Profiler.Scope();
 
 		var path = SaveLoader.GetActiveSaveFilePath();
 		SaveLoader.Instance.Save(path); // Saves current state to that file
-		ONI_Together.Networking.Synchronization.CellDeltaSyncer.OnTransferSaveTaken(forPlayer); // M5: the joiner's cell baseline
+		ONI_Together.Networking.Synchronization.CellDeltaSyncer.OnTransferSaveTaken(forPlayer, playerKey); // M5: the joiner's cell baseline
 		return File.ReadAllBytes(path);
 	}
 

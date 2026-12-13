@@ -96,6 +96,18 @@ namespace ONI_Together.Misc.World
 					float defaultTemp = elem != null ? elem.defaultValues.temperature : Shared.Sync.CellSyncSanitizer.FallbackTemperatureK;
 					float temperature = Shared.Sync.CellSyncSanitizer.SanitizeTemperature(isZeroTempAllowed, mass, Temperatures[idx], defaultTemp);
 
+					if (Shared.Sync.CellSyncSanitizer.ShouldSkipUnchangedZeroKPositiveMassCell(
+						isZeroTempAllowed,
+						Grid.ElementIdx[cell],
+						elemIdx,
+						Grid.Mass[cell],
+						mass,
+						Grid.Temperature[cell],
+						temperature))
+					{
+						continue;
+					}
+
 					// Protect constructed solid tiles / joint plates (SimCellOccupier.doReplaceElement) from element
 					// overwrites or Vacuum replacement during WorldDataPacket / InteriorCellResync, while still
 					// applying same-element temperature updates and restoring SolidImpermeable properties.

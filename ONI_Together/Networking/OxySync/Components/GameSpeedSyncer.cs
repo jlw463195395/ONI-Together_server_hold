@@ -249,6 +249,19 @@ namespace ONI_Together.Networking.OxySync.Components
             CallCommand(nameof(CmdSetSpeed), speed);
         }
 
+        /// <summary>
+        /// Host-authoritative pause/speed broadcast that bypasses the remote-client <see cref="CmdSetSpeed"/>
+        /// governance &amp; toast filter. MUST be used by host-internal callers (e.g. <see cref="WorldTimelineService"/>,
+        /// <see cref="MultiplayerPauseHold"/>) because they may execute synchronously inside a remote packet's
+        /// <c>HandleIncoming</c> call while <c>NetStats.CurrentRxPeer</c> still points to that remote client.
+        /// </summary>
+        public void ApplyHostSpeed(SpeedState state)
+        {
+            if (!isServer || !MultiplayerSession.IsHost)
+                return;
+            ApplyAndBroadcast(state);
+        }
+
         [Command(SendMode = (int)PacketSendMode.ReliableImmediatePriority)]
         private void CmdSetSpeed(int speed)
         {
@@ -272,6 +285,7 @@ namespace ONI_Together.Networking.OxySync.Components
                     }
 
                     // Classic or 0-claimed-home dedicated server: connected clients may pause globally.
+                    WorldTimelineService.SetManualGlobalPauseByClient(true);
                     ApplyAndBroadcast(SpeedState.Paused);
                     WorldTimelineService.PollDedicatedIdleCheck();
                     return;
@@ -307,6 +321,9 @@ namespace ONI_Together.Networking.OxySync.Components
                     claimedHomeCount: WorldTimelineService.ClaimedHomeCount,
                     isManualGlobalPauseByOp: WorldTimelineService.IsManualGlobalPauseByOp,
                     hasTransientOperationalHold: MultiplayerPauseHold.HasTransientOperationalHold);
+
+                if (canUnpauseGlobal)
+                    WorldTimelineService.SetManualGlobalPauseByClient(false);
 
                 int clamped = SpeedGovernanceModel.ClampSpeed((int)reqState);
                 if (PlayerIdentityService.TryGetPlayerKey(rxPeer, out string playerKey) && !string.IsNullOrEmpty(playerKey))

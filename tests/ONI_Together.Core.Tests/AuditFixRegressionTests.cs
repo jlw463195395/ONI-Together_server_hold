@@ -91,7 +91,37 @@ internal static class AuditFixRegressionTests
             isDedicatedServer: false, isPerWorldPauseActive: false, claimedHomeCount: 0,
             isManualGlobalPauseByOp: false, hasTransientOperationalHold: false));
 
-        // P0-3 (b): SnapshotCapture release resumes ONLY if genuinely running before capture & not frozen/OP-paused.
+        // P0-3 (a): 0-claimed-home Shared Universe dedicated server respects explicit client global pause
+        // instead of auto-unpausing on the very next PollDedicatedIdleCheck tick!
+        var clientPausedDecision = DedicatedTimelinePolicy.EvaluateGlobalPauseTransition(
+            allFrozen: false,
+            currentlyAutoGlobalPaused: false,
+            speedCurrentlyPaused: true,
+            hasTransientOperationalHold: false,
+            manualGlobalPauseByOp: false,
+            isDedicatedServer: true,
+            activeFrameRate: 64,
+            idleFrameRate: 12,
+            manualGlobalPauseByClient: true);
+        AssertEqual(GlobalPauseTransition.None, clientPausedDecision.Transition);
+        AssertEqual(12, clientPausedDecision.TargetFrameRate);
+        AssertFalse(clientPausedDecision.ShouldWakeFrameSleep);
+
+        // Once client clears manual pause (Space again), normal dedicated auto-unpause resumes
+        var clientResumedDecision = DedicatedTimelinePolicy.EvaluateGlobalPauseTransition(
+            allFrozen: false,
+            currentlyAutoGlobalPaused: false,
+            speedCurrentlyPaused: true,
+            hasTransientOperationalHold: false,
+            manualGlobalPauseByOp: false,
+            isDedicatedServer: true,
+            activeFrameRate: 64,
+            idleFrameRate: 12,
+            manualGlobalPauseByClient: false);
+        AssertEqual(GlobalPauseTransition.ReleaseAutoPauseAndDrain, clientResumedDecision.Transition);
+        AssertEqual(64, clientResumedDecision.TargetFrameRate);
+
+        // P0-3 (b): SnapshotCapture release resumes ONLY if genuinely running before capture & not frozen/OP-paused/empty/player-paused.
         AssertTrue(DedicatedTimelinePolicy.ShouldResumeAfterSnapshotCapture(
             wasRunningBeforeCapture: true, isAllFrozen: false, isManualGlobalPauseByOp: false));
         AssertFalse(DedicatedTimelinePolicy.ShouldResumeAfterSnapshotCapture(
@@ -100,6 +130,10 @@ internal static class AuditFixRegressionTests
             wasRunningBeforeCapture: true, isAllFrozen: true, isManualGlobalPauseByOp: false));
         AssertFalse(DedicatedTimelinePolicy.ShouldResumeAfterSnapshotCapture(
             wasRunningBeforeCapture: true, isAllFrozen: false, isManualGlobalPauseByOp: true));
+        AssertFalse(DedicatedTimelinePolicy.ShouldResumeAfterSnapshotCapture(
+            wasRunningBeforeCapture: true, isAllFrozen: false, isManualGlobalPauseByOp: false, isEmptyDedicatedServer: true));
+        AssertFalse(DedicatedTimelinePolicy.ShouldResumeAfterSnapshotCapture(
+            wasRunningBeforeCapture: true, isAllFrozen: false, isManualGlobalPauseByOp: false, isPlayerPaused: true));
     }
 
     private static void EmptyDedicatedServerAlwaysPauses()
@@ -155,16 +189,24 @@ internal static class AuditFixRegressionTests
         AssertEqual(0f, CellSyncSanitizer.SanitizeTemperature(isZeroTempAllowedElement: true, mass: 0f, temperature: 0f));
         AssertEqual(0f, CellSyncSanitizer.SanitizeTemperature(isZeroTempAllowedElement: false, mass: 0f, temperature: 300f));
 
-        // Ordinary element with valid positive temperature stays untouched
+        // Ordinary element with valid positive temperature (including sub-1K cryo temps > 0K up to 10000K) stays untouched
         AssertEqual(312.5f, CellSyncSanitizer.SanitizeTemperature(isZeroTempAllowedElement: false, mass: 1000f, temperature: 312.5f, elementDefaultTemp: 293.15f));
+        AssertEqual(0.5f, CellSyncSanitizer.SanitizeTemperature(isZeroTempAllowedElement: false, mass: 100f, temperature: 0.5f, elementDefaultTemp: 298.15f));
+        AssertEqual(1.0f, CellSyncSanitizer.SanitizeTemperature(isZeroTempAllowedElement: false, mass: 100f, temperature: 1.0f, elementDefaultTemp: 298.15f));
 
-        // Ordinary element with invalid 0K / NaN / Infinity / <= 1K clamps to element default (or 293.15f fallback)
+        // Ordinary element with invalid <= 0K / > 10000K / NaN / Infinity clamps to element default (or 293.15f fallback)
         AssertEqual(298.15f, CellSyncSanitizer.SanitizeTemperature(isZeroTempAllowedElement: false, mass: 100f, temperature: 0f, elementDefaultTemp: 298.15f));
-        AssertEqual(298.15f, CellSyncSanitizer.SanitizeTemperature(isZeroTempAllowedElement: false, mass: 100f, temperature: 1.0f, elementDefaultTemp: 298.15f));
-        AssertEqual(1.01f, CellSyncSanitizer.SanitizeTemperature(isZeroTempAllowedElement: false, mass: 100f, temperature: 1.01f, elementDefaultTemp: 298.15f));
+        AssertEqual(298.15f, CellSyncSanitizer.SanitizeTemperature(isZeroTempAllowedElement: false, mass: 100f, temperature: -10f, elementDefaultTemp: 298.15f));
+        AssertEqual(298.15f, CellSyncSanitizer.SanitizeTemperature(isZeroTempAllowedElement: false, mass: 100f, temperature: 15000f, elementDefaultTemp: 298.15f));
         AssertEqual(CellSyncSanitizer.FallbackTemperatureK, CellSyncSanitizer.SanitizeTemperature(isZeroTempAllowedElement: false, mass: 100f, temperature: float.NaN, elementDefaultTemp: 0f));
         AssertEqual(CellSyncSanitizer.FallbackTemperatureK, CellSyncSanitizer.SanitizeTemperature(isZeroTempAllowedElement: false, mass: 100f, temperature: float.NegativeInfinity, elementDefaultTemp: -1f));
         AssertEqual(CellSyncSanitizer.FallbackTemperatureK, CellSyncSanitizer.SanitizeTemperature(isZeroTempAllowedElement: false, mass: 100f, temperature: float.PositiveInfinity, elementDefaultTemp: -1f));
+
+        // Unchanged 0K Unobtanium (Neutronium) skips SimMessages.ModifyCell so ONI never logs zero-temp warning or overwrites it
+        AssertTrue(CellSyncSanitizer.ShouldSkipUnchangedZeroKPositiveMassCell(true, 42, 42, 20000f, 20000f, 0f, 0f));
+        AssertFalse(CellSyncSanitizer.ShouldSkipUnchangedZeroKPositiveMassCell(true, 10, 42, 1000f, 20000f, 293.15f, 0f));
+        AssertFalse(CellSyncSanitizer.ShouldSkipUnchangedZeroKPositiveMassCell(false, 42, 42, 20000f, 20000f, 0f, 0f));
+        AssertFalse(CellSyncSanitizer.ShouldSkipUnchangedZeroKPositiveMassCell(true, 42, 42, 0f, 0f, 0f, 0f));
     }
 
     private static void WorkshopModSyncLocalAndSteamMatch()
@@ -271,24 +313,49 @@ internal static class AuditFixRegressionTests
 
     private static void Ipv4ExclusiveProbeDetectsPortConflict()
     {
-        using var occupant = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-        occupant.ExclusiveAddressUse = true;
-        occupant.Bind(new IPEndPoint(IPAddress.Loopback, 0));
-        occupant.Listen(1);
-        int occupiedPort = ((IPEndPoint)occupant.LocalEndPoint!).Port;
+        // 1) Live listening occupant on IPv4 MUST be detected immediately as AddressAlreadyInUse / AccessDenied.
+        using (var occupant = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp))
+        {
+            occupant.ExclusiveAddressUse = true;
+            occupant.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+            occupant.Listen(1);
+            int occupiedPort = ((IPEndPoint)occupant.LocalEndPoint!).Port;
 
-        bool threwConflict = false;
-        try
-        {
-            using var probe = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-            probe.ExclusiveAddressUse = true;
-            probe.Bind(new IPEndPoint(IPAddress.Loopback, occupiedPort));
+            bool threwConflict = false;
+            try
+            {
+                using var probe = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+                probe.ExclusiveAddressUse = true;
+                probe.Bind(new IPEndPoint(IPAddress.Loopback, occupiedPort));
+            }
+            catch (SocketException ex) when (ex.SocketErrorCode == SocketError.AddressAlreadyInUse || ex.SocketErrorCode == SocketError.AccessDenied)
+            {
+                threwConflict = true;
+            }
+            AssertTrue(threwConflict);
         }
-        catch (SocketException ex) when (ex.SocketErrorCode == SocketError.AddressAlreadyInUse || ex.SocketErrorCode == SocketError.AccessDenied)
+
+        // 2) Server-side close into TIME_WAIT (e.g. right before QuickSL restart) MUST rebind cleanly on same port.
+        var listener1 = new TcpListener(IPAddress.Loopback, 0);
+        listener1.Server.ExclusiveAddressUse = true;
+        listener1.Start();
+        int rebindPort = ((IPEndPoint)listener1.LocalEndpoint).Port;
+        using (var client = new TcpClient())
         {
-            threwConflict = true;
+            client.Connect(IPAddress.Loopback, rebindPort);
+            using (var accepted = listener1.AcceptTcpClient())
+            {
+                accepted.GetStream().Write(new byte[] { 1, 2, 3, 4 }, 0, 4);
+            }
+            byte[] buf = new byte[4];
+            int _ = client.GetStream().Read(buf, 0, 4);
         }
-        AssertTrue(threwConflict);
+        listener1.Stop();
+
+        var listener2 = new TcpListener(IPAddress.Loopback, rebindPort);
+        listener2.Server.ExclusiveAddressUse = true;
+        listener2.Start();
+        listener2.Stop();
     }
 
     private static void MultiEndpointListRetainedOnReconnect()
@@ -352,6 +419,13 @@ internal static class AuditFixRegressionTests
         // Sent 24 KiB in 0.01s at 384 KiB/s cap -> target ~62.5ms -> ~53ms sleep
         int sleep = TcpTransferPacer.ComputeSleepMilliseconds(24 * 1024, 0.01, cap);
         AssertTrue(sleep >= 50 && sleep <= 60);
+
+        // Concurrent download cap sharing across active clients
+        AssertEqual(0, TcpTransferPacer.ComputePerClientCap(0, 4));
+        AssertEqual(cap, TcpTransferPacer.ComputePerClientCap(cap, 1));
+        AssertEqual(cap / 2, TcpTransferPacer.ComputePerClientCap(cap, 2));
+        AssertEqual(cap / 4, TcpTransferPacer.ComputePerClientCap(cap, 4));
+        AssertEqual(TcpTransferPacer.MinPerClientCapBytesPerSecond, TcpTransferPacer.ComputePerClientCap(cap, 100));
 
         // Config normalization bounds
         var cfg = new DedicatedServerConfigData { TcpTransferMaxBytesPerSecond = -10 };

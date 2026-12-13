@@ -421,7 +421,7 @@ namespace ONI_Together.Patches.World
 	{
 		internal static void ApplyOnClientInGame()
 		{
-			if (MultiplayerSession.IsHost || !MultiplayerSession.IsClient)
+			if (MultiplayerSession.IsHost || !MultiplayerSession.IsClientOrLoadingMultiplayer)
 				return;
 
 			int consumers = 0;

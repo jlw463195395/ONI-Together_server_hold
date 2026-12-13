@@ -14,6 +14,21 @@ namespace ONI_Together.Networking.Packets.Tools.Build
     {
         private const int MaxMaterialTagCount = 64;
 
+        private sealed class PendingReplacementSlot
+        {
+            public System.Action BuildAction;
+        }
+
+        private static readonly Dictionary<(int Cell, int Layer), PendingReplacementSlot> PendingReplacements =
+            new Dictionary<(int Cell, int Layer), PendingReplacementSlot>();
+        private static int _worldLoadEpoch;
+
+        public static void ResetOnLevelLoad()
+        {
+            _worldLoadEpoch++;
+            PendingReplacements.Clear();
+        }
+
         public int Cell;
         public string PrefabID;
         public Orientation Orientation;
@@ -135,6 +150,15 @@ namespace ONI_Together.Networking.Packets.Tools.Build
 					?? FindMatchingBridgeConstructable(secondToCheck, layerIndex, PrefabID);
 			}
 
+			// Cross-layer tile replacement (e.g. WireBridgeHighWattage on ObjectLayer.Building replacing
+			// a Tile on ObjectLayer.FoundationTile): mirror Constructable.OnCompleteWork via GetReplacementCandidate.
+			if (existing == null && def.TileLayer != ObjectLayer.NumLayers)
+			{
+				GameObject candidate = def.GetReplacementCandidate(Cell);
+				if (candidate != null && candidate.GetComponent<BuildingComplete>() != null)
+					existing = candidate;
+			}
+
 			// Also clean up any replacement Constructable ghost (e.g. WireBridgeHighWattage or Tile replacing an existing tile)
 			if (def.ReplacementLayer != ObjectLayer.NumLayers && def.ReplacementLayer != ObjectLayer)
 			{
@@ -214,18 +238,32 @@ namespace ONI_Together.Networking.Packets.Tools.Build
                 : def.Temperature;
             string safeFacade = string.IsNullOrEmpty(FacadeID) ? "DEFAULT_FACADE" : FacadeID;
 
+            int replacementKeyLayer = def.TileLayer != ObjectLayer.NumLayers ? (int)def.TileLayer : layerIndex;
+            var replacementKey = (Cell, replacementKeyLayer);
+            int targetCell = Cell;
+            Orientation targetOrientation = Orientation;
+            UtilityConnections targetFlags = UtilityConnectionFlags;
+            string targetPrefabId = PrefabID;
+            int epoch = _worldLoadEpoch;
+            System.Action buildAction = () =>
+            {
+                if (epoch != _worldLoadEpoch || !ONI_Together.Misc.Utils.IsInGame() || !Grid.IsValidCell(targetCell))
+                    return;
+                BuildFinalizedObject(def, targetCell, targetOrientation, tags, safeTemp, safeFacade, rocketSite, targetFlags, targetPrefabId);
+            };
+
+            // If a replacement SimCellOccupier Vacuum callback is already in flight for this slot (rapid upgrade
+            // or EntityReconciler firing mid-callback), supersede its pending buildAction so ONLY the latest
+            // target building spawns once after the old tile's Vacuum callback finishes!
+            if (existing == null && PendingReplacements.TryGetValue(replacementKey, out var pendingSlot))
+            {
+                pendingSlot.BuildAction = buildAction;
+                return;
+            }
+
             if (shouldUseDeferredReplacement && existing != null && existingComplete != null)
             {
-                int targetCell = Cell;
-                Orientation targetOrientation = Orientation;
-                UtilityConnections targetFlags = UtilityConnectionFlags;
-                string targetPrefabId = PrefabID;
-                if (TryReplaceExistingBuilding(existing, existingComplete, def, targetCell, layerIndex, () =>
-                {
-                    if (!ONI_Together.Misc.Utils.IsInGame() || !Grid.IsValidCell(targetCell))
-                        return;
-                    BuildFinalizedObject(def, targetCell, targetOrientation, tags, safeTemp, safeFacade, rocketSite, targetFlags, targetPrefabId);
-                }))
+                if (TryReplaceExistingBuilding(existing, existingComplete, def, targetCell, layerIndex, replacementKey, epoch, buildAction))
                 {
                     return;
                 }
@@ -241,9 +279,9 @@ namespace ONI_Together.Networking.Packets.Tools.Build
         /// 1) Fires replacement event <c>1606648047</c> so <see cref="BuildingComplete.replacingTileLayer"/> is set and
         ///    <c>OnCleanUp</c> never clears <c>Grid.Foundation</c> or unmarks the newly built tile.
         /// 2) Calls <see cref="SimCellOccupier.DestroySelf"/> (setting <c>callDestroy = false</c>) and defers
-        ///    <paramref name="buildAction"/> until the old tile's Sim Vacuum callback completes (preventing end-of-frame
-        ///    <c>OnCleanUp</c> from enqueuing Vacuum AFTER the new tile's <c>ReplaceAndDisplaceElement</c> and triggering
-        ///    <c>OnSolidElementChanged</c> self-destruction).
+        ///    <paramref name="buildAction"/> until the old tile's Sim Vacuum callback completes (or until
+        ///    <c>OnCleanUp</c> event <c>-21016276</c> when <c>DestroySelf</c> completes synchronously), preventing
+        ///    both Vacuum self-destruction and end-of-frame <c>OnCleanUp</c> clobbering of <c>Grid.Foundation</c>.
         /// </summary>
         internal static bool TryReplaceExistingBuilding(
             GameObject existing,
@@ -251,6 +289,8 @@ namespace ONI_Together.Networking.Packets.Tools.Build
             BuildingDef newDef,
             int cell,
             int layerIndex,
+            (int Cell, int Layer) replacementKey,
+            int epoch,
             System.Action buildAction)
         {
             if (existing == null || existingComplete == null || newDef == null || buildAction == null)
@@ -284,8 +324,26 @@ namespace ONI_Together.Networking.Packets.Tools.Build
                 Boxed<Constructable.ReplaceCallbackParameters>.Release(boxed);
             }
 
-            if (Grid.IsValidCell(cell) && Grid.Objects[cell, layerIndex] == existing)
-                Grid.Objects[cell, layerIndex] = null;
+            if (Grid.IsValidCell(cell))
+            {
+                if (Grid.Objects[cell, layerIndex] == existing)
+                    Grid.Objects[cell, layerIndex] = null;
+                if (existingComplete.Def != null)
+                {
+                    int oldObjLayer = (int)existingComplete.Def.ObjectLayer;
+                    if (Grid.Objects[cell, oldObjLayer] == existing)
+                        Grid.Objects[cell, oldObjLayer] = null;
+                    if (existingComplete.Def.TileLayer != ObjectLayer.NumLayers)
+                    {
+                        int oldTileLayer = (int)existingComplete.Def.TileLayer;
+                        if (Grid.Objects[cell, oldTileLayer] == existing)
+                            Grid.Objects[cell, oldTileLayer] = null;
+                    }
+                }
+            }
+
+            var slot = new PendingReplacementSlot { BuildAction = buildAction };
+            PendingReplacements[replacementKey] = slot;
 
             bool invoked = false;
             System.Action runOnce = () =>
@@ -293,12 +351,32 @@ namespace ONI_Together.Networking.Packets.Tools.Build
                 if (invoked)
                     return;
                 invoked = true;
-                buildAction();
+                if (PendingReplacements.TryGetValue(replacementKey, out var currentSlot) && ReferenceEquals(currentSlot, slot))
+                    PendingReplacements.Remove(replacementKey);
+                if (epoch != _worldLoadEpoch)
+                    return;
+                slot.BuildAction?.Invoke();
             };
 
             if (hasOccupier)
             {
-                oldOcc.DestroySelf(runOnce);
+                bool insideDestroySelf = true;
+                bool firedSynchronously = false;
+                oldOcc.DestroySelf(() =>
+                {
+                    if (insideDestroySelf)
+                        firedSynchronously = true;
+                    else
+                        runOnce();
+                });
+                insideDestroySelf = false;
+
+                // If DestroySelf took its synchronous branch (MeshTile / AirflowTile / element mismatch),
+                // wait for BuildingComplete.OnCleanUp (-21016276) so end-of-frame OnCleanUp can never wipe
+                // Grid.Foundation or Grid.PreventIdleTraversal after the replacement building spawns.
+                if (firedSynchronously)
+                    existingComplete.Subscribe(-21016276, _ => runOnce());
+
                 existing.DeleteObject();
                 return true;
             }

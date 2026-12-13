@@ -18,6 +18,7 @@ namespace ONI_Together.Networking.Transfer
 		private TcpListener _listener;
 		private Thread _acceptThread;
 		private volatile bool _running;
+		private int _activeDownloads;
 		private readonly ConcurrentDictionary<ulong, PendingTransfer> _pending = new ConcurrentDictionary<ulong, PendingTransfer>();
 
 		private const long PendingTransferTtlTicks = 120L * TimeSpan.TicksPerSecond;
@@ -52,9 +53,10 @@ namespace ONI_Together.Networking.Transfer
 			Stop();
 
 			Port = port;
-			// P1-10: Verify IPv4 port availability with ExclusiveAddressUse BEFORE binding DualMode [::]:port.
-			// Without this, Windows DualMode TcpListener.Create() (ExclusiveAddressUse=false) succeeds even when
-			// another process already owns IPv4 0.0.0.0:port, silently blackholing IPv4 downloads until timeout!
+			// P1-10: Verify IPv4 port availability with ExclusiveAddressUse = true BEFORE binding DualMode [::]:port.
+			// On Windows, DualMode TcpListener.Create() (ExclusiveAddressUse=false) silently succeeds over an
+			// already-occupied IPv4 0.0.0.0:port; on Linux .NET, ExclusiveAddressUse=false enables SO_REUSEPORT.
+			// ExclusiveAddressUse = true rejects live conflicts immediately while still allowing TIME_WAIT rebind on both OSes.
 			try
 			{
 				using (var ipv4Probe = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp))
@@ -256,28 +258,39 @@ namespace ONI_Together.Networking.Transfer
 
 					// P2-2: Pace chunk writes on dedicated servers so 3-5 MB hot-join save downloads
 					// never saturate a home uplink or spike online players' RTT (0 = unlimited for LAN).
-					int maxBytesPerSec = MultiplayerSession.IsDedicatedServer
+					// Share the server-wide cap across concurrent active downloads so coalesced joins stay within cap.
+					int serverCapBytesPerSec = MultiplayerSession.IsDedicatedServer
 						? DedicatedServerConfig.Current.TcpTransferMaxBytesPerSecond
 						: 0;
 					int totalBytes = transfer.Data.Length;
 					int offset = 0;
-					var sw = maxBytesPerSec > 0 ? Stopwatch.StartNew() : null;
-					while (offset < totalBytes && _running)
+					int activeAtStart = Interlocked.Increment(ref _activeDownloads);
+					try
 					{
-						int chunk = TcpTransferPacer.ComputeChunkSize(maxBytesPerSec, totalBytes - offset);
-						stream.Write(transfer.Data, offset, chunk);
-						offset += chunk;
-
-						if (sw != null && offset < totalBytes)
+						var sw = serverCapBytesPerSec > 0 ? Stopwatch.StartNew() : null;
+						while (offset < totalBytes && _running)
 						{
-							int sleepMs = TcpTransferPacer.ComputeSleepMilliseconds(offset, sw.Elapsed.TotalSeconds, maxBytesPerSec);
-							if (sleepMs > 0)
-								Thread.Sleep(sleepMs);
-						}
-					}
-					stream.Flush();
+							int activeNow = Math.Max(1, Volatile.Read(ref _activeDownloads));
+							int maxBytesPerSec = TcpTransferPacer.ComputePerClientCap(serverCapBytesPerSec, activeNow);
+							int chunk = TcpTransferPacer.ComputeChunkSize(maxBytesPerSec, totalBytes - offset);
+							stream.Write(transfer.Data, offset, chunk);
+							offset += chunk;
 
-					DebugConsole.Log($"[TcpFileTransfer] Sent '{transfer.FileName}' ({offset}/{totalBytes} bytes, cap={(maxBytesPerSec > 0 ? $"{maxBytesPerSec / 1024}KiB/s" : "unlimited")}) to client {clientId}");
+							if (sw != null && maxBytesPerSec > 0 && offset < totalBytes)
+							{
+								int sleepMs = TcpTransferPacer.ComputeSleepMilliseconds(offset, sw.Elapsed.TotalSeconds, maxBytesPerSec);
+								if (sleepMs > 0)
+									Thread.Sleep(sleepMs);
+							}
+						}
+						stream.Flush();
+
+						DebugConsole.Log($"[TcpFileTransfer] Sent '{transfer.FileName}' ({offset}/{totalBytes} bytes, cap={(serverCapBytesPerSec > 0 ? $"{serverCapBytesPerSec / 1024}KiB/s/{activeAtStart}x" : "unlimited")}) to client {clientId}");
+					}
+					finally
+					{
+						Interlocked.Decrement(ref _activeDownloads);
+					}
 				}
 			}
 			catch (Exception ex)

@@ -12,7 +12,7 @@ namespace ONI_Together.Patches.World
 		private static bool SkipOnClient()
 		{
 			using var _ = Profiler.Scope();
-			return MultiplayerSession.IsClient;
+			return MultiplayerSession.IsClientOrLoadingMultiplayer;
 		}
 
 		[HarmonyPatch(typeof(Battery), nameof(Battery.EnergySim200ms))]

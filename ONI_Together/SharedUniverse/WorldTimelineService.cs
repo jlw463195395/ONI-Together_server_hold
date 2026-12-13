@@ -53,6 +53,7 @@ namespace ONI_Together.SharedUniverse
 		// Tracks whether global pause was auto-engaged solely because every active world became paused (synced Host -> Clients).
 		private static bool _autoGlobalPauseFromAllWorlds;
 		private static bool _manualGlobalPauseByOp;
+		private static bool _manualGlobalPauseByClient;
 		private static bool _coldBootAppliedForCurrentLoad;
 		private static bool _isHotReloadTransition;
 		private static int _currentTargetFrameRate;
@@ -62,6 +63,13 @@ namespace ONI_Together.SharedUniverse
 		public static bool IsPerWorldPauseActive => _featureActive && MultiplayerSession.InActiveSession;
 
 		public static bool IsManualGlobalPauseByOp => _manualGlobalPauseByOp;
+
+		public static bool IsManualGlobalPauseByClient => _manualGlobalPauseByClient;
+
+		public static void SetManualGlobalPauseByClient(bool paused)
+		{
+			_manualGlobalPauseByClient = paused;
+		}
 
 		public static int ClaimedHomeCount => SharedUniverseState.Instance?.Model.Claims.GetClaims().Count ?? 0;
 
@@ -96,6 +104,7 @@ namespace ONI_Together.SharedUniverse
 			_suspendedSchedulerByWorld.Clear();
 			_autoGlobalPauseFromAllWorlds = false;
 			_manualGlobalPauseByOp = false;
+			_manualGlobalPauseByClient = false;
 			_coldBootAppliedForCurrentLoad = false;
 			WorldTimelineSimPatches.ClearStaticBuffers();
 		}
@@ -1185,7 +1194,10 @@ namespace ONI_Together.SharedUniverse
 				return;
 			var state = WorldTimelineState.Instance;
 			if (state == null || !state.IsEnabled)
+			{
+				PollDedicatedIdleCheck();
 				return;
+			}
 
 			state.EnsureDiscoveredWorldsTracked();
 			EnsureDedicatedColdBootApplied(state.Model);
@@ -1287,11 +1299,12 @@ namespace ONI_Together.SharedUniverse
 					finally { SpeedControlScreen_SendSpeedPacketPatch.IsSyncing = false; }
 				}
 				ApplyDedicatedFrameRate(DedicatedServerConfig.Current.IdleFrameRate, wakeSleep: false);
-				GameSpeedSyncer.Instance?.RequestSetSpeed((int)GameSpeedSyncer.SpeedState.Paused);
+				GameSpeedSyncer.Instance?.ApplyHostSpeed(GameSpeedSyncer.SpeedState.Paused);
 				state?.BroadcastNow();
 				return;
 			}
 
+			_manualGlobalPauseByClient = false;
 			if (state != null && state.IsEnabled)
 			{
 				SyncAutoGlobalPauseWhenAllWorldsFrozen(state.Model);
@@ -1406,6 +1419,10 @@ namespace ONI_Together.SharedUniverse
 
 			bool dedicated = MultiplayerSession.IsDedicatedServer;
 			CollectClaimedWorldIds(model, out var claimedHomes, out var claimedSecondaries);
+			int readyRemotePlayers = MultiplayerSession.ReadyRemotePlayerCount;
+			if (claimedHomes.Count > 0 || claimedSecondaries.Count > 0 || readyRemotePlayers <= 0)
+				_manualGlobalPauseByClient = false;
+
 			bool allFrozen = DedicatedTimelinePolicy.IsAllFrozen(
 				model,
 				discovered,
@@ -1413,7 +1430,7 @@ namespace ONI_Together.SharedUniverse
 				claimedSecondaries,
 				hasFlyingRocketInterior,
 				dedicated,
-				MultiplayerSession.RemotePlayerCount);
+				readyRemotePlayers);
 
 			var cfg = DedicatedServerConfig.Current;
 			var decision = DedicatedTimelinePolicy.EvaluateGlobalPauseTransition(
@@ -1424,7 +1441,8 @@ namespace ONI_Together.SharedUniverse
 				manualGlobalPauseByOp: _manualGlobalPauseByOp,
 				isDedicatedServer: dedicated,
 				activeFrameRate: cfg.ActiveFrameRate,
-				idleFrameRate: cfg.IdleFrameRate);
+				idleFrameRate: cfg.IdleFrameRate,
+				manualGlobalPauseByClient: _manualGlobalPauseByClient);
 
 			bool autoFlagChanged = _autoGlobalPauseFromAllWorlds != decision.NextAutoGlobalPauseFromAllWorlds;
 			_autoGlobalPauseFromAllWorlds = decision.NextAutoGlobalPauseFromAllWorlds;
@@ -1438,7 +1456,7 @@ namespace ONI_Together.SharedUniverse
 						speed.Pause(false);
 				}
 				finally { SpeedControlScreen_SendSpeedPacketPatch.IsSyncing = false; }
-				GameSpeedSyncer.Instance?.RequestSetSpeed((int)GameSpeedSyncer.SpeedState.Paused);
+				GameSpeedSyncer.Instance?.ApplyHostSpeed(GameSpeedSyncer.SpeedState.Paused);
 				DebugConsole.Log($"[WorldTimeline] All active worlds frozen -> auto-engaged global sim pause (dedicated={dedicated}, targetFps={decision.TargetFrameRate}).");
 			}
 			else if (decision.Transition == GlobalPauseTransition.ReleaseAutoPauseAndDrain)
@@ -1456,7 +1474,7 @@ namespace ONI_Together.SharedUniverse
 				if (dedicated)
 					GameSpeedSyncer.ReevaluateDedicatedSpeed(forceBroadcast: true);
 				else
-					GameSpeedSyncer.Instance?.RequestSetSpeed(speed.GetSpeed());
+					GameSpeedSyncer.Instance?.ApplyHostSpeed((GameSpeedSyncer.SpeedState)speed.GetSpeed());
 
 				DebugConsole.Log($"[WorldTimeline] At least one world resumed -> drained global pause and woke sim (dedicated={dedicated}, targetFps={decision.TargetFrameRate}).");
 				return;

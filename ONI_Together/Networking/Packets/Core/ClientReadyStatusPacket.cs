@@ -180,10 +180,14 @@ namespace ONI_Together.Networking.Packets.Core
 				ONI_Together.Networking.Components.WorldStateSyncer.NotifyPlayerReady(SenderId);
 				ONI_Together.Networking.Components.ConduitFlowSyncer.ForceRefreshForPlayer(SenderId);
 
+				// Re-evaluate dedicated idle/unpause policy now that ReadyRemotePlayerCount increased.
+				ONI_Together.SharedUniverse.WorldTimelineService.PollDedicatedIdleCheck();
+
 				if (hotJoinReplayed)
 				{
-					// P1-6: Send AllClientsReadyPacket on Reliable Ordered Channel 0 (NOT Priority Channel 1)
-					// right after the Channel 0 replay burst & join snapshots so causal FIFO arrival is guaranteed.
+					// P1-6: Flush any bulkable join snapshots onto Channel 0 FIRST, then send AllClientsReadyPacket
+					// on Reliable Ordered Channel 0 (NOT Priority Channel 1) so strict causal FIFO arrival is guaranteed.
+					PacketSender.DispatchPendingBulkPackets();
 					byte[] readyBytes = PacketSender.SerializePacketForSending(new AllClientsReadyPacket());
 					PacketSender.SendRawReplayBytesToPlayer(SenderId, readyBytes, PacketSendMode.Reliable);
 				}
@@ -204,7 +208,7 @@ namespace ONI_Together.Networking.Packets.Core
 			{
 				ReadyManager.RefreshScreen();
 			}
-			ReadyManager.RefreshReadyState();
+			ReadyManager.RefreshReadyState(excludeAllReadyPlayerId: hotJoinReplayed ? SenderId : 0);
 		}
 	}
 }

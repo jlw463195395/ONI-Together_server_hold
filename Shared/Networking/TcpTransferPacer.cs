@@ -14,6 +14,21 @@ namespace Shared.Networking
         public const int MaxPacedChunkBytes = 32 * 1024;
         public const int MaxSleepStepMs = 500;
 
+        public const int MinPerClientCapBytesPerSecond = 32 * 1024;
+
+        /// <summary>
+        /// Divides the server-wide TCP transfer cap across concurrent downloads so coalesced
+        /// multi-player hot-joins never multiply aggregate uplink bandwidth past the configured cap.
+        /// </summary>
+        public static int ComputePerClientCap(int serverMaxBytesPerSecond, int activeDownloadCount)
+        {
+            if (serverMaxBytesPerSecond <= 0)
+                return 0;
+            int count = activeDownloadCount > 1 ? activeDownloadCount : 1;
+            int share = serverMaxBytesPerSecond / count;
+            return share < MinPerClientCapBytesPerSecond ? MinPerClientCapBytesPerSecond : share;
+        }
+
         public static int ComputeChunkSize(int maxBytesPerSecond, int remainingBytes)
         {
             if (remainingBytes <= 0)

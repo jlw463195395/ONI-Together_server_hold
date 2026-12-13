@@ -291,6 +291,9 @@ namespace ONI_Together.Networking
 			using var _ = Profiler.Scope();
 
 			MultiplayerOverlay.Close();
+			ClearCachedConnection();
+			CancelHostReloadWait();
+			SaveHelper.ClearMultiplayerSaveLoad();
 			NetworkIdentityRegistry.Clear();
 			NetworkConfig.Stop();
 			App.LoadScene("frontend");
@@ -561,6 +564,8 @@ namespace ONI_Together.Networking
 			_reconnectAttempt = 0;
 			_autoReconnecting = false;
 			MultiplayerSession.InActiveSession = false;
+			ClearCachedConnection();
+			SaveHelper.ClearMultiplayerSaveLoad();
 
 			string displayText;
 			if (string.IsNullOrEmpty(reason) && string.IsNullOrEmpty(message))
