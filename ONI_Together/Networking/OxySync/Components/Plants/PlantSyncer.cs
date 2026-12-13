@@ -11,6 +11,10 @@ namespace ONI_Together.Networking.OxySync.Components
         private Growing _growing;
         private WiltCondition _wilt;
         private HarvestDesignatable _harvest;
+        private StandardCropPlant _cropPlant;
+        private KBatchedAnimController _kbac;
+        private float _visualCheckTimer;
+        private const float VISUAL_CHECK_INTERVAL = 1.0f;
 
         [SyncVar(Hook = nameof(OnMaturityChanged))]
         private float _maturity;
@@ -37,6 +41,17 @@ namespace ONI_Together.Networking.OxySync.Components
             _growing = GetComponent<Growing>();
             _wilt = GetComponent<WiltCondition>();
             _harvest = GetComponent<HarvestDesignatable>();
+            _cropPlant = GetComponent<StandardCropPlant>();
+            _kbac = GetComponent<KBatchedAnimController>();
+        }
+
+        private void Update()
+        {
+            if (!isClient || !inSession) return;
+            _visualCheckTimer += Time.unscaledDeltaTime;
+            if (_visualCheckTimer < VISUAL_CHECK_INTERVAL) return;
+            _visualCheckTimer = 0f;
+            ReconcileClientVisual();
         }
 
         public override void RefreshHostSyncVars()
@@ -56,11 +71,12 @@ namespace ONI_Together.Networking.OxySync.Components
             if (_growing == null) return;
 
             _growing.OverrideMaturityLevel(newValue);
+            ReconcileClientVisual();
 
-            if (TryGetComponent<KBatchedAnimController>(out var kbac))
+            if (_kbac != null)
             {
-                kbac.SetVisiblity(true);
-                kbac.forceRebuild = true;
+                _kbac.SetVisiblity(true);
+                _kbac.forceRebuild = true;
             }
         }
 
@@ -74,6 +90,9 @@ namespace ONI_Together.Networking.OxySync.Components
             }
             else
             {
+                // Cancel any pending local 1s wilt timer before recovering so it cannot re-wilt the sprite.
+                _wilt.goingToWilt = false;
+                _wilt.wiltSchedulerHandler.ClearScheduler();
                 _wilt.DoRecover();
                 // Re-evaluate event-driven irrigation/fertilization monitors against current storage
                 // so recovered plants never stay visually stuck in red starved state on clients.
@@ -81,6 +100,48 @@ namespace ONI_Together.Networking.OxySync.Components
                 {
                     this.GetSMI<IrrigationMonitor.Instance>()?.UpdateIrrigation(0.2f);
                     this.GetSMI<FertilizationMonitor.Instance>()?.UpdateFertilization(0.2f);
+                    ReconcileClientVisual();
+                }
+            }
+        }
+
+        private void ReconcileClientVisual()
+        {
+            if (!isClient || _cropPlant == null || _wilt == null) return;
+            if (_isWilting || _wilt.IsWilting()) return;
+
+            var smi = _cropPlant.smi;
+            if (smi == null || smi.sm == null) return;
+
+            bool readyToHarvest = _isHarvestReady || (_growing != null && _growing.ReachedNextHarvest());
+
+            // If SM is stuck in wilting while both host and local status are healthy, return to idle/fruiting.
+            if (smi.IsInsideState(smi.sm.alive.wilting))
+            {
+                smi.GoTo(readyToHarvest ? smi.sm.alive.fruiting : smi.sm.alive.idle);
+            }
+
+            if (_kbac == null || _cropPlant.anims == null) return;
+
+            if (smi.IsInsideState(smi.sm.alive.idle))
+            {
+                string growAnim = _cropPlant.anims.grow;
+                if (!string.IsNullOrEmpty(growAnim) && _kbac.currentAnim != (HashedString)growAnim)
+                {
+                    _kbac.Play(growAnim, _cropPlant.anims.grow_playmode, 1f, 0f);
+                    _kbac.SetVisiblity(true);
+                    _kbac.forceRebuild = true;
+                }
+                _cropPlant.RefreshPositionPercent();
+            }
+            else if (smi.IsInsideState(smi.sm.alive.fruiting))
+            {
+                string fullAnim = _cropPlant.anims.idle_full;
+                if (!string.IsNullOrEmpty(fullAnim) && _kbac.currentAnim != (HashedString)fullAnim)
+                {
+                    _kbac.Play(fullAnim, KAnim.PlayMode.Loop, 1f, 0f);
+                    _kbac.SetVisiblity(true);
+                    _kbac.forceRebuild = true;
                 }
             }
         }

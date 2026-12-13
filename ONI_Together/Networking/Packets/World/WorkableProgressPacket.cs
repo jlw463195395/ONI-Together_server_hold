@@ -196,6 +196,12 @@ namespace ONI_Together.Networking.Packets.World
 				RemoteProgressRegistry.Clear(TargetNetId, ProgressKind, hideTarget: false);
 			}
 
+			// Fallback for geyser/POI analysis completion (also covers unmodified P28 hosts when final tick arrives).
+			if (workable is Studyable studyable && !studyable.Studied && PercentComplete >= 0.999f)
+			{
+				ONI_Together.Networking.Packets.World.Handlers.InteractionAndDlcHandler.ApplyStudiedOnClient(studyable);
+			}
+
 			return true;
 		}
 

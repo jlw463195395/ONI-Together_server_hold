@@ -281,14 +281,24 @@ namespace ONI_Together.Networking.Components
 			if (!syncer.TryBuildSnapshot(out var packet, out var activityKey))
 				return;
 
-			bool activityChanged = UpdateObservedState(syncer, activityKey, now);
-
-			var syncState = _syncStates[syncer];
-
-			// Activity-triggered fast path, gated by a minimum interval so that
-			// quantization noise in activityKey cannot drive 1/shard-tick sends.
-			if (activityChanged && now - syncState.LastSentTime >= ActivityChangeMinInterval)
+			if (!_syncStates.TryGetValue(syncer, out var syncState))
 			{
+				syncState = new SyncState();
+				_syncStates[syncer] = syncState;
+			}
+
+			// Activity-triggered fast path: only commit LastActivityKey when we ACTUALLY send so
+			// fast transitions (e.g. plant wilt1 -> grow within ActivityChangeMinInterval) are never swallowed.
+			if (Shared.Sync.AnimSyncThrottleRules.ShouldSendActivityChange(
+				syncState.HasObservedState,
+				syncState.LastActivityKey,
+				activityKey,
+				now,
+				syncState.LastSentTime,
+				ActivityChangeMinInterval))
+			{
+				syncState.HasObservedState = true;
+				syncState.LastActivityKey = activityKey;
 				SendSnapshotToVisibleClients(packet, syncer, now);
 				_sendsActivity++;
 				return;
@@ -301,6 +311,8 @@ namespace ONI_Together.Networking.Components
 			if (now - syncState.LastSentTime < interval)
 				return;
 
+			syncState.HasObservedState = true;
+			syncState.LastActivityKey = activityKey;
 			SendSnapshotToVisibleClients(packet, syncer, now);
 			_sendsInterval++;
 		}

@@ -236,4 +236,26 @@ namespace Shared.Sync
             shouldBackoff = false;
         }
     }
+
+    /// <summary>
+    /// Throttle decision for AnimSyncCoordinator activity-change sends.
+    /// Crucially, lastSentActivityKey must ONLY advance when a snapshot is actually transmitted;
+    /// updating it while throttled swallows fast reversals (e.g. plant wilt1 -&gt; grow recovery within 2s).
+    /// </summary>
+    public static class AnimSyncThrottleRules
+    {
+        public static bool ShouldSendActivityChange(
+            bool hasSentState,
+            int lastSentActivityKey,
+            int currentActivityKey,
+            double now,
+            double lastSentTime,
+            double minInterval)
+        {
+            bool changed = !hasSentState || lastSentActivityKey != currentActivityKey;
+            if (!changed)
+                return false;
+            return !hasSentState || (now - lastSentTime >= minInterval);
+        }
+    }
 }

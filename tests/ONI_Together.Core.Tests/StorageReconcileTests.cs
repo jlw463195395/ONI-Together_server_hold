@@ -28,6 +28,7 @@ static class StorageReconcileTests
         ("storage backoff: working storages in a chunk prevent unresolved-holder blackout", BackoffIgnoredWhenChunkMakesProgress),
         ("storage backoff: unresolved-only chunk backs off at threshold and resets counter", BackoffTriggersAndResetsAtThreshold),
         ("storage backoff: zero unresolved holders resets failure streak", BackoffResetsOnCleanBatch),
+        ("anim sync throttle: fast wilt1->grow transition is not swallowed", AnimThrottleDoesNotSwallowFastReversal),
     };
 
     private static ChunkDigest Digest(params (int holder, int index, int id, int prefab, float mass)[] items)
@@ -237,6 +238,20 @@ static class StorageReconcileTests
         StorageBackoffRules.EvaluateBatch(2, unresolvedCount: 0, appliedAnyChange: false, out int nextFails, out bool shouldBackoff);
         Equal(0, nextFails);
         True(!shouldBackoff);
+    }
+
+    private static void AnimThrottleDoesNotSwallowFastReversal()
+    {
+        const int wiltKey = 101;
+        const int growKey = 202;
+        // First observation always sends.
+        True(AnimSyncThrottleRules.ShouldSendActivityChange(false, 0, wiltKey, now: 10.0, lastSentTime: 0.0, minInterval: 2.0));
+        // Reversal within 2.0s is deferred (caller must NOT overwrite lastSentActivityKey!).
+        True(!AnimSyncThrottleRules.ShouldSendActivityChange(true, wiltKey, growKey, now: 11.0, lastSentTime: 10.0, minInterval: 2.0));
+        // Once minInterval elapses, because lastSentActivityKey remained wiltKey, growKey immediately sends!
+        True(AnimSyncThrottleRules.ShouldSendActivityChange(true, wiltKey, growKey, now: 12.1, lastSentTime: 10.0, minInterval: 2.0));
+        // Same key after committing does not re-trigger fast path.
+        True(!AnimSyncThrottleRules.ShouldSendActivityChange(true, growKey, growKey, now: 15.0, lastSentTime: 12.1, minInterval: 2.0));
     }
 
     private static void Throws(System.Action action)

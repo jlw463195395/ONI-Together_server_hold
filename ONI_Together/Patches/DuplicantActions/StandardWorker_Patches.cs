@@ -109,5 +109,40 @@ namespace ONI_Together.Patches.DuplicantActions
 				PacketSender.SendToAllClients(new StandardWorker_WorkingState_Packet(__instance,null, false));
 			}
 		}
+
+		/// <summary>
+		/// StandardWorker.Work invokes CompleteWork() directly on normal completion without calling StopWork().
+		/// Broadcast WorkableProgressPacket.CreateHidden BEFORE Workable.CompleteWork resets workTimeRemaining
+		/// so clients hide progress bars cleanly and receive PercentComplete == 1.0f.
+		/// </summary>
+		[HarmonyPatch(typeof(StandardWorker), nameof(StandardWorker.CompleteWork))]
+		public class StandardWorker_CompleteWork_Patch
+		{
+			public static void Prefix(StandardWorker __instance)
+			{
+				using var _ = Profiler.Scope();
+
+				if (__instance.IsNullOrDestroyed() || !Utils.IsHostMinion(__instance))
+					return;
+
+				var workable = __instance.GetWorkable();
+				if (workable == null || workable.IsNullOrDestroyed())
+					return;
+
+				if (workable is not Edible && workable is not Pickupable)
+				{
+					var workableId = workable.GetExistingNetIdentity();
+					if (workableId != null && workableId.NetId != 0)
+						PacketSender.SendToAllClients(WorkableProgressPacket.CreateHidden(workable), PacketSendMode.ReliableImmediate);
+				}
+
+				if (workable.TryGetComponent<ComplexFabricator>(out var fabricator) && fabricator != null && !fabricator.IsNullOrDestroyed())
+				{
+					var fabId = fabricator.GetExistingNetIdentity();
+					if (fabId != null && fabId.NetId != 0)
+						PacketSender.SendToAllClients(WorkableProgressPacket.CreateComplexFabricator(fabricator, showProgressBar: false), PacketSendMode.ReliableImmediate);
+				}
+			}
+		}
 	}
 }

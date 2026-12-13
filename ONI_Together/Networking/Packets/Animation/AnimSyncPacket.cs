@@ -48,6 +48,18 @@ namespace ONI_Together.Networking.Packets.Animation
 			if (!NetworkIdentityRegistry.TryGetComponent<KBatchedAnimController>(NetId, out var kbac))
 				return;
 
+			// Never let a stale/delayed host AnimSyncPacket overwrite a healthy growing crop with a
+			// wilted sprite (wilt1/wilt2/wilt3); PlantSyncer owns authoritative crop wilting & growth visuals.
+			if (kbac.TryGetComponent<StandardCropPlant>(out var cropPlant)
+				&& kbac.TryGetComponent<WiltCondition>(out var wilt)
+				&& !wilt.IsWilting()
+				&& IsWiltAnimHash(cropPlant, AnimHash))
+			{
+				if (kbac.TryGetComponent<AnimStateSyncer>(out var ignoredSyncer))
+					ignoredSyncer.MarkSnapshotReceived();
+				return;
+			}
+
 			AnimReconciliationHelper.Reconcile(
 				kbac,
 				new HashedString(AnimHash),
@@ -59,6 +71,19 @@ namespace ONI_Together.Networking.Packets.Animation
 
 			if (kbac.TryGetComponent<AnimStateSyncer>(out var syncer))
 				syncer.MarkSnapshotReceived();
+		}
+
+		private static bool IsWiltAnimHash(StandardCropPlant cropPlant, int animHash)
+		{
+			if (cropPlant?.anims == null || animHash == 0)
+				return false;
+			for (int level = 1; level <= 3; level++)
+			{
+				string wiltName = cropPlant.anims.GetWiltLevel(level);
+				if (!string.IsNullOrEmpty(wiltName) && new HashedString(wiltName).hash == animHash)
+					return true;
+			}
+			return false;
 		}
 	}
 }

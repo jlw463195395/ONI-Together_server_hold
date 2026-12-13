@@ -56,6 +56,7 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 		private static readonly int CargoEmptyHash = DeterministicHash.Hash32("CargoEmpty");
 		private static readonly int CargoLanderCellHash = DeterministicHash.Hash32("CargoLanderCell");
 		private static readonly int ClusterDestinationHash = DeterministicHash.Hash32("ClusterDestination");
+		internal static readonly int StudyableCompletedHash = DeterministicHash.Hash32("StudyableCompleted");
 
 		private static readonly FieldInfo TinkerableUserMenuAllowedField = AccessTools.Field(typeof(Tinkerable), "userMenuAllowed");
 		private static readonly MethodInfo TinkerableUpdateChoreMethod = AccessTools.Method(typeof(Tinkerable), "UpdateChore");
@@ -123,7 +124,32 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 			CargoEmptyHash,
 			CargoLanderCellHash,
 			ClusterDestinationHash,
+			StudyableCompletedHash,
 		};
+
+		internal static void ApplyStudiedOnClient(Studyable studyable)
+		{
+			if (studyable == null || studyable.IsNullOrDestroyed())
+				return;
+			if (!studyable.Studied)
+			{
+				studyable.studied = true;
+				studyable.markedForStudy = false;
+				studyable.CancelChore();
+				studyable.Refresh();
+				studyable.Trigger(-1436775550); // GameHashes.OnStudyCompleted
+				if (studyable.TryGetComponent<Geyser>(out var geyser) && geyser != null)
+					geyser.RefreshGeotunerFeedback();
+				if (!ONI_Together.Misc.Utils.IsAnyTextInputFocused()
+					&& studyable.TryGetComponent<KSelectable>(out var sel)
+					&& SelectTool.Instance != null
+					&& SelectTool.Instance.selected == sel)
+				{
+					SelectTool.Instance.Select(null, true);
+					SelectTool.Instance.Select(sel, true);
+				}
+			}
+		}
 
 		public int[] SupportedConfigHashes => _hashes;
 
@@ -138,6 +164,14 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 
 			if (hash == SidescreenButtonHash)
 				return ApplySidescreenButton(go, packet.StringValue);
+
+			if (hash == StudyableCompletedHash)
+			{
+				var studyable = go.GetComponent<Studyable>();
+				if (studyable == null) return false;
+				ApplyStudiedOnClient(studyable);
+				return true;
+			}
 
 			if (hash == FewOptionSelectHash)
 				return ApplyFewOption(go, packet.StringValue);

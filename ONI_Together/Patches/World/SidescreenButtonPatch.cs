@@ -284,5 +284,37 @@ namespace ONI_Together.Patches.World
 					BuildingConfigType.Boolean);
 			}
 		}
+
+		[HarmonyPatch(typeof(Studyable), "OnCompleteWork")]
+		public static class Studyable_OnCompleteWork_HostPatch
+		{
+			public static void Postfix(Studyable __instance)
+			{
+				using var _ = Profiler.Scope();
+				if (!MultiplayerSession.IsHostInSession || __instance == null || __instance.IsNullOrDestroyed())
+					return;
+				SideScreenSyncHelper.SendConfig(
+					__instance.gameObject,
+					"StudyableCompleted",
+					1f,
+					BuildingConfigType.Boolean);
+			}
+		}
+
+		[HarmonyPatch(typeof(Studyable), "ToggleStudyChore")]
+		public static class Studyable_ToggleStudyChore_HostPatch
+		{
+			public static void Postfix(Studyable __instance)
+			{
+				using var _ = Profiler.Scope();
+				if (!MultiplayerSession.IsHostInSession || __instance == null || __instance.IsNullOrDestroyed() || !__instance.Studied)
+					return;
+				SideScreenSyncHelper.SendConfig(
+					__instance.gameObject,
+					"StudyableCompleted",
+					1f,
+					BuildingConfigType.Boolean);
+			}
+		}
 	}
 }
