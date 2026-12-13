@@ -147,17 +147,32 @@ namespace ONI_Together.Patches.World
 				if (!MultiplayerSession.IsHostInSession || __instance == null || _thisField == null)
 					return;
 
+				// Note: Deconstructable.OnCompleteWork destroys the old building on the previous tick before
+				// this scheduled closure runs, so Unity's overloaded == null returns true on the destroyed
+				// Reconstructable/Building wrappers even though the managed fields (.building.Def,
+				// .selectedElementsTags) are still valid (just like ONI's closure IL reads them directly).
 				var reconstructable = _thisField.GetValue(__instance) as Reconstructable;
-				if (reconstructable == null || reconstructable.building == null || reconstructable.building.Def == null)
+				if (ReferenceEquals(reconstructable, null)
+					|| ReferenceEquals(reconstructable.building, null)
+					|| ReferenceEquals(reconstructable.building.Def, null))
+				{
 					return;
+				}
 
 				var def = reconstructable.building.Def;
-				var pos = _positionField != null ? (Vector3)_positionField.GetValue(__instance) : reconstructable.transform.position;
+				if (_positionField == null)
+					return;
+				var pos = (Vector3)_positionField.GetValue(__instance);
 				var orientation = _orientationField != null ? (Orientation)_orientationField.GetValue(__instance) : Orientation.Neutral;
 				var facadeId = _facadeField != null ? _facadeField.GetValue(__instance) as string : "DEFAULT_FACADE";
 
 				int cell = Grid.PosToCell(pos);
 				if (!Grid.IsValidCell(cell))
+					return;
+
+				// Only broadcast if BuildingDef.TryPlace actually created the replacement site on this layer.
+				var placedSite = Grid.Objects[cell, (int)def.ObjectLayer];
+				if (placedSite == null || placedSite.GetComponent<Constructable>() == null)
 					return;
 
 				var elements = reconstructable.selectedElementsTags;

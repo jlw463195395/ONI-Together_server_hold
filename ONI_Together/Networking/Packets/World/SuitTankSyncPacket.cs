@@ -160,8 +160,11 @@ namespace ONI_Together.Networking.Packets.World
 			public SuitTankSnapshot LastSnapshot;
 		}
 
+		// Keyed by GameObject.GetInstanceID() so suits spawned during save-load (before hosting begins
+		// or before sibling NetworkIdentity.OnSpawn runs) are never dropped from tracking.
 		private readonly Dictionary<int, TrackedSuit> _tracked = new Dictionary<int, TrackedSuit>();
 		private readonly List<int> _deadIds = new List<int>();
+		private readonly List<int> _keyScratch = new List<int>();
 		private float _timer;
 
 		public override void OnSpawn()
@@ -183,6 +186,7 @@ namespace ONI_Together.Networking.Packets.World
 			if (inst == null) return;
 			inst._tracked.Clear();
 			inst._deadIds.Clear();
+			inst._keyScratch.Clear();
 			inst._timer = 0f;
 		}
 
@@ -199,20 +203,15 @@ namespace ONI_Together.Networking.Packets.World
 			if (suitTank == null && jetTank == null && leadTank == null && durability == null)
 				return;
 
-			var nid = go.GetExistingNetIdentity();
-			if (nid == null && MultiplayerSession.IsHostInSession)
-			{
-				nid = go.AddOrGet<NetworkIdentity>();
-				if (nid.NetId == 0)
-					nid.RegisterIdentity();
-			}
-			if (nid == null || nid.NetId == 0)
+			var nid = go.AddOrGet<NetworkIdentity>();
+			if (nid != null && nid.NetId == 0)
+				nid.RegisterIdentity();
+
+			int instanceId = go.GetInstanceID();
+			if (inst._tracked.ContainsKey(instanceId))
 				return;
 
-			if (inst._tracked.ContainsKey(nid.NetId))
-				return;
-
-			inst._tracked[nid.NetId] = new TrackedSuit
+			inst._tracked[instanceId] = new TrackedSuit
 			{
 				Go = go,
 				SuitTank = suitTank,
@@ -220,6 +219,16 @@ namespace ONI_Together.Networking.Packets.World
 				LeadTank = leadTank,
 				Durability = durability,
 			};
+		}
+
+		private static int ResolveSuitNetId(GameObject go)
+		{
+			if (go == null || go.IsNullOrDestroyed())
+				return 0;
+			var nid = go.GetExistingNetIdentity() ?? go.AddOrGet<NetworkIdentity>();
+			if (nid != null && nid.NetId == 0)
+				nid.RegisterIdentity();
+			return nid != null ? nid.NetId : 0;
 		}
 
 		private void Update()
@@ -238,16 +247,23 @@ namespace ONI_Together.Networking.Packets.World
 				return;
 
 			_deadIds.Clear();
-			var keys = new List<int>(_tracked.Keys);
-			for (int i = 0; i < keys.Count; i++)
+			_keyScratch.Clear();
+			foreach (var k in _tracked.Keys)
+				_keyScratch.Add(k);
+
+			for (int i = 0; i < _keyScratch.Count; i++)
 			{
-				int netId = keys[i];
-				var entry = _tracked[netId];
+				int instanceId = _keyScratch[i];
+				var entry = _tracked[instanceId];
 				if (entry.Go == null || entry.Go.IsNullOrDestroyed())
 				{
-					_deadIds.Add(netId);
+					_deadIds.Add(instanceId);
 					continue;
 				}
+
+				int netId = ResolveSuitNetId(entry.Go);
+				if (netId == 0)
+					continue;
 
 				if (!Sample(entry, out var snap, out var elemHash))
 					continue;
@@ -256,7 +272,7 @@ namespace ONI_Together.Networking.Packets.World
 				{
 					entry.HasSent = true;
 					entry.LastSnapshot = snap;
-					_tracked[netId] = entry;
+					_tracked[instanceId] = entry;
 
 					PacketSender.SendToAllClients(BuildPacket(netId, snap, elemHash), PacketSendMode.Reliable);
 				}
@@ -265,6 +281,7 @@ namespace ONI_Together.Networking.Packets.World
 			for (int i = 0; i < _deadIds.Count; i++)
 				_tracked.Remove(_deadIds[i]);
 			_deadIds.Clear();
+			_keyScratch.Clear();
 		}
 
 		public static void SendJoinSnapshot(ulong clientId)
@@ -278,10 +295,13 @@ namespace ONI_Together.Networking.Packets.World
 				var entry = kvp.Value;
 				if (entry.Go == null || entry.Go.IsNullOrDestroyed())
 					continue;
+				int netId = ResolveSuitNetId(entry.Go);
+				if (netId == 0)
+					continue;
 				if (!Sample(entry, out var snap, out var elemHash))
 					continue;
 
-				PacketSender.SendToPlayer(clientId, BuildPacket(kvp.Key, snap, elemHash), PacketSendMode.Reliable);
+				PacketSender.SendToPlayer(clientId, BuildPacket(netId, snap, elemHash), PacketSendMode.Reliable);
 			}
 		}
 
@@ -334,6 +354,35 @@ namespace ONI_Together.Networking.Packets.World
 
 	internal static class SuitTankTrackingPatches
 	{
+		private static void PrepareSuitIdentity(GameObject go)
+		{
+			if (go == null)
+				return;
+			if (go.TryGetComponent<SaveLoadRoot>(out var saveRoot) && saveRoot != null)
+				ONI_Together.Misc.Utils.TryDeclareOptionalComponent<NetworkIdentity>(saveRoot);
+			go.AddOrGet<NetworkIdentity>();
+		}
+
+		[HarmonyPatch(typeof(SuitTank), "OnPrefabInit")]
+		public static class SuitTank_OnPrefabInit_IdentityPatch
+		{
+			private static void Postfix(SuitTank __instance)
+			{
+				if (__instance != null && __instance.gameObject != null)
+					PrepareSuitIdentity(__instance.gameObject);
+			}
+		}
+
+		[HarmonyPatch(typeof(Durability), "OnPrefabInit")]
+		public static class Durability_OnPrefabInit_IdentityPatch
+		{
+			private static void Postfix(Durability __instance)
+			{
+				if (__instance != null && __instance.gameObject != null)
+					PrepareSuitIdentity(__instance.gameObject);
+			}
+		}
+
 		[HarmonyPatch(typeof(SuitTank), "OnSpawn")]
 		public static class SuitTank_OnSpawn_TrackPatch
 		{

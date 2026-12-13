@@ -363,6 +363,7 @@ namespace ONI_Together.Rockets
 	{
 		private const int Reliable = (int)PacketSendMode.Reliable;
 
+		public static StarmapSyncer Instance { get; private set; }
 		public static bool Applying { get; private set; }
 
 		[SyncVar(Hook = nameof(OnHostTarget), SendMode = Reliable)]
@@ -374,23 +375,32 @@ namespace ONI_Together.Rockets
 		[SyncVar(Hook = nameof(OnHostScores), SendMode = Reliable)]
 		private float[] _scores = System.Array.Empty<float>();
 
-#pragma warning disable CS0649
-		[MyCmpReq] private SpacecraftManager manager;
-#pragma warning restore CS0649
-
 		private bool askedHost;
 		private bool hostAnalysisChanged;
+
+		private static SpacecraftManager Manager => SpacecraftManager.instance;
+
+		public static void ResetOnLevelLoad() => Instance = null;
 
 		public override void OnSpawn()
 		{
 			NetId = DeterministicHash.Hash32(nameof(SpacecraftManager));
 			InterestGroup = -1;
 			base.OnSpawn();
+			Instance = this;
 			SyncInterval = 1f;
+		}
+
+		public override void OnCleanUp()
+		{
+			if (Instance == this)
+				Instance = null;
+			base.OnCleanUp();
 		}
 
 		public void Render200ms(float dt)
 		{
+			var manager = Manager;
 			if (!inSession || manager == null || manager.destinations == null)
 				return;
 
@@ -464,7 +474,8 @@ namespace ONI_Together.Rockets
 
 		private void ApplyHostAnalysis()
 		{
-			if (_scores == null || _destinationIds == null || _scores.Length != _destinationIds.Length)
+			var manager = Manager;
+			if (manager == null || _scores == null || _destinationIds == null || _scores.Length != _destinationIds.Length)
 				return;
 			Applying = true;
 			try
@@ -498,6 +509,9 @@ namespace ONI_Together.Rockets
 		[Command]
 		private void CmdAnalysis(int destinationId)
 		{
+			var manager = Manager;
+			if (manager == null)
+				return;
 			if (destinationId != -1)
 			{
 				var destination = FindDestination(destinationId);
@@ -575,8 +589,15 @@ namespace ONI_Together.Rockets
 		{
 			public static void Postfix(SpacecraftManager __instance)
 			{
-				if (__instance != null && !DlcManager.FeatureClusterSpaceEnabled())
-					__instance.gameObject.AddOrGet<StarmapSyncer>();
+				if (__instance == null || DlcManager.FeatureClusterSpaceEnabled())
+					return;
+				if (StarmapSyncer.Instance != null && !StarmapSyncer.Instance.IsNullOrDestroyed())
+					return;
+				// Host StarmapSyncer on its own dedicated child GameObject so overriding its deterministic
+				// NetId never collides with or clobbers any NetworkIdentity on SaveGame/Game (e.g. GameTimeSyncer).
+				var syncerRoot = new GameObject("StarmapSyncer");
+				syncerRoot.transform.SetParent(__instance.transform);
+				syncerRoot.AddComponent<StarmapSyncer>();
 			}
 		}
 
@@ -642,7 +663,8 @@ namespace ONI_Together.Rockets
 		{
 			public static bool Prefix(SpacecraftManager __instance, int id)
 			{
-				if (!MultiplayerSession.IsClient || StarmapSyncer.Applying || __instance == null || !__instance.TryGetComponent<StarmapSyncer>(out var syncer))
+				var syncer = StarmapSyncer.Instance;
+				if (!MultiplayerSession.IsClient || StarmapSyncer.Applying || __instance == null || syncer == null || syncer.IsNullOrDestroyed())
 					return true;
 				if (id != __instance.GetStarmapAnalysisDestinationID())
 					syncer.RequestAnalysis(id);
@@ -655,8 +677,8 @@ namespace ONI_Together.Rockets
 		{
 			public static void Postfix(SpaceDestination __instance, SpaceDestination.ResearchOpportunity __result)
 			{
-				if (__result != null && MultiplayerSession.IsHostInSession && SpacecraftManager.instance != null
-					&& SpacecraftManager.instance.TryGetComponent<StarmapSyncer>(out var syncer))
+				var syncer = StarmapSyncer.Instance;
+				if (__result != null && MultiplayerSession.IsHostInSession && syncer != null && !syncer.IsNullOrDestroyed())
 				{
 					syncer.HostResearchDone(__instance, __result);
 				}

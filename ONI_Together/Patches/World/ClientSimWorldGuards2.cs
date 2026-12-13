@@ -784,8 +784,9 @@ namespace ONI_Together.Patches.World
 			private static void Postfix(DehydratedFoodPackage __instance, bool __state)
 			{
 				// Let Workable.OnSpawn and StorageChangeHandler subscription run normally, then strip any
-				// client-local unregistered Edible instantiated when storage was temporarily empty before
-				// the host's StorageItemPacket / StorageReconciler delivers the authoritative food item.
+				// client-local Edible instantiated during OnSpawn (note: SetActive(true) runs before Store,
+				// so PickupableOnSpawnPatch assigns a non-zero client-local NetId — because storage was empty
+				// immediately before OnSpawn, every item now present is a client-local ghost awaiting host sync).
 				if (!__state || __instance == null || __instance.storage == null || __instance.storage.items == null)
 					return;
 				for (int i = __instance.storage.items.Count - 1; i >= 0; i--)
@@ -793,11 +794,10 @@ namespace ONI_Together.Patches.World
 					var item = __instance.storage.items[i];
 					if (item == null) continue;
 					var id = item.GetComponent<ONI_Together.Networking.Components.NetworkIdentity>();
-					if (id == null || id.NetId == 0)
-					{
-						__instance.storage.Remove(item, false);
-						ONI_Together.Misc.Utils.DestroyReplicatedItem(item);
-					}
+					if (id != null && id.NetId != 0)
+						ONI_Together.Networking.NetworkIdentityRegistry.Unregister(id.NetId, id);
+					__instance.storage.Remove(item, false);
+					ONI_Together.Misc.Utils.DestroyReplicatedItem(item);
 				}
 			}
 		}

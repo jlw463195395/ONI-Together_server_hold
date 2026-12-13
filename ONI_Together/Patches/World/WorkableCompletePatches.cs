@@ -156,6 +156,17 @@ namespace ONI_Together.Patches.World
 			}
 		}
 
+		[HarmonyPatch(typeof(FossilBits), nameof(FossilBits.OnSidescreenButtonPressed))]
+		internal static class FossilBits_OnSidescreenButtonPressed_Patch
+		{
+			static void Postfix(FossilBits __instance)
+			{
+				using var _ = Profiler.Scope();
+				if (__instance != null)
+					WorkableCompleteSyncPacket.Broadcast(__instance.gameObject, WorkableCompleteKind.FossilBitsMarked, flag: __instance.MarkedForDig);
+			}
+		}
+
 		[HarmonyPatch(typeof(FossilBits), "OnCompleteWork")]
 		internal static class FossilBits_OnCompleteWork_Patch
 		{
@@ -275,14 +286,14 @@ namespace ONI_Together.Patches.World
 		[HarmonyPatch(typeof(SandboxWorkable), nameof(SandboxWorkable.SetStage), new[] { typeof(string) })]
 		internal static class SandboxWorkable_SetStage_Patch
 		{
-			static void Postfix(SandboxWorkable __instance, string stageId)
+			static void Postfix(SandboxWorkable __instance, string stage_id)
 			{
 				using var _ = Profiler.Scope();
 				if (!MultiplayerSession.IsHostInSession || WorkableCompleteSyncPacket.IsApplying || __instance == null)
 					return;
 				if (Game.Instance == null || !Game.Instance.isSpawned)
 					return;
-				WorkableCompleteSyncPacket.Broadcast(__instance.gameObject, WorkableCompleteKind.SandboxStage, strVal: stageId);
+				WorkableCompleteSyncPacket.Broadcast(__instance.gameObject, WorkableCompleteKind.SandboxStage, strVal: stage_id);
 			}
 		}
 

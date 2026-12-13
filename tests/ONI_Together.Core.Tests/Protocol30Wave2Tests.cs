@@ -10,6 +10,7 @@ static class Protocol30Wave2Tests
         ("P30-W2: WiltConditionMask handles null, empty, and out-of-range keys safely", WiltMaskBoundaryGuards),
         ("P30-W2: OperationalStateModel gates HasReceivedState before overriding local save/spawn values", OperationalHasReceivedStateGate),
         ("P30-W2: OperationalStateModel computes exact event diffs without steady-state storms", OperationalDiffEdgeDetection),
+        ("P30-W2: OperationalStateModel only writes PoweredFlag when building has EnergyConsumer/flag", OperationalPoweredFlagGuard),
     };
 
     private static void WiltMaskRoundTripAndSubset()
@@ -107,5 +108,13 @@ static class Protocol30Wave2Tests
         var powerDiff = OperationalStateModel.ComputeDiff(hadReceivedState: false, same, powerLoss);
         if (powerDiff.FunctionalChanged || !powerDiff.OperationalChanged || powerDiff.ActiveChanged || !powerDiff.GlobalChanged)
             throw new Exception("Operational drop must trigger OperationalChanged + Global");
+    }
+
+    private static void OperationalPoweredFlagGuard()
+    {
+        if (OperationalStateModel.ShouldWritePoweredFlag(hasEnergyConsumerOrFlag: false))
+            throw new Exception("Non-electrical buildings must not receive synthetic PoweredFlag entries");
+        if (!OperationalStateModel.ShouldWritePoweredFlag(hasEnergyConsumerOrFlag: true))
+            throw new Exception("Electrical buildings must update PoweredFlag from host state");
     }
 }

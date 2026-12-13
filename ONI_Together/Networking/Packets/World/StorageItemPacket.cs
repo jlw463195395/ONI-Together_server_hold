@@ -34,6 +34,7 @@ namespace ONI_Together.Networking.Packets.World
         // so split chunks and container-created chunks (AddOre/AddLiquid/AddGasChunk) replicate immediately.
         public byte StorageIndex;
         public bool CanCreateOnClient;
+        public bool HidePopups;
         public bool IsElement;
         public float Temperature;
         public byte DiseaseIndex = byte.MaxValue;
@@ -72,6 +73,7 @@ namespace ONI_Together.Networking.Packets.World
                 writer.Write(Temperature);
                 writer.Write(DiseaseIndex);
                 writer.Write(DiseaseCount);
+                writer.Write(HidePopups);
             }
         }
 
@@ -94,6 +96,7 @@ namespace ONI_Together.Networking.Packets.World
                 Temperature = reader.ReadSingle();
                 DiseaseIndex = reader.ReadByte();
                 DiseaseCount = reader.ReadInt32();
+                HidePopups = reader.ReadBoolean();
             }
             else
             {
@@ -101,6 +104,7 @@ namespace ONI_Together.Networking.Packets.World
                 Temperature = 0f;
                 DiseaseIndex = byte.MaxValue;
                 DiseaseCount = 0;
+                HidePopups = false;
             }
         }
 
@@ -314,7 +318,7 @@ namespace ONI_Together.Networking.Packets.World
 
         public void DisplayFX(GameObject pickupable, Storage storage)
         {
-            if (PopFXManager.Instance == null || ConsumedPrefabHash == 0)
+            if (HidePopups || PopFXManager.Instance == null || ConsumedPrefabHash == 0)
                 return;
             Tag prefabTag = new Tag(ConsumedPrefabHash);
             GameObject prefab = Assets.TryGetPrefab(prefabTag);

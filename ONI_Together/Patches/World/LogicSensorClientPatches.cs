@@ -2,6 +2,7 @@ using HarmonyLib;
 using ONI_Together.Networking;
 using ONI_Together.Networking.Components;
 using ONI_Together.Networking.Packets.World;
+using Shared.Sync;
 
 namespace ONI_Together.Patches.World
 {
@@ -13,18 +14,13 @@ namespace ONI_Together.Patches.World
 	/// is deliberately left running so client SideScreen live readings stay populated from the
 	/// synced grid, while Switch.SetState / Switch.Toggle mutations on automated sensor subclasses
 	/// are blocked unless replaying an authoritative LogicStatePacket or BuildingConfigPacket.
-	/// Manual player switches (LogicSwitch, CircuitSwitch) remain unaffected.
+	/// Manual player switches (LogicSwitch, CircuitSwitch, Gantry, ObjectDispenser) remain unaffected.
 	/// </summary>
 	internal static class LogicSensorClientPatches
 	{
 		internal static bool IsAutoLogicSensor(Switch sw)
 		{
-			if (sw == null)
-				return false;
-			var type = sw.GetType();
-			return type != typeof(Switch)
-				&& type != typeof(LogicSwitch)
-				&& type != typeof(CircuitSwitch);
+			return sw != null && LogicSwitchFilterPolicy.IsAutoLogicSensorTypeName(sw.GetType().Name);
 		}
 
 		private static bool AllowClientSwitchMutation(Switch sw)
@@ -50,6 +46,14 @@ namespace ONI_Together.Patches.World
 
 		[HarmonyPatch(typeof(LogicTimerSensor), nameof(LogicTimerSensor.Sim33ms), new[] { typeof(float) })]
 		public static class LogicTimerSensor_Sim33ms_ClientGuard
+		{
+			private static bool Prefix() => !MultiplayerSession.IsClient || LogicStateSyncer.IsApplyingPacket;
+		}
+
+		// Clients do not run full CircuitManager power draw simulation, so Sim200ms overwrites
+		// host-synced LogicWattageSensor.currentWattage back to 0W every 200ms unless suppressed.
+		[HarmonyPatch(typeof(LogicWattageSensor), nameof(LogicWattageSensor.Sim200ms), new[] { typeof(float) })]
+		public static class LogicWattageSensor_Sim200ms_ClientGuard
 		{
 			private static bool Prefix() => !MultiplayerSession.IsClient || LogicStateSyncer.IsApplyingPacket;
 		}

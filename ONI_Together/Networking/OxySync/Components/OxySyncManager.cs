@@ -1029,7 +1029,12 @@ namespace ONI_Together.Networking.OxySync.Components
                 && behaviour is NativeSyncBehaviour nat
                 && (nat.Native is NetworkTransform || nat.Native is StatusItemsSyncer);
 
-            if (isMinionBroadcast || go == null)
+            bool isRocketModuleStorageBroadcast = go != null
+                && go.TryGetComponent<RocketModuleCluster>(out _)
+                && behaviour is NativeSyncBehaviour natMod
+                && (natMod.Native is StorageSyncer || natMod.Native is HighEnergyParticleStorageSyncer);
+
+            if (isMinionBroadcast || isRocketModuleStorageBroadcast || go == null)
                 return;
 
             int worldId = behaviour.GetMyWorldId();

@@ -341,7 +341,16 @@ namespace ONI_Together.Rockets
 					for (int i = 0; i < entries.Count; i++)
 					{
 						if (entries[i].obj is Pickupable item && item != null && item.gameObject != null)
+						{
+							// Living duplicants stay intact for EscapePodBatchPacket to serialize into escape pods;
+							// on the host SpacePodAllDupes already moved them out before TransferResourcesToDebris ran.
+							if ((item.HasTag(GameTags.BaseMinion) || item.GetComponent<MinionIdentity>() != null)
+								&& !item.HasTag(GameTags.Dead))
+							{
+								continue;
+							}
 							ONI_Together.Misc.Utils.DestroyReplicatedItem(item.gameObject);
+						}
 					}
 					entries.Recycle();
 				}

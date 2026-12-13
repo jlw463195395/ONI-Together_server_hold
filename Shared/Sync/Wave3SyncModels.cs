@@ -147,4 +147,30 @@ namespace Shared.Sync
 			return true;
 		}
 	}
+
+	/// <summary>
+	/// Classifies <c>Switch</c> subclasses so clients block automated logic-sensor state writes
+	/// while preserving manual player-toggleable switches (<c>Switch</c>, <c>LogicSwitch</c>,
+	/// <c>CircuitSwitch</c>, <c>Gantry</c>, <c>ObjectDispenser</c>).
+	/// </summary>
+	public static class LogicSwitchFilterPolicy
+	{
+		public static bool IsAutoLogicSensorTypeName(string typeName)
+		{
+			if (string.IsNullOrEmpty(typeName))
+				return false;
+
+			switch (typeName)
+			{
+				case "Switch":
+				case "LogicSwitch":
+				case "CircuitSwitch":
+				case "Gantry":
+				case "ObjectDispenser":
+					return false;
+				default:
+					return true;
+			}
+		}
+	}
 }

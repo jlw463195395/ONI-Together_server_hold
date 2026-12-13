@@ -9,6 +9,7 @@ internal static class Protocol30Wave3Tests
 		("attribute level delta fires immediately on level up and throttles minor xp ticks", AttributeLevelRules),
 		("building visual delta catches boundary transitions to zero or one", BuildingVisualRules),
 		("fog reveal deduper suppresses redundant smaller radii and accepts expansions", FogRevealDeduperRules),
+		("logic switch filter exempts manual toggles including Gantry and ObjectDispenser", LogicSwitchFilterRules),
 	};
 
 	private static void SuitTankDeltaRules()
@@ -127,5 +128,35 @@ internal static class Protocol30Wave3Tests
 		deduper.Clear();
 		if (!deduper.ShouldBroadcast(10, 20, 8))
 			throw new System.Exception("Clear must reset deduper");
+	}
+
+	private static void LogicSwitchFilterRules()
+	{
+		string[] manualSwitches = { "Switch", "LogicSwitch", "CircuitSwitch", "Gantry", "ObjectDispenser" };
+		foreach (var name in manualSwitches)
+		{
+			if (LogicSwitchFilterPolicy.IsAutoLogicSensorTypeName(name))
+				throw new System.Exception($"Manual switch '{name}' must not be blocked as an automated logic sensor");
+		}
+
+		string[] autoSensors =
+		{
+			"LogicTemperatureSensor",
+			"LogicWattageSensor",
+			"TemperatureControlledSwitch",
+			"PressureSwitch",
+			"OperationalControlledSwitch",
+			"ConduitElementSensor",
+			"LogicTimerSensor",
+			"LogicCounter"
+		};
+		foreach (var name in autoSensors)
+		{
+			if (!LogicSwitchFilterPolicy.IsAutoLogicSensorTypeName(name))
+				throw new System.Exception($"Automated sensor '{name}' must be classified as auto logic sensor");
+		}
+
+		if (LogicSwitchFilterPolicy.IsAutoLogicSensorTypeName(null) || LogicSwitchFilterPolicy.IsAutoLogicSensorTypeName(string.Empty))
+			throw new System.Exception("Null/empty type names must return false");
 	}
 }

@@ -47,6 +47,13 @@ namespace Shared.Sync
 		}
 
 		/// <summary>
+		/// Only buildings with an <c>EnergyConsumer</c> (or existing <c>PoweredFlag</c>) should have
+		/// <c>EnergyConsumer.PoweredFlag</c> written into <c>Operational.Flags</c>, avoiding false
+		/// unpowered flags on non-electrical buildings.
+		/// </summary>
+		public static bool ShouldWritePoweredFlag(bool hasEnergyConsumerOrFlag) => hasEnergyConsumerOrFlag;
+
+		/// <summary>
 		/// Computes which ONI <c>Operational</c> GameHashes events must fire when applying a host packet.
 		/// On first receipt (when <paramref name="hadReceivedState"/> is false), compares against the local
 		/// component's current state and forces convergence if anything differs (or if operational/active/functional

@@ -83,14 +83,14 @@ namespace ONI_Together.Patches.World.SideScreen
 	[HarmonyPatch(typeof(TemperatureSwitchSideScreen), nameof(TemperatureSwitchSideScreen.OnConditionButtonClicked))]
 	public static class TemperatureSwitchSideScreen_OnConditionButtonClicked_Patch
 	{
-		public static void Postfix(TemperatureSwitchSideScreen __instance, bool is_activate_above_threshold)
+		public static void Postfix(TemperatureSwitchSideScreen __instance, bool isWarmer)
 		{
 			using var _ = Profiler.Scope();
 
 			if (BuildingConfigPacket.IsApplyingPacket) return;
 			if (__instance == null || __instance.targetTemperatureSwitch == null) return;
 
-			SideScreenSyncHelper.SyncThresholdDirection(__instance.targetTemperatureSwitch.gameObject, is_activate_above_threshold);
+			SideScreenSyncHelper.SyncThresholdDirection(__instance.targetTemperatureSwitch.gameObject, isWarmer);
 		}
 	}
 

@@ -18,6 +18,7 @@ namespace ONI_Together.Networking.OxySync.Components
         private StandardCropPlant _cropPlant;
         private KBatchedAnimController _kbac;
         private float _visualCheckTimer;
+        private bool _hasReceivedHostWilt;
         private const float VISUAL_CHECK_INTERVAL = 1.0f;
         private readonly List<int> _wiltKeyScratch = new List<int>(8);
 
@@ -44,18 +45,18 @@ namespace ONI_Together.Networking.OxySync.Components
 
         public override void OnSpawn()
         {
-            base.OnSpawn();
             SyncInterval = 2f;
             _growing = GetComponent<Growing>();
             _wilt = GetComponent<WiltCondition>();
             _harvest = GetComponent<HarvestDesignatable>();
             _cropPlant = GetComponent<StandardCropPlant>();
             _kbac = GetComponent<KBatchedAnimController>();
-            if (isServer && _wilt != null)
+            if (_wilt != null)
             {
                 _isWilting = _wilt.IsWilting();
                 _wiltConditionsMask = WiltConditionMask.Encode(_wilt.WiltConditions);
             }
+            base.OnSpawn();
         }
 
         private void Update()
@@ -106,6 +107,7 @@ namespace ONI_Together.Networking.OxySync.Components
 
         private void OnWiltConditionsMaskChanged(int oldValue, int newValue)
         {
+            _hasReceivedHostWilt = true;
             if (_wilt == null) return;
 
             bool prev = IsApplyingWilt;
@@ -154,6 +156,7 @@ namespace ONI_Together.Networking.OxySync.Components
 
         private void OnWiltingChanged(bool oldValue, bool newValue)
         {
+            _hasReceivedHostWilt = true;
             ApplyClientWiltState(newValue);
             if (!newValue && isClient)
                 ReconcileClientVisual();
@@ -163,8 +166,9 @@ namespace ONI_Together.Networking.OxySync.Components
         {
             if (!isClient || _wilt == null) return;
 
-            // Self-heal if local wilt state diverged from authoritative host _isWilting.
-            if (_wilt.IsWilting() != _isWilting)
+            // Self-heal only after receiving authoritative host wilt state so save-loaded wilting plants
+            // in off-screen chunks are never forcibly recovered by default false before host sync arrives.
+            if (_hasReceivedHostWilt && _wilt.IsWilting() != _isWilting)
                 ApplyClientWiltState(_isWilting);
 
             if (_cropPlant == null || _isWilting) return;

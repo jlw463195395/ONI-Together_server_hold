@@ -35,6 +35,7 @@ namespace ONI_Together.Networking.Packets.World
 		private static readonly FieldInfo SapTreeStoredSapField = AccessTools.Field(typeof(SapTree), "storedSap");
 		private static readonly FieldInfo DataMinerMeterField = AccessTools.Field(typeof(DataMiner), "meter");
 		private static readonly FieldInfo DataMinerMinEfficiencyField = AccessTools.Field(typeof(DataMiner), "minEfficiency");
+		private static readonly FieldInfo UnderwaterVentDrillProgressBarField = AccessTools.Field(typeof(UnderwaterVentDrill.Instance), "progressBar");
 
 		public void Serialize(BinaryWriter writer)
 		{
@@ -93,9 +94,17 @@ namespace ONI_Together.Networking.Packets.World
 							smi.sm.DrillProgress.Set(clamped, smi, false);
 							smi.UpdateDiamondMeter();
 							if (Flag)
-								smi.CreateProgressBar();
+							{
+								// UnderwaterVentDrill.Instance.CreateProgressBar allocates unconditionally without
+								// checking if progressBar already exists; guard to prevent leaking ProgressBar GameObjects.
+								var existingBar = UnderwaterVentDrillProgressBarField?.GetValue(smi) as ProgressBar;
+								if (existingBar == null)
+									smi.CreateProgressBar();
+							}
 							else
+							{
 								smi.ClearProgressBar();
+							}
 						}
 						break;
 					}
@@ -161,8 +170,11 @@ namespace ONI_Together.Networking.Packets.World
 		}
 
 		private readonly Dictionary<int, TrackedVisual> _tracked = new Dictionary<int, TrackedVisual>();
+		private readonly List<MilkProductionMonitor.Instance> _trackedMilkCritters = new List<MilkProductionMonitor.Instance>();
+		private readonly HashSet<MilkProductionMonitor.Instance> _trackedMilkSet = new HashSet<MilkProductionMonitor.Instance>();
 		private readonly Dictionary<int, float> _lastMilkSent = new Dictionary<int, float>();
 		private readonly List<int> _deadIds = new List<int>();
+		private readonly List<int> _keyScratch = new List<int>();
 		private float _visualTimer;
 		private float _milkTimer;
 
@@ -184,10 +196,22 @@ namespace ONI_Together.Networking.Packets.World
 			var inst = Instance;
 			if (inst == null) return;
 			inst._tracked.Clear();
+			inst._trackedMilkCritters.Clear();
+			inst._trackedMilkSet.Clear();
 			inst._lastMilkSent.Clear();
 			inst._deadIds.Clear();
+			inst._keyScratch.Clear();
 			inst._visualTimer = 0f;
 			inst._milkTimer = 0f;
+		}
+
+		public static void RegisterMilkCritter(MilkProductionMonitor.Instance smi)
+		{
+			var inst = Instance;
+			if (inst == null || smi == null || smi.gameObject == null || smi.gameObject.IsNullOrDestroyed())
+				return;
+			if (inst._trackedMilkSet.Add(smi))
+				inst._trackedMilkCritters.Add(smi);
 		}
 
 		public static void Register(GameObject go, BuildingVisualStateKind kind)
@@ -291,10 +315,12 @@ namespace ONI_Together.Networking.Packets.World
 				return;
 
 			_deadIds.Clear();
-			var keys = new List<int>(_tracked.Keys);
-			for (int i = 0; i < keys.Count; i++)
+			_keyScratch.Clear();
+			foreach (var k in _tracked.Keys)
+				_keyScratch.Add(k);
+			for (int i = 0; i < _keyScratch.Count; i++)
 			{
-				int netId = keys[i];
+				int netId = _keyScratch[i];
 				var entry = _tracked[netId];
 				if (entry.Go == null || entry.Go.IsNullOrDestroyed())
 				{
@@ -335,13 +361,22 @@ namespace ONI_Together.Networking.Packets.World
 
 		private void TickCritterMilk()
 		{
-			foreach (var nid in NetworkIdentityRegistry.AllIdentities)
+			for (int i = _trackedMilkCritters.Count - 1; i >= 0; i--)
 			{
-				if (nid == null || nid.NetId == 0 || nid.gameObject == null || nid.gameObject.IsNullOrDestroyed())
+				var milkSmi = _trackedMilkCritters[i];
+				if (milkSmi == null || milkSmi.gameObject == null || milkSmi.gameObject.IsNullOrDestroyed() || !milkSmi.IsRunning())
+				{
+					if (milkSmi != null)
+						_trackedMilkSet.Remove(milkSmi);
+					_trackedMilkCritters.RemoveAt(i);
+					continue;
+				}
+
+				if (milkSmi.milkAmountInstance == null)
 					continue;
 
-				var milkSmi = nid.gameObject.GetSMI<MilkProductionMonitor.Instance>();
-				if (milkSmi == null || milkSmi.milkAmountInstance == null)
+				var nid = milkSmi.gameObject.GetExistingNetIdentity();
+				if (nid == null || nid.NetId == 0)
 					continue;
 
 				float val = milkSmi.milkAmountInstance.value;
@@ -484,6 +519,16 @@ namespace ONI_Together.Networking.Packets.World
 					return;
 				if (__instance.gameObject.GetDef<SapTree.Def>() != null)
 					BuildingMeterVisualSyncManager.Register(__instance.gameObject, BuildingVisualStateKind.SapTreeStoredSap);
+			}
+		}
+
+		[HarmonyPatch(typeof(MilkProductionMonitor.Instance), nameof(MilkProductionMonitor.Instance.StartSM))]
+		public static class MilkProductionMonitor_StartSM_RegisterPatch
+		{
+			private static void Postfix(MilkProductionMonitor.Instance __instance)
+			{
+				if (__instance != null)
+					BuildingMeterVisualSyncManager.RegisterMilkCritter(__instance);
 			}
 		}
 	}

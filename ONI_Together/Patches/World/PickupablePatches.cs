@@ -139,6 +139,9 @@ namespace ONI_Together.Patches.World
                     if (!MultiplayerSession.IsHost || !MultiplayerSession.InActiveSession)
                         return;
 
+                    if (SuitLockerEquipPacket.InHostCall > 0 || ONI_Together.SharedUniverse.PodMailService.MovingItems > 0)
+                        return;
+
                     if (__instance == null || __result == null)
                         return;
 

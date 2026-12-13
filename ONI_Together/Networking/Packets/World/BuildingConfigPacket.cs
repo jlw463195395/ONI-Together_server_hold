@@ -145,20 +145,24 @@ namespace ONI_Together.Networking.Packets.World
 				return;
 			}
 
-			// EmptyConduitMarked targets Gas/Liquid conduits on conduit ObjectLayers (often co-located
+			// EmptyConduitMarked / EmptySolidConduitMarked target conduits on utility ObjectLayers (often co-located
 			// inside a FoundationTile/Building). Never fall through to ObjectLayer.Building or
 			// ObjectLayer.FoundationTile and corrupt a TileComplete's NetId.
-			if (ConfigHash == EmptyConduitHash)
+			if (ConfigHash == EmptyConduitHash || ConfigHash == EmptySolidConduitHash)
 			{
+				bool isSolid = ConfigHash == EmptySolidConduitHash;
 				GameObject conduitGo = null;
 				if (NetId != 0 && NetworkIdentityRegistry.TryGet(NetId, out var conduitIdentity) && conduitIdentity != null &&
-					conduitIdentity.gameObject != null && conduitIdentity.gameObject.GetComponent<EmptyConduitWorkable>() != null)
+					conduitIdentity.gameObject != null &&
+					(isSolid
+						? conduitIdentity.gameObject.GetComponent<EmptySolidConduitWorkable>() != null
+						: conduitIdentity.gameObject.GetComponent<EmptyConduitWorkable>() != null))
 				{
 					conduitGo = conduitIdentity.gameObject;
 				}
 				else
 				{
-					conduitGo = FindEmptyConduitAtCell(Cell, SliderIndex);
+					conduitGo = FindEmptyConduitAtCell(Cell, SliderIndex, solidOnly: isSolid);
 					if (conduitGo != null && NetId != 0)
 					{
 						var existingId = conduitGo.GetComponent<NetworkIdentity>();

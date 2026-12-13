@@ -96,7 +96,9 @@ namespace ONI_Together.Networking.Packets.World.Buildings
 
 				if (op != null && !op.IsNullOrDestroyed())
 				{
-					op.Flags[EnergyConsumer.PoweredFlag] = IsPowered;
+					bool hasPowerConsumer = op.Flags != null && (op.Flags.ContainsKey(EnergyConsumer.PoweredFlag) || entity.GetComponent<EnergyConsumer>() != null);
+					if (OperationalStateModel.ShouldWritePoweredFlag(hasPowerConsumer))
+						op.Flags[EnergyConsumer.PoweredFlag] = IsPowered;
 					op.IsFunctional = IsFunctional;
 					op.IsOperational = IsOperational;
 					op.IsActive = IsActive;

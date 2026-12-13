@@ -96,7 +96,7 @@ namespace ONI_Together.Networking.Packets.World
 			if (MultiplayerSession.IsHost || !ONI_Together.Misc.Utils.IsInGame())
 				return;
 
-			var go = ResolveTarget(NetId, Cell);
+			var go = ResolveTarget(NetId, Cell, Kind);
 			if (go == null || go.IsNullOrDestroyed())
 				return;
 
@@ -116,7 +116,7 @@ namespace ONI_Together.Networking.Packets.World
 			}
 		}
 
-		private static GameObject ResolveTarget(int netId, int cell)
+		private static GameObject ResolveTarget(int netId, int cell, WorkableCompleteKind kind)
 		{
 			if (netId != 0 && NetworkIdentityRegistry.TryGetGameObject(netId, out var byId) && byId != null && !byId.IsNullOrDestroyed())
 				return byId;
@@ -127,15 +127,70 @@ namespace ONI_Together.Networking.Packets.World
 			for (int i = 0; i < BuildingConfigPacket.CellFallbackLayers.Length; i++)
 			{
 				var cand = Grid.Objects[cell, (int)BuildingConfigPacket.CellFallbackLayers[i]];
-				if (cand != null && !cand.IsNullOrDestroyed())
+				if (cand != null && !cand.IsNullOrDestroyed() && MatchesKind(cand, kind))
 					return cand;
 			}
 
-			var pickup = Grid.Objects[cell, (int)ObjectLayer.Pickupables];
-			if (pickup != null && !pickup.IsNullOrDestroyed())
-				return pickup;
+			for (int i = 0; i < BuildingConfigPacket.UtilityFallbackLayers.Length; i++)
+			{
+				var cand = Grid.Objects[cell, (int)BuildingConfigPacket.UtilityFallbackLayers[i]];
+				if (cand != null && !cand.IsNullOrDestroyed() && MatchesKind(cand, kind))
+					return cand;
+			}
+
+			var pickupGo = Grid.Objects[cell, (int)ObjectLayer.Pickupables];
+			if (pickupGo != null && !pickupGo.IsNullOrDestroyed() && pickupGo.TryGetComponent<Pickupable>(out var head) && head != null)
+			{
+				var item = head.objectLayerListItem;
+				int guard = 0;
+				while (item != null && guard++ < 512)
+				{
+					var cand = item.gameObject;
+					item = item.nextItem;
+					if (cand != null && !cand.IsNullOrDestroyed() && MatchesKind(cand, kind))
+						return cand;
+				}
+			}
 
 			return null;
+		}
+
+		private static bool MatchesKind(GameObject go, WorkableCompleteKind kind)
+		{
+			switch (kind)
+			{
+				case WorkableCompleteKind.Disinfectable: return go.GetComponent<Disinfectable>() != null;
+				case WorkableCompleteKind.AutoDisinfectable: return go.GetComponent<AutoDisinfectable>() != null;
+				case WorkableCompleteKind.DropAllWorkable: return go.GetComponent<DropAllWorkable>() != null;
+				case WorkableCompleteKind.Dumpable: return go.GetComponent<Dumpable>() != null;
+				case WorkableCompleteKind.ArtableStage: return go.GetComponent<Artable>() != null;
+				case WorkableCompleteKind.ValveFlow: return go.GetComponent<Valve>() != null;
+				case WorkableCompleteKind.Activatable: return go.GetComponent<Activatable>() != null;
+				case WorkableCompleteKind.Unsealable: return go.GetComponent<Unsealable>() != null;
+				case WorkableCompleteKind.Capturable: return go.GetComponent<Capturable>() != null;
+				case WorkableCompleteKind.Repairable: return go.GetComponent<Repairable>() != null;
+				case WorkableCompleteKind.Tinkerable: return go.GetComponent<Tinkerable>() != null;
+				case WorkableCompleteKind.POITechUnlock: return go.GetSMI<POITechItemUnlocks.Instance>() != null;
+				case WorkableCompleteKind.FossilBitsMarked:
+				case WorkableCompleteKind.FossilBitsComplete: return go.GetComponent<FossilBits>() != null;
+				case WorkableCompleteKind.FossilDigSiteComplete:
+					return go.GetSMI<MajorFossilDigSite.Instance>() != null || go.GetSMI<MinorFossilDigSite.Instance>() != null;
+				case WorkableCompleteKind.SetLocker: return go.GetComponent<SetLocker>() != null;
+				case WorkableCompleteKind.GravitasLocker: return go.GetSMI<GravitasLocker.Instance>() != null;
+				case WorkableCompleteKind.CryoTank: return go.GetComponent<CryoTank>() != null;
+				case WorkableCompleteKind.WarpReceiver: return go.GetComponent<WarpReceiver>() != null;
+				case WorkableCompleteKind.BuildingInternalConstructor: return go.GetSMI<BuildingInternalConstructor.Instance>() != null;
+				case WorkableCompleteKind.ClamHarvestable: return go.GetComponent<ClamHarvestable>() != null;
+				case WorkableCompleteKind.SandboxStage: return go.GetComponent<SandboxWorkable>() != null;
+				case WorkableCompleteKind.ArtifactAnalysisStation: return go.GetComponent<ArtifactAnalysisStationWorkable>() != null;
+				case WorkableCompleteKind.DesalinatorEmpty: return go.GetComponent<DesalinatorWorkableEmpty>() != null;
+				case WorkableCompleteKind.Carvable: return go.GetComponent<Carvable>() != null;
+				case WorkableCompleteKind.ArmTrapWorkable: return go.GetComponent<ArmTrapWorkable>() != null;
+				case WorkableCompleteKind.StorageTileSwitchItem: return go.GetComponent<StorageTileSwitchItemWorkable>() != null;
+				case WorkableCompleteKind.MissionControl: return go.GetComponent<MissionControlWorkable>() != null;
+				case WorkableCompleteKind.MissionControlCluster: return go.GetComponent<MissionControlClusterWorkable>() != null;
+				default: return false;
+			}
 		}
 
 		private void ApplyToTarget(GameObject go)
@@ -490,7 +545,7 @@ namespace ONI_Together.Networking.Packets.World
 							sel.RemoveStatusItem(carvable.workerStatusItem);
 						}
 						Game.Instance?.userMenu?.Refresh(go);
-						UnityEngine.Object.Destroy(go);
+						Util.KDestroyGameObject(go);
 					}
 					break;
 

@@ -47,6 +47,9 @@ namespace ONI_Together.Networking.Packets.World
         {
             using var _ = Profiler.Scope();
 
+            if (MultiplayerSession.IsHost)
+                return;
+
             if (!NetworkIdentityRegistry.TryGetComponent<Pickupable>(NetId, out var pickupable))
                 return; // skip
 
@@ -60,10 +63,20 @@ namespace ONI_Together.Networking.Packets.World
             {
                 var primaryElement = pickupable.GetComponent<PrimaryElement>();
                 if (primaryElement != null && UnitsRemaining > 0f)
+                {
                     primaryElement.Units = UnitsRemaining;
+                    if (pickupable.storage != null && !pickupable.storage.IsNullOrDestroyed())
+                    {
+                        pickupable.storage.Trigger((int)GameHashes.OnStorageChange, pickupable.gameObject);
+                        BuildingMeterVisualSyncManager.RefreshStorageBackedMeters(pickupable.storage.gameObject);
+                    }
+                }
             }
-            else
+            else if (pickupable.storage == null)
             {
+                // PickupItemPacket is bulked (250ms), whereas StorageItemPacket is sent immediately.
+                // If this item has already been placed into a destination building Storage (or SuitLocker)
+                // by an earlier StorageItemPacket, do NOT destroy it out of that storage.
                 Utils.DestroyReplicatedItem(pickupable.gameObject);
             }
         }
