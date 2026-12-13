@@ -39,6 +39,7 @@ namespace ONI_Together.Networking.Components
         private class BuildingEntry
         {
             public GameObject go;
+            public bool hasSampled;
             public Variant lastValue;
             public bool lastActive;
             public Dictionary<string, Variant> lastOptional;
@@ -95,13 +96,37 @@ namespace ONI_Together.Networking.Components
         {
             base.OnSpawn();
             Instance = this;
+            NetworkIdentity.OnNetIdChanged -= HandleNetIdChanged;
+            NetworkIdentity.OnNetIdChanged += HandleNetIdChanged;
         }
 
         public override void OnCleanUp()
         {
+            NetworkIdentity.OnNetIdChanged -= HandleNetIdChanged;
             base.OnCleanUp();
             if (Instance == this)
                 Instance = null;
+        }
+
+        private void HandleNetIdChanged(NetworkIdentity identity, int oldNetId, int newNetId)
+        {
+            if (oldNetId == 0 || newNetId == 0 || oldNetId == newNetId)
+                return;
+            if (!_tracked.TryGetValue(oldNetId, out var entry))
+                return;
+
+            _tracked.Remove(oldNetId);
+            _tracked[newNetId] = entry;
+            if (_lastPacketTime.TryGetValue(oldNetId, out float lastPkt))
+            {
+                _lastPacketTime.Remove(oldNetId);
+                _lastPacketTime[newNetId] = lastPkt;
+            }
+            if (_lastRequestTime.TryGetValue(oldNetId, out float lastReq))
+            {
+                _lastRequestTime.Remove(oldNetId);
+                _lastRequestTime[newNetId] = lastReq;
+            }
         }
 
         private void Update()
@@ -147,13 +172,17 @@ namespace ONI_Together.Networking.Components
                 if (!SampleBuilding(entry, out var value, out var active, _optionalScratch))
                     continue;
 
-                bool changed = LogicStatePacket.VariantValueChanged(value, entry.lastValue)
+                bool discreteChanged = !entry.hasSampled
+                    || LogicStatePacket.VariantValueChanged(value, entry.lastValue)
                     || active != entry.lastActive
+                    || DiscreteOptionalChanged(_optionalScratch, entry.lastOptional);
+                bool changed = discreteChanged
                     || LogicStatePacket.OptionalValuesChanged(_optionalScratch, entry.lastOptional);
 
                 if (!changed)
                     continue;
 
+                entry.hasSampled = true;
                 entry.lastValue = value;
                 entry.lastActive = active;
                 CopyOptionalInto(ref entry.lastOptional, _optionalScratch);
@@ -169,15 +198,17 @@ namespace ONI_Together.Networking.Components
                     OptionalValues = CloneOptional(_optionalScratch),
                 };
 
-                if (WorldStateSyncer.Instance != null)
+                // Discrete switch/gate/sensor flips propagate across wires off-screen and must reach
+                // all clients reliably; continuous readings (timeElapsed/wattage/ticksRemaining) remain viewport-scoped.
+                if (discreteChanged || WorldStateSyncer.Instance == null)
+                {
+                    PacketSender.SendToAllClients(packet, PacketSendMode.Reliable);
+                }
+                else
                 {
                     WorldStateSyncer.Instance.GetClientsViewingCell(cell, _viewportScratch, 2);
                     foreach (var playerId in _viewportScratch)
                         PacketSender.SendToPlayer(playerId, packet, PacketSendMode.Reliable);
-                }
-                else
-                {
-                    PacketSender.SendToAllClients(packet, PacketSendMode.Reliable);
                 }
             }
 
@@ -239,25 +270,72 @@ namespace ONI_Together.Networking.Components
             }
         }
 
+        private static bool IsContinuousOptionalKey(string key)
+        {
+            return key == "timeElapsed" || key == "wattage" || key == "ticksRemaining";
+        }
+
+        private static bool DiscreteOptionalChanged(Dictionary<string, Variant> current, Dictionary<string, Variant> previous)
+        {
+            if (current != null)
+            {
+                foreach (var kvp in current)
+                {
+                    if (IsContinuousOptionalKey(kvp.Key))
+                        continue;
+                    if (previous == null || !previous.TryGetValue(kvp.Key, out var prevVal)
+                        || LogicStatePacket.VariantValueChanged(kvp.Value, prevVal))
+                    {
+                        return true;
+                    }
+                }
+            }
+            if (previous != null)
+            {
+                foreach (var kvp in previous)
+                {
+                    if (IsContinuousOptionalKey(kvp.Key))
+                        continue;
+                    if (current == null || !current.ContainsKey(kvp.Key))
+                        return true;
+                }
+            }
+            return false;
+        }
+
         public void HandlePacket(LogicStatePacket packet)
         {
             if (!Grid.IsValidCell(packet.Cell)) return;
 
             _lastPacketTime[packet.NetId] = Time.unscaledTime;
 
-            if (!_tracked.TryGetValue(packet.NetId, out var entry))
+            GameObject go = null;
+            if (_tracked.TryGetValue(packet.NetId, out var entry) && !entry.go.IsNullOrDestroyed())
+            {
+                go = entry.go;
+            }
+            else if (NetworkIdentityRegistry.TryGetGameObject(packet.NetId, out var resolved) && !resolved.IsNullOrDestroyed())
+            {
+                go = resolved;
+                Register(go);
+            }
+
+            if (go == null)
                 return;
 
-            if (entry.go.IsNullOrDestroyed())
-                return;
-
-            ApplyBuildingState(entry.go, packet);
+            ApplyBuildingState(go, packet);
         }
 
         public void SendStateToClient(ulong playerId, int netId)
         {
             if (!_tracked.TryGetValue(netId, out var entry))
-                return;
+            {
+                if (!NetworkIdentityRegistry.TryGetGameObject(netId, out var resolved) || resolved.IsNullOrDestroyed())
+                    return;
+                Register(resolved);
+                if (!_tracked.TryGetValue(netId, out entry))
+                    return;
+            }
 
             if (entry.go.IsNullOrDestroyed())
                 return;
