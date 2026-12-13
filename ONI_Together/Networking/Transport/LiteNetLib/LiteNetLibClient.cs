@@ -144,7 +144,7 @@ namespace ONI_Together.Networking.Transport.Lan
                         PlayerCount = reader.GetInt(),
                         MaxPlayers = reader.GetInt(),
                         Port = reader.GetInt(),
-                        LastSeenTime = Time.realtimeSinceStartup
+                        LastSeenTime = MonotonicClock.Seconds
                     };
 
                     string key = remoteEndPoint.Address.ToString() + ":" + host.Port;
@@ -178,6 +178,22 @@ namespace ONI_Together.Networking.Transport.Lan
 
             int gen = ++_connectGeneration;
             var endpoints = EndpointListParser.Parse(ip, port);
+            if (endpoints.Count == 0)
+            {
+                DebugConsole.LogError($"[LiteNetLibClient] No valid server endpoint found in '{ip}:{port}'.");
+                if (GameClient.IsWaitingForHostReload)
+                {
+                    OnClientDisconnected?.Invoke();
+                }
+                else
+                {
+                    OnReturnToMenu?.Invoke(
+                        STRINGS.UI.MP_OVERLAY.CLIENT.LITENETLIB.CONNECTION_FAILED,
+                        STRINGS.UI.MP_OVERLAY.CLIENT.LITENETLIB.CONNECTION_FAILED_DESC
+                    );
+                }
+                return;
+            }
             if (endpoints.Count > 1)
             {
                 MultiplayerSession.ServerIp = ip;
@@ -187,9 +203,7 @@ namespace ONI_Together.Networking.Transport.Lan
                 return;
             }
 
-            string targetHost = endpoints.Count == 1 ? endpoints[0].Host : ip;
-            int targetPort = endpoints.Count == 1 ? endpoints[0].Port : port;
-            ConnectSingleEndpoint(targetHost, targetPort, gen);
+            ConnectSingleEndpoint(endpoints[0].Host, endpoints[0].Port, gen);
         }
 
         private void ConnectSingleEndpoint(string ip, int port, int generation)
@@ -226,7 +240,28 @@ namespace ONI_Together.Networking.Transport.Lan
             var writer = new NetDataWriter();
             writer.Put("ONI_TOGETHER");
             _connectedEventDelivered = false;
-            _serverPeer = _client.Connect(ip, port, writer);
+            try
+            {
+                _serverPeer = _client.Connect(ip, port, writer);
+            }
+            catch (Exception ex)
+            {
+                DebugConsole.LogError($"[LiteNetLibClient] Failed to initiate connect to {ip}:{port}: {ex.Message}");
+                _serverPeer = null;
+            }
+
+            if (_serverPeer == null)
+            {
+                Disconnect();
+                if (!GameClient.IsWaitingForHostReload)
+                {
+                    OnReturnToMenu?.Invoke(
+                        STRINGS.UI.MP_OVERLAY.CLIENT.LITENETLIB.CONNECTION_FAILED,
+                        STRINGS.UI.MP_OVERLAY.CLIENT.LITENETLIB.CONNECTION_FAILED_DESC
+                    );
+                }
+                return;
+            }
 
             int timeout = GameClient.IsWaitingForHostReload ? 2 : Configuration.Instance.Client.TimeoutSeconds;
             CoroutineRunner.RunOne(WaitForConnectionSuccess(timeout, generation));
@@ -267,9 +302,11 @@ namespace ONI_Together.Networking.Transport.Lan
             int count = endpoints.Count;
             var resolveTasks = new Task<IPEndPoint>[count];
             var resolved = new IPEndPoint[count];
+            var resolveChecked = new bool[count];
             var sentProbes = new int[count];
             var replied = new bool[count];
             var bestRttMs = new double[count];
+            int unresolvableCount = 0;
             for (int i = 0; i < count; i++)
             {
                 bestRttMs[i] = double.PositiveInfinity;
@@ -332,8 +369,14 @@ namespace ONI_Together.Networking.Transport.Lan
 
                     for (int i = 0; i < count; i++)
                     {
-                        if (resolved[i] == null && resolveTasks[i].IsCompleted && !resolveTasks[i].IsFaulted)
-                            resolved[i] = resolveTasks[i].Result;
+                        if (!resolveChecked[i] && resolveTasks[i].IsCompleted)
+                        {
+                            resolveChecked[i] = true;
+                            if (!resolveTasks[i].IsFaulted)
+                                resolved[i] = resolveTasks[i].Result;
+                            if (resolved[i] == null)
+                                unresolvableCount++;
+                        }
 
                         if (resolved[i] != null && !replied[i])
                         {
@@ -354,7 +397,7 @@ namespace ONI_Together.Networking.Transport.Lan
 
                     probeManager.PollEvents();
 
-                    if (repliedCount >= count)
+                    if (repliedCount + unresolvableCount >= count)
                         break;
                     if (winnerIdx >= 0 && lowestRttMs <= LanFastRttMs && elapsed >= LanEarlyExitSeconds)
                         break;
@@ -392,13 +435,7 @@ namespace ONI_Together.Networking.Transport.Lan
                 bool isLast = i == count - 1;
                 DebugConsole.Log($"[LiteNetLibClient] Probe received no reply; trying candidate {i + 1}/{count}: {ep.Host}:{ep.Port}");
 
-                if (isLast)
-                {
-                    ConnectSingleEndpoint(ep.Host, ep.Port, generation);
-                    yield break;
-                }
-
-                // Tear down any previous timed-out candidate socket cleanly before next attempt.
+                // Tear down any previous timed-out candidate socket cleanly before next attempt (including the last).
                 if (_client != null)
                 {
                     try { _serverPeer?.Disconnect(); } catch { }
@@ -406,6 +443,12 @@ namespace ONI_Together.Networking.Transport.Lan
                     _serverPeer = null;
                     _client = null;
                     _connectedEventDelivered = false;
+                }
+
+                if (isLast)
+                {
+                    ConnectSingleEndpoint(ep.Host, ep.Port, generation);
+                    yield break;
                 }
 
                 ConnectedRemoteHost = ep.Host;
@@ -447,7 +490,24 @@ namespace ONI_Together.Networking.Transport.Lan
                 var reqWriter = new NetDataWriter();
                 reqWriter.Put("ONI_TOGETHER");
                 _connectedEventDelivered = false;
-                _serverPeer = _client.Connect(ep.Host, ep.Port, reqWriter);
+                if (!resolveChecked[i] && resolveTasks[i].IsCompleted && !resolveTasks[i].IsFaulted)
+                {
+                    resolveChecked[i] = true;
+                    resolved[i] = resolveTasks[i].Result;
+                }
+                try
+                {
+                    _serverPeer = resolved[i] != null
+                        ? _client.Connect(resolved[i], reqWriter)
+                        : _client.Connect(ep.Host, ep.Port, reqWriter);
+                }
+                catch (Exception ex)
+                {
+                    DebugConsole.LogWarning($"[LiteNetLibClient] Candidate {ep.Host}:{ep.Port} connect threw: {ex.Message}");
+                    _serverPeer = null;
+                }
+                if (_serverPeer == null)
+                    continue;
 
                 double attemptStart = MonotonicClock.Seconds;
                 while (generation == _connectGeneration && !attemptFailed && MonotonicClock.Seconds - attemptStart < perAttemptTimeout)
@@ -527,7 +587,10 @@ namespace ONI_Together.Networking.Transport.Lan
             _serverPeer = peer;
             CLIENT_ID = (ulong)peer.RemoteId + 2;
             if (string.IsNullOrWhiteSpace(ConnectedRemoteHost) && peer.Address != null)
-                ConnectedRemoteHost = peer.Address.ToString();
+            {
+                var addr = peer.Address.IsIPv4MappedToIPv6 ? peer.Address.MapToIPv4() : peer.Address;
+                ConnectedRemoteHost = addr.ToString();
+            }
             if (ConnectedUdpPort <= 0 && peer.Port > 0)
                 ConnectedUdpPort = peer.Port;
             int initialRtt = peer.RoundTripTime > 0 ? peer.RoundTripTime : peer.Ping * 2;

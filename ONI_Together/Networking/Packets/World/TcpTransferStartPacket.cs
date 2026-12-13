@@ -89,6 +89,9 @@ namespace ONI_Together.Networking.Packets.World
 				},
 				(error) =>
 				{
+					if (MultiplayerSession.IsHost || !MultiplayerSession.InActiveSession)
+						return;
+
 					DebugConsole.LogWarning($"[TcpTransferStart] TCP download failed: {error}. Requesting UDP fallback.");
 					MultiplayerOverlay.ShowTransferStatus("TCP connection failed. Downloading save via UDP...");
 

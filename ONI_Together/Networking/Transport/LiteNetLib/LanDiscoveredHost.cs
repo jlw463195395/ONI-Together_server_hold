@@ -11,7 +11,7 @@ namespace ONI_Together.Networking.Transport.Lan
         public int PlayerCount;
         public int MaxPlayers;
         public int Port;
-        public float LastSeenTime;
+        public double LastSeenTime;
 
         public string DisplayName => $"{HostName}'s Colony ({WorldName} - Cycle {Cycle}) [{PlayerCount}/{MaxPlayers}]";
         public string AddressString => $"{EndPoint.Address}:{Port}";

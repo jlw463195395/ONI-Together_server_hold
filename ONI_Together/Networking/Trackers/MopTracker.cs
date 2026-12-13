@@ -34,7 +34,7 @@ namespace ONI_Together.Networking.Trackers
 					}
 
 					if (MultiplayerSession.IsClient)
-						WorldStateSyncer.RecentLocalMops.Mark(Grid.PosToCell(__instance.gameObject), Time.unscaledTime);
+						WorldStateSyncer.RecentLocalMops.Mark(Grid.PosToCell(__instance.gameObject), Shared.Time.MonotonicClock.Seconds);
 				}
 			}
 		}

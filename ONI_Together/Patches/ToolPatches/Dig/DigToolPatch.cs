@@ -23,7 +23,7 @@ namespace ONI_Together.Patches.ToolPatches.Dig
             }
 
             if (MultiplayerSession.IsClient)
-                WorldStateSyncer.RecentLocalDigs.Mark(cell, Time.unscaledTime);
+                WorldStateSyncer.RecentLocalDigs.Mark(cell, Shared.Time.MonotonicClock.Seconds);
 
             if (DiggablePacket.ProcessingIncoming || CommandGuards.Applying)
                 return;

@@ -222,6 +222,8 @@ namespace ONI_Together.UI
 
 			///init LAN Join Tab
 			JoinIPInput = transform.Find("MainMenu/LanJoin/Inputs/IpInput").FindOrAddComponent<FInputField2>();
+			if (JoinIPInput.inputField != null && JoinIPInput.inputField.characterLimit > 0 && JoinIPInput.inputField.characterLimit < 512)
+				JoinIPInput.inputField.characterLimit = 512;
 			JoinIPInput.Text = string.Empty;
 			JoinPortInput = transform.Find("MainMenu/LanJoin/Inputs/Port").FindOrAddComponent<FInputField2>();
 			JoinPortInput.Text = "8080";

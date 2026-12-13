@@ -18,6 +18,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Net;
 using System.Net.Sockets;
+using System.Threading;
 using UnityEngine;
 
 namespace ONI_Together.Networking.Transport.Lan
@@ -31,6 +32,29 @@ namespace ONI_Together.Networking.Transport.Lan
         private readonly Dictionary<ulong, NetPeer> _peersByClientId = new Dictionary<ulong, NetPeer>();
         private readonly Dictionary<int, ulong> _clientIdByPeerId = new Dictionary<int, ulong>();
         private readonly ConcurrentQueue<(ulong clientId, byte[] data, bool reliable)> _incomingPackets = new ConcurrentQueue<(ulong, byte[], bool)>();
+        private readonly ConcurrentQueue<ServerNetEvent> _serverEvents = new ConcurrentQueue<ServerNetEvent>();
+        private int _cachedMaxRemotePeers = 16;
+
+        private enum ServerNetEventKind : byte
+        {
+            PeerConnected,
+            PeerDisconnected,
+            DataReceived,
+            DiscoveryRequest,
+            NetworkError,
+        }
+
+        private struct ServerNetEvent
+        {
+            public ServerNetEventKind Kind;
+            public NetPeer Peer;
+            public int PeerId;
+            public byte[] Data;
+            public bool Reliable;
+            public DisconnectInfo DisconnectInfo;
+            public IPEndPoint EndPoint;
+            public SocketError SocketError;
+        }
 
         public static NetManager ServerInstance => _server;
         public static ulong CLIENT_ID { get; private set; } = 1;
@@ -204,6 +228,9 @@ namespace ONI_Together.Networking.Transport.Lan
             string ip = Configuration.Instance.Host.LanSettings.Ip;
             int port = Configuration.Instance.Host.LanSettings.Port;
 
+            int maxPlayers = GetMaxPlayerCapacity();
+            Volatile.Write(ref _cachedMaxRemotePeers, MultiplayerSession.IsDedicatedServer ? maxPlayers : Math.Max(1, maxPlayers - 1));
+
             _listener = new EventBasedNetListener();
             _listener.ConnectionRequestEvent += OnConnectionRequest;
             _listener.PeerConnectedEvent += OnPeerConnected;
@@ -212,12 +239,15 @@ namespace ONI_Together.Networking.Transport.Lan
             _listener.NetworkErrorEvent += OnNetworkError;
             _listener.NetworkReceiveUnconnectedEvent += OnNetworkReceiveUnconnected;
 
-            // UnsyncedEvents = false ensures ALL events fire on Unity Main Thread inside PollEvents()
+            // UnsyncedEvents = true delivers socket callbacks on LiteNetLib's receive thread so
+            // MoonoDedicatedBridge.WakeFrameSleep() wakes an idle sleeping dedicated server in <1 ms
+            // and ONI_PING_REQ replies immediately without frame-sleep bias. All Unity/session work
+            // is marshaled onto the Unity main thread via the ordered _serverEvents queue in Update().
             _server = new NetManager(_listener)
             {
                 AutoRecycle = true,
                 DisconnectTimeout = Configuration.Instance.Host.TimeoutSeconds * 1000,
-                UnsyncedEvents = false,
+                UnsyncedEvents = true,
                 ChannelsCount = 4,
                 BroadcastReceiveEnabled = true,
                 UnconnectedMessagesEnabled = true,
@@ -287,32 +317,29 @@ namespace ONI_Together.Networking.Transport.Lan
                 OxySyncChat.AddSystemMessage(string.Format(STRINGS.UI.MP_CHATWINDOW.CHAT_CLIENT_JOINED, hostPlayer.PlayerName));
         }
 
+        // Runs on LiteNetLib's receive thread (UnsyncedEvents = true): keep strictly free of Unity/session APIs.
         private void OnConnectionRequest(ConnectionRequest request)
         {
             MoonoDedicatedBridge.WakeFrameSleep();
-            int maxPlayers = GetMaxPlayerCapacity();
-            int maxRemotePeers = MultiplayerSession.IsDedicatedServer ? maxPlayers : Math.Max(1, maxPlayers - 1);
-            if (_server.ConnectedPeersCount < maxRemotePeers)
+            var server = _server;
+            if (server == null)
+            {
+                request.Reject();
+                return;
+            }
+            int maxRemotePeers = Volatile.Read(ref _cachedMaxRemotePeers);
+            if (server.ConnectedPeersCount < maxRemotePeers)
             {
                 try
                 {
                     string key = request.Data.GetString();
                     if (key == "ONI_TOGETHER")
                     {
-                        var peer = request.Accept();
-                        if (peer != null)
-                        {
-                            ulong assignedId = (ulong)peer.Id + 2;
-                            _peersByClientId[assignedId] = peer;
-                            _clientIdByPeerId[peer.Id] = assignedId;
-                        }
+                        request.Accept();
                         return;
                     }
                 }
-                catch (Exception ex)
-                {
-                    DebugConsole.LogWarning("[LiteNetLibServer] Error reading connection request: " + ex.Message);
-                }
+                catch { }
 
                 request.Reject();
             }
@@ -322,9 +349,13 @@ namespace ONI_Together.Networking.Transport.Lan
             }
         }
 
+        // Runs on LiteNetLib's receive thread (UnsyncedEvents = true).
         private void OnNetworkReceiveUnconnected(IPEndPoint remoteEndPoint, NetPacketReader reader, UnconnectedMessageType messageType)
         {
             MoonoDedicatedBridge.WakeFrameSleep();
+            var server = _server;
+            if (server == null || remoteEndPoint == null)
+                return;
             try
             {
                 string req = reader.GetString();
@@ -338,24 +369,40 @@ namespace ONI_Together.Networking.Transport.Lan
                     pong.Put(magic);
                     pong.Put(candidateIndex);
                     pong.Put(sentTicks);
-                    _server.SendUnconnectedMessage(pong, remoteEndPoint);
+                    server.SendUnconnectedMessage(pong, remoteEndPoint);
                     return;
                 }
                 if (req == "ONI_DISCOVERY_REQ")
                 {
-                    var writer = new NetDataWriter();
-                    writer.Put("ONI_DISCOVERY_RESP");
-                    writer.Put(Utils.GetLocalPlayerName() ?? "Host");
-                    writer.Put(SaveHelper.WorldName ?? "Colony");
-                    writer.Put(GameClock.Instance != null ? GameClock.Instance.GetCycle() + 1 : 1);
-                    int visiblePlayers = MultiplayerSession.IsDedicatedServer
-                        ? MultiplayerSession.RemotePlayerCount
-                        : MultiplayerSession.ConnectedPlayers.Count;
-                    writer.Put(visiblePlayers);
-                    writer.Put(Configuration.Instance.Host.MaxLobbySize);
-                    writer.Put(Configuration.Instance.Host.LanSettings.Port);
-                    _server.SendUnconnectedMessage(writer, remoteEndPoint);
+                    _serverEvents.Enqueue(new ServerNetEvent
+                    {
+                        Kind = ServerNetEventKind.DiscoveryRequest,
+                        EndPoint = new IPEndPoint(remoteEndPoint.Address, remoteEndPoint.Port),
+                    });
                 }
+            }
+            catch { }
+        }
+
+        private void HandleDiscoveryRequestMainThread(IPEndPoint remoteEndPoint)
+        {
+            var server = _server;
+            if (server == null || remoteEndPoint == null)
+                return;
+            try
+            {
+                var writer = new NetDataWriter();
+                writer.Put("ONI_DISCOVERY_RESP");
+                writer.Put(Utils.GetLocalPlayerName() ?? "Host");
+                writer.Put(SaveHelper.WorldName ?? "Colony");
+                writer.Put(GameClock.Instance != null ? GameClock.Instance.GetCycle() + 1 : 1);
+                int visiblePlayers = MultiplayerSession.IsDedicatedServer
+                    ? MultiplayerSession.RemotePlayerCount
+                    : MultiplayerSession.ConnectedPlayers.Count;
+                writer.Put(visiblePlayers);
+                writer.Put(Configuration.Instance.Host.MaxLobbySize);
+                writer.Put(Configuration.Instance.Host.LanSettings.Port);
+                server.SendUnconnectedMessage(writer, remoteEndPoint);
             }
             catch (Exception ex)
             {
@@ -363,15 +410,32 @@ namespace ONI_Together.Networking.Transport.Lan
             }
         }
 
+        // Runs on LiteNetLib's receive thread (UnsyncedEvents = true).
         private void OnPeerConnected(NetPeer peer)
         {
+            MoonoDedicatedBridge.WakeFrameSleep();
+            _serverEvents.Enqueue(new ServerNetEvent
+            {
+                Kind = ServerNetEventKind.PeerConnected,
+                Peer = peer,
+            });
+        }
+
+        private void HandlePeerConnectedMainThread(NetPeer peer)
+        {
             using var _ = Profiler.Scope();
+            if (peer == null)
+                return;
 
             if (!_clientIdByPeerId.TryGetValue(peer.Id, out ulong clientId))
             {
                 clientId = (ulong)peer.Id + 2;
                 _peersByClientId[clientId] = peer;
                 _clientIdByPeerId[peer.Id] = clientId;
+            }
+            else
+            {
+                _peersByClientId[clientId] = peer;
             }
 
             if (!MultiplayerSession.ConnectedPlayers.TryGetValue(clientId, out var player))
@@ -399,9 +463,23 @@ namespace ONI_Together.Networking.Transport.Lan
             return false;
         }
 
+        // Runs on LiteNetLib's receive thread (UnsyncedEvents = true).
         private void OnPeerDisconnected(NetPeer peer, DisconnectInfo disconnectInfo)
         {
+            MoonoDedicatedBridge.WakeFrameSleep();
+            _serverEvents.Enqueue(new ServerNetEvent
+            {
+                Kind = ServerNetEventKind.PeerDisconnected,
+                Peer = peer,
+                DisconnectInfo = disconnectInfo,
+            });
+        }
+
+        private void HandlePeerDisconnectedMainThread(NetPeer peer, DisconnectInfo disconnectInfo)
+        {
             using var _ = Profiler.Scope();
+            if (peer == null)
+                return;
 
             if (_clientIdByPeerId.TryGetValue(peer.Id, out ulong clientId))
             {
@@ -433,19 +511,58 @@ namespace ONI_Together.Networking.Transport.Lan
             }
         }
 
+        // Runs on LiteNetLib's receive thread (UnsyncedEvents = true).
         private void OnNetworkReceive(NetPeer peer, NetPacketReader reader, byte channelNumber, DeliveryMethod deliveryMethod)
         {
             MoonoDedicatedBridge.WakeFrameSleep();
-            if (_clientIdByPeerId.TryGetValue(peer.Id, out ulong clientId))
+            if (peer == null)
+                return;
+            byte[] rawData = reader.GetRemainingBytes();
+            bool reliable = deliveryMethod != DeliveryMethod.Unreliable && deliveryMethod != DeliveryMethod.Sequenced;
+            _serverEvents.Enqueue(new ServerNetEvent
             {
-                byte[] rawData = reader.GetRemainingBytes();
-                _incomingPackets.Enqueue((clientId, rawData, deliveryMethod != DeliveryMethod.Unreliable && deliveryMethod != DeliveryMethod.Sequenced));
-            }
+                Kind = ServerNetEventKind.DataReceived,
+                PeerId = peer.Id,
+                Data = rawData,
+                Reliable = reliable,
+            });
         }
 
+        // Runs on LiteNetLib's receive thread (UnsyncedEvents = true).
         private void OnNetworkError(IPEndPoint endPoint, SocketError socketError)
         {
-            DebugConsole.LogWarning("[LiteNetLibServer] Network error from " + endPoint + ": " + socketError);
+            _serverEvents.Enqueue(new ServerNetEvent
+            {
+                Kind = ServerNetEventKind.NetworkError,
+                EndPoint = endPoint,
+                SocketError = socketError,
+            });
+        }
+
+        private void DrainServerEventsMainThread()
+        {
+            while (_serverEvents.TryDequeue(out var ev))
+            {
+                switch (ev.Kind)
+                {
+                    case ServerNetEventKind.PeerConnected:
+                        HandlePeerConnectedMainThread(ev.Peer);
+                        break;
+                    case ServerNetEventKind.DataReceived:
+                        if (_clientIdByPeerId.TryGetValue(ev.PeerId, out ulong clientId))
+                            _incomingPackets.Enqueue((clientId, ev.Data, ev.Reliable));
+                        break;
+                    case ServerNetEventKind.PeerDisconnected:
+                        HandlePeerDisconnectedMainThread(ev.Peer, ev.DisconnectInfo);
+                        break;
+                    case ServerNetEventKind.DiscoveryRequest:
+                        HandleDiscoveryRequestMainThread(ev.EndPoint);
+                        break;
+                    case ServerNetEventKind.NetworkError:
+                        DebugConsole.LogWarning("[LiteNetLibServer] Network error from " + ev.EndPoint + ": " + ev.SocketError);
+                        break;
+                }
+            }
         }
 
         public override void Stop()
@@ -467,6 +584,7 @@ namespace ONI_Together.Networking.Transport.Lan
             ClientList.Clear();
             _loadingClients.Clear();
 
+            while (_serverEvents.TryDequeue(out var _)) { }
             while (_incomingPackets.TryDequeue(out var _)) { }
 
             CLIENT_ID = Utils.NilUlong();
@@ -498,7 +616,10 @@ namespace ONI_Together.Networking.Transport.Lan
             if (_server == null)
                 return;
 
-            _server.PollEvents();
+            int maxPlayers = GetMaxPlayerCapacity();
+            Volatile.Write(ref _cachedMaxRemotePeers, MultiplayerSession.IsDedicatedServer ? maxPlayers : Math.Max(1, maxPlayers - 1));
+
+            DrainServerEventsMainThread();
             OnMessageRecieved();
             UpdateMetrics();
         }

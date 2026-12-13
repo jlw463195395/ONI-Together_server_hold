@@ -103,6 +103,9 @@ namespace Shared.Sync
                 || safeRtt >= ModerateRttMs
                 || rttBloat >= RttBloatThresholdMs);
 
+            if (double.IsNaN(nowSeconds) || double.IsInfinity(nowSeconds))
+                nowSeconds = double.IsNegativeInfinity(_lastStepTime) ? 0.0 : _lastStepTime;
+
             bool firstCall = double.IsNegativeInfinity(_lastStepTime);
             double dt = firstCall ? 1.0 : nowSeconds - _lastStepTime;
             if (dt < 0.0)

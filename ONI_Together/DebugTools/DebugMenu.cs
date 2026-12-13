@@ -154,21 +154,23 @@ namespace ONI_Together.DebugTools
                 NetworkConfig.UpdateLanTransport();
                 DebugConsole.Log($"[LAN] Joining {lanJoinAddress}");
 
-                string[] address = lanJoinAddress.Split(':');
-                if(address.Length != 2)
+                int defaultPort = Configuration.Instance.Client.LanSettings.Port > 0
+                    ? Configuration.Instance.Client.LanSettings.Port
+                    : Shared.Networking.EndpointListParser.DefaultPort;
+                var parsed = Shared.Networking.EndpointListParser.Parse(lanJoinAddress, defaultPort);
+                if (parsed.Count == 0)
                 {
-                    DebugConsole.LogError("Invalid address format! Use IP:Port", false);
+                    DebugConsole.LogError("Invalid address format! Use IP:Port or semicolon-separated endpoints.", false);
                     return;
                 }
 
-                if (int.TryParse(address[1], out int port))
-                {
-                    Configuration.Instance.Client.LanSettings.Ip = address[0];
-                    Configuration.Instance.Client.LanSettings.Port = port;
-                    Configuration.Instance.Save();
+                string targetInput = parsed.Count > 1 ? lanJoinAddress.Trim() : parsed[0].Host;
+                int targetPort = parsed.Count > 1 ? defaultPort : parsed[0].Port;
+                Configuration.Instance.Client.LanSettings.Ip = targetInput;
+                Configuration.Instance.Client.LanSettings.Port = targetPort;
+                Configuration.Instance.Save();
 
-                    Join(address[0], port);
-                }
+                Join(targetInput, targetPort);
             }
 
             GUILayout.EndScrollView();

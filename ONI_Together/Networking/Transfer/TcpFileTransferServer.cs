@@ -49,8 +49,16 @@ namespace ONI_Together.Networking.Transfer
 			Stop();
 
 			Port = port;
-			_listener = new TcpListener(IPAddress.Any, port);
-			_listener.Start();
+			try
+			{
+				_listener = TcpListener.Create(port);
+				_listener.Start();
+			}
+			catch
+			{
+				_listener = new TcpListener(IPAddress.Any, port);
+				_listener.Start();
+			}
 			_running = true;
 
 			_acceptThread = new Thread(AcceptLoop)
@@ -106,6 +114,24 @@ namespace ONI_Together.Networking.Transfer
 			using var _ = Profiler.Scope();
 
 			_pending.TryRemove(clientId, out var _removed);
+		}
+
+		/// <summary>
+		/// Atomically claims and removes a queued pending transfer (e.g. when a client falls back to UDP
+		/// after TCP connect times out), avoiding a second full-world save freeze on the host.
+		/// </summary>
+		public bool TryTakePendingTransfer(ulong clientId, out string fileName, out byte[] data)
+		{
+			PruneExpiredTransfers();
+			if (_pending.TryRemove(clientId, out var transfer) && transfer != null && transfer.Data != null && transfer.Data.Length > 0)
+			{
+				fileName = transfer.FileName;
+				data = transfer.Data;
+				return true;
+			}
+			fileName = null;
+			data = null;
+			return false;
 		}
 
 		private void AcceptLoop()

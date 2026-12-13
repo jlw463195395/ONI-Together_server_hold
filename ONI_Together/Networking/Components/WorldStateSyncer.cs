@@ -436,7 +436,7 @@ namespace ONI_Together.Networking.Components
 				_localDigsScratch.Clear();
 				_remoteDigsScratch.Clear();
 				_digsToRemoveScratch.Clear();
-				double now = Time.unscaledTime;
+				double now = MonotonicClock.Seconds;
 				RecentLocalDigs.Prune(now);
 
 				for (int i = 0; i < packet.DigCells.Count; i++)
@@ -528,7 +528,7 @@ namespace ONI_Together.Networking.Components
 				_localMopsScratch.Clear();
 				_remoteMopsScratch.Clear();
 				_mopsToRemoveScratch.Clear();
-				double now = Time.unscaledTime;
+				double now = MonotonicClock.Seconds;
 				RecentLocalMops.Prune(now);
 
 				for (int i = 0; i < packet.Chores.Count; i++)

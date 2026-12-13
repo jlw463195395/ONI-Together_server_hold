@@ -91,6 +91,7 @@ namespace ONI_Together.Networking.Synchronization
         private static Client _scanClient;
         private static CellDeltaThresholds _scanThresholds;
         private static readonly Func<int, int> ScanChunkCallback = ScanActiveChunk;
+        private static readonly Func<int, bool> IsChunkFrozenCallback = IsChunkFrozen;
 
         private static int ScanActiveChunk(int chunk) => ScanChunk(_scanClient, chunk, _scanThresholds);
 
@@ -119,8 +120,10 @@ namespace ONI_Together.Networking.Synchronization
         internal static void OnWorldUnfrozen(int worldId)
         {
             if (Clients.Count == 0) return;
+            double now = MonotonicClock.Seconds;
             foreach (var client in Clients.Values)
             {
+                client.Scheduler?.MarkWorldDueNow(worldId, now);
                 client.Scheduler?.InvalidateView();
                 client.Resync?.Planner.InvalidateMap();
             }
@@ -318,7 +321,8 @@ namespace ONI_Together.Networking.Synchronization
                 UpdateView(client, now);
                 ResyncTick(client, now);
                 _scanClient = client;
-                var result = client.Scheduler.Run(now, Intervals, client.Budget, MaxChunksPerTick, ScanChunkCallback);
+                var pausedFilter = WorldTimelineService.HasAnyPausedWorld ? IsChunkFrozenCallback : null;
+                var result = client.Scheduler.Run(now, Intervals, client.Budget, MaxChunksPerTick, ScanChunkCallback, pausedFilter);
                 _scanClient = null;
                 client.Ticks++;
                 client.Chunks0 += result.Tier0;

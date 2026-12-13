@@ -43,6 +43,8 @@ namespace Shared.Sync
     {
         public const float DuplicantViewportInterval64Hz = 1f / 64f;
         public const float CritterViewportInterval32Hz = 1f / 32f;
+        public const float LegacyDuplicantViewportInterval30Hz = 0.033f;
+        public const float LegacyCritterViewportInterval20Hz = 0.05f;
         public const float SameWorldOffViewportInterval10Hz = 0.1f;
         public const float OtherActiveWorldInterval3Hz = 1f / 3f;
 
@@ -65,7 +67,15 @@ namespace Shared.Sync
                 case EntityVisibilityTier.ActiveViewport:
                 default:
                     if (!highTick64Enabled)
-                        return baseIntervalSeconds;
+                    {
+                        return category switch
+                        {
+                            EntitySyncCategory.Duplicant => Math.Max(baseIntervalSeconds, LegacyDuplicantViewportInterval30Hz),
+                            EntitySyncCategory.Critter => Math.Max(baseIntervalSeconds, LegacyCritterViewportInterval20Hz),
+                            EntitySyncCategory.Pickupable => Math.Max(baseIntervalSeconds, LegacyCritterViewportInterval20Hz),
+                            _ => baseIntervalSeconds,
+                        };
+                    }
                     return category switch
                     {
                         EntitySyncCategory.Duplicant => DuplicantViewportInterval64Hz,

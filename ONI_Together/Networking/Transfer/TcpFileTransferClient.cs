@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using System.Threading;
@@ -36,7 +37,10 @@ namespace ONI_Together.Networking.Transfer
 
 			try
 			{
-				using (TcpClient client = new TcpClient())
+				TcpClient client = IPAddress.TryParse(hostIp, out var literalAddr)
+					? new TcpClient(literalAddr.AddressFamily)
+					: new TcpClient();
+				using (client)
 				{
 					client.ReceiveBufferSize = 65536;
 					IAsyncResult ar = client.BeginConnect(hostIp, tcpPort, null, null);

@@ -19,11 +19,11 @@ namespace Shared.Sync
         {
             float safeInterval = float.IsNaN(syncIntervalSec) || float.IsInfinity(syncIntervalSec) || syncIntervalSec < 0f
                 ? 0f
-                : syncIntervalSec;
+                : Math.Min(syncIntervalSec, 10f);
             float safeJitter = float.IsNaN(jitterMs) || float.IsInfinity(jitterMs) || jitterMs < 0f
                 ? 0f
-                : jitterMs;
-            int safeRtt = rttMs > 0 ? rttMs : 0;
+                : Math.Min(jitterMs, 10000f);
+            int safeRtt = rttMs > 0 ? Math.Min(rttMs, 60000) : 0;
 
             if (!adaptiveEnabled)
             {

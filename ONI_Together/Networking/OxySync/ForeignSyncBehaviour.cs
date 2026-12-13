@@ -181,33 +181,28 @@ namespace ONI_Together.Networking.OxySync
 
         public float SyncInterval => (float)(_syncIntervalField?.GetValue(_instance) ?? 0.5f);
 
+        private double _lastSyncTime;
+        private double _lastActiveSyncTime;
+
         public double LastSyncTime
         {
-            get
-            {
-                object raw = _lastSyncTimeField?.GetValue(_instance);
-                return raw != null ? Convert.ToDouble(raw) : 0.0;
-            }
+            get => _lastSyncTime;
             set
             {
-                if (_lastSyncTimeField == null) return;
-                object boxed = _lastSyncTimeField.FieldType == typeof(float) ? (object)(float)value : value;
-                _lastSyncTimeField.SetValue(_instance, boxed);
+                _lastSyncTime = value;
+                if (_lastSyncTimeField != null && _lastSyncTimeField.FieldType == typeof(double))
+                    _lastSyncTimeField.SetValue(_instance, value);
             }
         }
 
         public double LastActiveSyncTime
         {
-            get
-            {
-                object raw = _lastActiveSyncTimeField?.GetValue(_instance);
-                return raw != null ? Convert.ToDouble(raw) : 0.0;
-            }
+            get => _lastActiveSyncTime;
             set
             {
-                if (_lastActiveSyncTimeField == null) return;
-                object boxed = _lastActiveSyncTimeField.FieldType == typeof(float) ? (object)(float)value : value;
-                _lastActiveSyncTimeField.SetValue(_instance, boxed);
+                _lastActiveSyncTime = value;
+                if (_lastActiveSyncTimeField != null && _lastActiveSyncTimeField.FieldType == typeof(double))
+                    _lastActiveSyncTimeField.SetValue(_instance, value);
             }
         }
 

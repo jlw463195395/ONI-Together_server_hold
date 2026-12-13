@@ -356,7 +356,7 @@ namespace ONI_Together.Integrations
 					return;
 
 				if (MultiplayerSession.IsClient)
-					WorldStateSyncer.RecentLocalDigs.Mark(cellParam, Time.unscaledTime);
+					WorldStateSyncer.RecentLocalDigs.Mark(cellParam, Shared.Time.MonotonicClock.Seconds);
 
 				if (CommandClient.Routes)
 				{

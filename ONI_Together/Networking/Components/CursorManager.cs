@@ -107,7 +107,7 @@ namespace ONI_Together.Networking.Components
 
 			warnedNoPlayerController = false;
 
-			if (!MultiplayerSession.InActiveSession || !MultiplayerSession.LocalUserID.IsValid())
+			if (!MultiplayerSession.InActiveSession || !MultiplayerSession.LocalUserID.IsValid() || MultiplayerSession.IsDedicatedServer)
 			{
 				if (localAreaVisible)
 				{
@@ -345,7 +345,7 @@ namespace ONI_Together.Networking.Components
 
 		public void SendCursorPositionNow()
 		{
-			if (!Utils.IsInGame() || !MultiplayerSession.InActiveSession || !MultiplayerSession.LocalUserID.IsValid())
+			if (!Utils.IsInGame() || !MultiplayerSession.InActiveSession || !MultiplayerSession.LocalUserID.IsValid() || MultiplayerSession.IsDedicatedServer)
 				return;
 
 			SendCursorPosition();

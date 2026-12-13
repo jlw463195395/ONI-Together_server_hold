@@ -216,6 +216,8 @@ namespace Shared.Networking
                 {
                     if (parts[i].Length == 0 || parts[i].Length > 3)
                         return false;
+                    if (parts[i].Length > 1 && parts[i][0] == '0')
+                        return false;
                     if (!int.TryParse(parts[i], NumberStyles.None, CultureInfo.InvariantCulture, out int octet)
                         || octet < 0 || octet > 255)
                         return false;

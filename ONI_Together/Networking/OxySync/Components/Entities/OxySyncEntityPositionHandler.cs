@@ -245,6 +245,12 @@ namespace ONI_Together.Networking.OxySync.Components
 
         protected override bool ShouldRequestPosition()
         {
+            // Stationary pickupables and entities on frozen worlds intentionally suppress periodic host
+            // heartbeats to save bandwidth; do not spam resync RPCs for them.
+            if (SyncCategory == EntitySyncCategory.Pickupable)
+                return false;
+            if (WorldTimelineService.HasAnyPausedWorld && WorldTimelineService.IsGameObjectPaused(gameObject))
+                return false;
             if (MonotonicClock.Seconds - _lastAcceptedSnapshotTime <= STALE_THRESHOLD)
                 return false;
             if (!WorldStateSyncer.TryGetLocalViewport(out var viewport, 0))

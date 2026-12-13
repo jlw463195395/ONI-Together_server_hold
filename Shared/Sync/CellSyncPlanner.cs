@@ -234,6 +234,17 @@ namespace Shared.Sync
         /// <summary>The chunk map changed: the next <see cref="SetView"/> rebuilds the tiers even for the same view.</summary>
         public void InvalidateView() => _vWorld = int.MinValue + 1;
 
+        /// <summary>Marks every chunk belonging to <paramref name="worldId"/> due immediately so unfrozen worlds catch up on the next tick.</summary>
+        public void MarkWorldDueNow(int worldId, double now)
+        {
+            if (worldId < 0) return;
+            for (int chunk = 0; chunk < _map.Count; chunk++)
+            {
+                if (_map.Contains(chunk, worldId) && _nextDue[chunk] > now)
+                    _nextDue[chunk] = now;
+            }
+        }
+
         /// <summary>
         /// Sets the client's interest: the inclusive chunk rectangle of its viewport (x1 &lt; x0 for none) and its
         /// active world (negative = unknown; then the viewport alone is tier 0 and everything else tier 2).
@@ -276,8 +287,9 @@ namespace Shared.Sync
         /// <summary>
         /// Scans what is due now. <paramref name="intervals"/> are the three tier intervals in seconds (before the
         /// back-off); <paramref name="scan"/> scans one chunk and returns the bytes it queued for this client.
+        /// Optional <paramref name="isChunkPaused"/> skips frozen-world chunks without charging chunk budget or advancing their due timer.
         /// </summary>
-        public CellTickResult Run(double now, double[] intervals, ByteBudget budget, int maxChunks, Func<int, int> scan)
+        public CellTickResult Run(double now, double[] intervals, ByteBudget budget, int maxChunks, Func<int, int> scan, Func<int, bool>? isChunkPaused = null)
         {
             if (intervals == null || intervals.Length < 3) throw new ArgumentException("three tier intervals", nameof(intervals));
             var result = new CellTickResult();
@@ -293,6 +305,7 @@ namespace Shared.Sync
                 {
                     if (_cursor[t] >= list.Count) _cursor[t] = 0;
                     int chunk = list[_cursor[t]];
+                    if (isChunkPaused != null && isChunkPaused(chunk)) { _cursor[t]++; visited++; continue; }
                     if (_nextDue[chunk] > now) { _cursor[t]++; visited++; continue; }
                     if (result.Chunks >= maxChunks) { starved = true; break; }
                     if (!budget.CanSpend)

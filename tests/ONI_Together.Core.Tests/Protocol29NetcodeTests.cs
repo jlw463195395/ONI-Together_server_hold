@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using ONI_Together.ServerMode;
 using Shared.Networking;
 using Shared.Sync;
 using Shared.Time;
@@ -15,6 +16,8 @@ internal static class Protocol29NetcodeTests
         ("P29: OxySync 1024-slot wheel schedules and wraps cleanly at 64 Hz and 120 Hz", OxySyncWheel1024At64And120Hz),
         ("P29: EntitySyncRatePolicy assigns tiered 64/32/10/3/0 Hz intervals across visibility tiers", EntitySyncRatePolicyTiers),
         ("P29: Ghost-host SessionPlayerCounter excludes HostUserID from remote counts and dedicated visibility", GhostHostRemotePlayerExclusion),
+        ("P29: MoonoDedicatedBridge binds real DedicatedServerRuntime ABI and degrades safely on null/throwing runtimes", MoonoDedicatedBridgeAbiAndSafety),
+        ("P29: CellChunkScheduler skips paused worlds without charging budget and catches up immediately on unfreeze", CellChunkSchedulerFrozenWorldSkipAndUnfreeze),
     };
 
     private static void MonotonicClockPrecisionAndOverride()
@@ -89,9 +92,12 @@ internal static class Protocol29NetcodeTests
         long critterLan = AdaptiveInterpolationBuffer.ComputeBufferMs(critter32, jitterMs: 2f, rttMs: 5, adaptiveEnabled: true);
         AssertEqual(61L, critterLan);
 
-        // Defensive handling of negative / NaN / Infinity inputs
+        // Defensive handling of negative / NaN / Infinity / huge finite float overflow inputs
         AssertEqual(AdaptiveInterpolationBuffer.MinBufferMs,
             AdaptiveInterpolationBuffer.ComputeBufferMs(float.NaN, float.PositiveInfinity, -50, adaptiveEnabled: true));
+        AssertEqual(AdaptiveInterpolationBuffer.MaxBufferMs,
+            AdaptiveInterpolationBuffer.ComputeBufferMs(1e30f, 1e30f, int.MaxValue, adaptiveEnabled: true));
+        AssertTrue(AdaptiveInterpolationBuffer.ComputeBufferMs(1e30f, 1e30f, 100, adaptiveEnabled: false) >= AdaptiveInterpolationBuffer.LegacyMinBufferMs);
 
         // Legacy mode (adaptiveEnabled = false) keeps >= 150 ms floor
         long legacyMs = AdaptiveInterpolationBuffer.ComputeBufferMs(dupe64, jitterMs: 10f, rttMs: 5, adaptiveEnabled: false);
@@ -166,6 +172,13 @@ internal static class Protocol29NetcodeTests
         AssertTrue(bloatedBudget < cleanBudget);
         int rollbackBudget = bloatGov.ComputeBudget(baseBudget, activeRemotePlayers: 2, uploadCap, peerRttMs: 10, reliableQueueDepth: 0, nowSeconds: 50.0);
         AssertTrue(rollbackBudget >= minBudget && rollbackBudget <= baseBudget);
+
+        // NaN / Infinity timestamps on first or later calls must never poison AIMD state.
+        var nanGov = new AdaptiveBandwidthGovernor();
+        int nanFirst = nanGov.ComputeBudget(baseBudget, activeRemotePlayers: 2, uploadCap, peerRttMs: 10, reliableQueueDepth: 0, nowSeconds: double.NaN);
+        AssertEqual(baseBudget, nanFirst);
+        int afterNan = nanGov.ComputeBudget(baseBudget, activeRemotePlayers: 2, uploadCap, peerRttMs: 280, reliableQueueDepth: 48, nowSeconds: 1.0);
+        AssertTrue(afterNan < nanFirst);
     }
 
     private static void EndpointListParserValidation()
@@ -215,6 +228,7 @@ internal static class Protocol29NetcodeTests
         {
             "", "   ", ":7777", "192.168.0.1:0", "192.168.0.1:65536", "192.168.0.1:-1",
             "192.168.0.1:abc", "192.168.0.1:", "999.999.999.999:7777", "1.2.3:7777",
+            "010.0.0.1:7777", "192.168.01.1:7777",
             "http://home.example.com:7777", "bad host:7777", "user@host:7777",
             "[::1", "::1]", "-bad.example.com", "bad-.example.com", "a..b.com", "host/path:7777"
         };
@@ -297,6 +311,12 @@ internal static class Protocol29NetcodeTests
         // Frozen worlds: 0 Hz periodic (PositiveInfinity)
         AssertTrue(double.IsPositiveInfinity(EntitySyncRatePolicy.ComputeTransformInterval(EntitySyncCategory.Duplicant, EntityVisibilityTier.FrozenWorld, 0.033f, highTick64Enabled: true)));
         AssertTrue(double.IsPositiveInfinity(EntitySyncRatePolicy.ComputeTransformInterval(EntitySyncCategory.Critter, EntityVisibilityTier.FrozenWorld, 0.05f, highTick64Enabled: true)));
+
+        // Listen server (highTick64Enabled = false) preserves legacy 30 Hz dupe / 20 Hz critter rates
+        // even when the component's Spawn SyncInterval was initialized for 64/32 Hz client buffering.
+        AssertNear(0.033, EntitySyncRatePolicy.ComputeTransformInterval(EntitySyncCategory.Duplicant, EntityVisibilityTier.ActiveViewport, 1f / 64f, highTick64Enabled: false), 1e-6);
+        AssertNear(0.05, EntitySyncRatePolicy.ComputeTransformInterval(EntitySyncCategory.Critter, EntityVisibilityTier.ActiveViewport, 1f / 32f, highTick64Enabled: false), 1e-6);
+        AssertNear(0.05, EntitySyncRatePolicy.ComputeTransformInterval(EntitySyncCategory.Pickupable, EntityVisibilityTier.ActiveViewport, 1f / 32f, highTick64Enabled: false), 1e-6);
     }
 
     private static void GhostHostRemotePlayerExclusion()
@@ -324,6 +344,216 @@ internal static class Protocol29NetcodeTests
         AssertEqual(0, SessionPlayerCounter.CountRemotePlayers(Array.Empty<ulong>(), hostUserId: 1UL));
         AssertEqual(0, SessionPlayerCounter.CountRemotePlayers(null, hostUserId: 1UL));
         AssertFalse(SessionPlayerCounter.HasRemotePlayers(null, hostUserId: 1UL));
+    }
+
+    // Mirrors the exact public ABI of OniMoono.Engine.DedicatedServerRuntime.
+    private static class FakeMoonoRuntime
+    {
+        public static bool IsDedicatedServer { get; set; }
+        public static bool SkipCanvasBuild { get; set; }
+        public static bool SkipCanvasUpdate { get; set; }
+        public static bool SupportsMemorySnapshot { get; set; }
+        public static int WakeCount;
+        public static int CompleteShutdownCount;
+        public static int BeginSnapshotCount;
+        public static int EndSnapshotCount;
+        public static int WaitAllCount;
+        public static System.Action? RegisteredShutdown;
+        public static byte[]? PendingHeader;
+        public static byte[]? PendingBody;
+        public static int PendingBodyLength;
+
+        public static void Reset()
+        {
+            IsDedicatedServer = false;
+            SkipCanvasBuild = false;
+            SkipCanvasUpdate = false;
+            SupportsMemorySnapshot = false;
+            WakeCount = CompleteShutdownCount = BeginSnapshotCount = EndSnapshotCount = WaitAllCount = 0;
+            RegisteredShutdown = null;
+            PendingHeader = null;
+            PendingBody = null;
+            PendingBodyLength = 0;
+        }
+
+        public static void WakeFrameSleep() => WakeCount++;
+        public static void RegisterShutdownCallback(System.Action onShutdownRequested) => RegisteredShutdown = onShutdownRequested;
+        public static void CompleteShutdown() => CompleteShutdownCount++;
+        public static void BeginMemorySnapshot() => BeginSnapshotCount++;
+        public static bool TryTakeMemorySnapshot(out byte[]? header, out byte[]? uncompressedBody, out int bodyLength)
+        {
+            if (PendingHeader == null || PendingBody == null)
+            {
+                header = null;
+                uncompressedBody = null;
+                bodyLength = 0;
+                return false;
+            }
+            header = PendingHeader;
+            uncompressedBody = PendingBody;
+            bodyLength = PendingBodyLength;
+            PendingHeader = null;
+            PendingBody = null;
+            PendingBodyLength = 0;
+            return true;
+        }
+        public static void EndMemorySnapshot() => EndSnapshotCount++;
+        public static byte[] CompressMemorySnapshot(byte[] header, byte[] uncompressedBody, int bodyLength)
+        {
+            byte[] outBuf = new byte[header.Length + bodyLength];
+            Buffer.BlockCopy(header, 0, outBuf, 0, header.Length);
+            Buffer.BlockCopy(uncompressedBody, 0, outBuf, header.Length, bodyLength);
+            return outBuf;
+        }
+        public static void WaitAllBackgroundSaves() => WaitAllCount++;
+    }
+
+    private static class ThrowingMoonoRuntime
+    {
+        public static bool IsDedicatedServer => throw new InvalidOperationException("boom");
+        public static bool SkipCanvasBuild { get => false; set => throw new InvalidOperationException("boom"); }
+        public static bool SkipCanvasUpdate { get => false; set => throw new InvalidOperationException("boom"); }
+        public static bool SupportsMemorySnapshot => throw new InvalidOperationException("boom");
+        public static void WakeFrameSleep() => throw new InvalidOperationException("boom");
+        public static void RegisterShutdownCallback(System.Action cb) => throw new InvalidOperationException("boom");
+        public static void CompleteShutdown() => throw new InvalidOperationException("boom");
+        public static void BeginMemorySnapshot() => throw new InvalidOperationException("boom");
+        public static bool TryTakeMemorySnapshot(out byte[]? h, out byte[]? b, out int len) => throw new InvalidOperationException("boom");
+        public static void EndMemorySnapshot() => throw new InvalidOperationException("boom");
+        public static byte[] CompressMemorySnapshot(byte[] h, byte[] b, int len) => throw new InvalidOperationException("boom");
+        public static void WaitAllBackgroundSaves() => throw new InvalidOperationException("boom");
+    }
+
+    private static void MoonoDedicatedBridgeAbiAndSafety()
+    {
+        try
+        {
+            // 1. Vanilla / stock runtime (no DedicatedServerRuntime type): all calls safe no-ops.
+            MoonoDedicatedBridge.BindForTest(null);
+            AssertFalse(MoonoDedicatedBridge.IsDedicatedEngine);
+            AssertFalse(MoonoDedicatedBridge.SupportsMemorySnapshot);
+            MoonoDedicatedBridge.WakeFrameSleep();
+            MoonoDedicatedBridge.SetSkipCanvasBuild(true);
+            MoonoDedicatedBridge.SetSkipCanvasUpdate(true);
+            MoonoDedicatedBridge.RegisterShutdownCallback(() => { });
+            MoonoDedicatedBridge.CompleteShutdown();
+            MoonoDedicatedBridge.BeginMemorySnapshot();
+            AssertFalse(MoonoDedicatedBridge.TryTakeMemorySnapshot(out var h0, out var b0, out int l0));
+            AssertTrue(h0 == null && b0 == null && l0 == 0);
+            MoonoDedicatedBridge.EndMemorySnapshot();
+            AssertTrue(MoonoDedicatedBridge.CompressMemorySnapshot(new byte[1], new byte[1], 1) == null);
+            MoonoDedicatedBridge.WaitAllBackgroundSaves();
+
+            // 2. Real OniMoono.Engine.DedicatedServerRuntime ABI (`IsDedicatedServer`, `SkipCanvasBuild/Update`, etc.).
+            FakeMoonoRuntime.Reset();
+            FakeMoonoRuntime.IsDedicatedServer = true;
+            FakeMoonoRuntime.SupportsMemorySnapshot = true;
+            MoonoDedicatedBridge.BindForTest(typeof(FakeMoonoRuntime));
+
+            AssertTrue(MoonoDedicatedBridge.IsDedicatedEngine);
+            AssertTrue(MoonoDedicatedBridge.SupportsMemorySnapshot);
+
+            MoonoDedicatedBridge.WakeFrameSleep();
+            MoonoDedicatedBridge.WakeFrameSleep();
+            AssertEqual(2, FakeMoonoRuntime.WakeCount);
+
+            MoonoDedicatedBridge.SetSkipCanvasBuild(true);
+            MoonoDedicatedBridge.SetSkipCanvasUpdate(true);
+            AssertTrue(FakeMoonoRuntime.SkipCanvasBuild);
+            AssertTrue(FakeMoonoRuntime.SkipCanvasUpdate);
+
+            bool shutdownFired = false;
+            MoonoDedicatedBridge.RegisterShutdownCallback(() => shutdownFired = true);
+            AssertTrue(FakeMoonoRuntime.RegisteredShutdown != null);
+            FakeMoonoRuntime.RegisteredShutdown!();
+            AssertTrue(shutdownFired);
+
+            MoonoDedicatedBridge.CompleteShutdown();
+            AssertEqual(1, FakeMoonoRuntime.CompleteShutdownCount);
+
+            MoonoDedicatedBridge.BeginMemorySnapshot();
+            AssertEqual(1, FakeMoonoRuntime.BeginSnapshotCount);
+            AssertFalse(MoonoDedicatedBridge.TryTakeMemorySnapshot(out _, out _, out _));
+
+            FakeMoonoRuntime.PendingHeader = new byte[] { 1, 2 };
+            FakeMoonoRuntime.PendingBody = new byte[] { 3, 4, 5, 99 };
+            FakeMoonoRuntime.PendingBodyLength = 3;
+            AssertTrue(MoonoDedicatedBridge.TryTakeMemorySnapshot(out var hdr, out var body, out int len));
+            AssertTrue(hdr != null && body != null);
+            AssertEqual(2, hdr!.Length);
+            AssertEqual(3, len);
+
+            byte[]? compressed = MoonoDedicatedBridge.CompressMemorySnapshot(hdr, body, len);
+            AssertTrue(compressed != null);
+            AssertEqual(5, compressed!.Length);
+            AssertEqual((byte)1, compressed[0]);
+            AssertEqual((byte)5, compressed[4]);
+
+            MoonoDedicatedBridge.EndMemorySnapshot();
+            AssertEqual(1, FakeMoonoRuntime.EndSnapshotCount);
+            MoonoDedicatedBridge.WaitAllBackgroundSaves();
+            AssertEqual(1, FakeMoonoRuntime.WaitAllCount);
+
+            // 3. Throwing runtime: zero-throw guarantee on every single member.
+            MoonoDedicatedBridge.BindForTest(typeof(ThrowingMoonoRuntime));
+            AssertFalse(MoonoDedicatedBridge.IsDedicatedEngine);
+            AssertFalse(MoonoDedicatedBridge.SupportsMemorySnapshot);
+            MoonoDedicatedBridge.WakeFrameSleep();
+            MoonoDedicatedBridge.SetSkipCanvasBuild(true);
+            MoonoDedicatedBridge.SetSkipCanvasUpdate(true);
+            MoonoDedicatedBridge.RegisterShutdownCallback(() => { });
+            MoonoDedicatedBridge.CompleteShutdown();
+            MoonoDedicatedBridge.BeginMemorySnapshot();
+            AssertFalse(MoonoDedicatedBridge.TryTakeMemorySnapshot(out _, out _, out _));
+            MoonoDedicatedBridge.EndMemorySnapshot();
+            AssertTrue(MoonoDedicatedBridge.CompressMemorySnapshot(new byte[1], new byte[1], 1) == null);
+            MoonoDedicatedBridge.WaitAllBackgroundSaves();
+        }
+        finally
+        {
+            MoonoDedicatedBridge.ResetForTest();
+        }
+    }
+
+    private static void CellChunkSchedulerFrozenWorldSkipAndUnfreeze()
+    {
+        // Grid 32x16 = 2 chunks: chunk 0 in world 0 (active), chunk 1 in world 1 (paused -> unfrozen).
+        var map = new ChunkWorldMap(32, 16);
+        map.AddCell(0, world: 0);
+        map.AddCell(16, world: 1);
+
+        double now = 100.0;
+        var scheduler = new CellChunkScheduler(map, now);
+        var budget = new ByteBudget(64 * 1024, 0.5, now);
+        double[] intervals = { 0.1, 0.35, 5.0 };
+
+        // Viewer watches world 0, viewport covers chunk 0 only; chunk 1 is OtherWorld (5.0 s interval).
+        scheduler.SetView(0, 0, 0, 0, activeWorld: 0, now);
+
+        // First tick with world 1 paused: chunk 0 scans, chunk 1 is skipped without charging Chunks or advancing its _nextDue.
+        var scanned = new List<int>();
+        var r1 = scheduler.Run(now, intervals, budget, maxChunks: 1, chunk => { scanned.Add(chunk); return 100; },
+            isChunkPaused: c => map.PrimaryWorld(c) == 1);
+        AssertEqual(1, r1.Chunks);
+        AssertEqual(1, scanned.Count);
+        AssertEqual(0, scanned[0]);
+        AssertFalse(r1.Starved2); // paused chunk must NOT trigger starvation backoff!
+
+        // Advance past chunk 0 interval while world 1 stays paused, then simulate a world-1 unfreeze after a pushed due time.
+        now += 0.2;
+        var r2 = scheduler.Run(now, intervals, budget, maxChunks: 10, chunk => { scanned.Add(chunk); return 50; },
+            isChunkPaused: null);
+        AssertTrue(scanned.Contains(1));
+        AssertTrue(scheduler.NextDue(1) > now + 4.0); // chunk 1 is now scheduled ~5s in the future
+
+        // Calling MarkWorldDueNow(1, now) immediately makes chunk 1 due on the very next tick!
+        scanned.Clear();
+        now += 0.05;
+        scheduler.MarkWorldDueNow(worldId: 1, now);
+        var r3 = scheduler.Run(now, intervals, budget, maxChunks: 10, chunk => { scanned.Add(chunk); return 50; },
+            isChunkPaused: null);
+        AssertTrue(scanned.Contains(1));
+        AssertEqual(1, r3.Tier2);
     }
 
     private static void AssertEqual<T>(T expected, T actual) where T : notnull

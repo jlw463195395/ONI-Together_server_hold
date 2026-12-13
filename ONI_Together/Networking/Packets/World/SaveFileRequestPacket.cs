@@ -96,12 +96,18 @@ namespace ONI_Together.Networking.Packets.World
 
 			try
 			{
-				// Release any abandoned TCP pending buffer immediately when client falls back to UDP.
-				GetTcpTransferServer()?.CancelTransfer(requester);
-
-				string name = SaveHelper.WorldName;
-				byte[] data = SaveHelper.GetWorldSave(requester);
-				string fileName = name + ".sav";
+				// Reuse the already-captured pending TCP save buffer when available instead of
+				// triggering a second full-world save freeze; fall back to a fresh save otherwise.
+				string fileName = null;
+				byte[] data = null;
+				var tcpServer = GetTcpTransferServer();
+				if (tcpServer == null || !tcpServer.TryTakePendingTransfer(requester, out fileName, out data))
+				{
+					tcpServer?.CancelTransfer(requester);
+					string name = SaveHelper.WorldName;
+					data = SaveHelper.GetWorldSave(requester);
+					fileName = name + ".sav";
+				}
 
 				DebugConsole.Log($"[SaveFileRequest] Starting UDP fallback transfer for '{fileName}' to {requester}");
 				CoroutineRunner.RunOne(StreamChunks(data, fileName, requester));
