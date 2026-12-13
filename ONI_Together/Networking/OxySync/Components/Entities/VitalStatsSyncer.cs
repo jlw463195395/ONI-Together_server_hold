@@ -157,6 +157,8 @@ namespace ONI_Together.Networking.OxySync.Components
                 string key = reader.ReadString();
                 float value = reader.ReadSingle();
                 amounts.SetValue(key, value);
+                if (MultiplayerSession.IsClient && key == "BionicOxygenTank")
+                    SyncBionicOxygenTankStorage(identity, value);
             }
 
             if (identity.TryGetComponent<PrimaryElement>(out var element))
@@ -174,6 +176,45 @@ namespace ONI_Together.Networking.OxySync.Components
                 {
                     element.ModifyDiseaseCount(targetDiseaseCount - currentDiseaseCount, "MP-Mod.SyncedDisease");
                 }
+            }
+        }
+        private static void SyncBionicOxygenTankStorage(NetworkIdentity identity, float targetMass)
+        {
+            var smi = identity.GetSMI<BionicOxygenTankMonitor.Instance>();
+            var storage = smi?.storage;
+            if (storage == null)
+                return;
+
+            float clamped = (float.IsNaN(targetMass) || float.IsInfinity(targetMass))
+                ? 0f
+                : Mathf.Clamp(targetMass, 0f, storage.capacityKg);
+            float current = storage.GetMassAvailable(GameTags.Breathable);
+            if (Mathf.Abs(current - clamped) < 0.05f)
+                return;
+
+            if (clamped <= 0.001f)
+            {
+                if (current > 0f)
+                    storage.ConsumeIgnoringDisease(GameTags.Breathable, current);
+                return;
+            }
+
+            var existing = storage.FindFirstWithMass(GameTags.Breathable, 0f);
+            if (existing != null)
+            {
+                existing.Mass = clamped;
+                storage.Trigger((int)GameHashes.OnStorageChange, existing.gameObject);
+                return;
+            }
+
+            ONI_Together.Patches.World.PickupablePatches.SuppressClientIdentityDepth++;
+            try
+            {
+                storage.AddGasChunk(SimHashes.Oxygen, clamped, BionicOxygenTankMonitor.INITIAL_OXYGEN_TEMP, byte.MaxValue, 0, keep_zero_mass: false, do_disease_transfer: false);
+            }
+            finally
+            {
+                ONI_Together.Patches.World.PickupablePatches.SuppressClientIdentityDepth--;
             }
         }
     }

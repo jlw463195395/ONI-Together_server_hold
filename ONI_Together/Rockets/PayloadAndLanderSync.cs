@@ -65,7 +65,6 @@ namespace ONI_Together.Rockets
 
 		private bool askedHost;
 		private bool routeTaken;
-		private bool fromHost;
 		private (AxialI from, AxialI to, bool launched, float takeoffVelocity)? hostRoute;
 		private byte[] appliedContents;
 		private bool changed = true;
@@ -76,9 +75,8 @@ namespace ONI_Together.Rockets
 		public override void OnPrefabInit()
 		{
 			base.OnPrefabInit();
-			if (!MultiplayerSession.IsClient || !SpawnPrefabPacket.ProcessingIncoming)
+			if (!MultiplayerSession.IsClient)
 				return;
-			fromHost = true;
 			if (pickupable != null && !Grid.IsValidCell(Grid.PosToCell(transform.GetPosition())))
 				pickupable.deleteOffGrid = false;
 		}
@@ -91,6 +89,8 @@ namespace ONI_Together.Rockets
 			var identity = gameObject.AddOrGet<NetworkIdentity>();
 			if (identity.NetId == 0)
 				identity.RegisterIdentity();
+			if (MultiplayerSession.IsClient && pickupable != null && !Grid.IsValidCell(Grid.PosToCell(transform.GetPosition())))
+				pickupable.deleteOffGrid = false;
 			InterestGroup = -1;
 			base.OnSpawn();
 			if (storage != null)
@@ -183,6 +183,7 @@ namespace ONI_Together.Rockets
 				_fromQ = route.from.q;
 				_toR = route.to.r;
 				_toQ = route.to.q;
+				_landX = -1f;
 			}
 
 			if (entity != null && (smi.IsInsideState(smi.sm.takeoff) || smi.IsInsideState(smi.sm.travel)))
@@ -194,6 +195,14 @@ namespace ONI_Together.Rockets
 			{
 				if (_landX < 0f && smi.IsInsideState(smi.sm.landing))
 					_landX = transform.GetPosition().x;
+				if (smi.IsInsideState(smi.sm.grounded))
+				{
+					_launched = false;
+					_fromR = PayloadRouteRules.NoHex;
+					_fromQ = PayloadRouteRules.NoHex;
+					_toR = PayloadRouteRules.NoHex;
+					_toQ = PayloadRouteRules.NoHex;
+				}
 				_hexR = PayloadRouteRules.NoHex;
 				_hexQ = PayloadRouteRules.NoHex;
 			}
@@ -209,7 +218,8 @@ namespace ONI_Together.Rockets
 
 		private void Follow(RailGunPayload.StatesInstance smi)
 		{
-			if (fromHost && !routeTaken && PayloadRouteRules.HasValidHex(_toR, _toQ) && smi.IsInsideState(smi.sm.grounded))
+			bool isGrounded = smi.IsInsideState(smi.sm.grounded);
+			if (PayloadRouteRules.ShouldClientStartRoute(routeTaken, _toR, _toQ, _landX, isGrounded))
 			{
 				routeTaken = true;
 				var from = new AxialI(_fromR, _fromQ);
@@ -223,6 +233,10 @@ namespace ONI_Together.Rockets
 				{
 					smi.Travel(from, to);
 				}
+			}
+			else if (isGrounded && !PayloadRouteRules.HasValidHex(_toR, _toQ))
+			{
+				routeTaken = false;
 			}
 
 			if (entity != null && smi.IsInsideState(smi.sm.travel))
@@ -511,6 +525,11 @@ namespace ONI_Together.Rockets
 				return;
 
 			var go = Util.KInstantiate(prefabGo, transform.GetPosition());
+			if (go.TryGetComponent<Pickupable>(out var pickup) && pickup != null
+				&& !Grid.IsValidCell(Grid.PosToCell(transform.GetPosition())))
+			{
+				pickup.deleteOffGrid = false;
+			}
 			var identity = go.AddOrGet<NetworkIdentity>();
 			identity.NetId = netId;
 			if (element != SimHashes.Void && go.TryGetComponent<PrimaryElement>(out var pe) && pe != null)

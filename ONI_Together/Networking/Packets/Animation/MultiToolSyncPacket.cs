@@ -39,7 +39,7 @@ namespace ONI_Together.Networking.Packets.Animation
 			writer.Write(WorkerNetId);
 			writer.Write(WorkableNetId);
 			writer.Write(HitEffectPrefabId ?? string.Empty);
-			writer.Write(Context.hash);
+			writer.Write(Context.HashValue);
 			writer.Write(WorkerPosition);
 			writer.Write(TargetPoint);
 			writer.Write(FacingLeft);

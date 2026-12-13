@@ -64,5 +64,13 @@ internal static class Protocol30Wave4Tests
 			throw new System.Exception("Sub-tolerance X diff must not snap");
 		if (!PayloadRouteRules.ShouldSnapLandX(10.0f, 12.5f))
 			throw new System.Exception("Diverged X must snap to host land X");
+		if (!PayloadRouteRules.ShouldClientStartRoute(routeTaken: false, toR: 1, toQ: -2, hostLandX: -1f, isGrounded: true))
+			throw new System.Exception("Grounded client payload with active host route must launch regardless of spawn path");
+		if (PayloadRouteRules.ShouldClientStartRoute(routeTaken: false, toR: 1, toQ: -2, hostLandX: 42.5f, isGrounded: true))
+			throw new System.Exception("Already-landed payload with hostLandX >= 0 must not re-launch on hot-join");
+		if (PayloadRouteRules.ShouldClientStartRoute(routeTaken: false, toR: PayloadRouteRules.NoHex, toQ: 0, hostLandX: -1f, isGrounded: true))
+			throw new System.Exception("Payload with cleared NoHex must not launch");
+		if (PayloadRouteRules.ShouldClientStartRoute(routeTaken: false, toR: 1, toQ: -2, hostLandX: -1f, isGrounded: false))
+			throw new System.Exception("Non-grounded payload must not restart route");
 	}
 }

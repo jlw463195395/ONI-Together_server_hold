@@ -104,5 +104,17 @@ namespace Shared.Rockets
 				return false;
 			return Math.Abs(currentX - hostLandX) > LandXSnapTolerance;
 		}
+
+		/// <summary>
+		/// True when a grounded client payload should begin an active host-directed launch/travel route.
+		/// Works identically for live-spawned and save-loaded payloads while ignoring already-landed payloads.
+		/// </summary>
+		public static bool ShouldClientStartRoute(bool routeTaken, int toR, int toQ, float hostLandX, bool isGrounded)
+		{
+			return !routeTaken
+				&& isGrounded
+				&& HasValidHex(toR, toQ)
+				&& (hostLandX < 0f || float.IsNaN(hostLandX));
+		}
 	}
 }

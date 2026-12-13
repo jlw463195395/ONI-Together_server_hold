@@ -707,18 +707,31 @@ namespace ONI_Together.Patches.World
 			private static bool Prefix() => !IsClientInSession();
 		}
 
-		[HarmonyPatch]
-		internal static class Rottable_SpoiledEnter_ClientPatch
+		[HarmonyPatch(typeof(Rottable), nameof(Rottable.InitializeStates))]
+		internal static class Rottable_InitializeStates_ClientPatch
 		{
-			private static IEnumerable<MethodBase> TargetMethods()
+			private static void Postfix(Rottable __instance)
 			{
-				var nested = typeof(Rottable).GetNestedType("<>c", BindingFlags.NonPublic);
-				if (nested == null) yield break;
-				var m = AccessTools.Method(nested, "<InitializeStates>b__10_8", new[] { typeof(Rottable.Instance) });
-				if (m != null) yield return m;
-			}
+				var actions = __instance?.Spoiled?.enterActions;
+				if (actions == null)
+					return;
 
-			private static bool Prefix() => !IsClientInSession();
+				for (int i = 0; i < actions.Count; i++)
+				{
+					var action = actions[i];
+					if (action.callback is StateMachine<Rottable, Rottable.Instance, IStateMachineTarget, Rottable.Def>.State.Callback original)
+					{
+						var cb = original;
+						action.callback = (StateMachine<Rottable, Rottable.Instance, IStateMachineTarget, Rottable.Def>.State.Callback)(smi =>
+						{
+							if (IsClientInSession())
+								return;
+							cb(smi);
+						});
+						actions[i] = action;
+					}
+				}
+			}
 		}
 
 		[HarmonyPatch(typeof(AgeMonitor), "Die", new[] { typeof(AgeMonitor.Instance) })]

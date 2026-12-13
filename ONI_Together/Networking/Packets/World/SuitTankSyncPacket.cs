@@ -139,7 +139,15 @@ namespace ONI_Together.Networking.Packets.World
 			float temp = suitTank.TryGetComponent<PrimaryElement>(out var pe) && pe != null && pe.Temperature > 0f
 				? pe.Temperature
 				: 293.15f;
-			storage.AddGasChunk(simElem, targetMass, temp, byte.MaxValue, 0, keep_zero_mass: false, do_disease_transfer: false);
+			ONI_Together.Patches.World.PickupablePatches.SuppressClientIdentityDepth++;
+			try
+			{
+				storage.AddGasChunk(simElem, targetMass, temp, byte.MaxValue, 0, keep_zero_mass: false, do_disease_transfer: false);
+			}
+			finally
+			{
+				ONI_Together.Patches.World.PickupablePatches.SuppressClientIdentityDepth--;
+			}
 		}
 	}
 

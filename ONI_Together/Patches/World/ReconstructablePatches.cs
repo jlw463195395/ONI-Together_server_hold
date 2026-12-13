@@ -108,9 +108,23 @@ namespace ONI_Together.Patches.World
 		}
 
 		/// <summary>
+		/// Never schedule local reconstruction closures on clients; host broadcasts the replacement site
+		/// via <see cref="BuildPacket"/> once <c>BuildingDef.TryPlace</c> succeeds on the next tick.
+		/// </summary>
+		[HarmonyPatch(typeof(Reconstructable), nameof(Reconstructable.TryCommenceReconstruct))]
+		internal static class Reconstructable_TryCommenceReconstruct_ClientGuard
+		{
+			static bool Prefix()
+			{
+				return !MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient;
+			}
+		}
+
+		/// <summary>
 		/// <c>Reconstructable.TryCommenceReconstruct</c> schedules a next-frame closure that calls
-		/// <c>BuildingDef.TryPlace</c> directly (bypassing <c>BuildToolPatch</c>). Block local placement on
-		/// clients and broadcast a <see cref="BuildPacket"/> from the host once the replacement site is placed.
+		/// <c>BuildingDef.TryPlace</c> directly (bypassing <c>BuildToolPatch</c>). Match the closure
+		/// dynamically by prefix rather than hardcoding lambda index <c>b__0</c>, and broadcast a
+		/// <see cref="BuildPacket"/> from the host once the replacement site is placed.
 		/// </summary>
 		[HarmonyPatch]
 		internal static class Reconstructable_TryCommenceReconstructClosure_Patch
@@ -124,14 +138,25 @@ namespace ONI_Together.Patches.World
 			{
 				foreach (var nested in typeof(Reconstructable).GetNestedTypes(BindingFlags.NonPublic))
 				{
-					var m = AccessTools.Method(nested, "<TryCommenceReconstruct>b__0", new[] { typeof(object) });
-					if (m != null)
+					var thisField = AccessTools.Field(nested, "<>4__this");
+					var posField = AccessTools.Field(nested, "position");
+					if (thisField == null || posField == null)
+						continue;
+
+					foreach (var m in nested.GetMethods(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.DeclaredOnly))
 					{
-						_thisField = AccessTools.Field(nested, "<>4__this");
-						_positionField = AccessTools.Field(nested, "position");
-						_orientationField = AccessTools.Field(nested, "orientation");
-						_facadeField = AccessTools.Field(nested, "facadeID");
-						yield return m;
+						var parms = m.GetParameters();
+						if (m.Name.StartsWith("<TryCommenceReconstruct>", System.StringComparison.Ordinal)
+							&& parms.Length == 1
+							&& parms[0].ParameterType == typeof(object))
+						{
+							_thisField = thisField;
+							_positionField = posField;
+							_orientationField = AccessTools.Field(nested, "orientation");
+							_facadeField = AccessTools.Field(nested, "facadeID");
+							yield return m;
+							yield break;
+						}
 					}
 				}
 			}

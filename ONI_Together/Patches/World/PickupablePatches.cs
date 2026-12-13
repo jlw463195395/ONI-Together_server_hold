@@ -17,6 +17,12 @@ namespace ONI_Together.Patches.World
         public static int SuppressSpawnBroadcastDepth;
 
         /// <summary>
+        /// Depth counter for client-side mirrored internal gas/oxygen chunks (suit tanks, bionic oxygen tanks)
+        /// so <see cref="PickupableOnSpawnPatch"/> does not attach bogus client-local <see cref="NetworkIdentity"/>s.
+        /// </summary>
+        public static int SuppressClientIdentityDepth;
+
+        /// <summary>
         /// True when <paramref name="go"/> is a raw element resource chunk — either solid ore (<see cref="ElementChunk"/>)
         /// or a bottled liquid/gas (<see cref="SubstanceChunk"/>). Both are sibling KMonoBehaviours in ONI.
         /// </summary>
@@ -53,6 +59,9 @@ namespace ONI_Together.Patches.World
                     // Skip if already in container/storage BEFORE attaching/registering a NetworkIdentity
                     // (StorageStorePatch handles real-time stored item replication with StorageIndex).
                     if (__instance.storage != null)
+                        return;
+
+                    if (MultiplayerSession.IsClient && SuppressClientIdentityDepth > 0)
                         return;
 
                     var identity = __instance.gameObject.GetNetIdentity();

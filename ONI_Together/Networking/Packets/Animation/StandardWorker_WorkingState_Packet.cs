@@ -101,8 +101,10 @@ namespace ONI_Together.Networking.Packets.Animation
 		internal static string[] ReadAnims(BinaryReader reader)
 		{
 			int count = reader.ReadInt32();
-			if (count <= 0 || count > 64)
+			if (count == 0)
 				return null;
+			if (count < 0 || count > 64)
+				throw new InvalidDataException($"[StandardWorker_WorkingState_Packet] Invalid anim count: {count}");
 			var anims = new string[count];
 			for (int i = 0; i < count; i++)
 				anims[i] = reader.ReadString();
