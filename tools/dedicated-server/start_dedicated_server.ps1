@@ -70,16 +70,27 @@ New-Item -ItemType Directory -Path $logDir -Force | Out-Null
 
 $script:CurrentProc = $null
 
-# Compiled C# Ctrl+C handler so Console.CancelKeyPress never fails with "no Runspace available on this thread".
+# Compiled C# Ctrl+C handler compatible with both Windows PowerShell 5.1 and PowerShell 7+.
 if (-not ("OniWatchdogSignal" -as [type])) {
     Add-Type -TypeDefinition @"
 using System;
 using System.Threading;
 public static class OniWatchdogSignal {
     private static int _stop;
+    private static int _installed;
     public static bool StopRequested { get { return Volatile.Read(ref _stop) != 0; } }
     public static void Reset() { Volatile.Write(ref _stop, 0); }
-    public static void Handler(object sender, ConsoleCancelEventArgs e) {
+    public static void Install() {
+        if (Interlocked.Exchange(ref _installed, 1) == 0) {
+            try { Console.CancelKeyPress += Handler; } catch { }
+        }
+    }
+    public static void Uninstall() {
+        if (Interlocked.Exchange(ref _installed, 0) != 0) {
+            try { Console.CancelKeyPress -= Handler; } catch { }
+        }
+    }
+    private static void Handler(object sender, ConsoleCancelEventArgs e) {
         e.Cancel = true;
         Volatile.Write(ref _stop, 1);
     }
@@ -131,8 +142,7 @@ function Send-GracefulStopCommand {
     }
 }
 
-$cancelHandler = [System.ConsoleCancelEventHandler][OniWatchdogSignal]::Handler
-[Console]::add_CancelKeyPress($cancelHandler)
+[OniWatchdogSignal]::Install()
 
 $backoff = [Math]::Max(1, $InitialBackoffSec)
 
@@ -169,6 +179,8 @@ try {
             -RedirectStandardOutput $stdoutLog `
             -RedirectStandardError $stderrLog `
             -PassThru
+        # Touching .Handle forces Windows PowerShell 5.1 to retain the native handle so .ExitCode is populated after exit.
+        try { $null = $proc.Handle } catch {}
         $script:CurrentProc = $proc
         Write-WatchdogLog "Server started (PID=$($proc.Id)). Press Ctrl+C for graceful save & shutdown."
 
@@ -208,9 +220,11 @@ try {
             break
         }
 
+        try { $proc.WaitForExit() } catch {}
+        try { $proc.Refresh() } catch {}
         $ranSeconds = ((Get-Date) - $startedAt).TotalSeconds
         $ranRounded = [Math]::Round($ranSeconds)
-        $exitCode = if ($proc.HasExited) { $proc.ExitCode } else { -1 }
+        $exitCode = if ($proc.HasExited -and $null -ne $proc.ExitCode) { [int]$proc.ExitCode } else { -1 }
 
         if (-not $hangDetected -and $exitCode -eq 0 -and (Test-Path -LiteralPath $statusFile)) {
             try {
@@ -241,6 +255,6 @@ finally {
     if ($null -ne $script:CurrentProc -and -not $script:CurrentProc.HasExited) {
         Send-GracefulStopCommand -Proc $script:CurrentProc
     }
-    [Console]::remove_CancelKeyPress($cancelHandler)
+    [OniWatchdogSignal]::Uninstall()
     Write-WatchdogLog "Watchdog terminated."
 }
