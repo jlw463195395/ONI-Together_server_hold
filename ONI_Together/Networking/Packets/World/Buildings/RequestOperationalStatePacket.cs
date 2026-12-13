@@ -62,19 +62,28 @@ namespace ONI_Together.Networking.Packets.World.Buildings
 			writer.Write(Requester);
 		}
 
-		private void SendAllToRequester()
+		internal static void SendAllToPlayer(ulong playerId)
 		{
 			using var _ = Profiler.Scope();
 
-			if (!MultiplayerSession.ConnectedPlayers.TryGetValue(Requester, out var player) || player.Connection == null)
+			if (!MultiplayerSession.IsHostInSession)
+				return;
+			if (!MultiplayerSession.ConnectedPlayers.TryGetValue(playerId, out var player) || player?.Connection == null)
 				return;
 
 			foreach (var operational in UnityEngine.Object.FindObjectsByType<Operational>(FindObjectsSortMode.None))
 			{
+				if (operational == null || operational.IsNullOrDestroyed())
+					continue;
 				var state = new OperationalStatePacket(operational);
 				if (state.NetId != 0)
 					PacketSender.SendToConnection(player.Connection, state);
 			}
+		}
+
+		private void SendAllToRequester()
+		{
+			SendAllToPlayer(Requester);
 		}
 
 		public void OnDispatched()

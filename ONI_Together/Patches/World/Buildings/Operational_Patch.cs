@@ -8,6 +8,7 @@ using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
 using Shared.Profiling;
+using Shared.Sync;
 
 namespace ONI_Together.Patches.World.Buildings
 {
@@ -111,6 +112,50 @@ namespace ONI_Together.Patches.World.Buildings
 
 
 		/// <summary>
+		/// Clients suppress local UpdateOperational / UpdateFunctional / SetActive recomputation so local
+		/// EnergyConsumer / RequireInputs flags cannot trigger 5Hz OperationalChanged event storms against
+		/// host-authoritative state. All client operational transitions flow solely through OperationalStatePacket.
+		/// </summary>
+		[HarmonyPatch(typeof(Operational), nameof(Operational.UpdateOperational))]
+		public class Operational_UpdateOperational_ClientSuppress_Patch
+		{
+			public static bool Prefix(Operational __instance)
+			{
+				if (__instance == null || !__instance.isSpawned)
+					return true;
+				if (MultiplayerSession.IsClient && MultiplayerSession.InActiveSession && !OperationalStatePacket.IsApplyingPacket)
+					return false;
+				return true;
+			}
+		}
+
+		[HarmonyPatch(typeof(Operational), nameof(Operational.UpdateFunctional))]
+		public class Operational_UpdateFunctional_ClientSuppress_Patch
+		{
+			public static bool Prefix(Operational __instance)
+			{
+				if (__instance == null || !__instance.isSpawned)
+					return true;
+				if (MultiplayerSession.IsClient && MultiplayerSession.InActiveSession && !OperationalStatePacket.IsApplyingPacket)
+					return false;
+				return true;
+			}
+		}
+
+		[HarmonyPatch(typeof(Operational), nameof(Operational.SetActive))]
+		public class Operational_SetActive_ClientSuppress_Patch
+		{
+			public static bool Prefix(Operational __instance)
+			{
+				if (__instance == null || !__instance.isSpawned)
+					return true;
+				if (MultiplayerSession.IsClient && MultiplayerSession.InActiveSession && !OperationalStatePacket.IsApplyingPacket)
+					return false;
+				return true;
+			}
+		}
+
+		/// <summary>
 		/// Clients receive their states from the server
 		/// </summary>
 		///
@@ -131,7 +176,8 @@ namespace ONI_Together.Patches.World.Buildings
                 if (!MultiplayerSession.IsClient || !__instance.isSpawned)
                     return true;
 
-                if (ClientReceiver_Operational.TryGet(__instance, out var wrap))
+                if (ClientReceiver_Operational.TryGet(__instance, out var wrap)
+                    && OperationalStateModel.ShouldUseSyncedState(true, true, wrap.HasReceivedState))
                 {
                     __result = wrap.IsOperational;
 					return false;
@@ -157,7 +203,8 @@ namespace ONI_Together.Patches.World.Buildings
 				if (!MultiplayerSession.IsClient || !__instance.isSpawned)
 					return true;
 
-				if (ClientReceiver_Operational.TryGet(__instance, out var wrap))
+				if (ClientReceiver_Operational.TryGet(__instance, out var wrap)
+					&& OperationalStateModel.ShouldUseSyncedState(true, true, wrap.HasReceivedState))
 				{
 					__result = wrap.IsActive;
 					return false;
@@ -181,7 +228,8 @@ namespace ONI_Together.Patches.World.Buildings
 				if (!MultiplayerSession.IsClient || !__instance.isSpawned)
 					return true;
 
-				if (ClientReceiver_Operational.TryGet(__instance, out var wrap))
+				if (ClientReceiver_Operational.TryGet(__instance, out var wrap)
+					&& OperationalStateModel.ShouldUseSyncedState(true, true, wrap.HasReceivedState))
 				{
 					__result = wrap.IsFunctional;
 					return false;

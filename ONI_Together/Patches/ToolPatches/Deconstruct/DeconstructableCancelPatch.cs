@@ -32,6 +32,7 @@ namespace ONI_Together.Patches.ToolPatches.Deconstruct
 			{
 				if (!MultiplayerSession.InActiveSession) return;
 				if (BuildingActionPacket.ProcessingIncoming) return;
+				if (ONI_Together.Patches.World.ReconstructablePatches.SuppressDeconstructBroadcast) return;
 				// Drag path already syncs via CancelPacket; skip here to avoid double-send.
 				if (DragToolPacket.ProcessingIncoming) return;
 

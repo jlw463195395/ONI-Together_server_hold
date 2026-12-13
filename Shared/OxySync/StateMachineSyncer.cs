@@ -15,11 +15,20 @@ namespace Shared.OxySync
 
         protected bool RunLocallyOnClients = false;
 
+        private float _driftCheckTimer;
+        private const float DRIFT_CHECK_INTERVAL = 0.75f;
+
         protected abstract int SampleCurrentStateId();
 
         protected abstract void ApplyState(int stateId);
 
         protected abstract StateMachine.Instance GetStateMachineInstance();
+
+        /// <summary>
+        /// Subclasses can override this to protect intentional local sub-state transitions (such as
+        /// <c>NuclearReactorSyncer</c>'s <c>meltdown.pre -> meltdown.loop</c>) during periodic drift recovery.
+        /// </summary>
+        protected virtual bool ShouldReapplyDriftedState(int localStateId, int targetHostStateId) => true;
 
         protected virtual void OnServerSampleExtra() { }
 
@@ -72,7 +81,21 @@ namespace Shared.OxySync
                 if (_lastAppliedStateId != _currentStateId)
                 {
                     _lastAppliedStateId = _currentStateId;
+                    _driftCheckTimer = 0f;
                     ApplyState(_currentStateId);
+                }
+                else if (!RunLocallyOnClients && _lastAppliedStateId != -1)
+                {
+                    // Periodic self-heal: GenericInstance.GoTo(BaseState) is not frozen by FrozenStateMachineTracker,
+                    // so local transitions can drift away from host state; pull back cleanly every 0.75s.
+                    _driftCheckTimer += UnityEngine.Time.unscaledDeltaTime;
+                    if (_driftCheckTimer >= DRIFT_CHECK_INTERVAL)
+                    {
+                        _driftCheckTimer = 0f;
+                        int localStateId = SampleCurrentStateId();
+                        if (localStateId != -1 && localStateId != _currentStateId && ShouldReapplyDriftedState(localStateId, _currentStateId))
+                            ApplyState(_currentStateId);
+                    }
                 }
                 OnClientApplyExtra();
                 return;

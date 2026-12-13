@@ -1,6 +1,8 @@
+using System.Collections.Generic;
 using KSerialization;
 using Shared.OxySync;
 using Shared.OxySync.Attributes;
+using Shared.Sync;
 using UnityEngine;
 
 namespace ONI_Together.Networking.OxySync.Components
@@ -8,6 +10,8 @@ namespace ONI_Together.Networking.OxySync.Components
     [SkipSaveFileSerialization]
     public class PlantSyncer : NetworkBehaviour
     {
+        internal static bool IsApplyingWilt;
+
         private Growing _growing;
         private WiltCondition _wilt;
         private HarvestDesignatable _harvest;
@@ -15,6 +19,7 @@ namespace ONI_Together.Networking.OxySync.Components
         private KBatchedAnimController _kbac;
         private float _visualCheckTimer;
         private const float VISUAL_CHECK_INTERVAL = 1.0f;
+        private readonly List<int> _wiltKeyScratch = new List<int>(8);
 
         [SyncVar(Hook = nameof(OnMaturityChanged))]
         private float _maturity;
@@ -24,6 +29,9 @@ namespace ONI_Together.Networking.OxySync.Components
 
         [SyncVar(Hook = nameof(OnWiltingChanged), SendMode = (int) PacketSendMode.ReliableImmediate)]
         private bool _isWilting;
+
+        [SyncVar(Hook = nameof(OnWiltConditionsMaskChanged), SendMode = (int) PacketSendMode.ReliableImmediate)]
+        private int _wiltConditionsMask = WiltConditionMask.AllHealthyMask;
 
         [SyncVar(Hook = nameof(OnHarvestReadyChanged), SendMode = (int) PacketSendMode.ReliableImmediate)]
         private bool _isHarvestReady;
@@ -43,6 +51,11 @@ namespace ONI_Together.Networking.OxySync.Components
             _harvest = GetComponent<HarvestDesignatable>();
             _cropPlant = GetComponent<StandardCropPlant>();
             _kbac = GetComponent<KBatchedAnimController>();
+            if (isServer && _wilt != null)
+            {
+                _isWilting = _wilt.IsWilting();
+                _wiltConditionsMask = WiltConditionMask.Encode(_wilt.WiltConditions);
+            }
         }
 
         private void Update()
@@ -56,14 +69,25 @@ namespace ONI_Together.Networking.OxySync.Components
 
         public override void RefreshHostSyncVars()
         {
-            if (_growing == null || !isServer || !inSession) return;
+            if (!isServer || !inSession) return;
+            if (_growing == null && _wilt == null && _harvest == null) return;
 
-            _maturity = _growing.PercentGrown();
-            _oldAge = _growing.PercentOldAge();
-            _isWilting = _wilt != null && _wilt.IsWilting();
-            _isHarvestReady = _harvest != null && _harvest.CanBeHarvested();
-            _harvestWhenReady = _harvest != null && _harvest.HarvestWhenReady;
-            _markedForHarvest = _harvest != null && _harvest.MarkedForHarvest;
+            if (_growing != null)
+            {
+                _maturity = _growing.PercentGrown();
+                _oldAge = _growing.PercentOldAge();
+            }
+            if (_wilt != null)
+            {
+                _isWilting = _wilt.IsWilting();
+                _wiltConditionsMask = WiltConditionMask.Encode(_wilt.WiltConditions);
+            }
+            if (_harvest != null)
+            {
+                _isHarvestReady = _harvest.CanBeHarvested();
+                _harvestWhenReady = _harvest.HarvestWhenReady;
+                _markedForHarvest = _harvest.MarkedForHarvest;
+            }
         }
 
         private void OnMaturityChanged(float oldValue, float newValue)
@@ -80,35 +104,70 @@ namespace ONI_Together.Networking.OxySync.Components
             }
         }
 
-        private void OnWiltingChanged(bool oldValue, bool newValue)
+        private void OnWiltConditionsMaskChanged(int oldValue, int newValue)
         {
             if (_wilt == null) return;
 
-            if (newValue)
+            bool prev = IsApplyingWilt;
+            IsApplyingWilt = true;
+            try
             {
-                _wilt.DoWilt();
+                WiltConditionMask.ApplyToExisting(_wilt.WiltConditions, newValue, _wiltKeyScratch);
             }
-            else
+            finally
             {
-                // Cancel any pending local 1s wilt timer before recovering so it cannot re-wilt the sprite.
-                _wilt.goingToWilt = false;
-                _wilt.wiltSchedulerHandler.ClearScheduler();
-                _wilt.DoRecover();
-                // Re-evaluate event-driven irrigation/fertilization monitors against current storage
-                // so recovered plants never stay visually stuck in red starved state on clients.
-                if (isClient)
+                IsApplyingWilt = prev;
+            }
+        }
+
+        private void ApplyClientWiltState(bool wilting)
+        {
+            if (_wilt == null) return;
+
+            bool prev = IsApplyingWilt;
+            IsApplyingWilt = true;
+            try
+            {
+                WiltConditionMask.ApplyToExisting(_wilt.WiltConditions, _wiltConditionsMask, _wiltKeyScratch);
+                if (wilting)
                 {
-                    this.GetSMI<IrrigationMonitor.Instance>()?.UpdateIrrigation(0.2f);
-                    this.GetSMI<FertilizationMonitor.Instance>()?.UpdateFertilization(0.2f);
-                    ReconcileClientVisual();
+                    _wilt.DoWilt();
+                }
+                else
+                {
+                    // Cancel any pending local 1s wilt timer before recovering so it cannot re-wilt the sprite.
+                    _wilt.goingToWilt = false;
+                    _wilt.wiltSchedulerHandler.ClearScheduler();
+                    _wilt.DoRecover();
+                    if (isClient)
+                    {
+                        this.GetSMI<IrrigationMonitor.Instance>()?.UpdateIrrigation(0.2f);
+                        this.GetSMI<FertilizationMonitor.Instance>()?.UpdateFertilization(0.2f);
+                    }
                 }
             }
+            finally
+            {
+                IsApplyingWilt = prev;
+            }
+        }
+
+        private void OnWiltingChanged(bool oldValue, bool newValue)
+        {
+            ApplyClientWiltState(newValue);
+            if (!newValue && isClient)
+                ReconcileClientVisual();
         }
 
         private void ReconcileClientVisual()
         {
-            if (!isClient || _cropPlant == null || _wilt == null) return;
-            if (_isWilting || _wilt.IsWilting()) return;
+            if (!isClient || _wilt == null) return;
+
+            // Self-heal if local wilt state diverged from authoritative host _isWilting.
+            if (_wilt.IsWilting() != _isWilting)
+                ApplyClientWiltState(_isWilting);
+
+            if (_cropPlant == null || _isWilting) return;
 
             var smi = _cropPlant.smi;
             if (smi == null || smi.sm == null) return;

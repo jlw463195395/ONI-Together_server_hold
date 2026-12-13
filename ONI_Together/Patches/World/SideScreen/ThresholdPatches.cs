@@ -59,4 +59,52 @@ namespace ONI_Together.Patches.World.SideScreen
 			identity.RegisterIdentity();
 		}
 	}
+
+	/// <summary>
+	/// Sync TemperatureSwitchSideScreen (TemperatureControlledSwitch) target temperature slider/input.
+	/// </summary>
+	[HarmonyPatch(typeof(TemperatureSwitchSideScreen), nameof(TemperatureSwitchSideScreen.OnTargetTemperatureChanged))]
+	public static class TemperatureSwitchSideScreen_OnTargetTemperatureChanged_Patch
+	{
+		public static void Postfix(TemperatureSwitchSideScreen __instance, float new_value)
+		{
+			using var _ = Profiler.Scope();
+
+			if (BuildingConfigPacket.IsApplyingPacket) return;
+			if (__instance == null || __instance.targetTemperatureSwitch == null) return;
+
+			SideScreenSyncHelper.SyncThresholdChange(__instance.targetTemperatureSwitch.gameObject, new_value);
+		}
+	}
+
+	/// <summary>
+	/// Sync TemperatureSwitchSideScreen above/below condition toggle.
+	/// </summary>
+	[HarmonyPatch(typeof(TemperatureSwitchSideScreen), nameof(TemperatureSwitchSideScreen.OnConditionButtonClicked))]
+	public static class TemperatureSwitchSideScreen_OnConditionButtonClicked_Patch
+	{
+		public static void Postfix(TemperatureSwitchSideScreen __instance, bool is_activate_above_threshold)
+		{
+			using var _ = Profiler.Scope();
+
+			if (BuildingConfigPacket.IsApplyingPacket) return;
+			if (__instance == null || __instance.targetTemperatureSwitch == null) return;
+
+			SideScreenSyncHelper.SyncThresholdDirection(__instance.targetTemperatureSwitch.gameObject, is_activate_above_threshold);
+		}
+	}
+
+	[HarmonyPatch(typeof(TemperatureSwitchSideScreen), nameof(TemperatureSwitchSideScreen.SetTarget))]
+	public static class TemperatureSwitchSideScreen_SetTarget_Patch
+	{
+		public static void Postfix(GameObject target)
+		{
+			using var _ = Profiler.Scope();
+
+			if (target == null) return;
+			var identity = target.AddOrGet<NetworkIdentity>();
+			if (identity.NetId == 0)
+				identity.RegisterIdentity();
+		}
+	}
 }

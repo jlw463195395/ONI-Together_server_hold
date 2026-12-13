@@ -152,6 +152,40 @@ namespace ONI_Together.Patches.World
         }
     }
 
+    [HarmonyPatch(typeof(WiltCondition), "OnSpawn")]
+    public static class WiltCondition_OnSpawn_OxySync_Patch
+    {
+        public static void Postfix(WiltCondition __instance)
+        {
+            using var _ = Profiler.Scope();
+            if (__instance == null || __instance.gameObject == null) return;
+            if (__instance.GetComponent<EntityPreview>() != null) return;
+
+            var identity = __instance.gameObject.AddOrGet<NetworkIdentity>();
+            if (identity.NetId == 0)
+                identity.RegisterIdentity();
+            if (__instance.GetComponent<KBatchedAnimController>() != null)
+                __instance.gameObject.AddOrGet<AnimStateSyncer>().EnsureRegistered();
+            __instance.gameObject.AddOrGet<PlantSyncer>();
+        }
+    }
+
+    [HarmonyPatch(typeof(Geyser), "OnSpawn")]
+    public static class Geyser_OnSpawn_OxySync_Patch
+    {
+        public static void Postfix(Geyser __instance)
+        {
+            using var _ = Profiler.Scope();
+            if (__instance == null || __instance.gameObject == null) return;
+
+            var identity = __instance.gameObject.AddOrGet<NetworkIdentity>();
+            if (identity.NetId == 0)
+                identity.RegisterIdentity();
+            if (__instance.GetComponent<KBatchedAnimController>() != null)
+                __instance.gameObject.AddOrGet<AnimStateSyncer>().EnsureRegistered();
+        }
+    }
+
     [HarmonyPatch(typeof(Telepad), nameof(Telepad.OnSpawn))]
     public static class TelepadSyncPatch
     {

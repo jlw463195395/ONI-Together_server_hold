@@ -20,9 +20,9 @@ namespace ONI_Together.Networking.OxySync.Components
         [MyCmpGet]
         private Facing facing;
 
-        [SyncVar(SendMode = (int)PacketSendMode.Reliable)]
+        [SyncVar(SendMode = (int)PacketSendMode.ReliableImmediate)]
         private bool _netFlipX;
-        [SyncVar(SendMode = (int)PacketSendMode.Reliable)]
+        [SyncVar(SendMode = (int)PacketSendMode.ReliableImmediate)]
         private bool _netFlipY;
 
         [SyncVar(Hook = nameof(OnNavTypeChanged), SendMode = (int)PacketSendMode.Reliable)]
@@ -141,8 +141,9 @@ namespace ONI_Together.Networking.OxySync.Components
                 && (!WorldTimelineService.HasAnyPausedWorld || !WorldTimelineService.IsGameObjectPaused(gameObject))
                 && now - _lastHeartbeatTime >= HEARTBEAT_INTERVAL)
             {
-                //MarkAllDirty();
                 MarkSyncVarAsDirty(NetPositionHash);
+                MarkSyncVarAsDirty(FlipXHash);
+                MarkSyncVarAsDirty(FlipYHash);
                 _lastHeartbeatTime = now;
             }
         }

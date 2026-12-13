@@ -2,6 +2,7 @@ using HarmonyLib;
 using ONI_Together.Networking;
 using ONI_Together.Scripts.Buildings;
 using Shared.Profiling;
+using Shared.Sync;
 
 namespace ONI_Together.Patches.World
 {
@@ -33,7 +34,8 @@ namespace ONI_Together.Patches.World
                 if (!SkipOnClient() || !__instance.isSpawned)
                     return true;
 
-                if (ClientReceiver_Operational.TryGet(__instance, out var wrap))
+                if (ClientReceiver_Operational.TryGet(__instance, out var wrap)
+                    && OperationalStateModel.ShouldUseSyncedState(true, true, wrap.HasReceivedState))
                 {
                     __result = wrap.IsPowered;
                     return false;
@@ -53,7 +55,8 @@ namespace ONI_Together.Patches.World
                 if (flag != EnergyConsumer.PoweredFlag)
                     return true;
 
-                if (ClientReceiver_Operational.TryGet(__instance, out var wrap))
+                if (ClientReceiver_Operational.TryGet(__instance, out var wrap)
+                    && OperationalStateModel.ShouldUseSyncedState(true, true, wrap.HasReceivedState))
                 {
                     __result = wrap.IsPowered;
                     return false;

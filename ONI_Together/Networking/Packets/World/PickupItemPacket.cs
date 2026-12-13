@@ -17,6 +17,9 @@ namespace ONI_Together.Networking.Packets.World
     public class PickupItemPacket : IPacket, IBulkablePacket
     {
         public int NetId;
+        public float UnitsTaken;
+        public float UnitsRemaining;
+        public bool SourceRemains;
 
         public int MaxPackSize => 500;
 
@@ -26,12 +29,18 @@ namespace ONI_Together.Networking.Packets.World
         {
             using var _ = Profiler.Scope();
             writer.Write(NetId);
+            writer.Write(UnitsTaken);
+            writer.Write(UnitsRemaining);
+            writer.Write(SourceRemains);
         }
 
         public void Deserialize(BinaryReader reader)
         {
             using var _ = Profiler.Scope();
             NetId = reader.ReadInt32();
+            UnitsTaken = reader.ReadSingle();
+            UnitsRemaining = reader.ReadSingle();
+            SourceRemains = reader.ReadBoolean();
         }
 
         public void OnDispatched()
@@ -46,7 +55,17 @@ namespace ONI_Together.Networking.Packets.World
                 return;
 
             DisplayFX(pickupable.gameObject);
-            Utils.DestroyReplicatedItem(pickupable.gameObject);
+
+            if (SourceRemains)
+            {
+                var primaryElement = pickupable.GetComponent<PrimaryElement>();
+                if (primaryElement != null && UnitsRemaining > 0f)
+                    primaryElement.Units = UnitsRemaining;
+            }
+            else
+            {
+                Utils.DestroyReplicatedItem(pickupable.gameObject);
+            }
         }
 
         public void DisplayFX(GameObject go)
@@ -62,7 +81,10 @@ namespace ONI_Together.Networking.Packets.World
             Transform target_transform = go.transform;
             Vector3 offset = Vector3.zero;
 
-            string text = (Assets.IsTagCountable(go.PrefabID()) ? string.Format(locString, (int)component.Units, go.GetProperName()) : string.Format(locString, GameUtil.GetFormattedMass(component.Units), go.GetProperName()));
+            float taken = UnitsTaken > 0f ? UnitsTaken : component.Units;
+            string text = Assets.IsTagCountable(go.PrefabID())
+                ? string.Format(locString, Mathf.Max(1, Mathf.RoundToInt(taken)), go.GetProperName())
+                : string.Format(locString, GameUtil.GetFormattedMass(taken * component.MassPerUnit), go.GetProperName());
             PopFXManager.Instance.SpawnFX(Def.GetUISprite(go).first, PopFXManager.Instance.sprite_Plus, text, target_transform, offset);
         }
     }

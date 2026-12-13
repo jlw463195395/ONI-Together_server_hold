@@ -122,5 +122,76 @@ namespace ONI_Together.Patches.World
 				EmptyConduitWorkable_MarkForEmptying_Patch.Send(__instance, false);
 			}
 		}
+
+		[HarmonyPatch(typeof(EmptySolidConduitWorkable), nameof(EmptySolidConduitWorkable.MarkForEmptying))]
+		public static class EmptySolidConduitWorkable_MarkForEmptying_Patch
+		{
+			public static void Postfix(EmptySolidConduitWorkable __instance)
+			{
+				using var _ = Profiler.Scope();
+				Send(__instance, true);
+			}
+
+			internal static void Send(EmptySolidConduitWorkable workable, bool marked)
+			{
+				using var _ = Profiler.Scope();
+
+				if (!MultiplayerSession.InActiveSession || BuildingConfigPacket.IsApplyingPacket || workable == null)
+					return;
+
+				var identity = workable.gameObject.AddOrGet<NetworkIdentity>();
+				if (identity.NetId == 0)
+					identity.RegisterIdentity();
+				if (identity.NetId == 0)
+					return;
+
+				PacketSender.SendToAllOtherPeers(new BuildingConfigPacket
+				{
+					NetId = identity.NetId,
+					Cell = Grid.PosToCell(workable.gameObject),
+					ConfigHash = Shared.Helpers.DeterministicHash.Hash32(AuthoritativeStateHandler.EmptySolidConduitKey),
+					Value = marked ? 1f : 0f,
+					ConfigType = BuildingConfigType.Boolean,
+					SliderIndex = (int)ObjectLayer.SolidConduit
+				});
+			}
+		}
+
+		[HarmonyPatch(typeof(EmptySolidConduitWorkable), nameof(EmptySolidConduitWorkable.CancelEmptying))]
+		public static class EmptySolidConduitWorkable_CancelEmptying_Patch
+		{
+			public static void Postfix(EmptySolidConduitWorkable __instance)
+			{
+				using var _ = Profiler.Scope();
+				EmptySolidConduitWorkable_MarkForEmptying_Patch.Send(__instance, false);
+			}
+		}
+
+		[HarmonyPatch(typeof(LightColorMenu), "SetColor", new[] { typeof(int) })]
+		public static class LightColorMenu_SetColor_Patch
+		{
+			public static void Postfix(LightColorMenu __instance, int color_index)
+			{
+				using var _ = Profiler.Scope();
+
+				if (!MultiplayerSession.InActiveSession || BuildingConfigPacket.IsApplyingPacket || __instance == null)
+					return;
+
+				var identity = __instance.gameObject.AddOrGet<NetworkIdentity>();
+				if (identity.NetId == 0)
+					identity.RegisterIdentity();
+				if (identity.NetId == 0)
+					return;
+
+				PacketSender.SendToAllOtherPeers(new BuildingConfigPacket
+				{
+					NetId = identity.NetId,
+					Cell = Grid.PosToCell(__instance.gameObject),
+					ConfigHash = Shared.Helpers.DeterministicHash.Hash32(AuthoritativeStateHandler.LightColorKey),
+					Value = color_index,
+					ConfigType = BuildingConfigType.Float
+				});
+			}
+		}
 	}
 }

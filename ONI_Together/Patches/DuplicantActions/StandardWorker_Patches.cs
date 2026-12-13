@@ -52,7 +52,12 @@ namespace ONI_Together.Patches.DuplicantActions
 				foreach (Type workableType in workablesToSkip)
 				{
                     if (start_work_info.workable.GetType() == workableType)
+                    {
+                        // Picking things up is not mirrored with StartWork, so clients receive its multitool laser only.
+                        if (start_work_info.workable is Pickupable && __instance.smi is MultitoolController.Instance multitool)
+                            PacketSender.SendToAllClients(new MultiToolSyncPacket(__instance, multitool));
                         return;
+                    }
                 }
 
 				var workableId = start_work_info.workable != null ? start_work_info.workable.GetExistingNetIdentity() : null;
@@ -60,6 +65,15 @@ namespace ONI_Together.Patches.DuplicantActions
 					return;
 
                 PacketSender.SendToAllClients(new StandardWorker_WorkingState_Packet(__instance, start_work_info.workable, true));
+			}
+
+			internal static bool IsSkippedWorkable(Workable workable)
+			{
+				if (workable == null) return true;
+				var type = workable.GetType();
+				for (int i = 0; i < workablesToSkip.Length; i++)
+					if (workablesToSkip[i] == type) return true;
+				return false;
 			}
 		}
 
@@ -141,6 +155,59 @@ namespace ONI_Together.Patches.DuplicantActions
 					if (fabId != null && fabId.NetId != 0)
 						PacketSender.SendToAllClients(WorkableProgressPacket.CreateComplexFabricator(fabricator, showProgressBar: false), PacketSendMode.ReliableImmediate);
 				}
+			}
+
+			public static void Postfix(StandardWorker __instance)
+			{
+				using var _ = Profiler.Scope();
+
+				if (__instance.IsNullOrDestroyed() || !Utils.IsHostMinion(__instance))
+					return;
+
+				// CompleteWork goes through InternalStopWork rather than StopWork, so broadcast stop explicitly
+				// to clear client multitool lasers and work poses immediately on completion.
+				PacketSender.SendToAllClients(new StandardWorker_WorkingState_Packet(__instance, null, false));
+			}
+		}
+
+		/// <summary>
+		/// Host: sends currently working duplicants' active workable / multitool states to a newly ready
+		/// or hard-synced client so in-progress work lasers and poses converge on the first frame.
+		/// </summary>
+		internal static void SendActiveWorkersSnapshotToPlayer(ulong playerId)
+		{
+			if (!MultiplayerSession.IsHostInSession)
+				return;
+			var minions = global::Components.LiveMinionIdentities?.Items;
+			if (minions == null)
+				return;
+
+			for (int i = 0; i < minions.Count; i++)
+			{
+				var minion = minions[i];
+				if (minion == null || minion.gameObject == null || !minion.TryGetComponent<StandardWorker>(out var worker) || worker == null)
+					continue;
+				if (worker.state != StandardWorker.State.Working)
+					continue;
+				var workable = worker.GetWorkable();
+				if (workable == null || workable.IsNullOrDestroyed())
+					continue;
+
+				if (workable is Pickupable)
+				{
+					if (worker.smi is MultitoolController.Instance mt)
+						PacketSender.SendToPlayer(playerId, new MultiToolSyncPacket(worker, mt));
+					continue;
+				}
+
+				if (StandardWorker_StartWork_Patch.IsSkippedWorkable(workable))
+					continue;
+
+				var workableId = workable.GetExistingNetIdentity();
+				if (workableId == null || workableId.NetId == 0)
+					continue;
+
+				PacketSender.SendToPlayer(playerId, new StandardWorker_WorkingState_Packet(worker, workable, true));
 			}
 		}
 	}

@@ -80,6 +80,17 @@ namespace ONI_Together.Networking.OxySync.Components
 
         protected override StateMachine.Instance GetStateMachineInstance() => _smi;
 
+        protected override bool ShouldReapplyDriftedState(int localStateId, int targetHostStateId)
+        {
+            // Never interrupt meltdown.pre -> meltdown.loop (or already-dead) transitions during drift recovery.
+            if (targetHostStateId == 2 && _smi != null && _smi.sm != null
+                && (_smi.IsInsideState(_smi.sm.meltdown) || _smi.IsInsideState(_smi.sm.dead)))
+            {
+                return false;
+            }
+            return true;
+        }
+
         public override void OnSpawn()
         {
             base.OnSpawn();

@@ -131,7 +131,7 @@ namespace ONI_Together.Patches.World
         [HarmonyPatch(typeof(Pickupable), nameof(Pickupable.Take))]
         public static class PickupableTakePatch
         {
-            public static void Postfix(Pickupable __instance)
+            public static void Postfix(Pickupable __instance, Pickupable __result)
             {
                 using var _ = Profiler.Scope();
                 try
@@ -139,7 +139,7 @@ namespace ONI_Together.Patches.World
                     if (!MultiplayerSession.IsHost || !MultiplayerSession.InActiveSession)
                         return;
 
-                    if (__instance == null || __instance.TotalAmount > 0f)
+                    if (__instance == null || __result == null)
                         return;
 
                     if (__instance.GetComponent<CreatureBrain>() != null || 
@@ -150,8 +150,18 @@ namespace ONI_Together.Patches.World
                     var identity = __instance.GetExistingNetIdentity();
                     if (identity == null || identity.NetId == 0 || !identity.AnnouncedToClients || identity.RemovalBroadcastSent)
                         return;
-                    identity.RemovalBroadcastSent = true;
-                    PacketSender.SendToAllClients(new PickupItemPacket { NetId = identity.NetId });
+
+                    bool sourceRemains = __result != __instance && __instance.TotalAmount > 0f;
+                    if (!sourceRemains)
+                        identity.RemovalBroadcastSent = true;
+
+                    PacketSender.SendToAllClients(new PickupItemPacket
+                    {
+                        NetId = identity.NetId,
+                        UnitsTaken = __result.TotalAmount,
+                        UnitsRemaining = sourceRemains ? __instance.TotalAmount : 0f,
+                        SourceRemains = sourceRemains,
+                    });
                 }
                 catch (System.Exception ex)
                 {

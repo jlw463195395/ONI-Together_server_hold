@@ -167,7 +167,23 @@ namespace ONI_Together.Networking
 		//   time wheel, tiered entity/transform frequencies, frozen-world sync skip, 25ms/next-frame CommandClient,
 		//   64 Hz BulkPacketMonitor, RTT/Jitter-adaptive client interpolation buffer, AIMD AdaptiveBandwidthGovernor,
 		//   multi-endpoint LAN/Tailscale/Public-IP racing, and NAT-safe TCP+UDP save transfer with 3s connect fallback).
-		public const int CurrentProtocolVersion = 29;
+		// Version 30 (Deep State-Sync Audit — Waves 2-4):
+		// - Operational refactor: OperationalStatePacket becomes sole client authority writing GameTags.Operational
+		//   and triggering FunctionalChanged / OperationalChanged / ActiveChanged / OperationalChangedGlobal; adds
+		//   HasReceivedState gating and eliminates 5Hz client UpdateOperational event storms.
+		// - StandardWorker.CompleteWork stop-work broadcast + PR #299 laser aim/pickup multitool snapshots +
+		//   PR #135 PickupItemPacket split-stack unit synchronization.
+		// - Unified WorkableCompleteSyncPacket covering 25+ persistent completion Workables (Disinfectable,
+		//   AutoDisinfectable, DropAllWorkable, Dumpable, Artable, Valve, Activatable, Unsealable, Capturable,
+		//   Repairable, Tinkerable, POITechItemUnlock, FossilBits/DigSites, SetLocker, GravitasLocker, CryoTank,
+		//   WarpReceiver, BuildingInternalConstructor, ClamHarvestable, SandboxWorkable, ArtifactAnalysisStation,
+		//   DesalinatorWorkableEmpty, Carvable, ArmTrapWorkable, StorageTileSwitchItem, MissionControl).
+		// - PlantSyncer WiltCondition 15-bit bitmask sync + client wilt-cause lockdown across all 14 IWiltCause
+		//   implementers & non-Growing plants; extended AnimSyncEligibility (Geyser, plants, animated buildings).
+		// - Reconstructable ("Change Material") full sync, StateMachineSyncer periodic drift self-heal (protecting
+		//   NuclearReactorSyncer meltdown.pre -> meltdown.loop), TemperatureSwitchSideScreen, EmptySolidConduitWorkable,
+		//   LightColorMenu, and Hard Sync / Late Join first-frame convergence snapshots.
+		public const int CurrentProtocolVersion = 30;
 
 		private static int? _packetFingerprint;
 		private static string _modVersion;

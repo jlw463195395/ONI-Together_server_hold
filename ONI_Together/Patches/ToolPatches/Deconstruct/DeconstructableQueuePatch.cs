@@ -32,6 +32,7 @@ namespace ONI_Together.Patches.ToolPatches.Deconstruct
 				if (!__state || __instance == null || !__instance.IsMarkedForDeconstruction()) return;
 				if (!MultiplayerSession.InActiveSession) return;
 				if (BuildingActionPacket.ProcessingIncoming) return;
+				if (ONI_Together.Patches.World.ReconstructablePatches.SuppressDeconstructBroadcast) return;
 				// Drag path already has its own sync via DeconstructPacket; don't double-send.
 				// This patch exists specifically for non-drag entry points.
 				if (DragToolPacket.ProcessingIncoming) return;

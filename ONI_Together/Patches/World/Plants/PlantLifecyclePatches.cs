@@ -100,6 +100,37 @@ namespace ONI_Together.Patches.World.Plants
 			private static bool Prefix() => !MultiplayerSession.IsClient;
 		}
 
+		// Protocol 30 P0-4: Make WiltCondition 100% host-authoritative on clients so none of the 14 IWiltCause
+		// monitors (EntombVulnerable, IlluminationVulnerable, RadiationVulnerable, SubmersionMonitor,
+		// PollinationMonitor, PlantBranch, SeaTreeBranch, VineBranch, etc.) can locally fight PlantSyncer.
+		[HarmonyPatch(typeof(WiltCondition), "SetCondition")]
+		private static class WiltCondition_SetCondition_ClientSuppress_Patch
+		{
+			private static bool Prefix(WiltCondition __instance) =>
+				!MultiplayerSession.IsClient || !MultiplayerSession.InActiveSession || PlantSyncer.IsApplyingWilt || __instance == null || !__instance.isSpawned;
+		}
+
+		[HarmonyPatch(typeof(WiltCondition), "CheckShouldWilt")]
+		private static class WiltCondition_CheckShouldWilt_ClientSuppress_Patch
+		{
+			private static bool Prefix(WiltCondition __instance) =>
+				!MultiplayerSession.IsClient || !MultiplayerSession.InActiveSession || PlantSyncer.IsApplyingWilt || __instance == null || !__instance.isSpawned;
+		}
+
+		[HarmonyPatch(typeof(WiltCondition), "Wilt")]
+		private static class WiltCondition_Wilt_ClientSuppress_Patch
+		{
+			private static bool Prefix(WiltCondition __instance) =>
+				!MultiplayerSession.IsClient || !MultiplayerSession.InActiveSession || PlantSyncer.IsApplyingWilt || __instance == null || !__instance.isSpawned;
+		}
+
+		[HarmonyPatch(typeof(WiltCondition), "Recover")]
+		private static class WiltCondition_Recover_ClientSuppress_Patch
+		{
+			private static bool Prefix(WiltCondition __instance) =>
+				!MultiplayerSession.IsClient || !MultiplayerSession.InActiveSession || PlantSyncer.IsApplyingWilt || __instance == null || !__instance.isSpawned;
+		}
+
 		[HarmonyPatch(typeof(Growing), nameof(Growing.OnSpawn))]
 		private static class Growing_OnSpawn_Patch
 		{

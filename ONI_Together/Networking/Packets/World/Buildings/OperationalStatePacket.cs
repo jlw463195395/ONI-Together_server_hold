@@ -9,11 +9,14 @@ using System.Text;
 using System.Threading.Tasks;
 using Shared.Interfaces.Networking;
 using Shared.Profiling;
+using Shared.Sync;
 
 namespace ONI_Together.Networking.Packets.World.Buildings
 {
 	internal class OperationalStatePacket : IPacket, IBulkablePacket
 	{
+		internal static bool IsApplyingPacket;
+
 		// A client that joins is sent the state of every building, see RequestOperationalStatePacket
 		public int MaxPackSize => 500;
 		public uint IntervalMs => 50;
@@ -68,16 +71,67 @@ namespace ONI_Together.Networking.Packets.World.Buildings
 			if (!entity.TryGetComponent<ClientReceiver_Operational>(out var client))
 				return;
 
-			bool opChanged = !client.HasReceivedState || client.IsOperational != IsOperational;
-			client.HasReceivedState = true;
-			client.IsFunctional = IsFunctional;
-			client.IsOperational = IsOperational;
-			client.IsActive = IsActive;
-			client.IsPowered = IsPowered;
+			entity.TryGetComponent<Operational>(out var op);
 
-			if (opChanged && entity.TryGetComponent<SingleEntityReceptacle>(out var receptacle) && receptacle != null)
+			bool hadState = client.HasReceivedState;
+			var previous = hadState
+				? new OperationalSnapshot(client.IsOperational, client.IsFunctional, client.IsActive, client.IsPowered)
+				: new OperationalSnapshot(
+					op != null && op.IsOperational,
+					op != null && op.IsFunctional,
+					op != null && op.IsActive,
+					op != null && op.GetFlag(EnergyConsumer.PoweredFlag));
+			var incoming = new OperationalSnapshot(IsOperational, IsFunctional, IsActive, IsPowered);
+			var diff = OperationalStateModel.ComputeDiff(hadState, previous, incoming);
+
+			bool prevApplying = IsApplyingPacket;
+			IsApplyingPacket = true;
+			try
 			{
-				ReceptacleOccupantPacket.TriggerOperationalOnClientReceptacle(receptacle, IsOperational);
+				client.HasReceivedState = true;
+				client.IsFunctional = IsFunctional;
+				client.IsOperational = IsOperational;
+				client.IsActive = IsActive;
+				client.IsPowered = IsPowered;
+
+				if (op != null && !op.IsNullOrDestroyed())
+				{
+					op.Flags[EnergyConsumer.PoweredFlag] = IsPowered;
+					op.IsFunctional = IsFunctional;
+					op.IsOperational = IsOperational;
+					op.IsActive = IsActive;
+
+					if (entity.TryGetComponent<KPrefabID>(out var kpid) && kpid != null)
+					{
+						if (IsOperational)
+							kpid.AddTag(GameTags.Operational);
+						else
+							kpid.RemoveTag(GameTags.Operational);
+					}
+
+					if (diff.FunctionalChanged)
+						op.Trigger((int)GameHashes.FunctionalChanged, BoxedBools.Box(IsFunctional));
+
+					if (diff.OperationalChanged)
+						op.Trigger((int)GameHashes.OperationalChanged, BoxedBools.Box(IsOperational));
+
+					if (diff.ActiveChanged)
+						op.Trigger((int)GameHashes.ActiveChanged, op);
+
+					if (diff.GlobalChanged)
+						Game.Instance?.Trigger(-809948329, op.gameObject);
+				}
+
+				if ((!hadState || diff.OperationalChanged)
+					&& entity.TryGetComponent<SingleEntityReceptacle>(out var receptacle)
+					&& receptacle != null)
+				{
+					ReceptacleOccupantPacket.TriggerOperationalOnClientReceptacle(receptacle, IsOperational);
+				}
+			}
+			finally
+			{
+				IsApplyingPacket = prevApplying;
 			}
 		}
 	}

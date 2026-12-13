@@ -36,6 +36,7 @@ namespace ONI_Together.Networking.Packets.World
 		internal static readonly int UprootPlantHash = Shared.Helpers.DeterministicHash.Hash32("UprootPlant");
 		internal static readonly int CancelUprootPlantHash = Shared.Helpers.DeterministicHash.Hash32("CancelUprootPlant");
 		internal static readonly int EmptyConduitHash = Shared.Helpers.DeterministicHash.Hash32(AuthoritativeStateHandler.EmptyConduitKey);
+		internal static readonly int EmptySolidConduitHash = Shared.Helpers.DeterministicHash.Hash32(AuthoritativeStateHandler.EmptySolidConduitKey);
 		internal static readonly ObjectLayer[] CellFallbackLayers = new[]
 		{
 			ObjectLayer.Building,
@@ -67,7 +68,9 @@ namespace ONI_Together.Networking.Packets.World
 			if ((packet.ConfigHash == UprootPlantHash || packet.ConfigHash == CancelUprootPlantHash) && packet.NetId == 0)
 				return UprootHandler.FindUprootableAtCell(packet.Cell)?.gameObject;
 			if (packet.ConfigHash == EmptyConduitHash)
-				return FindEmptyConduitAtCell(packet.Cell, packet.SliderIndex);
+				return FindEmptyConduitAtCell(packet.Cell, packet.SliderIndex, solidOnly: false);
+			if (packet.ConfigHash == EmptySolidConduitHash)
+				return FindEmptyConduitAtCell(packet.Cell, (int)ObjectLayer.SolidConduit, solidOnly: true);
 			return null;
 		}
         
@@ -308,14 +311,19 @@ namespace ONI_Together.Networking.Packets.World
 			DebugConsole.LogWarning($"[BuildingConfigPacket] Unhandled config: Hash={ConfigHash}, Type={ConfigType}, Value={Value}, String={StringValue} on {go.name}");
 		}
 
-		private static GameObject FindEmptyConduitAtCell(int cell, int preferredLayer)
+		private static GameObject FindEmptyConduitAtCell(int cell, int preferredLayer, bool solidOnly = false)
 		{
 			if (!Grid.IsValidCell(cell))
 				return null;
 
+			if (solidOnly)
+			{
+				var solidObj = Grid.Objects[cell, (int)ObjectLayer.SolidConduit];
+				return solidObj != null && solidObj.GetComponent<EmptySolidConduitWorkable>() != null ? solidObj : null;
+			}
+
 			if (preferredLayer == (int)ObjectLayer.LiquidConduit ||
-				preferredLayer == (int)ObjectLayer.GasConduit ||
-				preferredLayer == (int)ObjectLayer.SolidConduit)
+				preferredLayer == (int)ObjectLayer.GasConduit)
 			{
 				var preferred = Grid.Objects[cell, preferredLayer];
 				if (preferred != null && preferred.GetComponent<EmptyConduitWorkable>() != null)
@@ -326,7 +334,6 @@ namespace ONI_Together.Networking.Packets.World
 			{
 				ObjectLayer.LiquidConduit,
 				ObjectLayer.GasConduit,
-				ObjectLayer.SolidConduit,
 			};
 
 			foreach (var layer in conduitLayers)
