@@ -42,8 +42,8 @@ if (Test-Path -LiteralPath $resolvedSrc -PathType Leaf) {
     $savFile = $resolvedSrc
 }
 elseif (Test-Path -LiteralPath $resolvedSrc -PathType Container) {
-    $candidates = Get-ChildItem -LiteralPath $resolvedSrc -Filter "*.sav" -File |
-        Sort-Object LastWriteTimeUtc -Descending
+    $candidates = @(Get-ChildItem -LiteralPath $resolvedSrc -Filter "*.sav" -File |
+        Sort-Object LastWriteTimeUtc -Descending)
     if ($candidates.Count -eq 0) {
         throw "No .sav file found directly in directory '$resolvedSrc'."
     }
@@ -118,15 +118,20 @@ function Try-DecompressOniSaveBody {
     for ($i = 16; $i -lt $limit; $i++) {
         if ($FileBytes[$i] -eq 0x78 -and ($FileBytes[$i + 1] -eq 0x9C -or $FileBytes[$i + 1] -eq 0x01 -or $FileBytes[$i + 1] -eq 0x5E -or $FileBytes[$i + 1] -eq 0xDA)) {
             try {
-                $ms = New-Object System.IO.MemoryStream($FileBytes, $i + 2, $FileBytes.Length - ($i + 2))
+                $offset = $i + 2
+                $length = $FileBytes.Length - $offset
+                $ms = [System.IO.MemoryStream]::new($FileBytes, $offset, $length)
                 try {
-                    $ds = New-Object System.IO.Compression.DeflateStream($ms, [System.IO.Compression.CompressionMode]::Decompress)
+                    $ds = [System.IO.Compression.DeflateStream]::new($ms, [System.IO.Compression.CompressionMode]::Decompress)
                     try {
-                        $out = New-Object System.IO.MemoryStream
-                        $ds.CopyTo($out)
-                        if ($out.Length -gt 1024) {
-                            return $out.ToArray()
+                        $out = [System.IO.MemoryStream]::new()
+                        try {
+                            $ds.CopyTo($out)
+                            if ($out.Length -gt 1024) {
+                                return ,$out.ToArray()
+                            }
                         }
+                        finally { $out.Dispose() }
                     }
                     finally { $ds.Dispose() }
                 }

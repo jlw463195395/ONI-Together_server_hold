@@ -125,7 +125,14 @@ namespace ONI_Together.ServerMode
             double now = MonotonicClock.Seconds;
             var clonedBuffer = template.Buffer.TryClone(now);
             if (clonedBuffer == null)
-                return null;
+            {
+                // Template already overflowed/expired/invalidated while compressing:
+                // STILL register an already-invalidated session for this coalesced joiner so Ready
+                // cleanly triggers a fresh fallback snapshot instead of silently promoting stale state!
+                var cfg = DedicatedServerConfig.Current;
+                clonedBuffer = new JoinReplayBuffer(cfg.HotJoinMaxBufferBytes, cfg.HotJoinMaxSeconds, template.CreatedAt);
+                clonedBuffer.Invalidate(template.Buffer.InvalidReason, $"coalesced-from-invalidated: {template.Buffer.InvalidDetail}");
+            }
 
             RemoveExistingFor(requesterId, playerKey, playerName);
             var session = new Session
@@ -137,7 +144,7 @@ namespace ONI_Together.ServerMode
                 CreatedAt = template.CreatedAt,
             };
             Sessions.Add(session);
-            DebugConsole.Log($"[HotJoin] Opened coalesced replay session for conn={requesterId} name='{session.PlayerName}' (clonedPackets={clonedBuffer.Count}, bytes={clonedBuffer.TotalBytes}).");
+            DebugConsole.Log($"[HotJoin] Opened coalesced replay session for conn={requesterId} name='{session.PlayerName}' (clonedPackets={clonedBuffer.Count}, bytes={clonedBuffer.TotalBytes}, invalid={clonedBuffer.IsInvalidated}).");
             return session;
         }
 
@@ -339,8 +346,9 @@ namespace ONI_Together.ServerMode
                 for (int i = 0; i < entries.Count; i++)
                 {
                     var entry = entries[i];
-                    var mode = entry.IsPriority ? PacketSendMode.ReliableImmediatePriority : PacketSendMode.Reliable;
-                    if (PacketSender.SendRawReplayBytesToPlayer(clientId, entry.Payload, mode))
+                    // Always send replay bursts on the single ordered Reliable channel (Channel 0) so
+                    // priority and non-priority mutations can never overtake each other across LiteNetLib channels.
+                    if (PacketSender.SendRawReplayBytesToPlayer(clientId, entry.Payload, PacketSendMode.Reliable))
                         sentCount++;
                     else
                         failedCount++;

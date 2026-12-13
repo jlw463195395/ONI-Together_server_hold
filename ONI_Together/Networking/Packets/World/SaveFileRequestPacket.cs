@@ -25,12 +25,28 @@ namespace ONI_Together.Networking.Packets.World
 		public const float SAVE_DATA_SEND_DELAY = 0.05f;
 
 		private static bool _snapshotInProgress;
+		private static int _snapshotGeneration;
 		private static bool _activeSnapshotUsesHotJoin;
 		private static bool _activeSnapshotHoldsJoiningLock;
+		private static ulong _activeSnapshotPrimaryRequesterId;
+		private static string _activeSnapshotPrimaryPlayerKey = string.Empty;
 		private static JoinReplayManager.Session _activeSnapshotReplayTemplate;
 		private static readonly List<ulong> _coalescedRequesters = new List<ulong>();
 
 		public static bool IsSnapshotInProgress => _snapshotInProgress;
+
+		/// <summary>Clears any in-flight snapshot batch state across session teardown / QuickSL reload.</summary>
+		public static void ResetOnSessionClear()
+		{
+			_snapshotGeneration++;
+			_snapshotInProgress = false;
+			_activeSnapshotUsesHotJoin = false;
+			_activeSnapshotHoldsJoiningLock = false;
+			_activeSnapshotPrimaryRequesterId = 0;
+			_activeSnapshotPrimaryPlayerKey = string.Empty;
+			_activeSnapshotReplayTemplate = null;
+			_coalescedRequesters.Clear();
+		}
 
 		public void Serialize(BinaryWriter writer)
 		{
@@ -81,24 +97,36 @@ namespace ONI_Together.Networking.Packets.World
 					_coalescedRequesters.Add(requester);
 				if (_activeSnapshotUsesHotJoin && _activeSnapshotReplayTemplate != null)
 					JoinReplayManager.BeginCoalescedSession(requester, playerKey, playerName, _activeSnapshotReplayTemplate);
+				ONI_Together.Networking.Synchronization.CellDeltaSyncer.ShareTransferBaseline(
+					_activeSnapshotPrimaryRequesterId,
+					_activeSnapshotPrimaryPlayerKey,
+					requester,
+					playerKey);
 				DebugConsole.Log($"[SaveFileRequest] Coalesced concurrent join request from {requester} into active snapshot batch (batch={_coalescedRequesters.Count}).");
 				return;
 			}
 
 			bool dedicated = MultiplayerSession.IsDedicatedServer;
-			bool hasOtherRunningPlayers = dedicated && JoinReplayManager.HasOtherActiveRunningPlayers(requester);
+			// On Dedicated Server with HotJoinEnabled (and not a forced standard-pause fallback), ALWAYS open
+			// a JoinReplaySession even if no other player is currently unpaused: if nobody wakes up, the buffer
+			// stays 0 bytes (zero overhead); if another player presses Space while this client loads, zero
+			// world mutations are missed!
 			bool useHotJoin = !forceStandardPause
 				&& dedicated
-				&& DedicatedServerConfig.Current.HotJoinEnabled
-				&& hasOtherRunningPlayers;
+				&& DedicatedServerConfig.Current.HotJoinEnabled;
+			bool hasOtherRunningPlayers = dedicated && JoinReplayManager.HasOtherActiveRunningPlayers(requester);
 			bool useEmptyDedicatedDirect = !forceStandardPause
 				&& dedicated
+				&& !useHotJoin
 				&& !hasOtherRunningPlayers;
 			bool holdJoiningLock = !useHotJoin && !useEmptyDedicatedDirect;
 
+			int generation = ++_snapshotGeneration;
 			_snapshotInProgress = true;
 			_activeSnapshotUsesHotJoin = useHotJoin;
 			_activeSnapshotHoldsJoiningLock = holdJoiningLock;
+			_activeSnapshotPrimaryRequesterId = requester;
+			_activeSnapshotPrimaryPlayerKey = playerKey ?? string.Empty;
 			_activeSnapshotReplayTemplate = null;
 			_coalescedRequesters.Clear();
 			_coalescedRequesters.Add(requester);
@@ -124,8 +152,9 @@ namespace ONI_Together.Networking.Packets.World
 			{
 				SaveHelper.CaptureJoinSnapshotAsync(
 					requester,
-					onSuccess: (fileName, data) => CompleteSnapshotDelivery(fileName, data),
-					onError: ex => FailSnapshotDelivery(ex));
+					playerKey,
+					onSuccess: (fileName, data) => CompleteSnapshotDelivery(generation, fileName, data),
+					onError: ex => FailSnapshotDelivery(generation, ex));
 
 				dispatchedAsync = true;
 			}
@@ -133,7 +162,7 @@ namespace ONI_Together.Networking.Packets.World
 			{
 				failedSync = true;
 				DebugConsole.LogError($"[SaveFileRequest] Snapshot capture threw for {requester}: {ex}");
-				FailSnapshotDelivery(ex);
+				FailSnapshotDelivery(generation, ex);
 			}
 			finally
 			{
@@ -148,12 +177,17 @@ namespace ONI_Together.Networking.Packets.World
 			}
 		}
 
-		private static void CompleteSnapshotDelivery(string fileName, byte[] data)
+		private static void CompleteSnapshotDelivery(int generation, string fileName, byte[] data)
 		{
+			if (generation != _snapshotGeneration)
+				return;
+
 			var batch = new List<ulong>(_coalescedRequesters);
 			bool heldJoining = _activeSnapshotHoldsJoiningLock;
 			bool usedHotJoin = _activeSnapshotUsesHotJoin;
 			_coalescedRequesters.Clear();
+			_activeSnapshotPrimaryRequesterId = 0;
+			_activeSnapshotPrimaryPlayerKey = string.Empty;
 			_activeSnapshotReplayTemplate = null;
 			_activeSnapshotUsesHotJoin = false;
 			_activeSnapshotHoldsJoiningLock = false;
@@ -198,12 +232,17 @@ namespace ONI_Together.Networking.Packets.World
 				ReleaseFailedJoinLock("no connected joiner received snapshot");
 		}
 
-		private static void FailSnapshotDelivery(Exception ex)
+		private static void FailSnapshotDelivery(int generation, Exception ex)
 		{
+			if (generation != _snapshotGeneration)
+				return;
+
 			var batch = new List<ulong>(_coalescedRequesters);
 			bool heldJoining = _activeSnapshotHoldsJoiningLock;
 			bool usedHotJoin = _activeSnapshotUsesHotJoin;
 			_coalescedRequesters.Clear();
+			_activeSnapshotPrimaryRequesterId = 0;
+			_activeSnapshotPrimaryPlayerKey = string.Empty;
 			_activeSnapshotReplayTemplate = null;
 			_activeSnapshotUsesHotJoin = false;
 			_activeSnapshotHoldsJoiningLock = false;

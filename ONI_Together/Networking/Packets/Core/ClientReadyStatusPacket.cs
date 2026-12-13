@@ -183,6 +183,15 @@ namespace ONI_Together.Networking.Packets.Core
 
 			bool allReady = ReadyManager.IsEveryoneReady();
 			DebugConsole.Log($"[ClientReadyStatusPacket] Is everyone ready? {allReady}");
+			if (hotJoinReplayed && allReady
+				&& !ONI_Together.ServerMode.MultiplayerPauseHold.HasTransientOperationalHold
+				&& !ONI_Together.Menus.MultiplayerOverlay.IsOpen)
+			{
+				// AllClientsReadyPacket was already sent directly to the hot-joining client above;
+				// avoid broadcasting a redundant overlay-flickering AllClientsReadyPacket to live teammates.
+				ONI_Together.ServerMode.MultiplayerPauseHold.OnAllClientsReady();
+				return;
+			}
 			if (!allReady && !ONI_Together.ServerMode.JoinReplayManager.AreAllPendingLoadingClientsHotJoin())
 			{
 				ReadyManager.RefreshScreen();

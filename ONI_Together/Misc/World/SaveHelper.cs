@@ -463,6 +463,7 @@ public static class SaveHelper
 	/// </summary>
 	public static void CaptureJoinSnapshotAsync(
 		ulong forPlayer,
+		string playerKey,
 		System.Action<string, byte[]> onSuccess,
 		System.Action<Exception> onError)
 	{
@@ -484,7 +485,7 @@ public static class SaveHelper
 				try
 				{
 					SaveLoader.Instance.Save(tempStubPath, isAutoSave: false, updateSavePointer: false);
-					ONI_Together.Networking.Synchronization.CellDeltaSyncer.OnTransferSaveTaken(forPlayer);
+					ONI_Together.Networking.Synchronization.CellDeltaSyncer.OnTransferSaveTaken(forPlayer, playerKey);
 					gotMemSnapshot = ONI_Together.ServerMode.MoonoDedicatedBridge.TryTakeMemorySnapshot(out header, out rawBody, out rawLength);
 				}
 				finally
@@ -519,7 +520,7 @@ public static class SaveHelper
 			try
 			{
 				SaveLoader.Instance.Save(tempStubPath, isAutoSave: false, updateSavePointer: false);
-				ONI_Together.Networking.Synchronization.CellDeltaSyncer.OnTransferSaveTaken(forPlayer);
+				ONI_Together.Networking.Synchronization.CellDeltaSyncer.OnTransferSaveTaken(forPlayer, playerKey);
 				data = File.ReadAllBytes(tempStubPath);
 			}
 			finally

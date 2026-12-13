@@ -64,6 +64,9 @@ namespace ONI_Together.Networking.OxySync.Components
             Governance.Policy = cfg.ResolvedSpeedPolicy;
             Governance.LockedSpeed = cfg.LockedSpeed;
 
+            int previousEffectiveSpeed = LastDecision.EffectiveSpeed;
+            bool hadPreviousDecision = LastDecision.ActiveVoterCount > 0 || LastDecision.IsOpOverride;
+
             var voters = BuildOnlineVoters();
             var decision = Governance.Evaluate(voters);
             LastDecision = decision;
@@ -73,10 +76,12 @@ namespace ONI_Together.Networking.OxySync.Components
 
             var screen = SpeedControlScreen.Instance;
             var inst = Instance;
+            bool speedChanged = false;
             if (screen != null && !screen.IsPaused)
             {
                 int currentSpeed = screen.GetSpeed();
-                if (currentSpeed != decision.EffectiveSpeed || notifyRequesterPeerId != 0)
+                speedChanged = currentSpeed != decision.EffectiveSpeed;
+                if (speedChanged || notifyRequesterPeerId != 0)
                 {
                     if (inst != null)
                         inst.ApplyAndBroadcast((SpeedState)decision.EffectiveSpeed);
@@ -93,8 +98,30 @@ namespace ONI_Together.Networking.OxySync.Components
             {
                 SendThrottledClampNotice(notifyRequesterPeerId, requestedSpeed.Value, decision);
             }
+            else if (notifyRequesterPeerId == 0 && decision.WasClamped && (speedChanged || (hadPreviousDecision && decision.EffectiveSpeed < previousEffectiveSpeed)))
+            {
+                NotifyClampedOnlineVoters(decision);
+            }
 
             return decision;
+        }
+
+        private static void NotifyClampedOnlineVoters(SpeedGovernanceDecision decision)
+        {
+            ulong hostId = MultiplayerSession.HostUserID;
+            foreach (var kv in MultiplayerSession.ConnectedPlayers)
+            {
+                ulong id = kv.Key;
+                var player = kv.Value;
+                if (id == hostId || player == null || player.Connection == null || player.readyState != States.ClientReadyState.Ready)
+                    continue;
+                if (!PlayerIdentityService.TryGetPlayerKey(id, out string key) || string.IsNullOrEmpty(key))
+                    continue;
+                if (!string.IsNullOrEmpty(decision.LimitingPlayerKey) && string.Equals(key, decision.LimitingPlayerKey, System.StringComparison.Ordinal))
+                    continue;
+                if (Governance.TryGetPlayerDesiredSpeed(key, out int desired) && desired > decision.EffectiveSpeed)
+                    SendThrottledClampNotice(id, desired, decision);
+            }
         }
 
         private static List<SpeedVoter> BuildOnlineVoters()
@@ -243,8 +270,15 @@ namespace ONI_Together.Networking.OxySync.Components
                         int clamped = SpeedGovernanceModel.ClampSpeed((int)reqState);
                         Governance.SetPlayerDesiredSpeed(playerKey, clamped);
                         ReevaluateDedicatedSpeed(notifyRequesterPeerId: rxPeer, requestedSpeed: clamped);
-                        return;
                     }
+                    else
+                    {
+                        int cur = SpeedControlScreen.Instance != null && SpeedControlScreen.Instance.IsPaused
+                            ? (int)SpeedState.Paused
+                            : (SpeedControlScreen.Instance != null ? SpeedControlScreen.Instance.GetSpeed() : 0);
+                        CallClientRpc(nameof(RpcApplySpeed), cur);
+                    }
+                    return;
                 }
             }
 

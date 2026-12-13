@@ -59,16 +59,27 @@ namespace ONI_Together.ServerMode
 
         /// <summary>
         /// Early headless audio check usable during mod/FMOD startup before a session is hosted.
+        /// Reads any already-existing dedicated_server.json without creating files prematurely.
         /// </summary>
-        public static bool IsEarlyHeadlessAudioDisabled =>
-            (CachedDedicatedCmdArg
-                || MoonoDedicatedBridge.IsDedicatedEngine
-                || string.Equals(Environment.GetEnvironmentVariable("ONI_TOGETHER_DEDICATED"), "1", StringComparison.Ordinal)
-                || string.Equals(Environment.GetEnvironmentVariable("ONI_MOONO_DEDICATED"), "1", StringComparison.Ordinal))
-            && _current.EnableHeadlessPatches;
+        public static bool IsEarlyHeadlessAudioDisabled
+        {
+            get
+            {
+                bool hasEarlyFlag = CachedDedicatedCmdArg
+                    || MoonoDedicatedBridge.IsDedicatedEngine
+                    || string.Equals(Environment.GetEnvironmentVariable("ONI_TOGETHER_DEDICATED"), "1", StringComparison.Ordinal)
+                    || string.Equals(Environment.GetEnvironmentVariable("ONI_MOONO_DEDICATED"), "1", StringComparison.Ordinal);
+                if (!hasEarlyFlag)
+                    return false;
+
+                TryLoadExistingOnlyEarly();
+                return _current.EnableHeadlessPatches;
+            }
+        }
 
         /// <summary>
-        /// Resolves the dedicated server <c>--run-home</c> root directory (or <see cref="SaveLoader.GetSavePrefix"/> fallback).
+        /// Resolves the dedicated server <c>--run-home</c> root directory
+        /// (falling back to <see cref="Util.RootFolder"/>, then <see cref="SaveLoader.GetSavePrefix"/>).
         /// </summary>
         public static string GetRunHomeDirectory()
         {
@@ -77,6 +88,10 @@ namespace ONI_Together.ServerMode
                 try { return Path.GetFullPath(CachedRunHomeArg!); }
                 catch { return CachedRunHomeArg!; }
             }
+
+            string rootFolder = TryGetRootFolder();
+            if (!string.IsNullOrWhiteSpace(rootFolder))
+                return TrimTrailingSeparators(rootFolder);
 
             string savePrefix = TryGetSavePrefix();
             if (!string.IsNullOrWhiteSpace(savePrefix))
@@ -264,10 +279,73 @@ namespace ONI_Together.ServerMode
         {
             if (_loaded)
                 return;
-            // Only attempt disk load once SaveLoader/paths are safe to inspect (or when --run-home is explicit).
-            if (string.IsNullOrWhiteSpace(CachedRunHomeArg) && string.IsNullOrWhiteSpace(TryGetSavePrefix()))
+
+            string savePrefix = TryGetSavePrefix();
+            if (!string.IsNullOrWhiteSpace(savePrefix))
+            {
+                LoadOrCreate(createIfMissing: IsDedicatedProcess);
                 return;
-            LoadOrCreate(createIfMissing: IsDedicatedProcess);
+            }
+
+            // SaveLoader.GetSavePrefix() is not initialized yet (early OnLoad):
+            // read an existing dedicated_server.json if present, without creating one in the wrong directory.
+            TryLoadExistingOnlyEarly();
+        }
+
+        private static void TryLoadExistingOnlyEarly()
+        {
+            if (_loaded)
+                return;
+
+            lock (SyncLock)
+            {
+                if (_loaded)
+                    return;
+
+                string? candidate = null;
+                string savePrefix = TryGetSavePrefix();
+                if (!string.IsNullOrWhiteSpace(savePrefix))
+                {
+                    string p = Path.Combine(TrimTrailingSeparators(savePrefix), FileName);
+                    if (File.Exists(p))
+                        candidate = p;
+                }
+                if (candidate == null && !string.IsNullOrWhiteSpace(CachedRunHomeArg))
+                {
+                    string runHome = GetRunHomeDirectory();
+                    string p1 = Path.Combine(runHome, "save_files", FileName);
+                    string p2 = Path.Combine(runHome, FileName);
+                    if (File.Exists(p1))
+                        candidate = p1;
+                    else if (File.Exists(p2))
+                        candidate = p2;
+                }
+                if (candidate == null)
+                    return;
+
+                try
+                {
+                    string json = File.ReadAllText(candidate, Utf8NoBom);
+                    var parsed = JsonConvert.DeserializeObject<DedicatedServerConfigData>(json);
+                    _current = parsed ?? new DedicatedServerConfigData();
+                    _current.Normalize();
+                    _loadedPath = candidate;
+                    _loaded = true;
+                }
+                catch { }
+            }
+        }
+
+        private static string TryGetRootFolder()
+        {
+            try
+            {
+                return Util.RootFolder() ?? string.Empty;
+            }
+            catch
+            {
+                return string.Empty;
+            }
         }
 
         private static void SaveLocked()

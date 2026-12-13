@@ -76,6 +76,8 @@ namespace ONI_Together.Networking.Synchronization
         private sealed class TransferBaseline
         {
             public ulong PlayerId;
+            public string PlayerKey;
+            public bool SharedArrays;
             public ushort[] Element;
             public float[] Mass;
             public float[] Temperature;
@@ -159,8 +161,8 @@ namespace ONI_Together.Networking.Synchronization
             _nextTick = 0.0;
         }
 
-        /// <summary>SaveHelper.GetWorldSave: the save a joining or hard-synced player is going to load was just written.</summary>
-        public static void OnTransferSaveTaken(ulong playerId = 0)
+        /// <summary>SaveHelper.GetWorldSave / CaptureJoinSnapshotAsync: the save a joining or hard-synced player is going to load was just written.</summary>
+        public static void OnTransferSaveTaken(ulong playerId = 0, string playerKey = null)
         {
             try
             {
@@ -170,23 +172,35 @@ namespace ONI_Together.Networking.Synchronization
                 double now = MonotonicClock.Seconds;
                 PruneBaselines(now, count);
 
+                if (string.IsNullOrEmpty(playerKey) && playerId != 0)
+                    PlayerIdentityService.TryGetPlayerKey(playerId, out playerKey);
+
                 TransferBaseline slot = null;
                 for (int i = 0; i < Baselines.Count; i++)
                 {
-                    if (Baselines[i].PlayerId == playerId)
+                    bool idMatch = Baselines[i].PlayerId == playerId && (playerId != 0 || string.IsNullOrEmpty(Baselines[i].PlayerKey));
+                    bool keyMatch = !string.IsNullOrEmpty(playerKey) && string.Equals(Baselines[i].PlayerKey, playerKey, StringComparison.Ordinal);
+                    if (idMatch || keyMatch)
                     {
                         slot = Baselines[i];
                         break;
                     }
                 }
+                if (slot != null && slot.SharedArrays)
+                {
+                    // Do not overwrite arrays shared with another coalesced joiner; allocate a fresh slot.
+                    Baselines.Remove(slot);
+                    slot = null;
+                }
                 if (slot == null)
                 {
                     if (Baselines.Count >= MaxTransferBaselines)
                     {
-                        slot = Baselines[0];
+                        var oldest = Baselines[0];
                         Baselines.RemoveAt(0);
+                        slot = oldest.SharedArrays ? null : oldest;
                     }
-                    else
+                    if (slot == null)
                     {
                         slot = new TransferBaseline
                         {
@@ -210,8 +224,68 @@ namespace ONI_Together.Networking.Synchronization
                     slot.DiseaseCount = new int[count];
                 }
                 slot.PlayerId = playerId;
+                slot.PlayerKey = playerKey ?? string.Empty;
+                slot.SharedArrays = playerId == 0;
                 CopyGrid(slot.Element, slot.Mass, slot.Temperature, slot.DiseaseIdx, slot.DiseaseCount);
                 slot.CapturedAt = now;
+            }
+            catch (Exception ex)
+            {
+                _errors++;
+                _lastError = ex.Message;
+            }
+        }
+
+        /// <summary>Shares an already-captured snapshot baseline with a coalesced concurrent joiner (zero extra LOH copy).</summary>
+        public static void ShareTransferBaseline(ulong sourcePlayerId, string sourcePlayerKey, ulong targetPlayerId, string targetPlayerKey)
+        {
+            try
+            {
+                if (!Enabled || !MultiplayerSession.IsHost) return;
+                if (string.IsNullOrEmpty(targetPlayerKey) && targetPlayerId != 0)
+                    PlayerIdentityService.TryGetPlayerKey(targetPlayerId, out targetPlayerKey);
+
+                TransferBaseline source = null;
+                for (int i = Baselines.Count - 1; i >= 0; i--)
+                {
+                    var b = Baselines[i];
+                    if ((sourcePlayerId != 0 && b.PlayerId == sourcePlayerId)
+                        || (!string.IsNullOrEmpty(sourcePlayerKey) && string.Equals(b.PlayerKey, sourcePlayerKey, StringComparison.Ordinal)))
+                    {
+                        source = b;
+                        break;
+                    }
+                }
+                if (source == null)
+                    return;
+
+                source.SharedArrays = true;
+
+                for (int i = Baselines.Count - 1; i >= 0; i--)
+                {
+                    var b = Baselines[i];
+                    if ((targetPlayerId != 0 && b.PlayerId == targetPlayerId)
+                        || (!string.IsNullOrEmpty(targetPlayerKey) && string.Equals(b.PlayerKey, targetPlayerKey, StringComparison.Ordinal)))
+                    {
+                        Baselines.RemoveAt(i);
+                    }
+                }
+
+                if (Baselines.Count >= MaxTransferBaselines)
+                    Baselines.RemoveAt(0);
+
+                Baselines.Add(new TransferBaseline
+                {
+                    PlayerId = targetPlayerId,
+                    PlayerKey = targetPlayerKey ?? string.Empty,
+                    SharedArrays = true,
+                    Element = source.Element,
+                    Mass = source.Mass,
+                    Temperature = source.Temperature,
+                    DiseaseIdx = source.DiseaseIdx,
+                    DiseaseCount = source.DiseaseCount,
+                    CapturedAt = source.CapturedAt,
+                });
             }
             catch (Exception ex)
             {
@@ -236,7 +310,9 @@ namespace ONI_Together.Networking.Synchronization
             Clients.Remove(playerId);
             for (int i = Baselines.Count - 1; i >= 0; i--)
             {
-                if (Baselines[i].PlayerId == playerId)
+                // Preserve PlayerKey-tagged baselines across the LAN save-load disconnect/reconnect
+                // cycle where the client reconnects with a brand-new connection id.
+                if (Baselines[i].PlayerId == playerId && string.IsNullOrEmpty(Baselines[i].PlayerKey))
                     Baselines.RemoveAt(i);
             }
         }
@@ -251,6 +327,19 @@ namespace ONI_Together.Networking.Synchronization
                     var match = Baselines[i];
                     Baselines.RemoveAt(i);
                     return match;
+                }
+            }
+            if (PlayerIdentityService.TryGetPlayerKey(playerId, out string playerKey) && !string.IsNullOrEmpty(playerKey))
+            {
+                for (int i = Baselines.Count - 1; i >= 0; i--)
+                {
+                    if (!string.IsNullOrEmpty(Baselines[i].PlayerKey)
+                        && string.Equals(Baselines[i].PlayerKey, playerKey, StringComparison.Ordinal))
+                    {
+                        var match = Baselines[i];
+                        Baselines.RemoveAt(i);
+                        return match;
+                    }
                 }
             }
             // Fallback for shared HardSync saves (PlayerId == 0): keep it so every reloaded client
@@ -373,7 +462,7 @@ namespace ONI_Together.Networking.Synchronization
             {
                 Player = player,
             };
-            if (baseline != null && baseline.PlayerId != 0
+            if (baseline != null && baseline.PlayerId != 0 && !baseline.SharedArrays
                 && baseline.Element != null && baseline.Element.Length == count
                 && baseline.Mass != null && baseline.Mass.Length == count
                 && baseline.Temperature != null && baseline.Temperature.Length == count

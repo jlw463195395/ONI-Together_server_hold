@@ -107,6 +107,17 @@ namespace ONI_Together.Patches.World
 			{
 				MultiplayerSession.ShouldHostAfterLoad = false;
 
+				// On Dedicated Server cold boot, hold simulation paused immediately so zero ticks leak
+				// on claimed homes during NetworkConfig.StartServer()'s 0.5s startup delay.
+				if (ONI_Together.ServerMode.DedicatedServerConfig.IsDedicatedProcess
+					&& !ONI_Together.SharedUniverse.WorldTimelineService.IsHotReloadTransition
+					&& SpeedControlScreen.Instance != null
+					&& !SpeedControlScreen.Instance.IsPaused)
+				{
+					using (ONI_Together.ServerMode.DedicatedPauseGuard.AuthorizedScope())
+						SpeedControlScreen.Instance.Pause(false);
+				}
+
 				NetworkConfig.StartServer();
 			}
 		}

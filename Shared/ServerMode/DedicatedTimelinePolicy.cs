@@ -47,7 +47,7 @@ namespace Shared.ServerMode
     /// </summary>
     public static class DedicatedTimelinePolicy
     {
-        public const int MaxDrainUnpauseSteps = 8;
+        public const int MaxDrainUnpauseSteps = 16;
 
         /// <summary>
         /// Computes which worlds must be frozen with <see cref="WorldPauseReason.Offline"/> on server boot.
@@ -175,12 +175,14 @@ namespace Shared.ServerMode
             {
                 // Critical P0-1 fix: mark auto-global-pause TRUE even when SpeedControlScreen.IsPaused was already true
                 // (e.g. cold boot after Game.OnSpawn), so Space-to-unfreeze on a player's home immediately wakes the server.
+                // If a transient operational lock (Joining / HardSync / SnapshotCapture) is active, stay at ActiveFrameRate
+                // so transfers and reloads finish fast instead of crawling at IdleFrameRate.
                 return new DedicatedGlobalPauseDecision(
                     allFrozen: true,
                     nextAutoGlobalPauseFromAllWorlds: true,
                     transition: speedCurrentlyPaused ? GlobalPauseTransition.None : GlobalPauseTransition.EngageAutoPause,
-                    targetFrameRate: isDedicatedServer ? idleFps : activeFps,
-                    shouldWakeFrameSleep: false);
+                    targetFrameRate: isDedicatedServer ? (hasTransientOperationalHold ? activeFps : idleFps) : activeFps,
+                    shouldWakeFrameSleep: isDedicatedServer && hasTransientOperationalHold);
             }
 
             // At least one claimed home is unpaused or a rocket is in flight.

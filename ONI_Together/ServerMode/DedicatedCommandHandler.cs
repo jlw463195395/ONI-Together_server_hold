@@ -269,6 +269,11 @@ namespace ONI_Together.ServerMode
             if (parsed.WorldId.HasValue)
             {
                 int wid = parsed.WorldId.Value;
+                if (WorldTimelineState.Instance == null || !WorldTimelineState.Instance.IsEnabled)
+                    return "当前未启用分星暂停模式，请使用 /pause 进行全服总暂停。";
+                if (ClusterManager.Instance?.GetWorld(wid) == null)
+                    return $"星球 w{wid} 不存在。";
+
                 string res = WorldTimelineService.ExecuteHostOp(
                     MultiplayerSession.HostUserID,
                     "op",
@@ -295,6 +300,11 @@ namespace ONI_Together.ServerMode
             if (parsed.WorldId.HasValue)
             {
                 int wid = parsed.WorldId.Value;
+                if (WorldTimelineState.Instance == null || !WorldTimelineState.Instance.IsEnabled)
+                    return "当前未启用分星暂停模式，请使用 /unpause 解除全服总暂停。";
+                if (ClusterManager.Instance?.GetWorld(wid) == null)
+                    return $"星球 w{wid} 不存在。";
+
                 string res = WorldTimelineService.ExecuteHostOp(
                     MultiplayerSession.HostUserID,
                     "op",
@@ -366,8 +376,17 @@ namespace ONI_Together.ServerMode
             if (!TryFindRemotePlayer(parsed.TargetQuery, out ulong targetId, out string targetName))
                 return $"未找到在线玩家 '{parsed.TargetQuery}'。";
 
+            PlayerIdentityService.TryGetPlayerKey(targetId, out string kickedKey);
+            JoinReplayManager.CancelSession(targetId, kickedKey, targetName);
             WorldTimelineService.SendToast(targetId, $"你已被管理员 {actor} 移出服务器。");
             NetworkConfig.TransportServer?.KickClient(targetId);
+
+            // KickClient removes the peer from LiteNetLibServer's lookup before OnPeerDisconnected fires,
+            // so explicitly run offline planet freeze + ready/cursor cleanup here.
+            WorldTimelineService.TryFreezeDisconnectedPlayer(kickedKey, targetName);
+            ReadyManager.RefreshReadyState();
+            MultiplayerSession.RefreshAllPlayerCursors();
+
             broadcastPublic = true;
             publicNotice = $"[Server] 玩家 {targetName} 已被管理员 {actor} 移出服务器。";
             return $"已踢出玩家 {targetName} (conn={targetId})。";

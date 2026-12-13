@@ -306,7 +306,9 @@ namespace ONI_Together.Networking.Transport.External
             {
                 if (now - _loadingClients[i].MarkedAt > timeoutSeconds)
                 {
-                    DebugConsole.LogWarning($"[Transport-API] '{_provider.Id}' timed out waiting for loading client '{_loadingClients[i].PlayerName}' to reconnect ({timeoutSeconds:F0}s).");
+                    var expired = _loadingClients[i];
+                    DebugConsole.LogWarning($"[Transport-API] '{_provider.Id}' timed out waiting for loading client '{expired.PlayerName}' to reconnect ({timeoutSeconds:F0}s).");
+                    JoinReplayManager.CancelSession(expired.ClientId, null, expired.PlayerName);
                     _loadingClients.RemoveAt(i);
                     removedAny = true;
                 }
@@ -482,6 +484,7 @@ namespace ONI_Together.Networking.Transport.External
                     string name = MultiplayerSession.KnownPlayerNames.TryGetValue(id, out var cached)
                         ? cached
                         : $"Player {id}";
+                    JoinReplayManager.CancelSession(id, disconnectedKey, name);
                     TryAddChatMessage(string.Format(STRINGS.UI.MP_CHATWINDOW.CHAT_CLIENT_LEFT, name));
                     Utils.PauseSimOnPlayerLeft(name, disconnectedKey);
                 }

@@ -82,7 +82,7 @@ graceful_stop() {
     return 0
   fi
   log "Sending /stop via control channel '$CMD_FILE'..."
-  printf '/stop\n' > "$CMD_FILE" 2>/dev/null || true
+  printf '/stop\n' > "${CMD_FILE}.tmp" 2>/dev/null && mv -f "${CMD_FILE}.tmp" "$CMD_FILE" 2>/dev/null || true
 
   local waited=0
   while kill -0 "$pid" 2>/dev/null && (( waited < STOP_GRACE_SEC )); do
@@ -132,7 +132,7 @@ while (( STOP_REQUESTED == 0 )); do
     --run-home "$SERVER_DIR" \
     --game "$GAME_DIR" \
     --gc "$GC_MODE" \
-    "${EXTRA_ARGS[@]}" \
+    ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} \
     > "$LOG_FILE" 2>&1 &
   CHILD_PID=$!
   log "Server started (PID=$CHILD_PID)."
@@ -178,7 +178,7 @@ while (( STOP_REQUESTED == 0 )); do
   fi
 
   RAN_SEC=$(( $(date +%s) - STARTED_AT ))
-  if (( HANG_DETECTED == 0 && EXIT_CODE == 0 )) && [[ -f "$STATUS_FILE" ]] && grep -q '"state"[[:space:]]*:[[:space:]]*"stopped"' "$STATUS_FILE"; then
+  if (( HANG_DETECTED == 0 && EXIT_CODE == 0 )) && [[ -f "$STATUS_FILE" ]] && (( $(file_mtime "$STATUS_FILE") >= STARTED_AT )) && grep -q '"state"[[:space:]]*:[[:space:]]*"stopped"' "$STATUS_FILE"; then
     log "Server stopped cleanly via /stop command. Watchdog exiting."
     break
   fi

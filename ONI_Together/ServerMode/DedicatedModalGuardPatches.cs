@@ -92,14 +92,44 @@ namespace ONI_Together.ServerMode
                 DebugConsole.LogWarning($"[DedicatedModalGuard] Failed to patch SpeedControlScreen.Pause: {ex.Message}");
             }
 
+            // Prevent KModalScreen.OnShow from pausing or (critically!) stealing an Unpause on close when
+            // SpeedControlScreen.Pause was blocked while shown was still set to true.
+            try
+            {
+                var modalOnShow = AccessTools.DeclaredMethod(typeof(KModalScreen), nameof(KModalScreen.OnShow), new[] { typeof(bool) });
+                if (modalOnShow != null)
+                {
+                    var prefix = new HarmonyMethod(typeof(DedicatedModalGuardPatches), nameof(KModalScreen_OnShow_Prefix))
+                    {
+                        priority = Priority.First,
+                    };
+                    harmony.Patch(modalOnShow, prefix: prefix);
+                }
+            }
+            catch (Exception ex)
+            {
+                DebugConsole.LogWarning($"[DedicatedModalGuard] Failed to patch KModalScreen.OnShow: {ex.Message}");
+            }
+
             // Null-safe modal auto-dismiss hooks for unattended dedicated server operation.
             TryPatchModalPostfix(harmony, "InfoDialogScreen", "OnShow", new[] { typeof(bool) }, nameof(Modal_OnShow_Postfix));
             TryPatchModalPostfix(harmony, "ConfirmDialogScreen", "PopupConfirmDialog", null, nameof(ConfirmDialog_Popup_Postfix));
             TryPatchModalPostfix(harmony, "EventInfoScreen", "ShowPopup", null, nameof(EventInfoScreen_ShowPopup_Postfix));
-            TryPatchModalPostfix(harmony, "RetiredColonyInfoScreen", "OnShow", new[] { typeof(bool) }, nameof(Modal_OnShow_Postfix));
-            TryPatchModalPostfix(harmony, "RetiredColonyInfoScreen", "Show", new[] { typeof(bool) }, nameof(Modal_OnShow_Postfix));
+            TryPatchModalPostfix(harmony, "RetiredColonyInfoScreen", "OnShow", new[] { typeof(bool) }, nameof(SingletonModal_OnShow_Postfix));
             TryPatchModalPostfix(harmony, "VideoScreen", "OnShow", new[] { typeof(bool) }, nameof(VideoScreen_OnShow_Postfix));
             TryPatchModalPostfix(harmony, "VideoOverlay", "SetText", new[] { typeof(List<string>) }, nameof(VideoOverlay_SetText_Postfix));
+        }
+
+        private static void KModalScreen_OnShow_Prefix(KModalScreen __instance, bool show)
+        {
+            if (__instance == null || !ShouldGuardModals())
+                return;
+
+            // Disarm KModalScreen's automatic Pause/Unpause pair before base KModalScreen.OnShow runs
+            // so closing a modal can NEVER call SpeedControlScreen.Unpause() and steal an authorized pause.
+            __instance.pause = false;
+            if (!show)
+                __instance.shown = false;
         }
 
         private static bool ShouldGuardModals()
@@ -162,7 +192,7 @@ namespace ONI_Together.ServerMode
                 MethodInfo? targetMethod = paramTypes != null
                     ? AccessTools.Method(targetType, methodName, paramTypes)
                     : AccessTools.Method(targetType, methodName);
-                if (targetMethod == null)
+                if (targetMethod == null || targetMethod.DeclaringType != targetType)
                     return;
 
                 var postfix = new HarmonyMethod(typeof(DedicatedModalGuardPatches), postfixName);
@@ -195,11 +225,18 @@ namespace ONI_Together.ServerMode
             ScheduleSafeDismiss(__result, "EventInfoScreen");
         }
 
+        private static void SingletonModal_OnShow_Postfix(KScreen __instance, bool show)
+        {
+            if (!show || __instance == null || !ShouldGuardModals())
+                return;
+            ScheduleSafeDismiss(__instance, __instance.GetType().Name, hideInsteadOfDeactivate: true);
+        }
+
         private static void VideoScreen_OnShow_Postfix(KScreen __instance, bool show)
         {
             if (!show || __instance == null || !ShouldGuardModals())
                 return;
-            ScheduleSafeDismiss(__instance, "VideoScreen", stopVideo: true);
+            ScheduleSafeDismiss(__instance, "VideoScreen", stopVideo: true, hideInsteadOfDeactivate: true);
         }
 
         private static void VideoOverlay_SetText_Postfix(Component __instance)
@@ -209,7 +246,7 @@ namespace ONI_Together.ServerMode
             ScheduleHideComponent(__instance, "VideoOverlay");
         }
 
-        private static void ScheduleSafeDismiss(KScreen screen, string label, bool stopVideo = false)
+        private static void ScheduleSafeDismiss(KScreen screen, string label, bool stopVideo = false, bool hideInsteadOfDeactivate = false)
         {
             System.Action dismiss = () =>
             {
@@ -217,6 +254,11 @@ namespace ONI_Together.ServerMode
                 {
                     if (screen == null || screen.gameObject == null)
                         return;
+                    if (screen is KModalScreen modal)
+                    {
+                        modal.pause = false;
+                        modal.shown = false;
+                    }
                     if (stopVideo && screen is VideoScreen vs)
                     {
                         try { vs.Stop(); }
@@ -224,7 +266,10 @@ namespace ONI_Together.ServerMode
                     }
                     if (screen.IsActive() || screen.gameObject.activeInHierarchy)
                     {
-                        screen.Deactivate();
+                        if (hideInsteadOfDeactivate)
+                            screen.Show(false);
+                        else
+                            screen.Deactivate();
                         long n = ++_dismissedModalCount;
                         if (n <= 20 || n % 25 == 0)
                             DebugConsole.Log($"[DedicatedModalGuard] Auto-dismissed unattended modal '{label}' (#{n}).");

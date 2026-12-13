@@ -435,7 +435,7 @@ namespace ONI_Together.Networking
 			return SendToConnection(player.Connection, packet, sendType);
 		}
 
-		private static bool CanBroadcastTo(MultiplayerPlayer player)
+		private static bool CanBroadcastTo(MultiplayerPlayer player, IPacket packet = null)
 		{
 			using var _ = Profiler.Scope();
 
@@ -449,7 +449,19 @@ namespace ONI_Together.Networking
 				return true;
 			}
 
-			return player.ProtocolVerified;
+			if (!player.ProtocolVerified)
+				return false;
+
+			// Hold live world-state broadcasts out of a hot-joining client's socket while their replay buffer is active,
+			// preventing out-of-order future packets + duplicates between GameStateRequestPacket and ClientReadyStatusPacket(Ready).
+			if (ONI_Together.ServerMode.JoinReplayManager.HasActiveSessions
+				&& !(packet is IAllowedWithoutWorldPacket)
+				&& ONI_Together.ServerMode.JoinReplayManager.IsHotJoinActiveFor(player.PlayerId, player.PlayerName))
+			{
+				return false;
+			}
+
+			return true;
 		}
 
 		public static void SendToHost(IPacket packet, PacketSendMode sendType = PacketSendMode.ReliableImmediate)
@@ -503,7 +515,7 @@ namespace ONI_Together.Networking
                 foreach (var player in MultiplayerSession.ConnectedPlayers.Values)
                 {
                     if (exclude.HasValue && player.PlayerId == exclude.Value) continue;
-                    if (!CanBroadcastTo(player)) continue;
+                    if (!CanBroadcastTo(player, packet)) continue;
                     if (WorldStateSyncer.Instance.IsCellInPlayerViewport(player.PlayerId, cell))
                         TrySendToConnection(player, packet, ref cachedBytes, sendType);
                 }
@@ -515,7 +527,7 @@ namespace ONI_Together.Networking
 				if (exclude.HasValue && player.PlayerId == exclude.Value)
 					continue;
 
-				if (CanBroadcastTo(player))
+				if (CanBroadcastTo(player, packet))
 					TrySendToConnection(player, packet, ref cachedBytes, sendType);
 			}
 		}
@@ -544,7 +556,7 @@ namespace ONI_Together.Networking
             {
                 if (playerId == MultiplayerSession.HostUserID) continue;
                 if (!MultiplayerSession.ConnectedPlayers.TryGetValue(playerId, out var player)) continue;
-                if (!CanBroadcastTo(player)) continue;
+                if (!CanBroadcastTo(player, packet)) continue;
                 TrySendToConnection(player, packet, ref cachedBytes, sendType);
             }
         }
@@ -575,7 +587,7 @@ namespace ONI_Together.Networking
                 foreach (var player in MultiplayerSession.ConnectedPlayers.Values)
                 {
                     if (excludedIds != null && excludedIds.Contains(player.PlayerId)) continue;
-                    if (!CanBroadcastTo(player)) continue;
+                    if (!CanBroadcastTo(player, packet)) continue;
                     if (WorldStateSyncer.Instance.IsCellInPlayerViewport(player.PlayerId, cell))
                         TrySendToConnection(player, packet, ref cachedBytes, sendType);
                 }
@@ -587,7 +599,7 @@ namespace ONI_Together.Networking
 				if (excludedIds != null && excludedIds.Contains(player.PlayerId))
 					continue;
 
-				if (CanBroadcastTo(player))
+				if (CanBroadcastTo(player, packet))
 					TrySendToConnection(player, packet, ref cachedBytes, sendType);
 			}
 		}

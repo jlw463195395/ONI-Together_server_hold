@@ -144,6 +144,7 @@ namespace ONI_Together.Networking
 			PacketSender.ClearBulkQueues();
 			ONI_Together.Misc.World.SaveChunkAssembler.Clear();
 			SaveFileTransferManager.Clear();
+			ONI_Together.Networking.Packets.World.SaveFileRequestPacket.ResetOnSessionClear();
 			ONI_Together.ServerMode.JoinReplayManager.ClearAll();
 			ONI_Together.Networking.OxySync.Components.GameSpeedSyncer.ResetGovernance();
 			GameServerHardSync.Reset();

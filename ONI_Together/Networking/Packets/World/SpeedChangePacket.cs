@@ -47,6 +47,9 @@ namespace ONI_Together.Networking.Packets.World
 		{
 			using var _ = Profiler.Scope();
 
+			if (MultiplayerSession.IsDedicatedServer)
+				return;
+
 			if (SpeedControlScreen.Instance == null)
 				return;
 

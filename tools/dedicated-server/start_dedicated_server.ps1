@@ -68,8 +68,35 @@ $statusFile = Join-Path $resolvedServerDir "server_status.json"
 $logDir = Join-Path $resolvedServerDir "logs"
 New-Item -ItemType Directory -Path $logDir -Force | Out-Null
 
-$script:StopRequested = $false
 $script:CurrentProc = $null
+
+# Compiled C# Ctrl+C handler so Console.CancelKeyPress never fails with "no Runspace available on this thread".
+if (-not ("OniWatchdogSignal" -as [type])) {
+    Add-Type -TypeDefinition @"
+using System;
+using System.Threading;
+public static class OniWatchdogSignal {
+    private static int _stop;
+    public static bool StopRequested { get { return Volatile.Read(ref _stop) != 0; } }
+    public static void Reset() { Volatile.Write(ref _stop, 0); }
+    public static void Handler(object sender, ConsoleCancelEventArgs e) {
+        e.Cancel = true;
+        Volatile.Write(ref _stop, 1);
+    }
+}
+"@
+}
+[OniWatchdogSignal]::Reset()
+
+function Format-WindowsArg {
+    param([string]$Arg)
+    if ($null -eq $Arg) { return '""' }
+    if ($Arg.Length -eq 0) { return '""' }
+    if ($Arg -notmatch '[\s"]') { return $Arg }
+    $escaped = [System.Text.RegularExpressions.Regex]::Replace($Arg, '(\\*)"', '$1$1\"')
+    $escaped = [System.Text.RegularExpressions.Regex]::Replace($escaped, '(\\+)$', '$1$1')
+    return '"' + $escaped + '"'
+}
 
 function Write-WatchdogLog {
     param([string]$Message)
@@ -82,7 +109,9 @@ function Send-GracefulStopCommand {
     if ($null -eq $Proc -or $Proc.HasExited) { return }
     try {
         Write-WatchdogLog "Sending /stop via control channel '$cmdFile'..."
-        [System.IO.File]::WriteAllText($cmdFile, "/stop`n", (New-Object System.Text.UTF8Encoding($false)))
+        $tmpCmd = "$cmdFile.tmp"
+        [System.IO.File]::WriteAllText($tmpCmd, "/stop`n", (New-Object System.Text.UTF8Encoding($false)))
+        Move-Item -LiteralPath $tmpCmd -Destination $cmdFile -Force
     }
     catch {
         Write-WatchdogLog "Warning: could not write control/cmd.txt: $($_.Exception.Message)"
@@ -102,11 +131,7 @@ function Send-GracefulStopCommand {
     }
 }
 
-$cancelHandler = [System.ConsoleCancelEventHandler]{
-    param($sender, $e)
-    $e.Cancel = $true
-    $script:StopRequested = $true
-}
+$cancelHandler = [System.ConsoleCancelEventHandler][OniWatchdogSignal]::Handler
 [Console]::add_CancelKeyPress($cancelHandler)
 
 $backoff = [Math]::Max(1, $InitialBackoffSec)
@@ -118,13 +143,14 @@ try {
     Write-WatchdogLog "  GameDir  : $resolvedGameDir"
     Write-WatchdogLog "  GcMode   : $GcMode"
 
-    while (-not $script:StopRequested) {
+    while (-not [OniWatchdogSignal]::StopRequested) {
         $argList = @(
             "--dedicated-server",
             "--run-home", $resolvedServerDir,
             "--game", $resolvedGameDir,
             "--gc", $GcMode
         ) + $ExtraArgs
+        $quotedArgs = ($argList | ForEach-Object { Format-WindowsArg $_ }) -join " "
 
         $stamp = (Get-Date).ToString("yyyyMMdd_HHmmss")
         $stdoutLog = Join-Path $logDir "moono_${stamp}.out.log"
@@ -135,8 +161,9 @@ try {
 
         Write-WatchdogLog "Launching OniMoono -> logs/moono_${stamp}.out.log"
         $startedAt = Get-Date
+        $startedAtUtc = $startedAt.ToUniversalTime()
         $proc = Start-Process -FilePath $resolvedMoono `
-            -ArgumentList $argList `
+            -ArgumentList $quotedArgs `
             -WorkingDirectory $resolvedServerDir `
             -RedirectStandardOutput $stdoutLog `
             -RedirectStandardError $stderrLog `
@@ -146,7 +173,7 @@ try {
 
         $hangDetected = $false
         while (-not $proc.HasExited) {
-            if ($script:StopRequested) {
+            if ([OniWatchdogSignal]::StopRequested) {
                 Write-WatchdogLog "Ctrl+C received; initiating graceful shutdown..."
                 Send-GracefulStopCommand -Proc $proc
                 break
@@ -159,7 +186,8 @@ try {
                 if (Test-Path -LiteralPath $statusFile) {
                     $ageSec = ((Get-Date).ToUniversalTime() - (Get-Item -LiteralPath $statusFile).LastWriteTimeUtc).TotalSeconds
                     if ($ageSec -gt $HeartbeatTimeoutSec) {
-                        Write-WatchdogLog "Heartbeat stale (${ageSec:F0}s > ${HeartbeatTimeoutSec}s); attempting graceful /stop then restart."
+                        $ageRounded = [Math]::Round($ageSec)
+                        Write-WatchdogLog "Heartbeat stale (${ageRounded}s > ${HeartbeatTimeoutSec}s); attempting graceful /stop then restart."
                         $hangDetected = $true
                         Send-GracefulStopCommand -Proc $proc
                         break
@@ -175,19 +203,23 @@ try {
         }
 
         $script:CurrentProc = $null
-        if ($script:StopRequested) {
+        if ([OniWatchdogSignal]::StopRequested) {
             break
         }
 
         $ranSeconds = ((Get-Date) - $startedAt).TotalSeconds
+        $ranRounded = [Math]::Round($ranSeconds)
         $exitCode = if ($proc.HasExited) { $proc.ExitCode } else { -1 }
 
         if (-not $hangDetected -and $exitCode -eq 0 -and (Test-Path -LiteralPath $statusFile)) {
             try {
-                $statusJson = Get-Content -LiteralPath $statusFile -Raw | ConvertFrom-Json
-                if ($statusJson.state -eq "stopped") {
-                    Write-WatchdogLog "Server stopped cleanly via /stop command. Watchdog exiting."
-                    break
+                $statusInfo = Get-Item -LiteralPath $statusFile
+                if ($statusInfo.LastWriteTimeUtc -ge $startedAtUtc) {
+                    $statusJson = Get-Content -LiteralPath $statusFile -Raw | ConvertFrom-Json
+                    if ($statusJson.state -eq "stopped") {
+                        Write-WatchdogLog "Server stopped cleanly via /stop command. Watchdog exiting."
+                        break
+                    }
                 }
             }
             catch {}
@@ -197,8 +229,8 @@ try {
             $backoff = [Math]::Max(1, $InitialBackoffSec)
         }
 
-        Write-WatchdogLog "Server exited unexpectedly (code=$exitCode, uptime=${ranSeconds:F0}s, hang=$hangDetected). Restarting in ${backoff}s..."
-        for ($w = 0; $w -lt $backoff -and -not $script:StopRequested; $w++) {
+        Write-WatchdogLog "Server exited unexpectedly (code=$exitCode, uptime=${ranRounded}s, hang=$hangDetected). Restarting in ${backoff}s..."
+        for ($w = 0; $w -lt $backoff -and -not [OniWatchdogSignal]::StopRequested; $w++) {
             Start-Sleep -Seconds 1
         }
         $backoff = [Math]::Min($MaxBackoffSec, $backoff * 2)

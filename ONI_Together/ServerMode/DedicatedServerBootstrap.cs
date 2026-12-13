@@ -127,8 +127,10 @@ namespace ONI_Together.ServerMode
 
             if (MainThreadExecutor.dispatcher != null)
                 MainThreadExecutor.dispatcher.QueueEvent(startRoutine);
-            else
+            else if (NetworkingComponent.scheduler != null)
                 NetworkingComponent.scheduler.Run(startRoutine);
+            else
+                CompleteShutdownDirect();
         }
 
         private static IEnumerator AutoBootFromMainMenuRoutine()
@@ -170,6 +172,8 @@ namespace ONI_Together.ServerMode
             if (MultiplayerSession.IsHostInSession)
             {
                 DedicatedCommandHandler.BroadcastSystemNotice("[Server] 服务器正在安全保存并关闭，请稍后重连。");
+                // Yield one frame so LiteNetLib flushes the disconnect notice before the synchronous save runs.
+                yield return null;
             }
 
             if (Utils.IsInGame() && SaveLoader.Instance != null)
@@ -393,10 +397,18 @@ namespace ONI_Together.ServerMode
 
         internal static string? ResolveBootSavePath(Shared.ServerMode.DedicatedServerConfigData cfg)
         {
+            // Note: SaveLoader.GetSavePrefix() ALREADY points to "<RootFolder>/save_files" in ONI!
             string savePrefix = DedicatedServerConfig.GetConfigDirectory();
-            string saveFilesDir = Path.Combine(savePrefix, "save_files");
+            string runHome = DedicatedServerConfig.GetRunHomeDirectory();
+            string runHomeSaveFiles = string.IsNullOrWhiteSpace(runHome) ? string.Empty : Path.Combine(runHome, "save_files");
 
-            // 1. Explicit SavePath (absolute path, relative path, or colony folder name).
+            var saveRoots = new List<string>(3);
+            AddUniqueExistingDir(saveRoots, savePrefix);
+            AddUniqueExistingDir(saveRoots, runHomeSaveFiles);
+            if (!string.IsNullOrWhiteSpace(savePrefix))
+                AddUniqueExistingDir(saveRoots, Path.Combine(savePrefix, "save_files"));
+
+            // 1. Explicit SavePath (absolute path, relative path, .sav filename, or colony folder name).
             if (!string.IsNullOrWhiteSpace(cfg.SavePath))
             {
                 string raw = cfg.SavePath.Trim();
@@ -410,33 +422,43 @@ namespace ONI_Together.ServerMode
                         return inDir;
                 }
 
-                string[] candidates =
+                string stem = Path.GetFileNameWithoutExtension(raw);
+                string savName = raw.EndsWith(".sav", StringComparison.OrdinalIgnoreCase) ? raw : raw + ".sav";
+                var baseDirs = new List<string>(saveRoots.Count + 1);
+                baseDirs.AddRange(saveRoots);
+                AddUniqueExistingDir(baseDirs, runHome);
+
+                for (int r = 0; r < baseDirs.Count; r++)
                 {
-                    Path.Combine(savePrefix, raw),
-                    Path.Combine(saveFilesDir, raw),
-                    Path.Combine(saveFilesDir, raw, raw + ".sav"),
-                    Path.Combine(saveFilesDir, Path.GetFileNameWithoutExtension(raw), raw.EndsWith(".sav", StringComparison.OrdinalIgnoreCase) ? raw : raw + ".sav"),
-                };
-                for (int i = 0; i < candidates.Length; i++)
-                {
-                    string c = candidates[i];
-                    if (File.Exists(c))
-                        return Path.GetFullPath(c);
-                    if (Directory.Exists(c))
+                    string root = baseDirs[r];
+                    string[] candidates =
                     {
-                        string? inDir = FindNewestSaveInDirectory(c);
-                        if (!string.IsNullOrEmpty(inDir))
-                            return inDir;
+                        Path.Combine(root, raw),
+                        Path.Combine(root, raw, savName),
+                        Path.Combine(root, stem, savName),
+                    };
+                    for (int i = 0; i < candidates.Length; i++)
+                    {
+                        string c = candidates[i];
+                        if (File.Exists(c))
+                            return Path.GetFullPath(c);
+                        if (Directory.Exists(c))
+                        {
+                            string? inDir = FindNewestSaveInDirectory(c);
+                            if (!string.IsNullOrEmpty(inDir))
+                                return inDir;
+                        }
                     }
                 }
             }
 
-            // 2. AutoLoadLatestSave: newest .sav under save_files/ (excluding checkpoints & temp files).
+            // 2. AutoLoadLatestSave: newest .sav under SaveLoader.GetSavePrefix() / <run-home>/save_files
+            //    (excluding checkpoints, backups, and temp files).
             if (cfg.AutoLoadLatestSave)
             {
-                if (Directory.Exists(saveFilesDir))
+                for (int r = 0; r < saveRoots.Count; r++)
                 {
-                    string? newest = FindNewestSaveInDirectory(saveFilesDir);
+                    string? newest = FindNewestSaveInDirectory(saveRoots[r]);
                     if (!string.IsNullOrEmpty(newest))
                         return newest;
                 }
@@ -453,6 +475,23 @@ namespace ONI_Together.ServerMode
             return null;
         }
 
+        private static void AddUniqueExistingDir(List<string> list, string? dir)
+        {
+            if (string.IsNullOrWhiteSpace(dir))
+                return;
+            string full;
+            try { full = Path.GetFullPath(dir!).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar); }
+            catch { return; }
+            if (!Directory.Exists(full))
+                return;
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (string.Equals(list[i], full, StringComparison.OrdinalIgnoreCase))
+                    return;
+            }
+            list.Add(full);
+        }
+
         private static string? FindNewestSaveInDirectory(string rootDir)
         {
             string? bestPath = null;
@@ -463,6 +502,8 @@ namespace ONI_Together.ServerMode
                 foreach (string file in Directory.GetFiles(rootDir, "*.sav", SearchOption.AllDirectories))
                 {
                     if (file.IndexOf(Shared.ServerMode.QuickCheckpointRules.SubFolderName, StringComparison.OrdinalIgnoreCase) >= 0)
+                        continue;
+                    if (ContainsDirectorySegment(file, "backups"))
                         continue;
                     if (file.EndsWith(".tmp.sav", StringComparison.OrdinalIgnoreCase))
                         continue;
@@ -481,6 +522,21 @@ namespace ONI_Together.ServerMode
             }
 
             return bestPath;
+        }
+
+        private static bool ContainsDirectorySegment(string path, string segment)
+        {
+            string? dir = Path.GetDirectoryName(path);
+            while (!string.IsNullOrEmpty(dir))
+            {
+                if (string.Equals(Path.GetFileName(dir), segment, StringComparison.OrdinalIgnoreCase))
+                    return true;
+                string? parent = Path.GetDirectoryName(dir);
+                if (string.Equals(parent, dir, StringComparison.Ordinal))
+                    break;
+                dir = parent;
+            }
+            return false;
         }
     }
 

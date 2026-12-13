@@ -171,7 +171,9 @@ namespace ONI_Together.Networking.Transport.Lan
             {
                 if (now - _loadingClients[i].MarkedAt > timeoutSeconds)
                 {
-                    DebugConsole.LogWarning($"[LiteNetLibServer] Timed out waiting for loading client '{_loadingClients[i].PlayerName}' to reconnect ({timeoutSeconds:F0}s).");
+                    var expired = _loadingClients[i];
+                    DebugConsole.LogWarning($"[LiteNetLibServer] Timed out waiting for loading client '{expired.PlayerName}' to reconnect ({timeoutSeconds:F0}s).");
+                    JoinReplayManager.CancelSession(expired.ClientId, null, expired.PlayerName);
                     _loadingClients.RemoveAt(i);
                     removedAny = true;
                 }
@@ -504,6 +506,7 @@ namespace ONI_Together.Networking.Transport.Lan
 
                 if (!wasLoading && clientId != MultiplayerSession.HostUserID && !ONI_Together.ServerMode.QuickCheckpointService.IsReloading)
                 {
+                    JoinReplayManager.CancelSession(clientId, disconnectedKey, disconnectedName);
                     Utils.PauseSimOnPlayerLeft(disconnectedName, disconnectedKey);
                 }
 

@@ -145,6 +145,25 @@ internal static class DedicatedServerCoreTests
         AssertEqual(64, held.TargetFrameRate);
         AssertTrue(held.ShouldWakeFrameSleep);
 
+        // Even when allFrozen == true (idle cold-boot server), a transient operational hold (Joining / HardSync / SnapshotCapture)
+        // MUST keep ActiveFrameRate (64 FPS) and wake frame sleep so transfers/reloads do not crawl at 12 FPS!
+        var heldWhileIdle = DedicatedTimelinePolicy.EvaluateGlobalPauseTransition(
+            allFrozen: true,
+            currentlyAutoGlobalPaused: true,
+            speedCurrentlyPaused: true,
+            hasTransientOperationalHold: true,
+            manualGlobalPauseByOp: false,
+            isDedicatedServer: true,
+            activeFrameRate: 64,
+            idleFrameRate: 12);
+
+        AssertTrue(heldWhileIdle.AllFrozen);
+        AssertTrue(heldWhileIdle.NextAutoGlobalPauseFromAllWorlds);
+        AssertEqual(GlobalPauseTransition.None, heldWhileIdle.Transition);
+        AssertEqual(64, heldWhileIdle.TargetFrameRate);
+        AssertTrue(heldWhileIdle.ShouldWakeFrameSleep);
+        AssertTrue(DedicatedTimelinePolicy.MaxDrainUnpauseSteps >= 16);
+
         // OP manual global pause forces pause & idle FPS even when worlds are unpaused.
         var opPaused = DedicatedTimelinePolicy.EvaluateGlobalPauseTransition(
             allFrozen: false,
@@ -346,6 +365,7 @@ internal static class DedicatedServerCoreTests
         AssertEqual(JoinReplayInvalidReason.WorldTransition, wt.InvalidReason);
         AssertEqual(0, wt.TotalBytes);
         AssertFalse(wt.TryEnqueue(new byte[4], 8, false, 12.0));
+        AssertTrue(wt.TryClone(12.0) == null);
     }
 
     private static void CommandParserAndAuthorityMatrix()

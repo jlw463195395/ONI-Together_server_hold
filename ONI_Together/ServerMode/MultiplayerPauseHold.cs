@@ -23,6 +23,7 @@ namespace ONI_Together.ServerMode
 
 		// The screen the hold's state belongs to; a new world brings a new screen and a fresh counter.
 		private static SpeedControlScreen _screen;
+		private static bool _stackedTransientPauseOnDedicated;
 
 		public static bool ResumeWhenAllReady => Configuration.Instance?.Host?.Server?.ResumeWhenAllReady ?? false;
 
@@ -65,6 +66,7 @@ namespace ONI_Together.ServerMode
 				return;
 
 			Hold.Reset();
+			_stackedTransientPauseOnDedicated = false;
 			if (IsDedicatedPerWorldPauseActive)
 			{
 				// WorldTimelineService owns idle/all-frozen global pause on Dedicated Server + Per-World Pause;
@@ -84,6 +86,27 @@ namespace ONI_Together.ServerMode
 			if (!TryGetHostScreen(out var screen))
 				return;
 
+			if (IsDedicatedPerWorldPauseActive)
+			{
+				var action = Hold.Acquire(reason);
+				if (action == PauseHoldAction.Pause)
+				{
+					if (!screen.IsPaused)
+					{
+						Apply(screen, action, why);
+						_stackedTransientPauseOnDedicated = true;
+					}
+					else
+					{
+						// Already paused by WorldTimelineService (allFrozen) or OP pause: do not double-stack pauseCount!
+						DebugConsole.Log($"[PauseHold] {why}: held while already paused (pauses={PauseCount(screen)}, reasons={DescribeReasons()})");
+					}
+				}
+				if (DedicatedTimelinePolicy.HasTransientOperationalHold(reason))
+					ONI_Together.SharedUniverse.WorldTimelineService.WakeDedicatedForOperationalHold();
+				return;
+			}
+
 			Apply(screen, Hold.Acquire(reason), why);
 		}
 
@@ -93,6 +116,7 @@ namespace ONI_Together.ServerMode
 			if (!TryGetHostScreen(out var screen))
 			{
 				Hold.Release(reason, false);
+				_stackedTransientPauseOnDedicated = false;
 				return;
 			}
 
@@ -101,6 +125,12 @@ namespace ONI_Together.ServerMode
 				Apply(screen, Hold.Release(reason, false), why);
 				if (!HasTransientOperationalHold)
 				{
+					if (_stackedTransientPauseOnDedicated)
+					{
+						_stackedTransientPauseOnDedicated = false;
+						if (PauseCount(screen) > 1)
+							screen.Unpause(false);
+					}
 					var state = ONI_Together.SharedUniverse.WorldTimelineState.Instance;
 					if (state != null)
 						ONI_Together.SharedUniverse.WorldTimelineService.SyncAutoGlobalPauseWhenAllWorldsFrozen(state.Model);
@@ -108,7 +138,10 @@ namespace ONI_Together.ServerMode
 				return;
 			}
 
-			Apply(screen, Hold.Release(reason, ResumeWhenAllReady), why);
+			// SnapshotCapture is a brief serialization barrier during live hot-join; always resume when cleared
+			// on classic (non-Per-World-Pause) dedicated servers even when ResumeWhenAllReady is false.
+			bool resume = ResumeWhenAllReady || reason == PauseHoldReason.SnapshotCapture;
+			Apply(screen, Hold.Release(reason, resume), why);
 		}
 
 		/// <summary>
@@ -125,6 +158,12 @@ namespace ONI_Together.ServerMode
 				if (!HasRemotePlayers() || ReadyManager.IsEveryoneReady())
 				{
 					Apply(screen, Hold.Release(PauseHoldReason.TransientOperational | PauseHoldReason.Starting | PauseHoldReason.Empty, false), "dedicated operational hold cleared");
+					if (_stackedTransientPauseOnDedicated)
+					{
+						_stackedTransientPauseOnDedicated = false;
+						if (PauseCount(screen) > 1)
+							screen.Unpause(false);
+					}
 					var state = ONI_Together.SharedUniverse.WorldTimelineState.Instance;
 					if (state != null)
 						ONI_Together.SharedUniverse.WorldTimelineService.SyncAutoGlobalPauseWhenAllWorldsFrozen(state.Model);
@@ -189,6 +228,7 @@ namespace ONI_Together.ServerMode
 			}
 
 			Hold.Reset();
+			_stackedTransientPauseOnDedicated = false;
 			_screen = null;
 		}
 
@@ -233,6 +273,7 @@ namespace ONI_Together.ServerMode
 			if (!ReferenceEquals(screen, _screen))
 			{
 				Hold.Reset();
+				_stackedTransientPauseOnDedicated = false;
 				_screen = screen;
 			}
 			return true;

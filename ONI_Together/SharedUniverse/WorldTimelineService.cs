@@ -1224,6 +1224,14 @@ namespace ONI_Together.SharedUniverse
 			}
 		}
 
+		/// <summary>Raises dedicated frame rate to ActiveFrameRate immediately while a transient operational hold or transfer is running.</summary>
+		public static void WakeDedicatedForOperationalHold()
+		{
+			if (!MultiplayerSession.IsDedicatedServer)
+				return;
+			ApplyDedicatedFrameRate(DedicatedServerConfig.Current.ActiveFrameRate, wakeSleep: true);
+		}
+
 		/// <summary>1 Hz check on Dedicated Server so a landing rocket transitions back to 12 FPS idle sleep.</summary>
 		public static void PollDedicatedIdleCheck()
 		{
@@ -1239,7 +1247,11 @@ namespace ONI_Together.SharedUniverse
 			// Classic non-Shared-Universe fallback: still apply Idle/Active FPS caps based on pause state.
 			var cfg = DedicatedServerConfig.Current;
 			bool paused = SpeedControlScreen.Instance != null && SpeedControlScreen.Instance.IsPaused;
-			ApplyDedicatedFrameRate(paused ? cfg.IdleFrameRate : cfg.ActiveFrameRate, wakeSleep: false);
+			bool busyJoining = MultiplayerPauseHold.HasTransientOperationalHold
+				|| ONI_Together.Networking.Packets.World.SaveFileRequestPacket.IsSnapshotInProgress
+				|| JoinReplayManager.HasActiveSessions
+				|| (NetworkConfig.TransportServer?.HasPendingLoadingClients() ?? false);
+			ApplyDedicatedFrameRate((paused && !busyJoining) ? cfg.IdleFrameRate : cfg.ActiveFrameRate, wakeSleep: busyJoining);
 		}
 
 		/// <summary>OP <c>/pause</c> / <c>/unpause</c> global pause control.</summary>
@@ -1275,7 +1287,7 @@ namespace ONI_Together.SharedUniverse
 				SyncAutoGlobalPauseWhenAllWorldsFrozen(state.Model);
 				state.BroadcastNow();
 			}
-			else if (speed != null && speed.IsPaused)
+			else if (speed != null && speed.IsPaused && !MultiplayerPauseHold.HasTransientOperationalHold)
 			{
 				SpeedControlScreen_SendSpeedPacketPatch.IsSyncing = true;
 				try
@@ -1442,11 +1454,16 @@ namespace ONI_Together.SharedUniverse
 
 			if (dedicated)
 			{
-				ApplyDedicatedFrameRate(decision.TargetFrameRate, decision.ShouldWakeFrameSleep);
+				bool busyJoining = ONI_Together.Networking.Packets.World.SaveFileRequestPacket.IsSnapshotInProgress
+					|| JoinReplayManager.HasActiveSessions
+					|| (NetworkConfig.TransportServer?.HasPendingLoadingClients() ?? false);
+				int effectiveTargetFps = (decision.AllFrozen && busyJoining) ? cfg.ActiveFrameRate : decision.TargetFrameRate;
+				bool shouldWake = decision.ShouldWakeFrameSleep || (decision.AllFrozen && busyJoining);
+				ApplyDedicatedFrameRate(effectiveTargetFps, shouldWake);
 				if (autoFlagChanged && decision.AllFrozen)
 				{
 					WorldTimelineState.Instance?.MarkDirty();
-					DebugConsole.Log($"[WorldTimeline] Cold-boot/all-frozen latch set _autoGlobalPauseFromAllWorlds=true (targetFps={decision.TargetFrameRate}).");
+					DebugConsole.Log($"[WorldTimeline] Cold-boot/all-frozen latch set _autoGlobalPauseFromAllWorlds=true (targetFps={effectiveTargetFps}).");
 				}
 			}
 		}
@@ -1466,7 +1483,9 @@ namespace ONI_Together.SharedUniverse
 			var owned = GetOwnedWorldIds(playerKey);
 			if (owned.Count == 0)
 			{
-				DebugConsole.Log($"[WorldTimeline] Player '{who}' ({playerKey}) disconnected with no owned worlds; server keeps running.");
+				DebugConsole.Log($"[WorldTimeline] Player '{who}' ({playerKey}) disconnected with no owned worlds; re-evaluating idle/speed.");
+				SyncAutoGlobalPauseWhenAllWorldsFrozen(state.Model);
+				GameSpeedSyncer.ReevaluateDedicatedSpeed();
 				return true;
 			}
 
