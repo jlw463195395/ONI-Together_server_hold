@@ -235,5 +235,14 @@ namespace ONI_Together.Patches.World
 			__result = null;
 			return false;
 		}
+
+		[HarmonyPostfix]
+		private static void Postfix(Storage __instance, PrimaryElement __result)
+		{
+			// When AddLiquid/AddOre/AddGasChunk merges into an existing stored chunk (e.g. HydroponicFarm
+			// Ethanol refill), Storage.Store is NOT called; mark the chunk dirty so clients reconcile promptly.
+			if (MultiplayerSession.IsHostInSession && __instance != null && __result != null)
+				EntityReconciler.MarkChanged(Grid.PosToCell(__instance));
+		}
 	}
 }

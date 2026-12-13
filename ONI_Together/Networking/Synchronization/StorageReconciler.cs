@@ -72,11 +72,22 @@ namespace ONI_Together.Networking.Synchronization
 		private const double BackoffWarnThrottleSeconds = 300.0;
 		private static double _lastDigestAt = -1000.0;
 
+		private sealed class ChunkBatchState
+		{
+			public int Chunk;
+			public int Remaining;
+			public int UnresolvedCount;
+			public int LastUnresolvedHolder;
+			public byte LastUnresolvedIndex;
+			public bool AppliedAnyChange;
+		}
+
 		private sealed class Pending
 		{
 			public int Chunk;
 			public StorageChunkStatePacket.StorageEntry Entry;
 			public Dictionary<int, long> Claimed;
+			public ChunkBatchState Batch;
 		}
 
 		internal static string Describe() =>
@@ -239,8 +250,13 @@ namespace ONI_Together.Networking.Synchronization
 				else
 				{
 					Mismatches++;
-					if (UnresolvedChunkBackoffUntil.TryGetValue(chunk, out double until) && now < until)
-						continue;
+					if (UnresolvedChunkBackoffUntil.TryGetValue(chunk, out double until))
+					{
+						if (now < until)
+							continue;
+						UnresolvedChunkBackoffUntil.Remove(chunk);
+						UnresolvedChunkFails.Remove(chunk);
+					}
 				}
 				Planner.Observe(chunk, match);
 			}
@@ -260,8 +276,10 @@ namespace ONI_Together.Networking.Synchronization
 			foreach (var s in state.Storages)
 				foreach (var item in s.Items)
 					if (item.NetId != 0) claimed[item.NetId] = StorageKey(s.HolderNetId, s.Index);
+			if (state.Storages.Count == 0) return;
+			var batch = new ChunkBatchState { Chunk = state.Chunk, Remaining = state.Storages.Count };
 			foreach (var s in state.Storages)
-				Queue.Enqueue(new Pending { Chunk = state.Chunk, Entry = s, Claimed = claimed });
+				Queue.Enqueue(new Pending { Chunk = state.Chunk, Entry = s, Claimed = claimed, Batch = batch });
 			// Right away while the frame budget lasts: a store or removal packet right behind this state must land on top of
 			// it, not be undone by it a frame later.
 			Drain();
@@ -276,6 +294,34 @@ namespace ONI_Together.Networking.Synchronization
 			Drain();
 		}
 
+		private static void CompleteBatchEntry(ChunkBatchState batch)
+		{
+			if (batch == null) return;
+			batch.Remaining--;
+			if (batch.Remaining > 0) return;
+
+			int prevFails = UnresolvedChunkFails.TryGetValue(batch.Chunk, out int prev) ? prev : 0;
+			StorageBackoffRules.EvaluateBatch(prevFails, batch.UnresolvedCount, batch.AppliedAnyChange, out int nextFails, out bool shouldBackoff);
+			if (nextFails == 0)
+				UnresolvedChunkFails.Remove(batch.Chunk);
+			else
+				UnresolvedChunkFails[batch.Chunk] = nextFails;
+
+			if (shouldBackoff)
+			{
+				double now = MonotonicClock.Seconds;
+				UnresolvedChunkBackoffUntil[batch.Chunk] = now + UnresolvedChunkBackoffSeconds;
+				var warnKey = (batch.Chunk, batch.LastUnresolvedHolder);
+				if (!LastBackoffWarnAt.TryGetValue(warnKey, out double lastWarn) || now - lastWarn >= BackoffWarnThrottleSeconds)
+				{
+					if (LastBackoffWarnAt.Count > 256)
+						LastBackoffWarnAt.Clear();
+					LastBackoffWarnAt[warnKey] = now;
+					DebugConsole.LogWarning($"[StorageReconciler] Backing off chunk {batch.Chunk} for {UnresolvedChunkBackoffSeconds:F0}s: unresolved holder NetId={batch.LastUnresolvedHolder}:{batch.LastUnresolvedIndex}");
+				}
+			}
+		}
+
 		private static void Drain()
 		{
 			if (Queue.Count == 0) return;
@@ -287,44 +333,40 @@ namespace ONI_Together.Networking.Synchronization
 				{
 					Queue.Dequeue();
 					Skipped++;
-					int fails = UnresolvedChunkFails.TryGetValue(pending.Chunk, out int prev) ? prev + 1 : 1;
-					UnresolvedChunkFails[pending.Chunk] = fails;
-					if (fails >= 3)
+					if (pending.Batch != null)
 					{
-						double now = MonotonicClock.Seconds;
-						UnresolvedChunkBackoffUntil[pending.Chunk] = now + UnresolvedChunkBackoffSeconds;
-						if (fails == 3)
-						{
-							var warnKey = (pending.Chunk, pending.Entry.HolderNetId);
-							if (!LastBackoffWarnAt.TryGetValue(warnKey, out double lastWarn) || now - lastWarn >= BackoffWarnThrottleSeconds)
-							{
-								if (LastBackoffWarnAt.Count > 256)
-									LastBackoffWarnAt.Clear();
-								LastBackoffWarnAt[warnKey] = now;
-								DebugConsole.LogWarning($"[StorageReconciler] Backing off chunk {pending.Chunk} for {UnresolvedChunkBackoffSeconds:F0}s: unresolved holder NetId={pending.Entry.HolderNetId}:{pending.Entry.Index}");
-							}
-						}
+						pending.Batch.UnresolvedCount++;
+						pending.Batch.LastUnresolvedHolder = pending.Entry.HolderNetId;
+						pending.Batch.LastUnresolvedIndex = pending.Entry.Index;
+						CompleteBatchEntry(pending.Batch);
 					}
 					continue;
 				}
 				long key = StorageKey(pending.Entry.HolderNetId, pending.Entry.Index);
 				var claimed = pending.Claimed;
 				bool done;
+				bool changed = false;
 				try
 				{
-					done = Apply(storage, pending.Entry.Items, id => claimed.TryGetValue(id, out long where) && where != key, budgeted: true);
+					done = Apply(storage, pending.Entry.Items, id => claimed.TryGetValue(id, out long where) && where != key, budgeted: true, out changed);
 				}
 				catch (System.Exception ex)
 				{
 					// A state that throws must not stay at the head of the queue and block every later one (integration audit).
 					Queue.Dequeue();
 					Skipped++;
+					CompleteBatchEntry(pending.Batch);
 					DebugConsole.LogWarning($"[StorageReconciler] state {pending.Entry.HolderNetId}:{pending.Entry.Index} failed, skipped: {ex.Message}");
 					continue;
 				}
 				if (!done)
 					break;
 				Queue.Dequeue();
+				if (pending.Batch != null)
+				{
+					if (changed) pending.Batch.AppliedAnyChange = true;
+					CompleteBatchEntry(pending.Batch);
+				}
 			}
 		}
 
@@ -342,12 +384,13 @@ namespace ONI_Together.Networking.Synchronization
 		internal static void ApplyNow(Storage storage, List<StorageChunkStatePacket.ItemEntry> host)
 		{
 			if (storage == null || MultiplayerSession.IsHost) return;
-			Apply(storage, host, _ => false, budgeted: false);
+			Apply(storage, host, _ => false, budgeted: false, out _);
 		}
 
 		/// <summary>False when the frame budget is used up (budgeted only); the storage is then tried again next frame.</summary>
-		private static bool Apply(Storage storage, List<StorageChunkStatePacket.ItemEntry> host, System.Func<int, bool> claimedElsewhere, bool budgeted)
+		private static bool Apply(Storage storage, List<StorageChunkStatePacket.ItemEntry> host, System.Func<int, bool> claimedElsewhere, bool budgeted, out bool appliedAnyChange)
 		{
+			appliedAnyChange = false;
 			var localItems = new List<GameObject>();
 			var localFacts = new List<StoredItemFacts>();
 			HashSet<int> hostIds = null;
@@ -367,7 +410,8 @@ namespace ONI_Together.Networking.Synchronization
 			int heavy = StorageDigest.HeavySteps(steps);
 			if (budgeted && !Budget.TryTake(heavy)) return false;
 
-			int spawned = 0, removed = 0, moved = 0, adopted = 0;
+			int spawned = 0, removed = 0, moved = 0, adopted = 0, updated = 0;
+			GameObject lastValueChangedGo = null;
 			Applying++;
 			ONI_Together.Patches.World.ClearablePatches.SuppressItemPackets++;
 			try
@@ -391,14 +435,23 @@ namespace ONI_Together.Networking.Synchronization
 									break;
 								}
 							case StorageStepKind.Update:
-								if (ApplyValues(localItems[step.Local], host[step.Host])) Updated++;
-								break;
+								{
+									var go = localItems[step.Local];
+									if (ApplyValues(go, host[step.Host]))
+									{
+										Updated++;
+										updated++;
+										lastValueChangedGo = go;
+									}
+									break;
+								}
 							case StorageStepKind.Adopt:
 								{
 									var go = localItems[step.Local];
 									int netId = host[step.Host].NetId;
 									if (netId != 0 && !NetworkIdentityRegistry.Exists(netId)) go.GetExistingNetIdentity()?.OverrideNetId(netId);
-									ApplyValues(go, host[step.Host]);
+									if (ApplyValues(go, host[step.Host]))
+										lastValueChangedGo = go;
 									adopted++;
 									break;
 								}
@@ -409,7 +462,8 @@ namespace ONI_Together.Networking.Synchronization
 									var pickupable = go.GetComponent<Pickupable>();
 									if (pickupable.storage != null) pickupable.storage.Transfer(go, storage, block_events: false, hide_popups: true);
 									else storage.Store(go, hide_popups: true, block_events: false, do_disease_transfer: false);
-									ApplyValues(go, host[step.Host]);
+									if (ApplyValues(go, host[step.Host]))
+										lastValueChangedGo = go;
 									moved++;
 									break;
 								}
@@ -431,6 +485,11 @@ namespace ONI_Together.Networking.Synchronization
 				ONI_Together.Patches.World.ClearablePatches.SuppressItemPackets--;
 				Applying--;
 			}
+			// In-place PrimaryElement.Mass updates do not fire GameHashes.OnStorageChange automatically;
+			// IrrigationMonitor and FertilizationMonitor are purely event-driven on OnStorageChange.
+			if (lastValueChangedGo != null && !storage.IsNullOrDestroyed())
+				storage.Trigger((int)GameHashes.OnStorageChange, lastValueChangedGo);
+			appliedAnyChange = (spawned + removed + moved + adopted + updated) > 0;
 			Spawned += spawned; Removed += removed; Moved += moved; Adopted += adopted;
 			if (spawned + removed + moved + adopted > 0 && DebugConsole.VerboseEnabled)
 				DebugConsole.LogVerbose($"[StorageReconciler] {EntityDump.PrefabOf(storage.gameObject)} {storage.gameObject.GetExistingNetIdentity()?.NetId}: spawned {spawned}, removed {removed}, moved {moved}, adopted {adopted} (host {host.Count}, local {localItems.Count})");

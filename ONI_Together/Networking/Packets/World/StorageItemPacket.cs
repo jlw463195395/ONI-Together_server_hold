@@ -218,11 +218,15 @@ namespace ONI_Together.Networking.Packets.World
             {
                 if (pickupable.storage == storage)
                 {
-                    // Host merged another chunk into this already-stored item; mirror the updated mass/temp.
+                    // Host merged another chunk into this already-stored item; mirror the updated mass/temp
+                    // and notify event-driven listeners (IrrigationMonitor / FertilizationMonitor).
                     if (FxPrefix == FXPrefix.Delivered && ConsumedAmount > 0f && pickupable.TryGetComponent<PrimaryElement>(out var pe))
                     {
+                        bool massChanged = Mathf.Abs(pe.Mass - ConsumedAmount) > 0.0001f;
                         pe.Mass = ConsumedAmount;
                         if (Temperature > 0f) pe.Temperature = Temperature;
+                        if (massChanged)
+                            storage.Trigger((int)GameHashes.OnStorageChange, pickupable.gameObject);
                     }
                     return;
                 }

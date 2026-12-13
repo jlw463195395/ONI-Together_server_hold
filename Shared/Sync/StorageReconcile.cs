@@ -197,4 +197,43 @@ namespace Shared.Sync
             return true;
         }
     }
+
+    /// <summary>
+    /// Client chunk backoff decision for unresolved storage holders.
+    /// Prevents a transient unresolved construction site from blackholing working storages
+    /// (e.g. HydroponicFarm tiles) in the same chunk, and resets strike counts after backoff
+    /// triggers or expires so recovery is immediate rather than stuck at 1-strike loops.
+    /// </summary>
+    public static class StorageBackoffRules
+    {
+        public const int DefaultThreshold = 3;
+
+        public static void EvaluateBatch(
+            int previousFails,
+            int unresolvedCount,
+            bool appliedAnyChange,
+            out int nextFails,
+            out bool shouldBackoff,
+            int threshold = DefaultThreshold)
+        {
+            if (threshold <= 0) threshold = DefaultThreshold;
+            if (unresolvedCount <= 0 || appliedAnyChange)
+            {
+                nextFails = 0;
+                shouldBackoff = false;
+                return;
+            }
+
+            int fails = Math.Max(0, previousFails) + 1;
+            if (fails >= threshold)
+            {
+                nextFails = 0;
+                shouldBackoff = true;
+                return;
+            }
+
+            nextFails = fails;
+            shouldBackoff = false;
+        }
+    }
 }

@@ -920,7 +920,25 @@ namespace ONI_Together.SharedUniverse
 		{
 			private static bool Prefix(PlantElementAbsorbers __instance, float dt)
 			{
-				if (!WorldTimelineService.HasAnyPausedWorld || __instance == null)
+				if (__instance == null)
+					return true;
+
+				// On multiplayer clients, ConduitConsumer.Consume and local storage chunk creation are
+				// disabled so building storages mirror the host authoritatively. Letting PlantElementAbsorbers
+				// drain HydroponicFarm / FarmTile / PlanterBox storages locally starves plants out from under
+				// the host and leaves IrrigationMonitor / FertilizationMonitor stuck in red starved state.
+				if (ONI_Together.Networking.MultiplayerSession.IsClientOrLoadingMultiplayer)
+				{
+					if (__instance.queuedRemoves != null && __instance.queuedRemoves.Count > 0)
+					{
+						for (int j = 0; j < __instance.queuedRemoves.Count; j++)
+							__instance.Remove(__instance.queuedRemoves[j]);
+						__instance.queuedRemoves.Clear();
+					}
+					return false;
+				}
+
+				if (!WorldTimelineService.HasAnyPausedWorld)
 					return true;
 
 				// Run exact vanilla loop while cleanly skipping paused plants without mutating shared consumedElements or breaking KCompactedVector swap-and-pop!

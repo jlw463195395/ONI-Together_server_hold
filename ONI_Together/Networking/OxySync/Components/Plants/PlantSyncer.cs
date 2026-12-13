@@ -69,9 +69,20 @@ namespace ONI_Together.Networking.OxySync.Components
             if (_wilt == null) return;
 
             if (newValue)
+            {
                 _wilt.DoWilt();
+            }
             else
+            {
                 _wilt.DoRecover();
+                // Re-evaluate event-driven irrigation/fertilization monitors against current storage
+                // so recovered plants never stay visually stuck in red starved state on clients.
+                if (isClient)
+                {
+                    this.GetSMI<IrrigationMonitor.Instance>()?.UpdateIrrigation(0.2f);
+                    this.GetSMI<FertilizationMonitor.Instance>()?.UpdateFertilization(0.2f);
+                }
+            }
         }
 
 		private void OnOldAgeChanged(float oldValue, float newValue)

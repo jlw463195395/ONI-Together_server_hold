@@ -25,6 +25,9 @@ static class StorageReconcileTests
         ("entity diff: stored differences are listed per storage", DiffGroupsByStorage),
         ("entity diff: stored mass counts only beyond the mass step", DiffStoredMassBeyondStep),
         ("entity diff: locators and empty chunks are not internal", DiffHelpersAndEmpty),
+        ("storage backoff: working storages in a chunk prevent unresolved-holder blackout", BackoffIgnoredWhenChunkMakesProgress),
+        ("storage backoff: unresolved-only chunk backs off at threshold and resets counter", BackoffTriggersAndResetsAtThreshold),
+        ("storage backoff: zero unresolved holders resets failure streak", BackoffResetsOnCleanBatch),
     };
 
     private static ChunkDigest Digest(params (int holder, int index, int id, int prefab, float mass)[] items)
@@ -208,6 +211,32 @@ static class StorageReconcileTests
         Equal(1, report.Helpers);
         Equal(1, report.EmptyStored);
         Equal(0, EntityDiff.ByStorage(report).Count);
+    }
+
+    private static void BackoffIgnoredWhenChunkMakesProgress()
+    {
+        // Chunk 1684 scenario: 1 transient unresolved construction site alongside 16 live HydroponicFarm tiles
+        // updating Ethanol must NEVER blackhole the chunk for 60s.
+        StorageBackoffRules.EvaluateBatch(2, unresolvedCount: 1, appliedAnyChange: true, out int nextFails, out bool shouldBackoff);
+        Equal(0, nextFails);
+        True(!shouldBackoff);
+    }
+
+    private static void BackoffTriggersAndResetsAtThreshold()
+    {
+        StorageBackoffRules.EvaluateBatch(0, unresolvedCount: 2, appliedAnyChange: false, out int f1, out bool b1);
+        Equal(1, f1); True(!b1);
+        StorageBackoffRules.EvaluateBatch(f1, unresolvedCount: 1, appliedAnyChange: false, out int f2, out bool b2);
+        Equal(2, f2); True(!b2);
+        StorageBackoffRules.EvaluateBatch(f2, unresolvedCount: 1, appliedAnyChange: false, out int f3, out bool b3);
+        Equal(0, f3); True(b3); // backed off AND reset so post-backoff recovery gets fresh retries
+    }
+
+    private static void BackoffResetsOnCleanBatch()
+    {
+        StorageBackoffRules.EvaluateBatch(2, unresolvedCount: 0, appliedAnyChange: false, out int nextFails, out bool shouldBackoff);
+        Equal(0, nextFails);
+        True(!shouldBackoff);
     }
 
     private static void Throws(System.Action action)
