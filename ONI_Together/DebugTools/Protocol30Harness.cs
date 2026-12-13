@@ -56,6 +56,8 @@ namespace ONI_Together.DebugTools
 					return $"instantbuild={DebugHandler.InstantBuildMode}";
 				case "logic_toggle":
 					return ToggleOrInspectLogic(a);
+				case "find_open":
+					return FindOpenBuildCells(a);
 				default:
 					return $"unknown p30 subcommand: {sub}";
 			}
@@ -67,6 +69,7 @@ namespace ONI_Together.DebugTools
 			int hash = 17;
 			var items = new List<(int netId, bool elec, bool op, bool func, bool act, bool pow)>();
 
+			var nonOpSamples = new List<string>();
 			foreach (var op in UnityEngine.Object.FindObjectsByType<Operational>(FindObjectsInactive.Exclude, FindObjectsSortMode.None))
 			{
 				if (op == null || op.gameObject == null) continue;
@@ -75,6 +78,8 @@ namespace ONI_Together.DebugTools
 				bool elec = op.GetComponent<EnergyConsumer>() != null;
 				bool pow = elec && op.GetFlag(EnergyConsumer.PoweredFlag);
 				items.Add((nid.NetId, elec, op.IsOperational, op.IsFunctional, op.IsActive, pow));
+				if (!elec && !op.IsOperational && nonOpSamples.Count < 8)
+					nonOpSamples.Add($"{op.PrefabID().Name}#{nid.NetId}");
 			}
 
 			items.Sort((x, y) => x.netId.CompareTo(y.netId));
@@ -98,7 +103,7 @@ namespace ONI_Together.DebugTools
 				}
 			}
 
-			return $"elec={elecTotal}/{elecOp}/{elecPow} nonElec={nonElecTotal}/{nonElecOp} total={items.Count} hash={hash:X8}";
+			return $"elec={elecTotal}/{elecOp}/{elecPow} nonElec={nonElecTotal}/{nonElecOp} total={items.Count} hash={hash:X8} nonOp=[{string.Join(",", nonOpSamples)}]";
 		}
 
 		private static string InspectPlants()
@@ -398,6 +403,40 @@ namespace ONI_Together.DebugTools
 				parts.Add($"Watt#{w.GetExistingNetIdentity()?.NetId ?? 0}={w.IsSwitchedOn}:{w.GetWattageUsed():F0}W");
 			}
 			return $"count={parts.Count} [{string.Join(",", parts)}]";
+		}
+
+		private static string FindOpenBuildCells(string[] a)
+		{
+			var hq = UnityEngine.Object.FindObjectsByType<Telepad>(FindObjectsInactive.Exclude, FindObjectsSortMode.None).FirstOrDefault();
+			if (hq == null) return "none";
+			int origin = Grid.PosToCell(hq.gameObject);
+			Grid.CellToXY(origin, out int ox, out int oy);
+			var found = new List<int>();
+			for (int dy = -8; dy <= 12 && found.Count < 8; dy++)
+			{
+				for (int dx = -24; dx <= 24 && found.Count < 8; dx++)
+				{
+					int c = Grid.XYToCell(ox + dx, oy + dy);
+					if (!Grid.IsValidCell(c)) continue;
+					int below = Grid.CellBelow(c);
+					int above = Grid.CellAbove(c);
+					int right = Grid.CellRight(c);
+					int aboveRight = Grid.CellAbove(right);
+					if (!Grid.IsValidCell(below) || !Grid.IsValidCell(above) || !Grid.IsValidCell(right) || !Grid.IsValidCell(aboveRight)) continue;
+					if (!Grid.Solid[below] || !Grid.Solid[Grid.CellRight(below)]) continue;
+					if (Grid.Solid[c] || Grid.Solid[above] || Grid.Solid[right] || Grid.Solid[aboveRight]) continue;
+					if (Grid.Objects[c, (int)ObjectLayer.Building] != null || Grid.Objects[above, (int)ObjectLayer.Building] != null) continue;
+					if (Grid.Objects[right, (int)ObjectLayer.Building] != null || Grid.Objects[aboveRight, (int)ObjectLayer.Building] != null) continue;
+					bool farEnough = true;
+					foreach (int prev in found)
+					{
+						Grid.CellToXY(prev, out int px, out int py);
+						if (Math.Abs(px - (ox + dx)) < 3 && Math.Abs(py - (oy + dy)) < 3) { farEnough = false; break; }
+					}
+					if (farEnough) found.Add(c);
+				}
+			}
+			return $"cells=[{string.Join(",", found)}]";
 		}
 	}
 }

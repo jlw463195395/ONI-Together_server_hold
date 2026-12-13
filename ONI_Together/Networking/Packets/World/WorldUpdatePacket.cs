@@ -199,7 +199,12 @@ namespace ONI_Together.Networking.Packets.World
 				bool restoreTileProps = false;
 				if (occupier != null && occupier.doReplaceElement)
 				{
-					if (elementDiffers || mass <= 0f)
+					// Compare against the tile's OWN element, NOT Grid.ElementIdx[cell]: right after
+					// BuildCompletePacket spawns a tile, SimDLL has not applied ReplaceAndDisplaceElement yet,
+					// so Grid.ElementIdx[cell] is still gas/Oxygen — an in-flight Oxygen cell update otherwise
+					// sees elementDiffers==false and overwrites the brand-new tile, triggering OnSolidElementChanged!
+					var tileElem = occupier.primaryElement != null ? occupier.primaryElement.Element : null;
+					if (tileElem == null || tileElem.idx != u.ElementIdx || mass <= 0f)
 						continue;
 					restoreTileProps = true;
 				}

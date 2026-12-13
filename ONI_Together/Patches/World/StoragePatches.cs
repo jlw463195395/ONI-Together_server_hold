@@ -211,6 +211,11 @@ namespace ONI_Together.Patches.World
                             ConsumedPrefabHash = storedGo.PrefabID().GetHashCode(),
                             ConsumedAmount = pe?.Mass ?? 0
                         });
+
+                        if (storedGo.GetComponent<SuitTank>() != null || storedGo.GetComponent<Durability>() != null)
+                        {
+                            SuitTankSyncManager.NotifySuitStoredOnHost(storedGo);
+                        }
                     }
                 }
                 catch (System.Exception ex)

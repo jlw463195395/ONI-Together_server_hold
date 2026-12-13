@@ -183,6 +183,7 @@ namespace ONI_Together.Networking.Packets.Core
 				ONI_Together.Networking.Packets.World.SuitTankSyncManager.SendJoinSnapshot(SenderId);
 				ONI_Together.Networking.Packets.World.BuildingMeterVisualSyncManager.SendJoinSnapshot(SenderId);
 				ONI_Together.Networking.Packets.World.AttributeLevelsSyncManager.SendJoinSnapshot(SenderId);
+				ONI_Together.Networking.OxySync.Components.PlantSyncer.SendWiltingJoinSnapshot(SenderId);
 
 				// P1-8: Immediately arm cell & conduit sync when a player reaches Ready so the first
 				// joining player never experiences a 5-second initial sync blackout.

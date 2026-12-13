@@ -120,11 +120,11 @@ namespace ONI_Together.Misc.World
 						if (bldgObj != null) bldgObj.TryGetComponent(out occupier);
 					}
 
-					bool elementDiffers = Grid.ElementIdx[cell] != elemIdx;
 					bool restoreTileProps = false;
 					if (occupier != null && occupier.doReplaceElement)
 					{
-						if (elementDiffers || mass <= 0f)
+						var tileElem = occupier.primaryElement != null ? occupier.primaryElement.Element : null;
+						if (tileElem == null || tileElem.idx != elemIdx || mass <= 0f)
 							continue;
 						restoreTileProps = true;
 					}

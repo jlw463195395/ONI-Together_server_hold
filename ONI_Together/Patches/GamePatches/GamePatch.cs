@@ -53,6 +53,7 @@ namespace ONI_Together.Patches.GamePatches
             ONI_Together.Commands.CommandClient.ResetOnLevelLoad();
             ONI_Together.Patches.World.SideScreen.PlayerControlledTogglePatchState.HadPendingToggle.Clear();
             ONI_Together.Networking.OxySync.Components.PlantBranchSync.ResetOnLevelLoad();
+            ONI_Together.Networking.OxySync.Components.PlantSyncer.ResetOnLevelLoad();
             InstantiationBatcher.ResetOnLevelLoad();
             WorldUpdateBatcher.ResetOnLevelLoad();
             WorldViewRegistry.ResetOnLevelLoad();

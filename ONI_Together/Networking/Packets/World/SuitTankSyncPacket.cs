@@ -57,7 +57,19 @@ namespace ONI_Together.Networking.Packets.World
 		public void OnDispatched()
 		{
 			using var _ = Profiler.Scope();
-			if (!MultiplayerSession.IsClient || NetId == 0)
+			if (NetId == 0)
+				return;
+
+			// Fields == 0 is a lightweight client -> host resync request (e.g. when StorageItemPacket
+			// recreates an Atmo_Suit inside a SuitLocker with 0 kg O2 after it was carried by a dupe).
+			if (MultiplayerSession.IsHost)
+			{
+				if (MultiplayerSession.InActiveSession && Fields == 0)
+					SuitTankSyncManager.SendImmediateForNetId(NetId);
+				return;
+			}
+
+			if (!MultiplayerSession.IsClient || Fields == 0)
 				return;
 
 			if (!NetworkIdentityRegistry.TryGetGameObject(NetId, out var go) || go == null || go.IsNullOrDestroyed())
@@ -173,6 +185,7 @@ namespace ONI_Together.Networking.Packets.World
 		private readonly Dictionary<int, TrackedSuit> _tracked = new Dictionary<int, TrackedSuit>();
 		private readonly List<int> _deadIds = new List<int>();
 		private readonly List<int> _keyScratch = new List<int>();
+		private readonly List<GameObject> _clientPendingRequests = new List<GameObject>();
 		private float _timer;
 
 		public override void OnSpawn()
@@ -195,6 +208,7 @@ namespace ONI_Together.Networking.Packets.World
 			inst._tracked.Clear();
 			inst._deadIds.Clear();
 			inst._keyScratch.Clear();
+			inst._clientPendingRequests.Clear();
 			inst._timer = 0f;
 		}
 
@@ -210,6 +224,13 @@ namespace ONI_Together.Networking.Packets.World
 			var durability = go.GetComponent<Durability>();
 			if (suitTank == null && jetTank == null && leadTank == null && durability == null)
 				return;
+
+			if (MultiplayerSession.IsClient)
+			{
+				if (MultiplayerSession.InActiveSession && !inst._clientPendingRequests.Contains(go))
+					inst._clientPendingRequests.Add(go);
+				return;
+			}
 
 			var nid = go.AddOrGet<NetworkIdentity>();
 			if (nid != null && nid.NetId == 0)
@@ -229,6 +250,52 @@ namespace ONI_Together.Networking.Packets.World
 			};
 		}
 
+		/// <summary>
+		/// Host: immediately pushes suit tank/durability state when a suit is stored into a locker/container
+		/// (clients may have recreated the suit via StorageItemPacket at 0 kg O2 after it was carried).
+		/// </summary>
+		public static void NotifySuitStoredOnHost(GameObject go)
+		{
+			var inst = Instance;
+			if (inst == null || !MultiplayerSession.IsHostInSession || !MultiplayerSession.SessionHasPlayers || go == null || go.IsNullOrDestroyed())
+				return;
+
+			Track(go);
+			int instanceId = go.GetInstanceID();
+			if (!inst._tracked.TryGetValue(instanceId, out var entry))
+				return;
+
+			int netId = ResolveSuitNetId(entry.Go);
+			if (netId == 0 || !Sample(entry, out var snap, out var elemHash))
+				return;
+
+			entry.HasSent = true;
+			entry.LastSnapshot = snap;
+			inst._tracked[instanceId] = entry;
+			PacketSender.SendToAllClients(BuildPacket(netId, snap, elemHash), PacketSendMode.Reliable);
+		}
+
+		internal static void SendImmediateForNetId(int netId)
+		{
+			if (!MultiplayerSession.IsHostInSession || netId == 0)
+				return;
+			if (!NetworkIdentityRegistry.TryGetGameObject(netId, out var go) || go == null || go.IsNullOrDestroyed())
+				return;
+
+			var entry = new TrackedSuit
+			{
+				Go = go,
+				SuitTank = go.GetComponent<SuitTank>(),
+				JetTank = go.GetComponent<JetSuitTank>(),
+				LeadTank = go.GetComponent<LeadSuitTank>(),
+				Durability = go.GetComponent<Durability>(),
+			};
+			if (!Sample(entry, out var snap, out var elemHash))
+				return;
+
+			PacketSender.SendToAllClients(BuildPacket(netId, snap, elemHash), PacketSendMode.Reliable);
+		}
+
 		private static int ResolveSuitNetId(GameObject go)
 		{
 			if (go == null || go.IsNullOrDestroyed())
@@ -241,9 +308,32 @@ namespace ONI_Together.Networking.Packets.World
 
 		private void Update()
 		{
-			if (!MultiplayerSession.IsHostInSession || !MultiplayerSession.SessionHasPlayers)
-				return;
 			if (Game.Instance == null || !Game.Instance.isSpawned)
+				return;
+
+			if (MultiplayerSession.IsClient)
+			{
+				if (_clientPendingRequests.Count == 0 || !MultiplayerSession.InActiveSession || GameClient.State != ONI_Together.Networking.States.ClientState.InGame)
+					return;
+				for (int i = _clientPendingRequests.Count - 1; i >= 0; i--)
+				{
+					var go = _clientPendingRequests[i];
+					if (go == null || go.IsNullOrDestroyed())
+					{
+						_clientPendingRequests.RemoveAt(i);
+						continue;
+					}
+					var nid = go.GetExistingNetIdentity();
+					if (nid != null && nid.NetId != 0)
+					{
+						PacketSender.SendToHost(new SuitTankSyncPacket { NetId = nid.NetId, Fields = 0 }, PacketSendMode.Reliable);
+						_clientPendingRequests.RemoveAt(i);
+					}
+				}
+				return;
+			}
+
+			if (!MultiplayerSession.IsHostInSession || !MultiplayerSession.SessionHasPlayers)
 				return;
 
 			_timer += Time.unscaledDeltaTime;

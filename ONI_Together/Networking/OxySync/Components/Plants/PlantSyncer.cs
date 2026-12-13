@@ -1,5 +1,9 @@
+using System;
 using System.Collections.Generic;
 using KSerialization;
+using ONI_Together.Misc;
+using ONI_Together.Networking.OxySync.Packets;
+using Shared.Helpers;
 using Shared.OxySync;
 using Shared.OxySync.Attributes;
 using Shared.Sync;
@@ -12,6 +16,10 @@ namespace ONI_Together.Networking.OxySync.Components
     {
         internal static bool IsApplyingWilt;
 
+        private static readonly HashSet<PlantSyncer> ActiveSyncers = new HashSet<PlantSyncer>();
+        private static readonly int WiltFlagHash = DeterministicHash.Hash32(nameof(_isWilting));
+        private static readonly int WiltMaskHash = DeterministicHash.Hash32(nameof(_wiltConditionsMask));
+
         private Growing _growing;
         private WiltCondition _wilt;
         private HarvestDesignatable _harvest;
@@ -19,6 +27,9 @@ namespace ONI_Together.Networking.OxySync.Components
         private KBatchedAnimController _kbac;
         private float _visualCheckTimer;
         private bool _hasReceivedHostWilt;
+        private bool _hasBroadcastWilt;
+        private bool _lastBroadcastWilting;
+        private int _lastBroadcastWiltMask = WiltConditionMask.AllHealthyMask;
         private const float VISUAL_CHECK_INTERVAL = 1.0f;
         private readonly List<int> _wiltKeyScratch = new List<int>(8);
 
@@ -56,16 +67,102 @@ namespace ONI_Together.Networking.OxySync.Components
                 _isWilting = _wilt.IsWilting();
                 _wiltConditionsMask = WiltConditionMask.Encode(_wilt.WiltConditions);
             }
+            ActiveSyncers.Add(this);
             base.OnSpawn();
+        }
+
+        public override void OnCleanUp()
+        {
+            ActiveSyncers.Remove(this);
+            base.OnCleanUp();
+        }
+
+        public static void ResetOnLevelLoad()
+        {
+            ActiveSyncers.Clear();
+        }
+
+        public static void SendWiltingJoinSnapshot(ulong clientId)
+        {
+            if (!MultiplayerSession.IsHostInSession)
+                return;
+
+            foreach (var syncer in ActiveSyncers)
+            {
+                if (syncer == null || syncer.IsNullOrDestroyed() || syncer._wilt == null)
+                    continue;
+                bool nowWilt = syncer._wilt.IsWilting();
+                int nowMask = WiltConditionMask.Encode(syncer._wilt.WiltConditions);
+                if (!nowWilt && nowMask == WiltConditionMask.AllHealthyMask)
+                    continue;
+                syncer._isWilting = nowWilt;
+                syncer._wiltConditionsMask = nowMask;
+                syncer._hasBroadcastWilt = true;
+                syncer._lastBroadcastWilting = nowWilt;
+                syncer._lastBroadcastWiltMask = nowMask;
+                syncer.SendWiltSyncVars(clientId);
+            }
+        }
+
+        private void SendWiltSyncVars(ulong targetPlayerId)
+        {
+            int netId = NetId;
+            if (netId == 0)
+                return;
+
+            var packet = new SyncVarBatchPacket
+            {
+                NetId = netId,
+                BehaviourId = BehaviourId,
+                Timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                Count = 2,
+                FieldHashes = new[] { WiltMaskHash, WiltFlagHash },
+                Values = new[]
+                {
+                    new Variant { Type = Variant.TypeCode.Int, Int = _wiltConditionsMask },
+                    new Variant { Type = Variant.TypeCode.Boolean, Boolean = _isWilting },
+                },
+            };
+
+            if (targetPlayerId != 0)
+                PacketSender.SendToPlayer(targetPlayerId, packet, PacketSendMode.Reliable);
+            else
+                PacketSender.SendToAllClients(packet, PacketSendMode.Reliable);
         }
 
         private void Update()
         {
-            if (!isClient || !inSession) return;
+            if (!inSession) return;
             _visualCheckTimer += Time.unscaledDeltaTime;
             if (_visualCheckTimer < VISUAL_CHECK_INTERVAL) return;
             _visualCheckTimer = 0f;
-            ReconcileClientVisual();
+
+            if (isServer)
+            {
+                if (_wilt == null || !MultiplayerSession.SessionHasPlayers)
+                    return;
+                bool nowWilt = _wilt.IsWilting();
+                int nowMask = WiltConditionMask.Encode(_wilt.WiltConditions);
+                bool wasWilting = _hasBroadcastWilt && (_lastBroadcastWilting || _lastBroadcastWiltMask != WiltConditionMask.AllHealthyMask);
+                bool changed = !_hasBroadcastWilt || nowWilt != _lastBroadcastWilting || nowMask != _lastBroadcastWiltMask;
+                if (!changed)
+                    return;
+
+                _isWilting = nowWilt;
+                _wiltConditionsMask = nowMask;
+                _hasBroadcastWilt = true;
+                _lastBroadcastWilting = nowWilt;
+                _lastBroadcastWiltMask = nowMask;
+
+                // Keep steady-state _maturity viewport-scoped, while pushing rare wilt transitions globally
+                // so off-screen wilting/recovery stays synchronized across all clients and colony diagnostics.
+                if (nowWilt || nowMask != WiltConditionMask.AllHealthyMask || wasWilting)
+                    SendWiltSyncVars(targetPlayerId: 0);
+                return;
+            }
+
+            if (isClient)
+                ReconcileClientVisual();
         }
 
         public override void RefreshHostSyncVars()
