@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using ONI_Together.DebugTools;
+using ONI_Together.Misc;
 using ONI_Together.Networking.Components;
 using ONI_Together.Networking.OxySync.Components;
 using ONI_Together.Networking.Packets.Architecture;
@@ -308,7 +309,7 @@ public class SpawnPrefabPacket : IPacket
                     {
                         if (DebugConsole.VerboseEnabled)
                             DebugConsole.LogVerbose($"[SpawnPrefabPacket] Consumed pending pickup for resource NetId {NetId}");
-                        Util.KDestroyGameObject(go);
+                        Utils.DestroyReplicatedItem(go);
                     }
                 }
             }

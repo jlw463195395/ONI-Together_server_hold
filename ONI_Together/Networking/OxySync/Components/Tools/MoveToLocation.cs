@@ -69,50 +69,77 @@ namespace ONI_Together.Networking.OxySync.Components.Tools
             return 0;
         }
 
+        internal enum MoveTargetKind
+        {
+            None,
+            Navigator,
+            Movable,
+        }
+
+        /// <summary>
+        /// Mirrors MoveToLocationTool.SetMoveToLocation: a Navigator only takes the move when it owns
+        /// a MoveToLocationMonitor (duplicants, fetch drones). Capturable critters have both Navigator
+        /// and Movable without a MoveToLocationMonitor, so they must fall through to Movable.
+        /// </summary>
+        internal static MoveTargetKind ResolveMoveTargetKind(Navigator navigator, Movable movable, out MoveToLocationMonitor.Instance moveMonitor)
+        {
+            moveMonitor = null;
+            if (navigator != null)
+            {
+                moveMonitor = navigator.GetSMI<MoveToLocationMonitor.Instance>();
+                if (moveMonitor != null)
+                    return MoveTargetKind.Navigator;
+            }
+
+            if (movable != null)
+                return MoveTargetKind.Movable;
+
+            return MoveTargetKind.None;
+        }
+
         private bool MoveToLocation(int targetNetId, int targetCell)
         {
             DebugConsole.Log($"[MoveToLocationToolSyncer] RpcMoveToLocation sync to move targetNetId {targetNetId} to cell {targetCell}");
             if (NetworkIdentityRegistry.TryGet(targetNetId, out var go) && go != null)
 			{
-                // Do not add to moveToAuthorization here: RPC applies directly to Navigator/Movable
-                // without passing through MoveToLocationTool.SetMoveToLocation, so entries added here
-                // were never removed and caused repeated moves to the same cell to be silently dropped.
-                if (go.TryGetComponent(out Navigator nav) && nav != null)
-                {
-                    nav.GetSMI<MoveToLocationMonitor.Instance>()?.MoveToLocation(targetCell);
-                    DebugConsole.Log($"[MoveToLocationToolSyncer] Navigator with NetId {targetNetId} moved to {targetCell}");
-                    return true;
-                }
+                go.TryGetComponent(out Navigator nav);
+                go.TryGetComponent(out Movable movable);
 
-                if (go.TryGetComponent(out Movable movable) && movable != null)
+                switch (ResolveMoveTargetKind(nav, movable, out var moveMonitor))
                 {
-                    if (!Grid.IsValidCell(targetCell))
-                    {
-                        DebugConsole.LogWarning($"[MoveToLocationToolSyncer] Ignoring MoveToLocation for NetId {targetNetId}: invalid targetCell {targetCell}");
-                        return false;
-                    }
-                    try
-                    {
-                        // Guard against stale/destroyed StorageProxy causing Movable.ClearStorageProxy() NRE during MoveToLocation.
-                        if (movable.StorageProxy != null && movable.StorageProxy.gameObject == null)
-                            movable.ClearMove();
-                        movable.MoveToLocation(targetCell);
-                    }
-                    catch (System.NullReferenceException ex)
-                    {
-                        DebugConsole.LogWarning($"[MoveToLocationToolSyncer] Movable.MoveToLocation({targetCell}) NRE on NetId {targetNetId} (stale storage proxy): {ex.Message}");
-                        return false;
-                    }
-                    // Eagerly register deterministic NetId on the spawned MovePickupablePlacer so side-panel
-                    // priority changes (including Yellow Alert !!) resolve immediately on both host and clients.
-                    var placer = Grid.Objects[targetCell, (int)ObjectLayer.MovePlacer];
-                    placer?.GetNetIdentity();
-                    DebugConsole.Log($"[MoveToLocationToolSyncer] Movable with NetId {targetNetId} moved to {targetCell}");
-                    return true;
+                    case MoveTargetKind.Navigator:
+                        moveMonitor?.MoveToLocation(targetCell);
+                        DebugConsole.Log($"[MoveToLocationToolSyncer] Navigator with NetId {targetNetId} moved to {targetCell}");
+                        return true;
+
+                    case MoveTargetKind.Movable:
+                        if (!Grid.IsValidCell(targetCell))
+                        {
+                            DebugConsole.LogWarning($"[MoveToLocationToolSyncer] Ignoring MoveToLocation for NetId {targetNetId}: invalid targetCell {targetCell}");
+                            return false;
+                        }
+                        try
+                        {
+                            // Guard against stale/destroyed StorageProxy causing Movable.ClearStorageProxy() NRE during MoveToLocation.
+                            if (movable.StorageProxy != null && movable.StorageProxy.gameObject == null)
+                                movable.ClearMove();
+                            movable.MoveToLocation(targetCell);
+                        }
+                        catch (System.NullReferenceException ex)
+                        {
+                            DebugConsole.LogWarning($"[MoveToLocationToolSyncer] Movable.MoveToLocation({targetCell}) NRE on NetId {targetNetId} (stale storage proxy): {ex.Message}");
+                            return false;
+                        }
+                        // Eagerly register deterministic NetId on the spawned MovePickupablePlacer so side-panel
+                        // priority changes (including Yellow Alert !!) resolve immediately on both host and clients.
+                        var placer = Grid.Objects[targetCell, (int)ObjectLayer.MovePlacer];
+                        placer?.GetNetIdentity();
+                        DebugConsole.Log($"[MoveToLocationToolSyncer] Movable with NetId {targetNetId} moved to {targetCell}");
+                        return true;
                 }
             }
 
-            DebugConsole.LogWarning($"[MoveToLocationToolSyncer] No Navigator/Movable found on entity with NetId {targetNetId}");
+            DebugConsole.LogWarning($"[MoveToLocationToolSyncer] No MoveToLocationMonitor/Movable found on entity with NetId {targetNetId}");
             return false;
         }
 

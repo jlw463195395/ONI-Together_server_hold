@@ -430,7 +430,7 @@ namespace ONI_Together.Networking.Synchronization
 									// cannot pick up this doomed object via ElsewhereItem.
 									if (go.TryGetComponent<NetworkIdentity>(out var doomedId) && doomedId.NetId != 0)
 										NetworkIdentityRegistry.Unregister(doomedId.NetId);
-									Util.KDestroyGameObject(go);
+									Utils.DestroyReplicatedItem(go);
 									removed++;
 									break;
 								}

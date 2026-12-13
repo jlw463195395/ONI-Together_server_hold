@@ -1,4 +1,5 @@
 using ONI_Together.DebugTools;
+using ONI_Together.Misc;
 using ONI_Together.Networking.Components;
 using ONI_Together.Networking.Packets.Architecture;
 using ONI_Together.Networking.Synchronization;
@@ -104,7 +105,7 @@ namespace ONI_Together.Networking.Packets.World
 				{
 					if (DebugConsole.VerboseEnabled)
 						DebugConsole.LogVerbose($"[WorldDamageSpawnResourcePacket] Consumed pending ground-item pickup for NetId {NetId}");
-					Util.KDestroyGameObject(dropped);
+					Utils.DestroyReplicatedItem(dropped);
 					return;
 				}
 

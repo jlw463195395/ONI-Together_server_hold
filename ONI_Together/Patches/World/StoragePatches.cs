@@ -52,10 +52,12 @@ namespace ONI_Together.Patches.World
                 }
                 else
                 {
+                    var goIdentity = go.GetExistingNetIdentity();
+                    int removedItemNetId = (goIdentity != null) ? goIdentity.NetId : 0;
                     var pe = go.GetComponent<PrimaryElement>();
                     PacketSender.SendToAllClients(new StorageItemPacket
                     {
-                        NetId = 0, // FX Only
+                        NetId = removedItemNetId,
                         StorageNetId = storageIdentity.NetId,
                         StorageIndex = ResolveStorageIndex(__instance),
                         CanCreateOnClient = false,

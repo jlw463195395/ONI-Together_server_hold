@@ -118,10 +118,13 @@ namespace ONI_Together.Patches.KleiPatches
 				return;
 			if (__instance.gameObject.IsNullOrDestroyed() || !__instance.gameObject.TryGetComponent<KPrefabID>(out var id))
 				return;
-			if (!id.HasTag(GameTags.BaseMinion) && !id.HasTag(GameTags.Creature))
+			bool isDoor = __instance.GetComponent<Door>() != null;
+			if (!id.HasTag(GameTags.BaseMinion) && !id.HasTag(GameTags.Creature) && !isDoor)
 				return;
 
-			int netId = __instance.GetNetId();
+			int netId = isDoor ? (__instance.GetExistingNetIdentity()?.NetId ?? 0) : __instance.GetNetId();
+			if (netId == 0 && isDoor)
+				return;
 			if (netId == 0)
 			{
 				if (DebugConsole.VerboseEnabled)
@@ -142,10 +145,13 @@ namespace ONI_Together.Patches.KleiPatches
 			if (__instance.gameObject.IsNullOrDestroyed() || !__instance.gameObject.TryGetComponent<KPrefabID>(out var id))
 				return;
 
-			if (!id.HasTag(GameTags.BaseMinion) && !id.HasTag(GameTags.Creature)) // Allow BaseMinion and Creature
+			bool isDoor = __instance.GetComponent<Door>() != null;
+			if (!id.HasTag(GameTags.BaseMinion) && !id.HasTag(GameTags.Creature) && !isDoor) // Allow BaseMinion, Creature and Doors
 				return;
 
-			int netId = __instance.GetNetId();
+			int netId = isDoor ? (__instance.GetExistingNetIdentity()?.NetId ?? 0) : __instance.GetNetId();
+			if (netId == 0 && isDoor)
+				return;
 			if (netId == 0)
 			{
 				if (DebugConsole.VerboseEnabled)

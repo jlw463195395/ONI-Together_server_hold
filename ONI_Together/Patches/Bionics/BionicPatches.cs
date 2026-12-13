@@ -5,7 +5,29 @@ namespace ONI_Together.Patches.Bionics
 {
 	internal class BionicPatches
 	{
+		// --- GunkEmptierWorkable room effects (host-authoritative via ToggleEffectPacket) ---
+
+		[HarmonyPatch(typeof(GunkEmptierWorkable), "TriggerRoomEffects")]
+		public static class GunkEmptierWorkable_TriggerRoomEffects_Patch
+		{
+			static bool Prefix() => !MultiplayerSession.IsClient;
+		}
+
 		// --- BionicOilMonitor client guards & null-safety ---
+
+		public static class BionicOilMonitor_OilAmountInstanceWatcherUpdate_Patch
+		{
+			static bool Prefix() => !MultiplayerSession.IsClient;
+
+			public static void ExecutePatch()
+			{
+				// Patch post-Db.Initialize so referencing BionicOilMonitor doesn't trigger its .cctor early.
+				var target = AccessTools.Method(typeof(BionicOilMonitor), nameof(BionicOilMonitor.OilAmountInstanceWatcherUpdate));
+				var prefix = AccessTools.Method(typeof(BionicOilMonitor_OilAmountInstanceWatcherUpdate_Patch), nameof(Prefix));
+				if (target != null && prefix != null)
+					MultiplayerMod.Harmony.Patch(target, new HarmonyMethod(prefix));
+			}
+		}
 
 		[HarmonyPatch(typeof(BionicOilMonitor.Instance), nameof(BionicOilMonitor.Instance.ReportOilTankFilled))]
 		public static class BionicOilMonitor_ReportOilTankFilled_Patch
@@ -78,7 +100,7 @@ namespace ONI_Together.Patches.Bionics
 		{
 			static bool Prefix(BionicOilMonitor.Instance __instance)
 			{
-				if (__instance == null)
+				if (MultiplayerSession.IsClient || __instance == null)
 					return false;
 
 				// This is what crashes in noOil.Enter

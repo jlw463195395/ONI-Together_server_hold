@@ -477,13 +477,49 @@ namespace ONI_Together.Patches.World
 		[HarmonyPatch(typeof(BeeHive.StatesInstance), nameof(BeeHive.StatesInstance.SpawnNewBeeFromHive))]
 		internal static class BeeHive_SpawnNewBee_ClientPatch
 		{
-			static bool Prefix() => !MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient;
+			static bool Prefix(out bool __state)
+			{
+				__state = false;
+				if (!MultiplayerSession.InActiveSession) return true;
+				if (MultiplayerSession.IsClient) return false;
+				BeginCapture();
+				__state = true;
+				return true;
+			}
+			static void Postfix(bool __state) { if (__state) BroadcastCapturedSpawns(); }
+			static void Finalizer(bool __state) => ReleaseCaptureDepth(__state);
 		}
 
 		[HarmonyPatch(typeof(BeeHive.StatesInstance), nameof(BeeHive.StatesInstance.SpawnNewLarvaFromHive))]
 		internal static class BeeHive_SpawnNewLarva_ClientPatch
 		{
-			static bool Prefix() => !MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient;
+			static bool Prefix(out bool __state)
+			{
+				__state = false;
+				if (!MultiplayerSession.InActiveSession) return true;
+				if (MultiplayerSession.IsClient) return false;
+				BeginCapture();
+				__state = true;
+				return true;
+			}
+			static void Postfix(bool __state) { if (__state) BroadcastCapturedSpawns(); }
+			static void Finalizer(bool __state) => ReleaseCaptureDepth(__state);
+		}
+
+		[HarmonyPatch(typeof(Klei.AI.CreatureSpawnEvent.StatesInstance), nameof(Klei.AI.CreatureSpawnEvent.StatesInstance.SpawnCreature))]
+		internal static class CreatureSpawnEvent_SpawnCreature_Patch
+		{
+			static bool Prefix(out bool __state)
+			{
+				__state = false;
+				if (!MultiplayerSession.InActiveSession) return true;
+				if (MultiplayerSession.IsClient) return false;
+				BeginCapture();
+				__state = true;
+				return true;
+			}
+			static void Postfix(bool __state) { if (__state) BroadcastCapturedSpawns(); }
+			static void Finalizer(bool __state) => ReleaseCaptureDepth(__state);
 		}
 
 		[HarmonyPatch(typeof(BeeMakeHiveStates.Instance), nameof(BeeMakeHiveStates.Instance.BuildHome))]

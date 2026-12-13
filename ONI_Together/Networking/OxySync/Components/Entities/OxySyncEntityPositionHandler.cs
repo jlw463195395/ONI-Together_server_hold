@@ -224,6 +224,26 @@ namespace ONI_Together.Networking.OxySync.Components
             _shownFlipY = flipY;
         }
 
+        protected override void OnNetPositionChanged(Vector3 previousPosition, Vector3 newPosition)
+        {
+            // Safety net: if a living critter was hidden while carried or stored in a trap/container
+            // and the host resumes broadcasting its position, reactivate it on the client.
+            if (isServer || gameObject.activeSelf || _isMinion)
+                return;
+
+            bool hasBaggable = TryGetComponent<Baggable>(out var baggable);
+            if (!TryGetComponent<CreatureBrain>(out _) && !hasBaggable)
+                return;
+
+            gameObject.SetActive(true);
+            transform.SetPosition(newPosition);
+            if (TryGetComponent<KCollider2D>(out var collider))
+                collider.MarkDirty(force: true);
+            ResetSnapshots(newPosition, _netRotation, _netScale);
+            if (hasBaggable && baggable != null)
+                baggable.SetVisible(true);
+        }
+
         [Client]
         protected override void ClientUpdate()
         {
@@ -245,6 +265,10 @@ namespace ONI_Together.Networking.OxySync.Components
 
         protected override bool ShouldRequestPosition()
         {
+            // Skip non-minion global interest groups; duplicants intentionally use InterestGroup == -1
+            // so chunk-edge dropouts never trigger teleports, and still benefit from stale-position resyncs.
+            if (InterestGroup == -1 && !_isMinion)
+                return false;
             // Stationary pickupables and entities on frozen worlds intentionally suppress periodic host
             // heartbeats to save bandwidth; do not spam resync RPCs for them.
             if (SyncCategory == EntitySyncCategory.Pickupable)
@@ -269,7 +293,7 @@ namespace ONI_Together.Networking.OxySync.Components
 
         protected override void OnServerPositionRequest(ulong requesterId)
         {
-            bool flipX = kbac != null && kbac.FlipX;
+            bool flipX = facing != null ? facing.GetFacing() : (kbac != null && kbac.FlipX);
             bool flipY = kbac != null && kbac.FlipY;
             NavType navType = navigator != null && navigator.CurrentNavType != NavType.NumNavTypes ? navigator.CurrentNavType : NavType.Floor;
             EntitySyncCounters.ResyncServed++;

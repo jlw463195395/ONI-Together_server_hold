@@ -126,40 +126,10 @@ namespace ONI_Together.Patches.World
             }
         }
 
+        // `TakeUnit` is not patched separately: it delegates directly to `Take`, so a patch on it
+        // would fire a duplicate check/packet for the same pickup.
         [HarmonyPatch(typeof(Pickupable), nameof(Pickupable.Take))]
         public static class PickupableTakePatch
-        {
-            public static void Postfix(Pickupable __instance)
-            {
-                using var _ = Profiler.Scope();
-                try
-                {
-                    if (!MultiplayerSession.IsHost || !MultiplayerSession.InActiveSession)
-                        return;
-
-                    if (__instance == null || __instance.TotalAmount > 0f)
-                        return;
-
-                    if (__instance.GetComponent<CreatureBrain>() != null || 
-                        __instance.GetComponent<Health>() != null || 
-                        __instance.GetComponent<MinionIdentity>() != null)
-                        return;
-
-                    var identity = __instance.GetExistingNetIdentity();
-                    if (identity == null || identity.NetId == 0 || !identity.AnnouncedToClients || identity.RemovalBroadcastSent)
-                        return;
-                    identity.RemovalBroadcastSent = true;
-                    PacketSender.SendToAllClients(new PickupItemPacket { NetId = identity.NetId });
-                }
-                catch (System.Exception ex)
-                {
-                    DebugConsole.LogError($"[PickupableTakePatch] Exception: {ex}");
-                }
-            }
-        }
-
-        [HarmonyPatch(typeof(Pickupable), nameof(Pickupable.TakeUnit))]
-        public static class PickupableTakeUnitPatch
         {
             public static void Postfix(Pickupable __instance)
             {

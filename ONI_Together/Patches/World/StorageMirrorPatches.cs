@@ -47,8 +47,8 @@ namespace ONI_Together.Patches.World
 				DoDiseaseTransfer = false,
 				ConsumedPrefabHash = hidePopups ? 0 : itemGo.PrefabID().GetHashCode(),
 				ConsumedAmount = pe.Mass,
-				CanCreateOnClient = false,
-				IsElement = true,
+				CanCreateOnClient = true,
+				IsElement = PickupablePatches.IsElementResource(itemGo, pe),
 				Temperature = pe.Temperature,
 				DiseaseIndex = pe.DiseaseIdx,
 				DiseaseCount = pe.DiseaseCount,
@@ -178,7 +178,7 @@ namespace ONI_Together.Patches.World
 			var items = new List<GameObject>(__instance.items);
 			__instance.items.Clear();
 			foreach (var go in items)
-				if (go != null) Util.KDestroyGameObject(go);
+				if (go != null) ONI_Together.Misc.Utils.DestroyReplicatedItem(go);
 		}
 
 		/// <summary>The mirror stores the host's items as they are; merging them into a local stack would lose a NetId.</summary>

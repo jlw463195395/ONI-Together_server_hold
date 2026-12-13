@@ -1,4 +1,5 @@
 using Shared.Profiling;
+using Shared.Sync;
 using System.Collections.Generic;
 using UnityEngine;
 
@@ -8,15 +9,6 @@ namespace ONI_Together.Networking
 	{
 		WorkablePercent = 0,
 		ComplexFabricatorOrder = 1
-	}
-
-	internal struct RemoteProgressState
-	{
-		public float PercentComplete;
-		public bool ShowProgressBar;
-		public float WorkTimeRemaining;
-		public float WorkTimeTotal;
-		public float ExpireAt;
 	}
 
 	internal static class RemoteProgressRegistry
@@ -32,8 +24,12 @@ namespace ONI_Together.Networking
 			}
 		}
 
-		private const float ENTRY_TTL = 1.5f;
-		private static readonly Dictionary<RemoteProgressKey, RemoteProgressState> _states = new();
+		private static readonly Dictionary<RemoteProgressKey, RemoteProgressSample> _states = new();
+
+		private static bool IsGloballyPaused()
+		{
+			return Time.timeScale <= 0.0001f || (SpeedControlScreen.Instance != null && SpeedControlScreen.Instance.IsPaused);
+		}
 
 		public static void SetProgress(int netId, RemoteProgressKind kind, float percentComplete, bool showProgressBar, float workTimeRemaining, float workTimeTotal)
 		{
@@ -45,17 +41,19 @@ namespace ONI_Together.Networking
 				Kind = kind
 			};
 
-			_states[key] = new RemoteProgressState
-			{
-				PercentComplete = Mathf.Clamp01(percentComplete),
-				ShowProgressBar = showProgressBar,
-				WorkTimeRemaining = workTimeRemaining,
-				WorkTimeTotal = workTimeTotal,
-				ExpireAt = Time.unscaledTime + ENTRY_TTL
-			};
+			float now = Time.time;
+			bool hasExisting = _states.TryGetValue(key, out var existing);
+			_states[key] = RemoteProgressInterpolator.RecordSample(
+				hasExisting,
+				existing,
+				now,
+				percentComplete,
+				showProgressBar,
+				workTimeRemaining,
+				workTimeTotal);
 		}
 
-		public static bool TryGetState(int netId, RemoteProgressKind kind, out RemoteProgressState state)
+		public static bool TryGetState(int netId, RemoteProgressKind kind, out RemoteProgressSample state, bool isTargetWorldPaused = false)
 		{
 			using var _ = Profiler.Scope();
 
@@ -70,7 +68,7 @@ namespace ONI_Together.Networking
 				return false;
 			}
 
-			if (Time.unscaledTime <= state.ExpireAt)
+			if (!RemoteProgressInterpolator.IsExpired(in state, Time.time, IsGloballyPaused(), isTargetWorldPaused))
 			{
 				return true;
 			}
@@ -81,13 +79,14 @@ namespace ONI_Together.Networking
 			return false;
 		}
 
-		public static bool TryGetPercent(int netId, RemoteProgressKind kind, out float percentComplete)
+		public static bool TryGetPercent(int netId, RemoteProgressKind kind, out float percentComplete, bool isTargetWorldPaused = false)
 		{
 			using var _ = Profiler.Scope();
 
-			if (TryGetState(netId, kind, out var state))
+			bool globalPaused = IsGloballyPaused();
+			if (TryGetState(netId, kind, out var state, isTargetWorldPaused))
 			{
-				percentComplete = state.PercentComplete;
+				percentComplete = RemoteProgressInterpolator.EvaluatePercent(in state, Time.time, globalPaused, isTargetWorldPaused);
 				return true;
 			}
 

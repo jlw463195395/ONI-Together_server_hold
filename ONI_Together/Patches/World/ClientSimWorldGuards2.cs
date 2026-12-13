@@ -162,6 +162,23 @@ namespace ONI_Together.Patches.World
 			private static bool Prefix() => !IsClientInSession();
 		}
 
+		[HarmonyPatch(typeof(OilWellCap), "OnSpawn")]
+		internal static class OilWellCap_OnSpawn_ClientMeterSyncPatch
+		{
+			private static void Postfix(OilWellCap __instance)
+			{
+				if (!IsClientInSession() || __instance == null)
+					return;
+				// AddGasPressure / ReleaseGasPressure are blocked on clients; subscribe to synced Storage
+				// changes so pressureMeter and overpressure state self-heal immediately from host methane mass.
+				__instance.Subscribe((int)GameHashes.OnStorageChange, _ =>
+				{
+					if (__instance != null && !__instance.IsNullOrDestroyed())
+						__instance.UpdatePressurePercent();
+				});
+			}
+		}
+
 		[HarmonyPatch(typeof(LiquidCooledFan), "EmitContents")]
 		internal static class LiquidCooledFan_EmitContents_ClientPatch
 		{
@@ -662,6 +679,137 @@ namespace ONI_Together.Patches.World
 				__result = null;
 				return false;
 			}
+		}
+
+		// =====================================================================
+		// F. Wave 1 Audit Closures: Reachable Client Sim / Spawn / Kill / Reactable Guards
+		// =====================================================================
+
+		[HarmonyPatch(typeof(ReactionMonitor.Instance), nameof(ReactionMonitor.Instance.TryReact))]
+		internal static class ReactionMonitor_TryReact_ClientPatch
+		{
+			private static bool Prefix(ref bool __result)
+			{
+				if (!IsClientInSession()) return true;
+				// Clients disable ChoreDriver/ChoreConsumer/Sensors, but StateMachineController still ticks
+				// ReactionMonitor, allowing WorkableReactable, MaskStation, SuitMarker, and StickerBombReactable
+				// to mutate local workers/storage/prefabs. Host replicates all resulting anims and entities.
+				__result = false;
+				return false;
+			}
+		}
+
+		[HarmonyPatch(typeof(SimulatedTemperatureAdjuster), "OnActivechanged", new[] { typeof(object) })]
+		internal static class SimulatedTemperatureAdjuster_OnActivechanged_ClientPatch
+		{
+			private static bool Prefix() => !IsClientInSession();
+		}
+
+		[HarmonyPatch]
+		internal static class Rottable_SpoiledEnter_ClientPatch
+		{
+			private static IEnumerable<MethodBase> TargetMethods()
+			{
+				var nested = typeof(Rottable).GetNestedType("<>c", BindingFlags.NonPublic);
+				if (nested == null) yield break;
+				var m = AccessTools.Method(nested, "<InitializeStates>b__10_8", new[] { typeof(Rottable.Instance) });
+				if (m != null) yield return m;
+			}
+
+			private static bool Prefix() => !IsClientInSession();
+		}
+
+		[HarmonyPatch(typeof(AgeMonitor), "Die", new[] { typeof(AgeMonitor.Instance) })]
+		internal static class AgeMonitor_Die_ClientPatch
+		{
+			private static bool Prefix() => !IsClientInSession();
+		}
+
+		[HarmonyPatch(typeof(AquaticCreatureSuffocationMonitor), nameof(AquaticCreatureSuffocationMonitor.Kill), new[] { typeof(AquaticCreatureSuffocationMonitor.Instance) })]
+		internal static class AquaticCreatureSuffocationMonitor_Kill_ClientPatch
+		{
+			private static bool Prefix() => !IsClientInSession();
+		}
+
+		[HarmonyPatch(typeof(OilEater), nameof(OilEater.Exhaust), new[] { typeof(float) })]
+		internal static class OilEater_Exhaust_ClientPatch
+		{
+			private static bool Prefix() => !IsClientInSession();
+		}
+
+		[HarmonyPatch(typeof(EntityElementExchanger), "OnSimConsume", new[] { typeof(Sim.MassConsumedCallback) })]
+		internal static class EntityElementExchanger_OnSimConsume_ClientPatch
+		{
+			private static bool Prefix() => !IsClientInSession();
+		}
+
+		[HarmonyPatch(typeof(Turbine), "Pump", new[] { typeof(float) })]
+		internal static class Turbine_Pump_ClientPatch
+		{
+			private static bool Prefix() => !IsClientInSession();
+		}
+
+		[HarmonyPatch(typeof(DevPump), nameof(DevPump.Sim1000ms), new[] { typeof(float) })]
+		internal static class DevPump_Sim1000ms_ClientPatch
+		{
+			private static bool Prefix() => !IsClientInSession();
+		}
+
+		[HarmonyPatch(typeof(DevLifeSupport), nameof(DevLifeSupport.Sim200ms), new[] { typeof(float) })]
+		internal static class DevLifeSupport_Sim200ms_ClientPatch
+		{
+			private static bool Prefix() => !IsClientInSession();
+		}
+
+		[HarmonyPatch(typeof(HeatBulb), nameof(HeatBulb.Sim200ms), new[] { typeof(float) })]
+		internal static class HeatBulb_Sim200ms_ClientPatch
+		{
+			private static bool Prefix() => !IsClientInSession();
+		}
+
+		[HarmonyPatch(typeof(DehydratedFoodPackage), "OnSpawn")]
+		internal static class DehydratedFoodPackage_OnSpawn_ClientPatch
+		{
+			private static void Prefix(DehydratedFoodPackage __instance, out bool __state)
+			{
+				__state = IsClientInSession()
+					&& __instance != null
+					&& __instance.storage != null
+					&& __instance.storage.items != null
+					&& __instance.storage.items.Count == 0;
+			}
+
+			private static void Postfix(DehydratedFoodPackage __instance, bool __state)
+			{
+				// Let Workable.OnSpawn and StorageChangeHandler subscription run normally, then strip any
+				// client-local unregistered Edible instantiated when storage was temporarily empty before
+				// the host's StorageItemPacket / StorageReconciler delivers the authoritative food item.
+				if (!__state || __instance == null || __instance.storage == null || __instance.storage.items == null)
+					return;
+				for (int i = __instance.storage.items.Count - 1; i >= 0; i--)
+				{
+					var item = __instance.storage.items[i];
+					if (item == null) continue;
+					var id = item.GetComponent<ONI_Together.Networking.Components.NetworkIdentity>();
+					if (id == null || id.NetId == 0)
+					{
+						__instance.storage.Remove(item, false);
+						ONI_Together.Misc.Utils.DestroyReplicatedItem(item);
+					}
+				}
+			}
+		}
+
+		[HarmonyPatch(typeof(CryoTank), nameof(CryoTank.DropContents))]
+		internal static class CryoTank_DropContents_ClientPatch
+		{
+			private static bool Prefix() => !IsClientInSession();
+		}
+
+		[HarmonyPatch(typeof(SetLocker), nameof(SetLocker.DropContents))]
+		internal static class SetLocker_DropContents_ClientPatch
+		{
+			private static bool Prefix() => !IsClientInSession();
 		}
 	}
 }

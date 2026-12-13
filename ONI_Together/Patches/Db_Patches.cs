@@ -1,4 +1,5 @@
 using HarmonyLib;
+using ONI_Together.Patches.Bionics;
 using ONI_Together.Patches.World.SideScreen;
 using System;
 using System.Collections.Generic;
@@ -27,6 +28,7 @@ namespace ONI_Together.Patches
                 Door_OnCleanUp_Patch.ExecutePatch();
                 Door_OrderUnseal_Patch.ExecutePatch();
                 CosmeticsAndUserMenuPatches.ExecuteMegaBrainTankPatches();
+                BionicPatches.BionicOilMonitor_OilAmountInstanceWatcherUpdate_Patch.ExecutePatch();
                 FixRoomConstrains();
             }
             

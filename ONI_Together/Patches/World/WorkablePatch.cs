@@ -1,6 +1,7 @@
 ﻿using HarmonyLib;
 using ONI_Together.Networking;
 using ONI_Together.Networking.Components;
+using ONI_Together.SharedUniverse;
 using Shared.Profiling;
 using System.Collections.Generic;
 using System.Reflection;
@@ -25,7 +26,8 @@ namespace ONI_Together.Patches.World
 				return false;
 			}
 
-			return RemoteProgressRegistry.TryGetPercent(identity.NetId, progressKind, out percentComplete);
+			bool isWorldPaused = WorldTimelineService.HasAnyPausedWorld && WorldTimelineService.IsGameObjectPaused(target.gameObject);
+			return RemoteProgressRegistry.TryGetPercent(identity.NetId, progressKind, out percentComplete, isWorldPaused);
 		}
 
 		[HarmonyPatch(typeof(Workable), nameof(Workable.OnPrefabInit))]

@@ -1,4 +1,5 @@
 ﻿using ONI_Together.DebugTools;
+using ONI_Together.Misc;
 using ONI_Together.Networking.Packets.Architecture;
 using System.Collections.Generic;
 using System.IO;
@@ -160,6 +161,15 @@ namespace ONI_Together.Networking.Packets.World
             if (!NetworkIdentityRegistry.Exists(NetId) || !NetworkIdentityRegistry.TryGetComponent<Pickupable>(NetId, out var pickupable))
             {
                 bool storageResolved = TryResolveStorage(StorageNetId, StorageIndex, out var targetStorage);
+                // Removals from storage (PickedUp) never park in PendingPickupNetIds (an item removed from
+                // storage may be transferred or dropped rather than destroyed).
+                if (FxPrefix == FXPrefix.PickedUp)
+                {
+                    if (storageResolved && PopFXManager.Instance != null && ConsumedPrefabHash != 0)
+                        DisplayFX(null, targetStorage);
+                    return;
+                }
+
                 // Protocol 22: if the item was created directly in storage or split on the host,
                 // create it directly in the target Storage[StorageIndex] under the host's NetId.
                 if (storageResolved
@@ -184,7 +194,9 @@ namespace ONI_Together.Networking.Packets.World
                 return;
             }
 
-            bool isLivingEntity = pickupable.GetComponent<CreatureBrain>() != null
+            bool hasBaggable = pickupable.TryGetComponent<Baggable>(out var baggable);
+            bool isLivingCritter = pickupable.TryGetComponent<CreatureBrain>(out _) || hasBaggable;
+            bool isLivingEntity = isLivingCritter
                 || pickupable.GetComponent<Health>() != null
                 || pickupable.GetComponent<MinionIdentity>() != null;
 
@@ -192,12 +204,48 @@ namespace ONI_Together.Networking.Packets.World
             {
                 if (DebugConsole.VerboseEnabled)
                     DebugConsole.LogVerbose($"[StoreItemPacket] No storage found with NetID: {StorageNetId} (index {StorageIndex})");
-                if (!isLivingEntity)
-                    Util.KDestroyGameObject(pickupable.gameObject); // Still destroy loose pickupable
+                if (FxPrefix != FXPrefix.PickedUp && !isLivingEntity)
+                    Utils.DestroyReplicatedItem(pickupable.gameObject); // Still destroy loose pickupable
                 return;
             }
 
             DisplayFX(pickupable.gameObject, storage);
+
+            // Immediate removal from a non-minion storage so consumed/transferred/dropped items
+            // do not linger in client storage UI/meters waiting up to 10s for StorageReconciler.
+            if (FxPrefix == FXPrefix.PickedUp)
+            {
+                if (storage.GetComponent<MinionIdentity>() == null && pickupable.storage == storage)
+                {
+                    storage.Remove(pickupable.gameObject, do_disease_transfer: false);
+                    if (pickupable.transform.parent == storage.transform)
+                        pickupable.transform.SetParent(null);
+                }
+                return;
+            }
+
+            // Living critters (e.g. wrangled hatchlings delivered to a Critter Drop-Off or trap)
+            // must NEVER be destroyed on clients: the host re-releases the same GameObject without
+            // re-spawning it, so destroying it here makes the critter vanish permanently on clients.
+            if (isLivingCritter)
+            {
+                if (storage.TryGetComponent<CreatureDeliveryPoint>(out _))
+                {
+                    pickupable.gameObject.SetActive(true);
+                    pickupable.transform.SetPosition(storage.transform.position);
+                    if (pickupable.TryGetComponent<KCollider2D>(out var collider))
+                        collider.MarkDirty(force: true);
+                    if (hasBaggable && baggable != null)
+                        baggable.SetVisible(true);
+                }
+                else
+                {
+                    if (hasBaggable && baggable != null)
+                        baggable.SetVisible(false);
+                    pickupable.gameObject.SetActive(false);
+                }
+                return;
+            }
 
             // A suit locker keeps its suit on the client too: a dupe takes it out again later
             // (SuitLockerEquipPacket), so it has to be there.
@@ -218,28 +266,48 @@ namespace ONI_Together.Networking.Packets.World
             {
                 if (pickupable.storage == storage)
                 {
-                    // Host merged another chunk into this already-stored item; mirror the updated mass/temp
+                    // Host merged another chunk into this already-stored item; mirror the updated mass/temp/germs
                     // and notify event-driven listeners (IrrigationMonitor / FertilizationMonitor).
-                    if (FxPrefix == FXPrefix.Delivered && ConsumedAmount > 0f && pickupable.TryGetComponent<PrimaryElement>(out var pe))
-                    {
-                        bool massChanged = Mathf.Abs(pe.Mass - ConsumedAmount) > 0.0001f;
-                        pe.Mass = ConsumedAmount;
-                        if (Temperature > 0f) pe.Temperature = Temperature;
-                        if (massChanged)
-                            storage.Trigger((int)GameHashes.OnStorageChange, pickupable.gameObject);
-                    }
+                    if (ApplyPrimaryElementState(pickupable.gameObject, storage, triggerStorageChange: true))
+                        return;
                     return;
                 }
                 if (pickupable.storage != null)
                     pickupable.storage.Transfer(pickupable.gameObject, storage, block_events: false, hide_popups: true);
                 else
                     storage.Store(pickupable.gameObject, hide_popups: true, block_events: false, do_disease_transfer: DoDiseaseTransfer);
+                ApplyPrimaryElementState(pickupable.gameObject, storage, triggerStorageChange: true);
                 return;
             }
 
             HandleDiseaseTransfer(pickupable.gameObject, storage);
             if (!isLivingEntity)
-                Util.KDestroyGameObject(pickupable.gameObject);
+                Utils.DestroyReplicatedItem(pickupable.gameObject);
+        }
+
+        private bool ApplyPrimaryElementState(GameObject itemGo, Storage storage, bool triggerStorageChange)
+        {
+            if (itemGo == null || itemGo.IsNullOrDestroyed() || !itemGo.TryGetComponent<PrimaryElement>(out var pe))
+                return false;
+
+            bool massChanged = false;
+            if (ConsumedAmount > 0f && Mathf.Abs(pe.Mass - ConsumedAmount) > 0.0001f)
+            {
+                pe.Mass = ConsumedAmount;
+                massChanged = true;
+            }
+            if (Temperature > 0f && Mathf.Abs(pe.Temperature - Temperature) > 0.01f)
+                pe.Temperature = Temperature;
+            if (CanCreateOnClient && (pe.DiseaseIdx != DiseaseIndex || pe.DiseaseCount != DiseaseCount))
+            {
+                if (pe.DiseaseCount > 0)
+                    pe.ModifyDiseaseCount(-pe.DiseaseCount, "Multiplayer storage sync");
+                if (DiseaseIndex != byte.MaxValue && DiseaseCount > 0)
+                    pe.AddDisease(DiseaseIndex, DiseaseCount, "Multiplayer storage sync");
+            }
+            if (triggerStorageChange && massChanged && storage != null && !storage.IsNullOrDestroyed())
+                storage.Trigger((int)GameHashes.OnStorageChange, itemGo);
+            return massChanged;
         }
 
         public void DisplayFX(GameObject pickupable, Storage storage)

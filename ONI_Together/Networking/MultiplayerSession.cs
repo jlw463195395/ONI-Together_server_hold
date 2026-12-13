@@ -181,6 +181,7 @@ namespace ONI_Together.Networking
 			HostUserID = Utils.NilUlong();
 			WorkProgressPatch.ClearTracking();
 			RemoteProgressRegistry.ClearAll();
+			ONI_Together.Networking.Packets.Animation.StandardWorker_WorkingState_Packet.ClearState();
 			ONI_Together.Networking.Packets.Core.ChunkedPacket.Clear();
 			ONI_Together.Networking.Components.DuplicantChoreBroadcaster.Clear();
 			PacketSender.ClearBulkQueues();

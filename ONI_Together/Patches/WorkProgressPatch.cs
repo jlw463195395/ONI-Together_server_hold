@@ -14,7 +14,7 @@ public static class WorkProgressPatch
 	private static readonly Dictionary<int, double> nextSendTime = new Dictionary<int, double>();
 	private static readonly List<int> pruneScratch = new List<int>();
 	private static double nextPruneTime;
-	private const double SEND_INTERVAL = 0.5;
+	private const double SEND_INTERVAL = 0.15;
 	private const double PRUNE_INTERVAL = 60.0;
 
 	public static void Postfix(Workable __instance)
@@ -102,7 +102,6 @@ public static class WorkProgressPatch
 	private static bool ShouldSkip(Workable workable)
 	{
 		return workable is DefragmentationZone
-			|| workable.GetType().Name == "RancherWorkable"
 			|| workable is LiquidPumpingStation
 			|| workable is Edible
 			|| workable is Pickupable;

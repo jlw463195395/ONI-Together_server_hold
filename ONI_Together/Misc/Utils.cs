@@ -32,6 +32,21 @@ namespace ONI_Together.Misc
 		public const int MaxLocalPlayerNameLength = 16;
 
 		/// <summary>
+		/// Detaches any <see cref="Equippable"/> from its wearer before destroying a replicated item,
+		/// avoiding Unity parent-mutation exceptions when <c>Assignable.OnCleanUp</c> runs inside OnDestroy.
+		/// </summary>
+		internal static void DestroyReplicatedItem(GameObject item)
+		{
+			if (item == null)
+				return;
+
+			if (item.TryGetComponent<Equippable>(out var equippable) && equippable != null)
+				equippable.Unassign();
+
+			Util.KDestroyGameObject(item);
+		}
+
+		/// <summary>
 		/// Force quites the game without the Klei metrics that can cause crashes
 		/// </summary>
 		public static void ForceQuitGame()

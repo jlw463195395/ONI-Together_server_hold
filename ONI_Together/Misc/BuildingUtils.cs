@@ -54,8 +54,19 @@ namespace ONI_Together.Misc
             {
                 var pe = go.GetComponent<PrimaryElement>();
                 var prefabID = go.GetComponent<KPrefabID>();
-                // The item's NetId (0 before it registered): clients keep the host's objects instead of rebuilding them.
+                // Ensure every host-encoded stored item carries a registered NetId so clients never
+                // materialize a NetId==0 item that StorageReconciler.CountsItem ignores and duplicates.
                 var identity = go.GetComponent<ONI_Together.Networking.Components.NetworkIdentity>();
+                if (ONI_Together.Networking.MultiplayerSession.IsHostInSession &&
+                    go.GetComponent<CreatureBrain>() == null &&
+                    go.GetComponent<MinionIdentity>() == null &&
+                    go.GetComponent<Health>() == null)
+                {
+                    if (identity == null)
+                        identity = go.AddOrGet<ONI_Together.Networking.Components.NetworkIdentity>();
+                    if (identity != null && identity.NetId == 0)
+                        identity.RegisterIdentity();
+                }
                 writer.Write(identity != null ? identity.NetId : 0);
                 writer.Write(prefabID.PrefabTag.GetHashCode());
                 writer.Write(pe.Mass);

@@ -10,7 +10,7 @@ namespace ONI_Together.Patches.World.Buildings
 {
 	internal class ComplexFabricator_Patches
 	{
-		private const float SEND_INTERVAL = 0.5f;
+		private const float SEND_INTERVAL = 0.15f;
 		private static readonly Dictionary<int, float> _nextSendTime = new();
 
 		public static void ResetOnLevelLoad()
@@ -122,6 +122,50 @@ namespace ONI_Together.Patches.World.Buildings
 
 				PacketSender.SendToAllClients(WorkableProgressPacket.CreateComplexFabricator(__instance, showProgressBar: false), PacketSendMode.ReliableImmediate);
 				PacketSender.SendToAllClients(new ComplexFabricatorSpawnProductPacket(__instance, completedIdx, remainingCount));
+			}
+		}
+
+		[HarmonyPatch(typeof(DataMiner), nameof(DataMiner.CompleteWorkingOrder))]
+		public static class DataMiner_CompleteWorkingOrder_ClientPatch
+		{
+			public static bool Prefix()
+			{
+				if (!MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient)
+					return true;
+				return !ONI_Together.Networking.Synchronization.StorageReconciler.BlockLocalCreation;
+			}
+		}
+
+		[HarmonyPatch(typeof(ComplexFabricator), "StartWorkingOrder", new[] { typeof(int) })]
+		public static class ComplexFabricator_StartWorkingOrder_ClientPatch
+		{
+			public static bool Prefix()
+			{
+				if (!MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient)
+					return true;
+				return !ONI_Together.Networking.Synchronization.StorageReconciler.BlockLocalCreation;
+			}
+		}
+
+		[HarmonyPatch(typeof(ComplexFabricator), "TransferCurrentRecipeIngredientsForBuild")]
+		public static class ComplexFabricator_TransferIngredients_ClientPatch
+		{
+			public static bool Prefix()
+			{
+				if (!MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient)
+					return true;
+				return !ONI_Together.Networking.Synchronization.StorageReconciler.BlockLocalCreation;
+			}
+		}
+
+		[HarmonyPatch(typeof(LiquidCooledRefinery), "TransferCurrentRecipeIngredientsForBuild")]
+		public static class LiquidCooledRefinery_TransferIngredients_ClientPatch
+		{
+			public static bool Prefix()
+			{
+				if (!MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient)
+					return true;
+				return !ONI_Together.Networking.Synchronization.StorageReconciler.BlockLocalCreation;
 			}
 		}
 

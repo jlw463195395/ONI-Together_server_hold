@@ -55,8 +55,10 @@ namespace ONI_Together.Networking.Packets.World.Buildings
 			}
 
 			// The host announces every product it spawns (PickupableOnSpawnPatch), so the client only
-			// clears the progress bar and syncs the post-completion queue count.
+			// clears the progress bar, resets local working order state, and syncs the post-completion queue count.
 			RemoteProgressRegistry.Clear(NetId, RemoteProgressKind.ComplexFabricatorOrder);
+			fab.workingOrderIdx = -1;
+			fab.orderProgress = 0f;
 
 			if (RemainingQueueCount >= 0 && CompletedRecipeIdx >= 0)
 			{

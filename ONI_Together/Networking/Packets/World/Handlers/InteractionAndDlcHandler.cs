@@ -640,9 +640,9 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 
 		private static void InvokeSidescreenButton(ISidescreenButtonControl ctrl)
 		{
-			// MorbRoverMaker drops physical objects via Storage.DropAll; run on host only so clients
-			// receive the real NetId entities from ItemAnnouncements instead of spawning local ghosts.
-			if (ctrl is MorbRoverMaker.Instance && !MultiplayerSession.IsHost)
+			// MorbRoverMaker, CryoTank, and SetLocker drop physical objects or trigger host-authoritative
+			// chores/unlocks via DropContents; run on host only so clients receive replicated entities/state.
+			if (!MultiplayerSession.IsHost && (ctrl is MorbRoverMaker.Instance || ctrl is CryoTank || ctrl is SetLocker))
 				return;
 			ctrl.OnSidescreenButtonPressed();
 		}
