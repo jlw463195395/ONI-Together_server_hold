@@ -5,6 +5,7 @@ using ONI_Together.Networking;
 using ONI_Together.Networking.Overlay;
 using ONI_Together.Misc;
 using Shared.Profiling;
+using Shared.Time;
 using UnityEngine;
 
 namespace ONI_Together.Networking.Packets.Architecture
@@ -39,8 +40,8 @@ namespace ONI_Together.Networking.Packets.Architecture
 			return packet is IAllowedWithoutWorldPacket || packet is IModApiPacket;
 		}
 
-		private static float _notReadySince = float.MaxValue;
-		private const float NOT_READY_TIMEOUT = 60f;
+		private static double _notReadySince = double.MaxValue;
+		private const double NOT_READY_TIMEOUT = 60.0;
 
 		public static bool readyToProcess
 		{
@@ -48,7 +49,7 @@ namespace ONI_Together.Networking.Packets.Architecture
 			set
 			{
 				if (!value)
-					_notReadySince = Time.unscaledTime;
+					_notReadySince = MonotonicClock.Seconds;
 				_readyToProcess = value;
 			}
 		}
@@ -135,7 +136,7 @@ namespace ONI_Together.Networking.Packets.Architecture
 			bool ready = _readyToProcess;
 			if (!ready)
 			{
-				if (Time.unscaledTime - _notReadySince > NOT_READY_TIMEOUT)
+				if (MonotonicClock.Seconds - _notReadySince > NOT_READY_TIMEOUT)
 				{
 					DebugConsole.LogWarning($"[PacketHandler] readyToProcess was false for >{NOT_READY_TIMEOUT}s — force-recovering");
 					_readyToProcess = true;

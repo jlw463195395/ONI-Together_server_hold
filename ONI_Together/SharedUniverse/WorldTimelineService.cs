@@ -52,10 +52,28 @@ namespace ONI_Together.SharedUniverse
 
 		// Tracks whether global pause was auto-engaged solely because every active world became paused (synced Host -> Clients).
 		private static bool _autoGlobalPauseFromAllWorlds;
+		private static bool _manualGlobalPauseByOp;
+		private static bool _coldBootAppliedForCurrentLoad;
+		private static bool _isHotReloadTransition;
+		private static int _currentTargetFrameRate;
 
 		public static bool HasAnyPausedWorld => _hasAnyPausedWorld && MultiplayerSession.InActiveSession;
 
 		public static bool IsPerWorldPauseActive => _featureActive && MultiplayerSession.InActiveSession;
+
+		public static bool IsHotReloadTransition => _isHotReloadTransition;
+
+		public static int CurrentTargetFrameRate => _currentTargetFrameRate;
+
+		public static void MarkHotReloadTransition()
+		{
+			_isHotReloadTransition = true;
+		}
+
+		public static void ClearHotReloadTransition()
+		{
+			_isHotReloadTransition = false;
+		}
 
 		public static bool AutoGlobalPauseFromAllWorlds
 		{
@@ -73,6 +91,8 @@ namespace ONI_Together.SharedUniverse
 			_preShiftedOnSpawn.Clear();
 			_suspendedSchedulerByWorld.Clear();
 			_autoGlobalPauseFromAllWorlds = false;
+			_manualGlobalPauseByOp = false;
+			_coldBootAppliedForCurrentLoad = false;
 			WorldTimelineSimPatches.ClearStaticBuffers();
 		}
 
@@ -1007,7 +1027,11 @@ namespace ONI_Together.SharedUniverse
 					if (speed != null)
 					{
 						SuppressSpacebarIntercept = true;
-						try { speed.TogglePause(); }
+						try
+						{
+							using (DedicatedPauseGuard.AuthorizedScope())
+								speed.TogglePause();
+						}
 						finally { SuppressSpacebarIntercept = false; }
 					}
 					state.BroadcastNow();
@@ -1047,6 +1071,7 @@ namespace ONI_Together.SharedUniverse
 						ONI_Together.Networking.Synchronization.CellDeltaSyncer.OnWorldUnfrozen(worldId);
 						PodMailState.Instance?.DeliverDue("world released");
 						SyncAutoGlobalPauseWhenAllWorldsFrozen(model);
+						GameSpeedSyncer.ReevaluateDedicatedSpeed();
 					}
 					PerPlayerOwnership.NotifyOwnershipChanged();
 					state.BroadcastNow();
@@ -1134,18 +1159,206 @@ namespace ONI_Together.SharedUniverse
 			RebuildFastLookupFromModel(model, true);
 			SyncNativeConduitFreezeState();
 			SyncAutoGlobalPauseWhenAllWorldsFrozen(model);
+			GameSpeedSyncer.ReevaluateDedicatedSpeed();
 			state.BroadcastNow();
 			WorldTimelineUi.MarkDirty();
 		}
 
 		/// <summary>
-		/// Guards ONI's SimMessages.NewGameFrame assertion (<c>activeRegions.Count &gt; 0</c>):
-		/// if every discovered world is paused simultaneously, pause global SpeedControlScreen automatically;
-		/// as soon as any world resumes, lift that automatic global pause.
+		/// Called when Dedicated Server starts hosting a loaded world: applies Cold Boot offline-freeze
+		/// (unless this load was a Hot Reload / Single-World Rollback / QuickSL transition) and syncs
+		/// global pause + adaptive 12/64 FPS sleep.
+		/// </summary>
+		public static void OnDedicatedServerStarted()
+		{
+			if (!MultiplayerSession.IsDedicatedServer)
+				return;
+			var state = WorldTimelineState.Instance;
+			if (state == null || !state.IsEnabled)
+				return;
+
+			state.EnsureDiscoveredWorldsTracked();
+			EnsureDedicatedColdBootApplied(state.Model);
+			RebuildFastLookupFromModel(state.Model, true);
+			SyncNativeConduitFreezeState();
+			SyncAutoGlobalPauseWhenAllWorldsFrozen(state.Model);
+			state.BroadcastNow();
+		}
+
+		/// <summary>
+		/// Idempotently freezes all claimed homes (and claimed secondary worlds) with <see cref="WorldPauseReason.Offline"/>
+		/// on a Cold Boot. Skips freezing on Hot Reload / Single-World Rollback / QuickSL so online players stay running.
+		/// </summary>
+		public static void EnsureDedicatedColdBootApplied(WorldTimelineModel model)
+		{
+			if (_coldBootAppliedForCurrentLoad || model == null || !MultiplayerSession.IsDedicatedServer)
+				return;
+
+			var state = WorldTimelineState.Instance;
+			if (state == null || !state.IsEnabled)
+				return;
+
+			_coldBootAppliedForCurrentLoad = true;
+			bool wasHotReload = _isHotReloadTransition;
+			_isHotReloadTransition = false;
+
+			CollectClaimedWorldIds(model, out var claimedHomes, out var claimedSecondaries);
+			var freezeTargets = DedicatedTimelinePolicy.ComputeColdBootFreezeTargets(
+				claimedHomes,
+				claimedSecondaries,
+				isDedicatedServer: true,
+				isHotReloadTransition: wasHotReload);
+
+			if (freezeTargets.Count > 0)
+			{
+				double now = GameClock.Instance != null ? GameClock.Instance.GetTime() : 0.0;
+				var newlyPaused = model.FreezePlayerOffline(freezeTargets, now, now);
+				RebuildFastLookupFromModel(model, true);
+				SyncNativeConduitFreezeState();
+				state.MarkDirty();
+				DebugConsole.Log($"[WorldTimeline] Dedicated Cold Boot froze {freezeTargets.Count} claimed world(s) with Offline (newlyPaused={newlyPaused.Count}).");
+			}
+			else if (wasHotReload)
+			{
+				DebugConsole.Log("[WorldTimeline] Dedicated Hot Reload transition preserved online players' running state.");
+			}
+		}
+
+		/// <summary>1 Hz check on Dedicated Server so a landing rocket transitions back to 12 FPS idle sleep.</summary>
+		public static void PollDedicatedIdleCheck()
+		{
+			if (!MultiplayerSession.IsDedicatedServer || !MultiplayerSession.IsHostInSession)
+				return;
+			var state = WorldTimelineState.Instance;
+			if (state != null && state.IsEnabled)
+			{
+				SyncAutoGlobalPauseWhenAllWorldsFrozen(state.Model);
+				return;
+			}
+
+			// Classic non-Shared-Universe fallback: still apply Idle/Active FPS caps based on pause state.
+			var cfg = DedicatedServerConfig.Current;
+			bool paused = SpeedControlScreen.Instance != null && SpeedControlScreen.Instance.IsPaused;
+			ApplyDedicatedFrameRate(paused ? cfg.IdleFrameRate : cfg.ActiveFrameRate, wakeSleep: false);
+		}
+
+		/// <summary>OP <c>/pause</c> / <c>/unpause</c> global pause control.</summary>
+		public static void SetManualGlobalPauseByOp(bool paused)
+		{
+			if (!MultiplayerSession.IsHost)
+				return;
+
+			_manualGlobalPauseByOp = paused;
+			var speed = SpeedControlScreen.Instance;
+			var state = WorldTimelineState.Instance;
+			if (paused)
+			{
+				_autoGlobalPauseFromAllWorlds = false;
+				if (speed != null && !speed.IsPaused)
+				{
+					SpeedControlScreen_SendSpeedPacketPatch.IsSyncing = true;
+					try
+					{
+						using (DedicatedPauseGuard.AuthorizedScope())
+							speed.Pause(false);
+					}
+					finally { SpeedControlScreen_SendSpeedPacketPatch.IsSyncing = false; }
+				}
+				ApplyDedicatedFrameRate(DedicatedServerConfig.Current.IdleFrameRate, wakeSleep: false);
+				GameSpeedSyncer.Instance?.RequestSetSpeed((int)GameSpeedSyncer.SpeedState.Paused);
+				state?.BroadcastNow();
+				return;
+			}
+
+			if (state != null && state.IsEnabled)
+			{
+				SyncAutoGlobalPauseWhenAllWorldsFrozen(state.Model);
+				state.BroadcastNow();
+			}
+			else if (speed != null && speed.IsPaused)
+			{
+				SpeedControlScreen_SendSpeedPacketPatch.IsSyncing = true;
+				try
+				{
+					int guard = 0;
+					while (speed.IsPaused && guard++ < DedicatedTimelinePolicy.MaxDrainUnpauseSteps)
+						speed.Unpause(false);
+				}
+				finally { SpeedControlScreen_SendSpeedPacketPatch.IsSyncing = false; }
+				ApplyDedicatedFrameRate(DedicatedServerConfig.Current.ActiveFrameRate, wakeSleep: true);
+				GameSpeedSyncer.ReevaluateDedicatedSpeed();
+			}
+		}
+
+		/// <summary>OP <c>/unpause all</c>: clears pause flags on all paused worlds.</summary>
+		public static int ResumeAllPausedWorldsForOp()
+		{
+			var state = WorldTimelineState.Instance;
+			if (!MultiplayerSession.IsHost || state == null || !state.IsEnabled)
+				return 0;
+
+			double now = GameClock.Instance != null ? GameClock.Instance.GetTime() : 0.0;
+			var pausedIds = state.Model.GetPausedWorldIds();
+			int resumed = 0;
+			for (int i = 0; i < pausedIds.Count; i++)
+			{
+				if (ApplySingleWorldPauseHost(state.Model, pausedIds[i], targetPaused: false, WorldPauseReason.Host, now))
+					resumed++;
+			}
+			if (resumed > 0)
+				AfterHostPauseMutation(state, state.Model);
+			return resumed;
+		}
+
+		private static void CollectClaimedWorldIds(WorldTimelineModel model, out List<int> claimedHomes, out List<int> claimedSecondaries)
+		{
+			claimedHomes = new List<int>();
+			claimedSecondaries = new List<int>();
+
+			var claims = SharedUniverseState.Instance?.Model.Claims;
+			if (claims != null)
+			{
+				foreach (var kv in claims.GetClaims())
+				{
+					if (kv.Key >= 0)
+						claimedHomes.Add(kv.Key);
+				}
+			}
+
+			if (model != null)
+			{
+				foreach (var kv in model.SecondaryClaims.GetAll())
+				{
+					if (kv.Key >= 0)
+						claimedSecondaries.Add(kv.Key);
+				}
+			}
+		}
+
+		private static void ApplyDedicatedFrameRate(int targetFps, bool wakeSleep)
+		{
+			if (!MultiplayerSession.IsDedicatedServer)
+				return;
+
+			int clamped = Math.Max(1, targetFps);
+			if (_currentTargetFrameRate != clamped || Application.targetFrameRate != clamped)
+			{
+				QualitySettings.vSyncCount = 0;
+				Application.targetFrameRate = clamped;
+				_currentTargetFrameRate = clamped;
+			}
+			if (wakeSleep)
+				MoonoDedicatedBridge.WakeFrameSleep();
+		}
+
+		/// <summary>
+		/// Guards ONI's SimMessages.NewGameFrame assertion (<c>activeRegions.Count &gt; 0</c>) and
+		/// implements Dedicated Server P0-1 (A3 unclaimed-world rule, cold-boot deadlock fix,
+		/// clean stacked-pause drain, and adaptive 12/64 FPS sleep/wake).
 		/// </summary>
 		public static void SyncAutoGlobalPauseWhenAllWorldsFrozen(WorldTimelineModel model)
 		{
-			if (!MultiplayerSession.IsHost)
+			if (!MultiplayerSession.IsHost || model == null)
 				return;
 			var cm = ClusterManager.Instance;
 			var speed = SpeedControlScreen.Instance;
@@ -1169,26 +1382,71 @@ namespace ONI_Together.SharedUniverse
 				discovered.Add(w.id);
 			}
 
-			bool allFrozen = !hasFlyingRocketInterior && model.ShouldPauseGlobalSim(discovered);
-			if (allFrozen && !speed.IsPaused)
+			bool dedicated = MultiplayerSession.IsDedicatedServer;
+			CollectClaimedWorldIds(model, out var claimedHomes, out var claimedSecondaries);
+			bool allFrozen = DedicatedTimelinePolicy.IsAllFrozen(
+				model,
+				discovered,
+				claimedHomes,
+				claimedSecondaries,
+				hasFlyingRocketInterior,
+				dedicated,
+				MultiplayerSession.RemotePlayerCount);
+
+			var cfg = DedicatedServerConfig.Current;
+			var decision = DedicatedTimelinePolicy.EvaluateGlobalPauseTransition(
+				allFrozen: allFrozen,
+				currentlyAutoGlobalPaused: _autoGlobalPauseFromAllWorlds,
+				speedCurrentlyPaused: speed.IsPaused,
+				hasTransientOperationalHold: MultiplayerPauseHold.HasTransientOperationalHold,
+				manualGlobalPauseByOp: _manualGlobalPauseByOp,
+				isDedicatedServer: dedicated,
+				activeFrameRate: cfg.ActiveFrameRate,
+				idleFrameRate: cfg.IdleFrameRate);
+
+			bool autoFlagChanged = _autoGlobalPauseFromAllWorlds != decision.NextAutoGlobalPauseFromAllWorlds;
+			_autoGlobalPauseFromAllWorlds = decision.NextAutoGlobalPauseFromAllWorlds;
+
+			if (decision.Transition == GlobalPauseTransition.EngageAutoPause)
 			{
-				_autoGlobalPauseFromAllWorlds = true;
 				SpeedControlScreen_SendSpeedPacketPatch.IsSyncing = true;
-				try { speed.Pause(false); }
+				try
+				{
+					using (DedicatedPauseGuard.AuthorizedScope())
+						speed.Pause(false);
+				}
 				finally { SpeedControlScreen_SendSpeedPacketPatch.IsSyncing = false; }
 				GameSpeedSyncer.Instance?.RequestSetSpeed((int)GameSpeedSyncer.SpeedState.Paused);
-				DebugConsole.Log("[WorldTimeline] All discovered worlds paused -> auto-engaged global sim pause.");
+				DebugConsole.Log($"[WorldTimeline] All active worlds frozen -> auto-engaged global sim pause (dedicated={dedicated}, targetFps={decision.TargetFrameRate}).");
 			}
-			else if (!allFrozen && _autoGlobalPauseFromAllWorlds)
+			else if (decision.Transition == GlobalPauseTransition.ReleaseAutoPauseAndDrain)
 			{
-				_autoGlobalPauseFromAllWorlds = false;
-				if (speed.IsPaused)
+				SpeedControlScreen_SendSpeedPacketPatch.IsSyncing = true;
+				try
 				{
-					SpeedControlScreen_SendSpeedPacketPatch.IsSyncing = true;
-					try { speed.Unpause(false); }
-					finally { SpeedControlScreen_SendSpeedPacketPatch.IsSyncing = false; }
+					int guard = 0;
+					while (speed.IsPaused && guard++ < DedicatedTimelinePolicy.MaxDrainUnpauseSteps)
+						speed.Unpause(false);
+				}
+				finally { SpeedControlScreen_SendSpeedPacketPatch.IsSyncing = false; }
+
+				ApplyDedicatedFrameRate(decision.TargetFrameRate, decision.ShouldWakeFrameSleep);
+				if (dedicated)
+					GameSpeedSyncer.ReevaluateDedicatedSpeed();
+				else
 					GameSpeedSyncer.Instance?.RequestSetSpeed(speed.GetSpeed());
-					DebugConsole.Log("[WorldTimeline] At least one world resumed -> released auto global sim pause.");
+
+				DebugConsole.Log($"[WorldTimeline] At least one world resumed -> drained global pause and woke sim (dedicated={dedicated}, targetFps={decision.TargetFrameRate}).");
+				return;
+			}
+
+			if (dedicated)
+			{
+				ApplyDedicatedFrameRate(decision.TargetFrameRate, decision.ShouldWakeFrameSleep);
+				if (autoFlagChanged && decision.AllFrozen)
+				{
+					WorldTimelineState.Instance?.MarkDirty();
+					DebugConsole.Log($"[WorldTimeline] Cold-boot/all-frozen latch set _autoGlobalPauseFromAllWorlds=true (targetFps={decision.TargetFrameRate}).");
 				}
 			}
 		}

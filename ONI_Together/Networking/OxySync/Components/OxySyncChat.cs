@@ -112,6 +112,10 @@ public class OxySyncChat : NetworkBehaviour
     {
         if (string.IsNullOrEmpty(message)) return;
 
+        ulong authoritativePeer = NetStats.CurrentRxPeer != 0 ? NetStats.CurrentRxPeer : playerId;
+        if (ONI_Together.ServerMode.DedicatedCommandHandler.TryHandleHostChatCommand(authoritativePeer, playerName, message))
+            return;
+
         string colorHex = ColorUtility.ToHtmlStringRGB(playerColor);
         string formatted = $"{playerName}: {message}";
 

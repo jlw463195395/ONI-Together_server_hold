@@ -65,6 +65,7 @@ internal static class MainMenuPatch
 
 		SaveHelper.ClearMultiplayerSaveLoad();
 		ONI_Together.ServerMode.QuickCheckpointService.ResetReloadState();
+		ONI_Together.SharedUniverse.WorldTimelineService.ClearHotReloadTransition();
 		ONI_Together.ServerMode.QuickCheckpointScreen.OnSessionEnded();
 		ONI_Together.SharedUniverse.WorldTimelineUi.DestroyUi();
 	}

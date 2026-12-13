@@ -11,6 +11,7 @@ using ONI_Together.Networking.OxySync.Components;
 using ONI_Together.Networking.Packets.Architecture;
 using ONI_Together.Networking.Packets.Core;
 using Shared.ServerMode;
+using Shared.Time;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using SM = ONI_Together.STRINGS.UI.SERVER_MODE;
@@ -131,10 +132,10 @@ namespace ONI_Together.ServerMode
 					fullPath = Path.Combine(dir, fileName);
 				}
 
-				float t0 = Time.realtimeSinceStartup;
+				double t0 = MonotonicClock.Seconds;
 				// isAutoSave=false skips Klei autosave pruning; updateSavePointer=false keeps the real colony save path intact.
 				SaveLoader.Instance.Save(fullPath, isAutoSave: false, updateSavePointer: false);
-				float elapsedMs = (Time.realtimeSinceStartup - t0) * 1000f;
+				double elapsedMs = (MonotonicClock.Seconds - t0) * 1000.0;
 
 				if (GameClock.Instance != null)
 					Scheduler.Reset(GameClock.Instance.GetTime());
@@ -303,6 +304,7 @@ namespace ONI_Together.ServerMode
 			string fullDst = Path.GetFullPath(activeSavePath);
 			DebugConsole.Log($"[QuickSL] Starting multiplayer rollback reload to {fileName} (preBackup={savePreReloadBackup})...");
 
+			JoinReplayManager.InvalidateAll("world-transition");
 			MultiplayerPauseHold.Acquire(PauseHoldReason.HardSync, "quick sl reload");
 			try
 			{
@@ -350,6 +352,7 @@ namespace ONI_Together.ServerMode
 
 			try
 			{
+				ONI_Together.SharedUniverse.WorldTimelineService.MarkHotReloadTransition();
 				MultiplayerSession.ShouldHostAfterLoad = true;
 				NetworkConfig.Stop();
 				NetworkIdentityRegistry.Clear();
@@ -361,6 +364,7 @@ namespace ONI_Together.ServerMode
 			}
 			catch (System.Exception ex)
 			{
+				ONI_Together.SharedUniverse.WorldTimelineService.ClearHotReloadTransition();
 				MultiplayerSession.ShouldHostAfterLoad = false;
 				IsReloading = false;
 				MultiplayerPauseHold.Release(PauseHoldReason.HardSync);

@@ -75,7 +75,7 @@ namespace ONI_Together.Networking.Transport.Lan
 
         public override IReadOnlyList<ulong> GetConnectedPlayerIds() => ClientList;
 
-        private const double LOADING_CLIENT_TIMEOUT_SECONDS = 180.0;
+        private static double LoadingClientTimeoutSeconds => DedicatedServerConfig.Current.LoadingClientTimeoutSeconds;
 
         private struct LoadingClientEntry
         {
@@ -166,11 +166,12 @@ namespace ONI_Together.Networking.Transport.Lan
         private void PruneExpiredLoadingClients(double now, bool notifyReadyManager)
         {
             bool removedAny = false;
+            double timeoutSeconds = LoadingClientTimeoutSeconds;
             for (int i = _loadingClients.Count - 1; i >= 0; i--)
             {
-                if (now - _loadingClients[i].MarkedAt > LOADING_CLIENT_TIMEOUT_SECONDS)
+                if (now - _loadingClients[i].MarkedAt > timeoutSeconds)
                 {
-                    DebugConsole.LogWarning($"[LiteNetLibServer] Timed out waiting for loading client '{_loadingClients[i].PlayerName}' to reconnect.");
+                    DebugConsole.LogWarning($"[LiteNetLibServer] Timed out waiting for loading client '{_loadingClients[i].PlayerName}' to reconnect ({timeoutSeconds:F0}s).");
                     _loadingClients.RemoveAt(i);
                     removedAny = true;
                 }

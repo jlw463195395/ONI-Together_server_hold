@@ -5,6 +5,7 @@ using ONI_Together.Networking.Packets.Tools.Build;
 using ONI_Together.Networking.Packets.World;
 using ONI_Together.Patches.World;
 using Shared.Sync;
+using Shared.Time;
 using System.Collections.Generic;
 using System.Linq;
 using UnityEngine;
@@ -23,7 +24,7 @@ namespace ONI_Together.Networking.Synchronization
 	/// </summary>
 	internal static partial class EntityReconciler
 	{
-		private const float DigestIntervalSeconds = 2f;
+		private const double DigestIntervalSeconds = 2.0;
 		private const int ChunksPerDigest = 48;
 		private const double SettleSeconds = 2;
 		private const double ResyncCooldownSeconds = 10;
@@ -34,7 +35,7 @@ namespace ONI_Together.Networking.Synchronization
 
 		private static DigestSchedule _schedule;
 		private static int _scheduleCells;
-		private static float _nextDigest;
+		private static double _nextDigest;
 		private static readonly List<int> Batch = new List<int>();
 		private static readonly ResyncPlanner Planner = new ResyncPlanner(ResyncCooldownSeconds, ChunksPerRequest);
 		private static GameObject _runner;
@@ -56,7 +57,7 @@ namespace ONI_Together.Networking.Synchronization
 		internal static void MarkChanged(int cell)
 		{
 			if (_schedule == null || !MultiplayerSession.IsHostInSession || !Grid.IsValidCell(cell)) return;
-			_schedule.MarkChanged(EntityDigest.ChunkOf(cell, Grid.WidthInCells), Time.unscaledTime);
+			_schedule.MarkChanged(EntityDigest.ChunkOf(cell, Grid.WidthInCells), MonotonicClock.Seconds);
 		}
 
 		private static void HostTick()
@@ -67,9 +68,10 @@ namespace ONI_Together.Networking.Synchronization
 				_scheduleCells = Grid.CellCount;
 				_schedule = new DigestSchedule(EntityDigest.ChunkCount(Grid.WidthInCells, Grid.HeightInCells), SettleSeconds);
 			}
-			if (!MultiplayerSession.SessionHasPlayers || Time.unscaledTime < _nextDigest) return;
-			_nextDigest = Time.unscaledTime + DigestIntervalSeconds;
-			_schedule.Next(ChunksPerDigest, Time.unscaledTime, Batch);
+			double now = MonotonicClock.Seconds;
+			if (!MultiplayerSession.SessionHasPlayers || now < _nextDigest) return;
+			_nextDigest = now + DigestIntervalSeconds;
+			_schedule.Next(ChunksPerDigest, now, Batch);
 			var digests = Compute(Batch);
 			var packet = new EntityDigestPacket { GridWidth = Grid.WidthInCells };
 			foreach (int chunk in Batch)
@@ -95,7 +97,7 @@ namespace ONI_Together.Networking.Synchronization
 				Planner.Observe(packet.Chunks[i], match);
 			}
 			DigestsChecked++;
-			var request = Planner.Take(Time.unscaledTime);
+			var request = Planner.Take(MonotonicClock.Seconds);
 			if (request.Count == 0) return;
 			Requests++;
 			PacketSender.SendToHost(new EntityResyncRequestPacket { RequesterId = MultiplayerSession.LocalUserID, Chunks = request });

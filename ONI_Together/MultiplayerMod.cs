@@ -48,6 +48,8 @@ namespace ONI_Together
 			Harmony = harmony;
             PUtil.InitLibrary(false);
             new POptions().RegisterOptions(this, typeof(Configuration));
+            ONI_Together.ServerMode.DedicatedHeadlessPatches.Install(harmony);
+            ONI_Together.ServerMode.DedicatedModalGuardPatches.Install(harmony);
             base.OnLoad(harmony);
 
             ModAssets.LoadAssetBundles();
@@ -85,6 +87,7 @@ namespace ONI_Together
 				go.AddComponent<DiscordRichPresence>();
 				go.AddComponent<SteamPresenceUpdater>();
 				go.AddComponent<ONI_Together.ServerMode.QuickCheckpointBehaviour>();
+				go.AddComponent<ONI_Together.ServerMode.DedicatedServerBehaviour>();
 				TestHarness.Init(go);
 
 				SetupListeners();

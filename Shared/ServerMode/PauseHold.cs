@@ -20,7 +20,13 @@ namespace Shared.ServerMode
         /// <summary>Server use: nobody is connected.</summary>
         Empty = 1 << 3,
 
-        All = Starting | Joining | HardSync | Empty,
+        /// <summary>Dedicated hot-join: brief main-thread serialization barrier while taking a snapshot or replaying delta.</summary>
+        SnapshotCapture = 1 << 4,
+
+        /// <summary>Transient operational locks owned by MultiplayerPauseHold even when Per-World Pause owns idle pause.</summary>
+        TransientOperational = Joining | HardSync | SnapshotCapture,
+
+        All = Starting | Joining | HardSync | Empty | SnapshotCapture,
     }
 
     /// <summary>What the caller has to do to the game's pause counter.</summary>

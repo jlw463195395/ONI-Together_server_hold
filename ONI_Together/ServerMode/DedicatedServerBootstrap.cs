@@ -1,0 +1,517 @@
+#nullable enable
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Threading;
+using HarmonyLib;
+using Newtonsoft.Json;
+using ONI_Together.DebugTools;
+using ONI_Together.Misc;
+using ONI_Together.Networking;
+using ONI_Together.Networking.Components;
+using ONI_Together.Networking.OxySync.Components;
+using ONI_Together.SharedUniverse;
+using Shared.Time;
+using UnityEngine;
+
+namespace ONI_Together.ServerMode
+{
+    /// <summary>
+    /// End-to-end Dedicated Server lifecycle manager:
+    /// - MainMenu auto-load + auto-host on configured LAN port with zero manual clicks.
+    /// - OniMoono headless canvas skip &amp; graceful shutdown callback registration (Ctrl+C / SIGTERM / /stop).
+    /// - 5-second atomic <c>&lt;run-home&gt;/server_status.json</c> heartbeat for watchdogs.
+    /// - Drives control channel polling, rolling backups, hot-join expiry, and 1 Hz idle/rocket sleep check.
+    /// </summary>
+    public static class DedicatedServerBootstrap
+    {
+        private const double HeartbeatIntervalSeconds = 5.0;
+        private const double IdleCheckIntervalSeconds = 1.0;
+
+        private static readonly double ProcessBootMonotonicSec = MonotonicClock.Seconds;
+        private static bool _autoBootTriggered;
+        private static bool _shutdownCallbackRegistered;
+        private static int _shutdownRequested;
+        private static double _nextHeartbeatAt;
+        private static double _nextIdleCheckAt;
+        private static float _smoothedFps;
+
+        public static bool IsShuttingDown => Volatile.Read(ref _shutdownRequested) != 0;
+
+        /// <summary>Called from MainMenu.OnSpawn Postfix to auto-load save and start LAN host.</summary>
+        internal static void OnMainMenuSpawned()
+        {
+            if (!DedicatedServerConfig.IsDedicatedProcess)
+                return;
+
+            // Respect TestHarness auto-launch when explicitly configured.
+            if (TestHarness.Enabled && !string.IsNullOrEmpty(TestHarness.Auto))
+                return;
+
+            // Never re-trigger boot if already triggered or currently shutting down.
+            if (_autoBootTriggered || IsShuttingDown)
+                return;
+
+            var cfg = DedicatedServerConfig.LoadOrCreate(createIfMissing: true);
+            DedicatedServerConfig.ApplyToModConfiguration();
+            EnsureShutdownCallbackRegistered();
+
+            if (!cfg.AutoStartHost && string.IsNullOrEmpty(cfg.SavePath) && !cfg.AutoLoadLatestSave)
+            {
+                DebugConsole.Log("[DedicatedBootstrap] AutoStartHost & AutoLoadLatestSave disabled; waiting at MainMenu.");
+                return;
+            }
+
+            _autoBootTriggered = true;
+            CoroutineRunner.RunOne(AutoBootFromMainMenuRoutine());
+        }
+
+        /// <summary>Called once the dedicated host session is active inside a loaded colony.</summary>
+        internal static void OnHostSessionStarted()
+        {
+            if (!MultiplayerSession.IsDedicatedServer)
+                return;
+
+            var cfg = DedicatedServerConfig.LoadOrCreate(createIfMissing: true);
+            DedicatedServerConfig.ApplyToRuntimeServices();
+            EnsureShutdownCallbackRegistered();
+
+            if (cfg.EnableHeadlessPatches)
+            {
+                MoonoDedicatedBridge.SetSkipCanvasUpdate(true);
+                DebugConsole.Log("[DedicatedBootstrap] Enabled MoonoDedicatedBridge.SetSkipCanvasUpdate(true).");
+            }
+
+            DedicatedBackupScheduler.ResetForNewWorld();
+            WorldTimelineService.OnDedicatedServerStarted();
+            GameSpeedSyncer.ReevaluateDedicatedSpeed();
+            WriteStatusHeartbeat("running");
+        }
+
+        private static void EnsureShutdownCallbackRegistered()
+        {
+            if (_shutdownCallbackRegistered)
+                return;
+            _shutdownCallbackRegistered = true;
+            MoonoDedicatedBridge.RegisterShutdownCallback(() => RequestGracefulShutdown("moono-signal"));
+        }
+
+        /// <summary>
+        /// Thread-safe entry point for Ctrl+C / SIGTERM (via OniMoono) or <c>/stop</c>.
+        /// Marshals cleanly onto the Unity main thread and wakes frame sleep immediately.
+        /// </summary>
+        public static void RequestGracefulShutdown() => RequestGracefulShutdown("signal");
+
+        public static void RequestGracefulShutdown(string reason)
+        {
+            if (Interlocked.Exchange(ref _shutdownRequested, 1) != 0)
+                return;
+
+            DebugConsole.Log($"[DedicatedBootstrap] Graceful shutdown requested ({reason}).");
+            MoonoDedicatedBridge.WakeFrameSleep();
+
+            System.Action startRoutine = () =>
+            {
+                try
+                {
+                    CoroutineRunner.RunOne(GracefulShutdownCoroutine(reason));
+                }
+                catch (Exception ex)
+                {
+                    DebugConsole.LogError($"[DedicatedBootstrap] Could not start shutdown coroutine: {ex}");
+                    CompleteShutdownDirect();
+                }
+            };
+
+            if (MainThreadExecutor.dispatcher != null)
+                MainThreadExecutor.dispatcher.QueueEvent(startRoutine);
+            else
+                NetworkingComponent.scheduler.Run(startRoutine);
+        }
+
+        private static IEnumerator AutoBootFromMainMenuRoutine()
+        {
+            // Give MainMenu / DLC / ModManager two seconds to settle cleanly before scene switch.
+            yield return new WaitForSecondsRealtime(1.5f);
+
+            if (IsShuttingDown)
+                yield break;
+
+            var cfg = DedicatedServerConfig.LoadOrCreate(createIfMissing: true);
+            DedicatedServerConfig.ApplyToModConfiguration();
+
+            string? resolvedSave = ResolveBootSavePath(cfg);
+            if (string.IsNullOrEmpty(resolvedSave) || !File.Exists(resolvedSave))
+            {
+                DebugConsole.LogError($"[DedicatedBootstrap] No save file found to auto-load (SavePath='{cfg.SavePath}', AutoLoadLatestSave={cfg.AutoLoadLatestSave}, SavePrefix='{DedicatedServerConfig.GetConfigDirectory()}'). Place a .sav under save_files/ or configure SavePath in dedicated_server.json.");
+                WriteStatusHeartbeat("waiting_for_save");
+                yield break;
+            }
+
+            DebugConsole.Log($"[DedicatedBootstrap] Auto-loading '{resolvedSave}' and hosting on UDP/TCP port {cfg.Port}/{cfg.Port + 1} (maxPlayers={cfg.MaxPlayers})...");
+            WriteStatusHeartbeat("loading");
+
+            Configuration.Instance.Host.LanSettings.Transport = LanTransportType.LiteNetLib;
+            Configuration.Instance.Host.LanSettings.Port = cfg.Port;
+            NetworkConfig.UpdateLanTransport();
+
+            MultiplayerSession.ShouldHostAfterLoad = cfg.AutoStartHost;
+            KCrashReporter.MOST_RECENT_SAVEFILE = resolvedSave;
+            SaveLoader.SetActiveSaveFilePath(resolvedSave);
+            App.LoadScene("backend");
+        }
+
+        private static IEnumerator GracefulShutdownCoroutine(string reason)
+        {
+            WriteStatusHeartbeat("stopping");
+
+            if (MultiplayerSession.IsHostInSession)
+            {
+                DedicatedCommandHandler.BroadcastSystemNotice("[Server] 服务器正在安全保存并关闭，请稍后重连。");
+            }
+
+            if (Utils.IsInGame() && SaveLoader.Instance != null)
+            {
+                try
+                {
+                    if (DedicatedBackupScheduler.SaveActiveColonyNow(out string saveMsg))
+                        DebugConsole.Log($"[DedicatedBootstrap] Final shutdown save complete: {saveMsg}");
+                    else
+                        DebugConsole.LogWarning($"[DedicatedBootstrap] Final shutdown save warning: {saveMsg}");
+                }
+                catch (Exception ex)
+                {
+                    DebugConsole.LogError($"[DedicatedBootstrap] Final shutdown save failed: {ex}");
+                }
+            }
+
+            try
+            {
+                MoonoDedicatedBridge.WaitAllBackgroundSaves();
+            }
+            catch (Exception ex)
+            {
+                DebugConsole.LogWarning($"[DedicatedBootstrap] WaitAllBackgroundSaves failed: {ex.Message}");
+            }
+
+            // Give LiteNetLib a brief window to flush the disconnect notice.
+            yield return new WaitForSecondsRealtime(0.3f);
+
+            CompleteShutdownDirect();
+        }
+
+        private static void CompleteShutdownDirect()
+        {
+            try
+            {
+                if (MultiplayerSession.InActiveSession || MultiplayerSession.IsHost)
+                    NetworkConfig.Stop();
+            }
+            catch (Exception ex)
+            {
+                DebugConsole.LogWarning($"[DedicatedBootstrap] NetworkConfig.Stop during shutdown failed: {ex.Message}");
+            }
+
+            WriteStatusHeartbeat("stopped");
+
+            try
+            {
+                MoonoDedicatedBridge.CompleteShutdown();
+            }
+            catch { }
+
+            if (!MoonoDedicatedBridge.IsDedicatedEngine)
+            {
+                try { App.Quit(); }
+                catch { Application.Quit(); }
+            }
+        }
+
+        internal static void TickFromBehaviour()
+        {
+            if (!DedicatedServerConfig.IsDedicatedProcess)
+                return;
+
+            float dt = Time.unscaledDeltaTime;
+            if (dt > 0.0001f && dt < 2.0f)
+            {
+                float instFps = 1.0f / dt;
+                _smoothedFps = _smoothedFps <= 0.1f ? instFps : (_smoothedFps * 0.9f + instFps * 0.1f);
+            }
+
+            DedicatedCommandHandler.PollControlChannel();
+
+            if (IsShuttingDown)
+                return;
+
+            DedicatedBackupScheduler.Tick();
+
+            double now = MonotonicClock.Seconds;
+            if (now >= _nextIdleCheckAt)
+            {
+                _nextIdleCheckAt = now + IdleCheckIntervalSeconds;
+                JoinReplayManager.PruneExpired();
+                WorldTimelineService.PollDedicatedIdleCheck();
+            }
+
+            if (now >= _nextHeartbeatAt)
+            {
+                _nextHeartbeatAt = now + HeartbeatIntervalSeconds;
+                string state = Utils.IsInGame() && MultiplayerSession.IsHostInSession
+                    ? "running"
+                    : (Utils.IsInMenu() ? "main_menu" : "loading");
+                WriteStatusHeartbeat(state);
+            }
+        }
+
+        public static string BuildStatusSummary()
+        {
+            var snap = CaptureStatusSnapshot(Utils.IsInGame() && MultiplayerSession.IsHostInSession ? "running" : "idle");
+            string limiter = string.IsNullOrEmpty(snap.SpeedLimiter) ? "无" : snap.SpeedLimiter;
+            return string.Format(
+                CultureInfo.InvariantCulture,
+                "状态={0} 运行={1}s 周期={2} FPS={3:F1}/{4} Tick={5}Hz 在线={6} 星球(运行/暂停)={7}/{8} 速度={9}x(限速:{10}) 内存={11}MB 热加入={12}",
+                snap.State,
+                snap.UptimeSec,
+                snap.Cycle,
+                snap.Fps,
+                snap.TargetFps,
+                snap.ActiveTickRate,
+                snap.OnlinePlayers,
+                snap.ActiveWorlds,
+                snap.PausedWorlds,
+                snap.EffectiveSpeed + 1,
+                limiter,
+                snap.MemoryMB,
+                snap.HotJoinSessions);
+        }
+
+        private sealed class StatusSnapshot
+        {
+            [JsonProperty("timestampUtc")] public string TimestampUtc = string.Empty;
+            [JsonProperty("state")] public string State = string.Empty;
+            [JsonProperty("colony")] public string Colony = string.Empty;
+            [JsonProperty("port")] public int Port;
+            [JsonProperty("uptimeSec")] public long UptimeSec;
+            [JsonProperty("cycle")] public int Cycle;
+            [JsonProperty("fps")] public double Fps;
+            [JsonProperty("targetFps")] public int TargetFps;
+            [JsonProperty("activeTickRate")] public int ActiveTickRate;
+            [JsonProperty("onlinePlayers")] public int OnlinePlayers;
+            [JsonProperty("pausedWorlds")] public int PausedWorlds;
+            [JsonProperty("activeWorlds")] public int ActiveWorlds;
+            [JsonProperty("effectiveSpeed")] public int EffectiveSpeed;
+            [JsonProperty("speedLimiter")] public string SpeedLimiter = string.Empty;
+            [JsonProperty("memoryMB")] public long MemoryMB;
+            [JsonProperty("hotJoinSessions")] public int HotJoinSessions;
+        }
+
+        private static StatusSnapshot CaptureStatusSnapshot(string state)
+        {
+            int pausedWorlds = 0;
+            int activeWorlds = 0;
+            try
+            {
+                var cm = ClusterManager.Instance;
+                var timeline = WorldTimelineState.Instance;
+                if (cm?.WorldContainers != null)
+                {
+                    for (int i = 0; i < cm.WorldContainers.Count; i++)
+                    {
+                        var w = cm.WorldContainers[i];
+                        if (w == null || w.IsModuleInterior || !w.IsDiscovered)
+                            continue;
+                        if (timeline != null && timeline.IsEnabled && timeline.Model.IsWorldPaused(w.id))
+                            pausedWorlds++;
+                        else
+                            activeWorlds++;
+                    }
+                }
+            }
+            catch { }
+
+            int effectiveSpeed = GameSpeedSyncer.LastDecision.EffectiveSpeed;
+            if (SpeedControlScreen.Instance != null && !SpeedControlScreen.Instance.IsPaused)
+                effectiveSpeed = SpeedControlScreen.Instance.GetSpeed();
+
+            long memMb = 0;
+            try
+            {
+                using var proc = System.Diagnostics.Process.GetCurrentProcess();
+                memMb = proc.WorkingSet64 / (1024 * 1024);
+            }
+            catch
+            {
+                memMb = GC.GetTotalMemory(false) / (1024 * 1024);
+            }
+
+            string colony = string.Empty;
+            try { colony = SaveHelper.WorldName ?? string.Empty; }
+            catch { }
+
+            return new StatusSnapshot
+            {
+                TimestampUtc = System.DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture),
+                State = state,
+                Colony = colony,
+                Port = DedicatedServerConfig.Current.Port,
+                UptimeSec = Math.Max(0L, (long)(MonotonicClock.Seconds - ProcessBootMonotonicSec)),
+                Cycle = GameClock.Instance != null ? GameClock.Instance.GetCycle() + 1 : 0,
+                Fps = Math.Round(_smoothedFps, 1),
+                TargetFps = WorldTimelineService.CurrentTargetFrameRate > 0 ? WorldTimelineService.CurrentTargetFrameRate : Application.targetFrameRate,
+                ActiveTickRate = GameServer.EffectiveTps,
+                OnlinePlayers = MultiplayerSession.RemotePlayerCount,
+                PausedWorlds = pausedWorlds,
+                ActiveWorlds = activeWorlds,
+                EffectiveSpeed = effectiveSpeed,
+                SpeedLimiter = GameSpeedSyncer.LastDecision.LimitingPlayerName ?? string.Empty,
+                MemoryMB = memMb,
+                HotJoinSessions = JoinReplayManager.ActiveSessionCount,
+            };
+        }
+
+        private static void WriteStatusHeartbeat(string state)
+        {
+            try
+            {
+                string runHome = DedicatedServerConfig.GetRunHomeDirectory();
+                if (string.IsNullOrWhiteSpace(runHome))
+                    return;
+
+                var snap = CaptureStatusSnapshot(state);
+                string json = JsonConvert.SerializeObject(snap, Formatting.Indented);
+                string path = Path.Combine(runHome, "server_status.json");
+                DedicatedServerConfig.WriteAllTextAtomic(path, json + "\n");
+            }
+            catch (Exception ex)
+            {
+                DebugConsole.LogWarning($"[DedicatedBootstrap] Writing server_status.json failed: {ex.Message}");
+            }
+        }
+
+        internal static string? ResolveBootSavePath(Shared.ServerMode.DedicatedServerConfigData cfg)
+        {
+            string savePrefix = DedicatedServerConfig.GetConfigDirectory();
+            string saveFilesDir = Path.Combine(savePrefix, "save_files");
+
+            // 1. Explicit SavePath (absolute path, relative path, or colony folder name).
+            if (!string.IsNullOrWhiteSpace(cfg.SavePath))
+            {
+                string raw = cfg.SavePath.Trim();
+                if (File.Exists(raw))
+                    return Path.GetFullPath(raw);
+
+                if (Directory.Exists(raw))
+                {
+                    string? inDir = FindNewestSaveInDirectory(raw);
+                    if (!string.IsNullOrEmpty(inDir))
+                        return inDir;
+                }
+
+                string[] candidates =
+                {
+                    Path.Combine(savePrefix, raw),
+                    Path.Combine(saveFilesDir, raw),
+                    Path.Combine(saveFilesDir, raw, raw + ".sav"),
+                    Path.Combine(saveFilesDir, Path.GetFileNameWithoutExtension(raw), raw.EndsWith(".sav", StringComparison.OrdinalIgnoreCase) ? raw : raw + ".sav"),
+                };
+                for (int i = 0; i < candidates.Length; i++)
+                {
+                    string c = candidates[i];
+                    if (File.Exists(c))
+                        return Path.GetFullPath(c);
+                    if (Directory.Exists(c))
+                    {
+                        string? inDir = FindNewestSaveInDirectory(c);
+                        if (!string.IsNullOrEmpty(inDir))
+                            return inDir;
+                    }
+                }
+            }
+
+            // 2. AutoLoadLatestSave: newest .sav under save_files/ (excluding checkpoints & temp files).
+            if (cfg.AutoLoadLatestSave)
+            {
+                if (Directory.Exists(saveFilesDir))
+                {
+                    string? newest = FindNewestSaveInDirectory(saveFilesDir);
+                    if (!string.IsNullOrEmpty(newest))
+                        return newest;
+                }
+
+                try
+                {
+                    string latestDlc = SaveLoader.GetLatestSaveForCurrentDLC();
+                    if (!string.IsNullOrEmpty(latestDlc) && File.Exists(latestDlc))
+                        return Path.GetFullPath(latestDlc);
+                }
+                catch { }
+            }
+
+            return null;
+        }
+
+        private static string? FindNewestSaveInDirectory(string rootDir)
+        {
+            string? bestPath = null;
+            System.DateTime bestUtc = System.DateTime.MinValue;
+
+            try
+            {
+                foreach (string file in Directory.GetFiles(rootDir, "*.sav", SearchOption.AllDirectories))
+                {
+                    if (file.IndexOf(Shared.ServerMode.QuickCheckpointRules.SubFolderName, StringComparison.OrdinalIgnoreCase) >= 0)
+                        continue;
+                    if (file.EndsWith(".tmp.sav", StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    System.DateTime mtime = File.GetLastWriteTimeUtc(file);
+                    if (mtime > bestUtc)
+                    {
+                        bestUtc = mtime;
+                        bestPath = Path.GetFullPath(file);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                DebugConsole.LogWarning($"[DedicatedBootstrap] Scanning '{rootDir}' failed: {ex.Message}");
+            }
+
+            return bestPath;
+        }
+    }
+
+    internal sealed class DedicatedServerBehaviour : MonoBehaviour
+    {
+        private void Update()
+        {
+            try
+            {
+                DedicatedServerBootstrap.TickFromBehaviour();
+            }
+            catch (Exception ex)
+            {
+                DebugConsole.LogWarning($"[DedicatedBootstrap] Behaviour update failed: {ex.Message}");
+            }
+        }
+    }
+
+    [HarmonyPatch(typeof(MainMenu), "OnSpawn")]
+    internal static class MainMenu_DedicatedAutoBoot_Patch
+    {
+        private static void Postfix()
+        {
+            try
+            {
+                DedicatedServerBootstrap.OnMainMenuSpawned();
+            }
+            catch (Exception ex)
+            {
+                DebugConsole.LogError($"[DedicatedBootstrap] MainMenu auto-boot failed: {ex}");
+            }
+        }
+    }
+}

@@ -6,6 +6,7 @@ using ONI_Together.Networking.States;
 using System.Collections;
 using System.Collections.Generic;
 using Shared.Profiling;
+using Shared.Time;
 using UnityEngine;
 
 namespace ONI_Together.Networking
@@ -100,6 +101,7 @@ namespace ONI_Together.Networking
 
 			ResetCycleCounter();
 
+			ONI_Together.ServerMode.JoinReplayManager.InvalidateAll("world-transition");
 			ONI_Together.ServerMode.MultiplayerPauseHold.Acquire(Shared.ServerMode.PauseHoldReason.HardSync, "hard sync"); // Pause the game
 			MultiplayerOverlay.Show(STRINGS.UI.MP_OVERLAY.SYNC.HARDSYNC_INPROGRESS);
 
@@ -121,13 +123,13 @@ namespace ONI_Together.Networking
 		}
 
 		/// <summary>How long a client may stay unready after a hard sync before the host stops waiting for it.</summary>
-		public const float ReadyTimeoutSeconds = 120f;
+		public const double ReadyTimeoutSeconds = 120.0;
 
 		// Bumped by every hard sync; the watchdog of an older sync stops when it sees a newer one.
 		private static int _generation;
 
 		// Keyed by the player object, not the id: ids are reused after a reconnect.
-		private static readonly Dictionary<MultiplayerPlayer, float> _unreadySince = new();
+		private static readonly Dictionary<MultiplayerPlayer, double> _unreadySince = new();
 
 		/// <summary>
 		/// Marks a client ready once it has been unready for ReadyTimeoutSeconds, so one stuck client
@@ -141,7 +143,7 @@ namespace ONI_Together.Networking
 				if (_generation != generation || !MultiplayerSession.IsHost || !MultiplayerSession.InActiveSession)
 					yield break;
 
-				float now = Time.unscaledTime;
+				double now = MonotonicClock.Seconds;
 				bool released = false;
 				foreach (var player in MultiplayerSession.ConnectedPlayers.Values)
 				{
@@ -151,7 +153,7 @@ namespace ONI_Together.Networking
 						_unreadySince.Remove(player);
 						continue;
 					}
-					if (!_unreadySince.TryGetValue(player, out float since))
+					if (!_unreadySince.TryGetValue(player, out double since))
 					{
 						_unreadySince[player] = now;
 						continue;

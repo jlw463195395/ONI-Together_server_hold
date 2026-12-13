@@ -123,6 +123,16 @@ namespace ONI_Together.Networking.Components
 			}
 		}
 
+		/// <summary>Hot-join / targeted resync helper: clears this client's conduit shadow and forces immediate next-tick push.</summary>
+		public static void ForceRefreshForPlayer(ulong playerId)
+		{
+			var inst = Instance;
+			if (inst == null || !MultiplayerSession.IsHost)
+				return;
+			inst._clientShadows.Remove(playerId);
+			inst._lastSyncTime = 0.0;
+		}
+
 		public static void ResetOnLevelLoad()
 		{
 			var inst = Instance;

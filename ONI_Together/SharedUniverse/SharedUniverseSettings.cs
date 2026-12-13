@@ -17,9 +17,7 @@ namespace ONI_Together.SharedUniverse
 		/// engine, or <c>Host.Server.DedicatedServer</c>.
 		/// </summary>
 		public static bool IsDedicatedServer =>
-			ONI_Together.ServerMode.MultiplayerPauseHold.ServerOverride
-			|| ONI_Together.ServerMode.MoonoDedicatedBridge.IsDedicatedEngine
-			|| string.Equals(System.Environment.GetEnvironmentVariable("ONI_TOGETHER_DEDICATED"), "1", System.StringComparison.Ordinal)
+			ONI_Together.ServerMode.DedicatedServerConfig.HasDedicatedLaunchFlag
 			|| (Configuration.Instance?.Host?.Server?.DedicatedServer ?? false);
 
 		/// <summary>Raw story-trait setting for a new universe (see <see cref="StoryTraitSelection"/>).</summary>

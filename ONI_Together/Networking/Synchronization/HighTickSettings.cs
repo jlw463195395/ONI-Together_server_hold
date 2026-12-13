@@ -91,8 +91,16 @@ namespace ONI_Together.Networking.Synchronization
             }
         }
 
-        public static int TotalServerUploadCapBytesPerSecond =>
-            Mathf.Clamp(Server?.TotalServerUploadCapBytesPerSecond ?? AdaptiveBandwidthGovernor.DefaultServerUploadCapBytesPerSecond, 32 * 1024, 16 * 1024 * 1024);
+        public static int TotalServerUploadCapBytesPerSecond
+        {
+            get
+            {
+                int configured = Server?.TotalServerUploadCapBytesPerSecond ?? AdaptiveBandwidthGovernor.DefaultServerUploadCapBytesPerSecond;
+                if (UseDedicatedHighTickProfile && !LiveOverrides.Contains("uploadcap"))
+                    configured = ONI_Together.ServerMode.DedicatedServerConfig.Current.BandwidthCapBytesPerSecTotal;
+                return Mathf.Clamp(configured, 32 * 1024, 16 * 1024 * 1024);
+            }
+        }
 
         public static double ConduitSyncIntervalSeconds =>
             UseDedicatedHighTickProfile ? DedicatedConduitSyncIntervalSeconds : ListenConduitSyncIntervalSeconds;
@@ -251,7 +259,7 @@ namespace ONI_Together.Networking.Synchronization
                     case "worldms": s.CellViewedWorldIntervalMs = (int)number; LiveOverrides.Add("worldms"); break;
                     case "otherms": s.CellOtherWorldIntervalMs = (int)number; break;
                     case "budget": s.CellBudgetBytesPerSecond = (int)number; LiveOverrides.Add("budget"); break;
-                    case "uploadcap": s.TotalServerUploadCapBytesPerSecond = (int)number; break;
+                    case "uploadcap": s.TotalServerUploadCapBytesPerSecond = (int)number; LiveOverrides.Add("uploadcap"); break;
                     case "adaptiveinterp": AdaptiveInterpolationBuffer.AdaptiveEnabled = flag; break;
                     case "tempk": s.CellTemperatureThresholdK = number; break;
                     case "massrel": s.CellMassRelativeThreshold = number; break;

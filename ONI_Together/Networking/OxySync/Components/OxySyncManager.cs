@@ -902,6 +902,74 @@ namespace ONI_Together.Networking.OxySync.Components
             }
         }
 
+        /// <summary>
+        /// Hot-join / targeted resync helper: pushes current global (-1) and subscribed-group SyncVar state
+        /// directly to a single client without broadcasting to other players.
+        /// </summary>
+        public static void SendDirtyCatchUpToPlayer(ulong playerId)
+        {
+            if (Instance == null || !MultiplayerSession.IsHost)
+                return;
+            if (!MultiplayerSession.ConnectedPlayers.TryGetValue(playerId, out var targetPlayer) || targetPlayer?.Connection == null)
+                return;
+
+            long timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            var updates = new List<(int Hash, Variant Value)>();
+            var behaviours = Instance._behaviours;
+            for (int b = 0; b < behaviours.Count; b++)
+            {
+                var behaviour = behaviours[b];
+                if (behaviour == null || behaviour.IsDestroyed || behaviour.InterestGroup != -1)
+                    continue;
+                if (ShouldSuppressHostPickupableSync(behaviour))
+                    continue;
+
+                int netId = behaviour.NetId;
+                if (netId == 0)
+                    continue;
+                if (!Instance._behaviourLookup.IsIndexedAt(behaviour, netId))
+                    Instance.ReindexLookup(behaviour, netId);
+
+                behaviour.RefreshSyncVars();
+                int fieldCount = behaviour.SyncVarCount;
+                if (fieldCount == 0)
+                    continue;
+
+                updates.Clear();
+                var native = behaviour as NativeSyncBehaviour;
+                for (int i = 0; i < fieldCount; i++)
+                {
+                    var field = behaviour.GetSyncVar(i);
+                    var val = native != null ? native.ReadVariantAt(i) : VariantHelper.ObjectToVariant(field.GetValue());
+                    updates.Add((field.Hash, val));
+                }
+
+                if (updates.Count == 1)
+                {
+                    var u = updates[0];
+                    PacketSender.SendToPlayer(playerId, new SyncVarPacket
+                    {
+                        NetId = netId,
+                        BehaviourId = behaviour.BehaviourId,
+                        FieldHash = u.Hash,
+                        Value = u.Value,
+                        Timestamp = timestamp,
+                    }, PacketSendMode.Reliable);
+                }
+                else if (updates.Count > 1)
+                {
+                    PacketSender.SendToPlayer(playerId, new SyncVarBatchPacket(netId, behaviour.BehaviourId, updates)
+                    {
+                        Timestamp = timestamp,
+                    }, PacketSendMode.Reliable);
+                }
+            }
+
+            var groups = InterestGroupManager.GetGroupsPlayerIsIn(playerId);
+            for (int i = 0; i < groups.Count; i++)
+                SendFullStateToPlayerForGroup(playerId, groups[i]);
+        }
+
         private static int GetBaseBehaviourId(ISyncBehaviour behaviour)
         {
             var type = behaviour.UnderlyingType;

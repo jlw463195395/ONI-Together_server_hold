@@ -70,6 +70,15 @@ namespace ONI_Together.Networking.Packets.Social
 			if (SenderId == MultiplayerSession.LocalUserID)
 				return;
 
+			if (MultiplayerSession.IsHost)
+			{
+				ulong authoritativePeer = ONI_Together.DebugTools.NetStats.CurrentRxPeer != 0
+					? ONI_Together.DebugTools.NetStats.CurrentRxPeer
+					: SenderId;
+				if (ONI_Together.ServerMode.DedicatedCommandHandler.TryHandleHostChatCommand(authoritativePeer, SenderName, Message))
+					return;
+			}
+
             string senderName = SenderName;
 			//string colorHex = ColorUtility.ToHtmlStringRGB(PlayerColor);
 			string timestampString = DateTimeOffset.FromUnixTimeMilliseconds(Timestamp).DateTime.ToString("HH:mm", CultureInfo.InvariantCulture);

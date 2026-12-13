@@ -79,6 +79,15 @@ namespace ONI_Together.Networking.Transport.Steam
             return false;
         }
 
+        public override bool SendRawBytes(object conn, byte[] bytes, PacketSendMode sendType = PacketSendMode.Reliable)
+        {
+            if (conn is not HSteamNetConnection s_conn || bytes == null || bytes.Length == 0)
+                return false;
+
+            int flags = ConvertSendType(sendType);
+            return SendRawPinned(s_conn, bytes, flags) == EResult.k_EResultOK;
+        }
+
         private static unsafe EResult SendRawPinned(HSteamNetConnection s_conn, byte[] bytes, int sendFlags)
         {
             if (bytes == null || bytes.Length == 0)

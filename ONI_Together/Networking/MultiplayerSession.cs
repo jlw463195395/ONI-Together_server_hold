@@ -54,11 +54,7 @@ namespace ONI_Together.Networking
 		[API_Method] private static bool InSession = false;
 		
 		public static bool IsDedicatedServer =>
-			IsHost && (
-				ONI_Together.ServerMode.MoonoDedicatedBridge.IsDedicatedEngine
-				|| ONI_Together.SharedUniverse.SharedUniverseSettings.IsDedicatedServer
-				|| string.Equals(Environment.GetEnvironmentVariable("ONI_TOGETHER_DEDICATED"), "1", StringComparison.Ordinal)
-			);
+			IsHost && ONI_Together.SharedUniverse.SharedUniverseSettings.IsDedicatedServer;
 
 		/// <summary>HOST: number of connected remote players (excludes internal HostUserID routing entry).</summary>
 		public static int RemotePlayerCount
@@ -148,6 +144,8 @@ namespace ONI_Together.Networking
 			PacketSender.ClearBulkQueues();
 			ONI_Together.Misc.World.SaveChunkAssembler.Clear();
 			SaveFileTransferManager.Clear();
+			ONI_Together.ServerMode.JoinReplayManager.ClearAll();
+			ONI_Together.Networking.OxySync.Components.GameSpeedSyncer.ResetGovernance();
 			GameServerHardSync.Reset();
 			ONI_Together.Networking.Packets.World.SyncProgressPacket.Clear();
 			ONI_Together.Networking.OxySync.DupeWorldInterest.ResetOnLevelLoad();
@@ -208,6 +206,7 @@ namespace ONI_Together.Networking
 		/// </summary>
 		public static bool RemoveConnectedPlayer(ulong id)
 		{
+			ONI_Together.SharedUniverse.PlayerIdentityService.TryGetPlayerKey(id, out string removedKey);
 			if (ConnectedPlayers.TryGetValue(id, out var existing) && existing?.Connection != null)
 				PacketSender.ForgetConnection(existing.Connection);
 			InterestGroupManager.ClearPlayer(id);
@@ -222,7 +221,10 @@ namespace ONI_Together.Networking
 			ONI_Together.Networking.Components.ConduitFlowSyncer.ForgetPlayer(id);
 			SaveFileTransferManager.ForgetPlayer(id);
 			ONI_Together.Networking.Packets.World.SyncProgressPacket.RemoveClientProgress(id);
-			return ConnectedPlayers.Remove(id);
+			bool removed = ConnectedPlayers.Remove(id);
+			if (!string.IsNullOrEmpty(removedKey))
+				ONI_Together.Networking.OxySync.Components.GameSpeedSyncer.OnPlayerDisconnected(removedKey);
+			return removed;
 		}
 
 		public static MultiplayerPlayer LocalPlayer => GetPlayer(LocalUserID);

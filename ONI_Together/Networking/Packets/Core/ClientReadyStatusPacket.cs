@@ -97,8 +97,11 @@ namespace ONI_Together.Networking.Packets.Core
 			{
 				ReadyManager.SetPlayerReadyState(player, ClientReadyState.Loading);
 				NetworkConfig.TransportServer?.MarkClientLoading(SenderId, player.PlayerName);
-				ReadyManager.RefreshScreen();
-				ReadyManager.SendStatusUpdatePacketToClients();
+				if (!ONI_Together.ServerMode.JoinReplayManager.IsHotJoinActiveFor(SenderId, player.PlayerName))
+				{
+					ReadyManager.RefreshScreen();
+					ReadyManager.SendStatusUpdatePacketToClients();
+				}
 				return;
 			}
 
@@ -144,8 +147,20 @@ namespace ONI_Together.Networking.Packets.Core
 				});
 			}
 
+			bool hotJoinReplayed = false;
 			if (Status == ClientReadyState.Ready)
 			{
+				// Zero-Pause Buffered Hot-Join: replay buffered reliable broadcasts inside a micro-barrier,
+				// or cleanly fall back to a standard short-pause fresh snapshot if the buffer overflowed/expired/invalidated.
+				if (ONI_Together.ServerMode.JoinReplayManager.TryCompleteOnClientReady(SenderId, player.PlayerName, out hotJoinReplayed, out bool requiresFallbackSnapshot)
+					&& requiresFallbackSnapshot)
+				{
+					ReadyManager.SetPlayerReadyState(player, ClientReadyState.Loading);
+					NetworkConfig.TransportServer?.MarkClientLoading(SenderId, player.PlayerName);
+					SaveFileRequestPacket.SendSaveFile(SenderId, forceStandardPause: true);
+					return;
+				}
+
 				// Send feature flags, shared-universe ownership, player defaults, commands, and rocket state
 				// BEFORE RefreshReadyState() broadcasts AllClientsReadyPacket to drop the client loading overlay,
 				// preventing a ~600ms window where UI tables treat other players' worlds as unowned.
@@ -159,11 +174,16 @@ namespace ONI_Together.Networking.Packets.Core
 				ONI_Together.Networking.Packets.World.MutantPlantSyncManager.SendJoinSnapshot(SenderId);
 				ONI_Together.Networking.Packets.World.CritterScaleAndSicknessSyncManager.SendJoinSnapshot(SenderId);
 				ONI_Together.Networking.Packets.World.CosmeticsAndUserMenuSyncManager.SendJoinSnapshot(SenderId);
+
+				if (hotJoinReplayed)
+				{
+					PacketSender.SendToPlayer(SenderId, new AllClientsReadyPacket(), PacketSendMode.ReliableImmediatePriority);
+				}
 			}
 
 			bool allReady = ReadyManager.IsEveryoneReady();
 			DebugConsole.Log($"[ClientReadyStatusPacket] Is everyone ready? {allReady}");
-			if (!allReady)
+			if (!allReady && !ONI_Together.ServerMode.JoinReplayManager.AreAllPendingLoadingClientsHotJoin())
 			{
 				ReadyManager.RefreshScreen();
 			}

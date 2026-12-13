@@ -1,0 +1,471 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using ONI_Together.DebugTools;
+using ONI_Together.Networking;
+using ONI_Together.Networking.Components;
+using ONI_Together.Networking.OxySync.Components;
+using ONI_Together.Networking.OxySync.Packets;
+using ONI_Together.Networking.Packets.Architecture;
+using ONI_Together.Networking.Packets.Core;
+using ONI_Together.Networking.Packets.Events;
+using ONI_Together.Networking.Packets.Handshake;
+using ONI_Together.Networking.Packets.Social;
+using ONI_Together.Networking.Packets.World;
+using ONI_Together.Networking.States;
+using ONI_Together.Networking.Synchronization;
+using ONI_Together.SharedUniverse;
+using Shared.Helpers;
+using Shared.Interfaces.Networking;
+using Shared.ServerMode;
+using Shared.Time;
+
+namespace ONI_Together.ServerMode
+{
+    /// <summary>
+    /// Host-side coordinator for Zero-Pause Buffered Hot-Join on Dedicated Server.
+    /// Captures outgoing reliable world-state broadcasts while a joining client downloads and loads
+    /// an in-memory snapshot, then replays them in exact FIFO order inside a brief micro-barrier when
+    /// the joiner reports Ready — or cleanly falls back to a standard fresh snapshot if invalidated.
+    /// </summary>
+    internal static class JoinReplayManager
+    {
+        internal sealed class Session
+        {
+            public ulong InitialRequesterId;
+            public string PlayerKey = string.Empty;
+            public string PlayerName = string.Empty;
+            public JoinReplayBuffer Buffer = null!;
+            public double CreatedAt;
+        }
+
+        private static readonly List<Session> Sessions = new List<Session>();
+        private static readonly int OxySyncChatNetId = DeterministicHash.Hash32(nameof(OxySyncChat));
+        private static bool _isReplaying;
+
+        public static int ActiveSessionCount => Sessions.Count;
+
+        public static bool HasActiveSessions => Sessions.Count > 0;
+
+        /// <summary>
+        /// True when at least one other remote player (besides <paramref name="excludeClientId"/>)
+        /// is currently actively playing (unpaused) on the server.
+        /// </summary>
+        public static bool HasOtherActiveRunningPlayers(ulong excludeClientId)
+        {
+            if (!MultiplayerSession.IsHost || !MultiplayerSession.InActiveSession)
+                return false;
+
+            ulong hostId = MultiplayerSession.HostUserID;
+            bool perWorld = WorldTimelineService.IsPerWorldPauseActive;
+            var timeline = WorldTimelineState.Instance;
+            bool globalPaused = SpeedControlScreen.Instance != null && SpeedControlScreen.Instance.IsPaused;
+
+            foreach (var kv in MultiplayerSession.ConnectedPlayers)
+            {
+                ulong id = kv.Key;
+                var player = kv.Value;
+                if (id == hostId || id == excludeClientId || player == null || player.Connection == null)
+                    continue;
+                if (player.readyState != ClientReadyState.Ready)
+                    continue;
+
+                if (!perWorld || timeline == null)
+                {
+                    if (!globalPaused)
+                        return true;
+                    continue;
+                }
+
+                if (PlayerIdentityService.TryGetPlayerKey(id, out string key) && !string.IsNullOrEmpty(key))
+                {
+                    var owned = WorldTimelineService.GetOwnedWorldIds(key);
+                    if (owned.Count > 0)
+                    {
+                        for (int i = 0; i < owned.Count; i++)
+                        {
+                            if (!timeline.Model.IsWorldPaused(owned[i]))
+                                return true;
+                        }
+                        continue;
+                    }
+                }
+
+                // Online ready player without a claimed home yet counts as active if global sim is running.
+                if (!globalPaused)
+                    return true;
+            }
+            return false;
+        }
+
+        public static Session BeginSession(ulong requesterId, string? playerKey, string? playerName)
+        {
+            var cfg = DedicatedServerConfig.Current;
+            double now = MonotonicClock.Seconds;
+            RemoveExistingFor(requesterId, playerKey, playerName);
+
+            var session = new Session
+            {
+                InitialRequesterId = requesterId,
+                PlayerKey = playerKey?.Trim() ?? string.Empty,
+                PlayerName = playerName?.Trim() ?? string.Empty,
+                Buffer = new JoinReplayBuffer(cfg.HotJoinMaxBufferBytes, cfg.HotJoinMaxSeconds, now),
+                CreatedAt = now,
+            };
+            Sessions.Add(session);
+            DebugConsole.Log($"[HotJoin] Opened replay session for conn={requesterId} name='{session.PlayerName}' (maxBytes={cfg.HotJoinMaxBufferBytes}, maxSec={cfg.HotJoinMaxSeconds}, active={Sessions.Count}).");
+            return session;
+        }
+
+        public static Session? BeginCoalescedSession(ulong requesterId, string? playerKey, string? playerName, Session? template)
+        {
+            if (template == null || template.Buffer == null)
+                return null;
+
+            double now = MonotonicClock.Seconds;
+            var clonedBuffer = template.Buffer.TryClone(now);
+            if (clonedBuffer == null)
+                return null;
+
+            RemoveExistingFor(requesterId, playerKey, playerName);
+            var session = new Session
+            {
+                InitialRequesterId = requesterId,
+                PlayerKey = playerKey?.Trim() ?? string.Empty,
+                PlayerName = playerName?.Trim() ?? string.Empty,
+                Buffer = clonedBuffer,
+                CreatedAt = template.CreatedAt,
+            };
+            Sessions.Add(session);
+            DebugConsole.Log($"[HotJoin] Opened coalesced replay session for conn={requesterId} name='{session.PlayerName}' (clonedPackets={clonedBuffer.Count}, bytes={clonedBuffer.TotalBytes}).");
+            return session;
+        }
+
+        public static bool IsHotJoinActiveFor(ulong clientId, string? playerName)
+        {
+            if (Sessions.Count == 0)
+                return false;
+            PlayerIdentityService.TryGetPlayerKey(clientId, out string key);
+            return FindSessionIndex(clientId, key, playerName) >= 0;
+        }
+
+        public static bool AreAllPendingLoadingClientsHotJoin()
+        {
+            if (Sessions.Count == 0)
+                return false;
+
+            ulong hostId = MultiplayerSession.HostUserID;
+            foreach (var kv in MultiplayerSession.ConnectedPlayers)
+            {
+                if (kv.Key == hostId)
+                    continue;
+                var p = kv.Value;
+                if (p == null)
+                    continue;
+                if (p.readyState != ClientReadyState.Ready && !IsHotJoinActiveFor(kv.Key, p.PlayerName))
+                    return false;
+            }
+
+            var pendingNames = NetworkConfig.TransportServer?.GetPendingLoadingClientNames();
+            if (pendingNames != null)
+            {
+                for (int i = 0; i < pendingNames.Count; i++)
+                {
+                    if (FindSessionIndex(0, null, pendingNames[i]) < 0)
+                        return false;
+                }
+            }
+
+            return true;
+        }
+
+        public static void CancelSession(ulong clientId, string? playerKey = null, string? playerName = null)
+        {
+            int idx = FindSessionIndex(clientId, playerKey, playerName);
+            if (idx < 0)
+                return;
+            Sessions[idx].Buffer.Close();
+            Sessions.RemoveAt(idx);
+        }
+
+        public static void InvalidateAll(string reason)
+        {
+            if (Sessions.Count == 0)
+                return;
+
+            for (int i = 0; i < Sessions.Count; i++)
+                Sessions[i].Buffer.Invalidate(JoinReplayInvalidReason.WorldTransition, reason);
+
+            DebugConsole.Log($"[HotJoin] Invalidated {Sessions.Count} active replay session(s): {reason}");
+        }
+
+        public static void ClearAll()
+        {
+            for (int i = 0; i < Sessions.Count; i++)
+                Sessions[i].Buffer.Close();
+            Sessions.Clear();
+        }
+
+        public static void PruneExpired()
+        {
+            if (Sessions.Count == 0)
+                return;
+
+            double now = MonotonicClock.Seconds;
+            for (int i = Sessions.Count - 1; i >= 0; i--)
+            {
+                var s = Sessions[i];
+                if (s.Buffer.CheckExpiry(now))
+                {
+                    // Keep invalidated session briefly until the client reconnects so Ready triggers clean fallback;
+                    // drop truly abandoned sessions after 2x MaxAgeSeconds.
+                    if (now - s.CreatedAt > s.Buffer.MaxAgeSeconds * 2.0 + 30.0)
+                    {
+                        s.Buffer.Close();
+                        Sessions.RemoveAt(i);
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// Taps outgoing Host Reliable broadcasts from <see cref="PacketSender"/> into every valid active session.
+        /// Never mutates <paramref name="nonBulkCachedBytes"/> for <see cref="IBulkablePacket"/> instances.
+        /// </summary>
+        public static void RecordBroadcast(IPacket packet, PacketSendMode sendType, ref byte[]? nonBulkCachedBytes)
+        {
+            if (_isReplaying || Sessions.Count == 0 || !MultiplayerSession.IsHost || packet == null)
+                return;
+
+            if (!IsReliableBroadcast(packet, sendType))
+                return;
+
+            if (ShouldExcludeFromReplay(packet))
+                return;
+
+            bool anyValid = false;
+            double now = MonotonicClock.Seconds;
+            for (int i = 0; i < Sessions.Count; i++)
+            {
+                if (!Sessions[i].Buffer.CheckExpiry(now))
+                {
+                    anyValid = true;
+                    break;
+                }
+            }
+            if (!anyValid)
+                return;
+
+            byte[] serialized;
+            try
+            {
+                if (packet is IBulkablePacket)
+                {
+                    // Bulkable packets store body-only bytes in PacketSender's cachedBytes;
+                    // replay needs standalone framed [packetId][body] bytes.
+                    serialized = PacketSender.SerializePacketForSending(packet);
+                }
+                else
+                {
+                    nonBulkCachedBytes ??= PacketSender.SerializePacketForSending(packet);
+                    serialized = nonBulkCachedBytes;
+                }
+            }
+            catch (Exception ex)
+            {
+                DebugConsole.LogWarning($"[HotJoin] Failed to serialize broadcast {packet.GetType().Name}: {ex.Message}");
+                return;
+            }
+
+            int packetId;
+            try { packetId = PacketRegistry.GetPacketId(packet); }
+            catch { packetId = 0; }
+            bool isPriority = (sendType & PacketSendMode.Priority) != 0 || packet is IPriorityPacket;
+
+            for (int i = 0; i < Sessions.Count; i++)
+            {
+                var s = Sessions[i];
+                if (s.Buffer.IsInvalidated)
+                    continue;
+                if (!s.Buffer.TryEnqueue(serialized, packetId, isPriority, now))
+                {
+                    DebugConsole.LogWarning($"[HotJoin] Session for '{s.PlayerName}' invalidated ({s.Buffer.InvalidReason}: {s.Buffer.InvalidDetail}); will fall back to fresh snapshot on Ready.");
+                }
+            }
+        }
+
+        /// <summary>
+        /// Called on Host when a client reports <see cref="ClientReadyState.Ready"/>.
+        /// If a valid hot-join session exists, replays all buffered reliable broadcasts in FIFO order
+        /// inside a brief micro-barrier and triggers immediate catch-up sync for that client.
+        /// If the session overflowed/expired/invalidated, sets <paramref name="requiresFallbackSnapshot"/> = true.
+        /// </summary>
+        public static bool TryCompleteOnClientReady(ulong clientId, string? playerName, out bool replayed, out bool requiresFallbackSnapshot)
+        {
+            replayed = false;
+            requiresFallbackSnapshot = false;
+
+            if (Sessions.Count == 0 || !MultiplayerSession.IsHost)
+                return false;
+
+            PlayerIdentityService.TryGetPlayerKey(clientId, out string key);
+            int idx = FindSessionIndex(clientId, key, playerName);
+            if (idx < 0)
+                return false;
+
+            var session = Sessions[idx];
+            Sessions.RemoveAt(idx);
+
+            double now = MonotonicClock.Seconds;
+            if (!session.Buffer.TryDrainAll(now, out var entries))
+            {
+                DebugConsole.LogWarning($"[HotJoin] Session for conn={clientId} ('{session.PlayerName}') invalid ({session.Buffer.InvalidReason}: {session.Buffer.InvalidDetail}); triggering standard fallback snapshot.");
+                requiresFallbackSnapshot = true;
+                return true;
+            }
+
+            if (!MultiplayerSession.ConnectedPlayers.TryGetValue(clientId, out var player) || player?.Connection == null)
+                return true;
+
+            // Micro-barrier: briefly pause only for the synchronous ordered replay burst + catch-up queueing.
+            MultiplayerPauseHold.Acquire(PauseHoldReason.SnapshotCapture, $"hot-join replay barrier for {clientId}");
+            _isReplaying = true;
+            int sentCount = 0;
+            int failedCount = 0;
+            try
+            {
+                PacketSender.DispatchPendingBulkPackets();
+
+                for (int i = 0; i < entries.Count; i++)
+                {
+                    var entry = entries[i];
+                    var mode = entry.IsPriority ? PacketSendMode.ReliableImmediatePriority : PacketSendMode.Reliable;
+                    if (PacketSender.SendRawReplayBytesToPlayer(clientId, entry.Payload, mode))
+                        sentCount++;
+                    else
+                        failedCount++;
+                }
+
+                // Immediate state catch-up for ONLY the joining client.
+                OxySyncManager.SendDirtyCatchUpToPlayer(clientId);
+                WorldTimelineState.OnClientReady(clientId);
+                ConduitFlowSyncer.ForceRefreshForPlayer(clientId);
+                CellDeltaSyncer.ForceViewportCatchUpForPlayer(clientId);
+                replayed = true;
+            }
+            catch (Exception ex)
+            {
+                DebugConsole.LogError($"[HotJoin] Replay failed for conn={clientId}: {ex}");
+                requiresFallbackSnapshot = true;
+                replayed = false;
+            }
+            finally
+            {
+                _isReplaying = false;
+                MultiplayerPauseHold.Release(PauseHoldReason.SnapshotCapture, $"hot-join replay complete for {clientId}");
+            }
+
+            DebugConsole.Log($"[HotJoin] Promoted conn={clientId} ('{player.PlayerName}') to Live: replayed={sentCount}, failed={failedCount}, fallback={requiresFallbackSnapshot}.");
+            return true;
+        }
+
+        private static bool IsReliableBroadcast(IPacket packet, PacketSendMode sendType)
+        {
+            if (packet is ILatencySensitivePacket)
+                return false;
+            if ((sendType & PacketSendMode.NoDelay) != 0)
+                return false;
+            return (sendType & PacketSendMode.Reliable) != 0;
+        }
+
+        private static bool ShouldExcludeFromReplay(IPacket packet)
+        {
+            // Transient non-state packets: chat, cursor, ping, trails, bubbles, transfer chunks, overlays, handshake, digests.
+            if (packet is ChatMessagePacket
+                || packet is ChatHistorySyncPacket
+                || packet is PlayerCursorPacket
+                || packet is PingPacket
+                || packet is TrailPointsPacket
+                || packet is TrailDeletePacket
+                || packet is ThoughtBubblePacket
+                || packet is DreamBubblePacket
+                || packet is SaveFileRequestPacket
+                || packet is SaveFileChunkPacket
+                || packet is SecureTransferPacket
+                || packet is TcpTransferStartPacket
+                || packet is ChunkedPacket
+                || packet is ClientReadyStatusPacket
+                || packet is ClientReadyStatusUpdatePacket
+                || packet is AllClientsReadyPacket
+                || packet is SyncProgressPacket
+                || packet is GameStateRequestPacket
+                || packet is HardSyncPacket
+                || packet is HardSyncCompletePacket
+                || packet is HostReloadingPacket
+                || packet is WorldTimelineNoticePacket
+                || packet is DiagnosticPacket
+                || packet is EntityDigestPacket
+                || packet is StorageDigestPacket
+                || packet is CellDigestRequestPacket
+                || packet is CellDigestReplyPacket)
+            {
+                return true;
+            }
+
+            if (packet is ClientRpcPacket rpc && rpc.NetId == OxySyncChatNetId)
+                return true;
+
+            return false;
+        }
+
+        private static void RemoveExistingFor(ulong clientId, string? playerKey, string? playerName)
+        {
+            for (int i = Sessions.Count - 1; i >= 0; i--)
+            {
+                var s = Sessions[i];
+                bool match = s.InitialRequesterId == clientId
+                    || (!string.IsNullOrEmpty(playerKey) && string.Equals(s.PlayerKey, playerKey, StringComparison.Ordinal))
+                    || (!string.IsNullOrEmpty(playerName) && string.Equals(s.PlayerName, playerName, StringComparison.OrdinalIgnoreCase));
+                if (match)
+                {
+                    s.Buffer.Close();
+                    Sessions.RemoveAt(i);
+                }
+            }
+        }
+
+        private static int FindSessionIndex(ulong clientId, string? playerKey, string? playerName)
+        {
+            if (!string.IsNullOrEmpty(playerKey))
+            {
+                for (int i = Sessions.Count - 1; i >= 0; i--)
+                {
+                    if (!string.IsNullOrEmpty(Sessions[i].PlayerKey)
+                        && string.Equals(Sessions[i].PlayerKey, playerKey, StringComparison.Ordinal))
+                        return i;
+                }
+            }
+
+            if (!string.IsNullOrEmpty(playerName))
+            {
+                for (int i = Sessions.Count - 1; i >= 0; i--)
+                {
+                    if (!string.IsNullOrEmpty(Sessions[i].PlayerName)
+                        && string.Equals(Sessions[i].PlayerName, playerName, StringComparison.OrdinalIgnoreCase))
+                        return i;
+                }
+            }
+
+            if (clientId != 0)
+            {
+                for (int i = Sessions.Count - 1; i >= 0; i--)
+                {
+                    if (Sessions[i].InitialRequesterId == clientId)
+                        return i;
+                }
+            }
+
+            return -1;
+        }
+    }
+}

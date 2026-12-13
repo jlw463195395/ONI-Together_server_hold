@@ -8,9 +8,13 @@ using ONI_Together.Networking.Transport.Steamworks;
 using Steamworks;
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.IO;
 using Shared.Profiling;
+using Shared.ServerMode;
 using ONI_Together.Menus;
+using ONI_Together.ServerMode;
+using ONI_Together.SharedUniverse;
 
 namespace ONI_Together.Networking.Packets.World
 {
@@ -19,6 +23,14 @@ namespace ONI_Together.Networking.Packets.World
 		public ulong Requester;
 
 		public const float SAVE_DATA_SEND_DELAY = 0.05f;
+
+		private static bool _snapshotInProgress;
+		private static bool _activeSnapshotUsesHotJoin;
+		private static bool _activeSnapshotHoldsJoiningLock;
+		private static JoinReplayManager.Session _activeSnapshotReplayTemplate;
+		private static readonly List<ulong> _coalescedRequesters = new List<ulong>();
+
+		public static bool IsSnapshotInProgress => _snapshotInProgress;
 
 		public void Serialize(BinaryWriter writer)
 		{
@@ -41,37 +53,181 @@ namespace ONI_Together.Networking.Packets.World
 			if (!MultiplayerSession.IsHost)
 				return;
 
-			DebugConsole.Log($"[Packets/SaveFileRequest] Received request from {Requester}");
-			ONI_Together.ServerMode.MultiplayerPauseHold.Acquire(Shared.ServerMode.PauseHoldReason.Joining, $"save requested by {Requester}");
-			MultiplayerOverlay.Show(STRINGS.UI.MP_OVERLAY.HOST.SEND_SAVE_FILE);
-			SendSaveFile(Requester);
+			ulong requester = NetStats.CurrentRxPeer != 0 ? NetStats.CurrentRxPeer : Requester;
+			DebugConsole.Log($"[Packets/SaveFileRequest] Received request from {requester}");
+			SendSaveFile(requester, forceStandardPause: false);
 		}
 
-		public static void SendSaveFile(ulong requester)
+		public static void SendSaveFile(ulong requester, bool forceStandardPause = false)
 		{
 			using var _ = Profiler.Scope();
 
 			if (!MultiplayerSession.IsHost)
 				return;
 
+			string playerName = string.Empty;
+			PlayerIdentityService.TryGetPlayerKey(requester, out string playerKey);
 			if (MultiplayerSession.ConnectedPlayers.TryGetValue(requester, out var player))
 			{
+				playerName = player.PlayerName ?? string.Empty;
 				ReadyManager.SetPlayerReadyState(player, Networking.States.ClientReadyState.Loading);
 				NetworkConfig.TransportServer?.MarkClientLoading(requester, player.PlayerName);
 			}
 
+			// Coalesce concurrent join requests arriving while an async snapshot capture/compression is already in flight.
+			if (_snapshotInProgress)
+			{
+				if (!_coalescedRequesters.Contains(requester))
+					_coalescedRequesters.Add(requester);
+				if (_activeSnapshotUsesHotJoin && _activeSnapshotReplayTemplate != null)
+					JoinReplayManager.BeginCoalescedSession(requester, playerKey, playerName, _activeSnapshotReplayTemplate);
+				DebugConsole.Log($"[SaveFileRequest] Coalesced concurrent join request from {requester} into active snapshot batch (batch={_coalescedRequesters.Count}).");
+				return;
+			}
+
+			bool dedicated = MultiplayerSession.IsDedicatedServer;
+			bool hasOtherRunningPlayers = dedicated && JoinReplayManager.HasOtherActiveRunningPlayers(requester);
+			bool useHotJoin = !forceStandardPause
+				&& dedicated
+				&& DedicatedServerConfig.Current.HotJoinEnabled
+				&& hasOtherRunningPlayers;
+			bool useEmptyDedicatedDirect = !forceStandardPause
+				&& dedicated
+				&& !hasOtherRunningPlayers;
+			bool holdJoiningLock = !useHotJoin && !useEmptyDedicatedDirect;
+
+			_snapshotInProgress = true;
+			_activeSnapshotUsesHotJoin = useHotJoin;
+			_activeSnapshotHoldsJoiningLock = holdJoiningLock;
+			_activeSnapshotReplayTemplate = null;
+			_coalescedRequesters.Clear();
+			_coalescedRequesters.Add(requester);
+
+			if (holdJoiningLock)
+			{
+				MultiplayerPauseHold.Acquire(PauseHoldReason.Joining, $"save requested by {requester}");
+				MultiplayerOverlay.Show(STRINGS.UI.MP_OVERLAY.HOST.SEND_SAVE_FILE);
+			}
+			else if (useHotJoin)
+			{
+				// Brief serialization-only barrier (~0.3-0.6s); released immediately in finally below
+				// BEFORE background compression & TCP transfer complete so online players stay uninterrupted.
+				MultiplayerPauseHold.Acquire(PauseHoldReason.SnapshotCapture, $"hot-join snapshot for {requester}");
+				// Open replay session BEFORE CaptureJoinSnapshotAsync so both async (Moono memory snapshot)
+				// and sync (isolated temp file fallback) paths behave identically without leaking or racing.
+				_activeSnapshotReplayTemplate = JoinReplayManager.BeginSession(requester, playerKey, playerName);
+			}
+
+			bool dispatchedAsync = false;
+			bool failedSync = false;
 			try
 			{
-				string name = SaveHelper.WorldName;
-				byte[] data = SaveHelper.GetWorldSave(requester);
-				string fileName = name + ".sav";
+				SaveHelper.CaptureJoinSnapshotAsync(
+					requester,
+					onSuccess: (fileName, data) => CompleteSnapshotDelivery(fileName, data),
+					onError: ex => FailSnapshotDelivery(ex));
 
-				SendSaveDataToPlayer(requester, fileName, data);
+				dispatchedAsync = true;
 			}
 			catch (Exception ex)
 			{
-				DebugConsole.LogError($"[SaveFileRequest] Failed to send save file: {ex}");
+				failedSync = true;
+				DebugConsole.LogError($"[SaveFileRequest] Snapshot capture threw for {requester}: {ex}");
+				FailSnapshotDelivery(ex);
 			}
+			finally
+			{
+				if (useHotJoin)
+				{
+					MultiplayerPauseHold.Release(PauseHoldReason.SnapshotCapture, $"hot-join serialization finished for {requester}");
+				}
+				else if (!dispatchedAsync && !failedSync && holdJoiningLock)
+				{
+					ReleaseFailedJoinLock("unexpected abort");
+				}
+			}
+		}
+
+		private static void CompleteSnapshotDelivery(string fileName, byte[] data)
+		{
+			var batch = new List<ulong>(_coalescedRequesters);
+			bool heldJoining = _activeSnapshotHoldsJoiningLock;
+			bool usedHotJoin = _activeSnapshotUsesHotJoin;
+			_coalescedRequesters.Clear();
+			_activeSnapshotReplayTemplate = null;
+			_activeSnapshotUsesHotJoin = false;
+			_activeSnapshotHoldsJoiningLock = false;
+			_snapshotInProgress = false;
+
+			if (!MultiplayerSession.IsHost || data == null || data.Length == 0)
+			{
+				if (usedHotJoin)
+				{
+					for (int i = 0; i < batch.Count; i++)
+						JoinReplayManager.CancelSession(batch[i]);
+				}
+				if (heldJoining)
+					ReleaseFailedJoinLock("host stopped or empty snapshot");
+				return;
+			}
+
+			int delivered = 0;
+			for (int i = 0; i < batch.Count; i++)
+			{
+				ulong reqId = batch[i];
+				if (!MultiplayerSession.ConnectedPlayers.ContainsKey(reqId))
+				{
+					if (usedHotJoin)
+						JoinReplayManager.CancelSession(reqId);
+					continue;
+				}
+				try
+				{
+					SendSaveDataToPlayer(reqId, fileName, data);
+					delivered++;
+				}
+				catch (Exception ex)
+				{
+					DebugConsole.LogError($"[SaveFileRequest] Failed delivering snapshot '{fileName}' to {reqId}: {ex}");
+					if (usedHotJoin)
+						JoinReplayManager.CancelSession(reqId);
+				}
+			}
+
+			if (delivered == 0 && heldJoining)
+				ReleaseFailedJoinLock("no connected joiner received snapshot");
+		}
+
+		private static void FailSnapshotDelivery(Exception ex)
+		{
+			var batch = new List<ulong>(_coalescedRequesters);
+			bool heldJoining = _activeSnapshotHoldsJoiningLock;
+			bool usedHotJoin = _activeSnapshotUsesHotJoin;
+			_coalescedRequesters.Clear();
+			_activeSnapshotReplayTemplate = null;
+			_activeSnapshotUsesHotJoin = false;
+			_activeSnapshotHoldsJoiningLock = false;
+			_snapshotInProgress = false;
+
+			DebugConsole.LogError($"[SaveFileRequest] Failed to capture/compress save file: {ex}");
+
+			if (usedHotJoin)
+			{
+				for (int i = 0; i < batch.Count; i++)
+					JoinReplayManager.CancelSession(batch[i]);
+			}
+			if (heldJoining)
+				ReleaseFailedJoinLock(ex?.Message ?? "snapshot failed");
+		}
+
+		private static void ReleaseFailedJoinLock(string reason)
+		{
+			try { MultiplayerPauseHold.Release(PauseHoldReason.Joining, $"save transfer failed: {reason}"); }
+			catch { }
+			try { MultiplayerOverlay.Close(); }
+			catch { }
+			try { ReadyManager.RefreshReadyState(); }
+			catch { }
 		}
 
 		private static void SendSaveDataToPlayer(ulong requester, string fileName, byte[] data)
@@ -115,6 +271,8 @@ namespace ONI_Together.Networking.Packets.World
 			catch (Exception ex)
 			{
 				DebugConsole.LogError($"[SaveFileRequest] Failed to send save file via UDP fallback: {ex}");
+				JoinReplayManager.CancelSession(requester);
+				ReleaseFailedJoinLock($"udp fallback failed: {ex.Message}");
 			}
 		}
 

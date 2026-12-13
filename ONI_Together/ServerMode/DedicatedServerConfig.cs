@@ -1,0 +1,356 @@
+#nullable enable
+using System;
+using System.IO;
+using System.Text;
+using Newtonsoft.Json;
+using ONI_Together.DebugTools;
+using ONI_Together.Misc;
+using ONI_Together.Networking;
+using ONI_Together.Networking.OxySync.Components;
+using Shared.ServerMode;
+
+namespace ONI_Together.ServerMode
+{
+    /// <summary>
+    /// Runtime loader/saver for <c>dedicated_server.json</c> (stored in <see cref="SaveLoader.GetSavePrefix"/>,
+    /// which sits inside <c>--run-home</c> on OniMoono) plus dedicated-mode command-line/environment detection.
+    /// </summary>
+    public static class DedicatedServerConfig
+    {
+        public const string FileName = "dedicated_server.json";
+
+        private static readonly object SyncLock = new object();
+        private static readonly Encoding Utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+        private static DedicatedServerConfigData _current = new DedicatedServerConfigData();
+        private static bool _loaded;
+        private static string _loadedPath = string.Empty;
+
+        private static readonly bool CachedDedicatedCmdArg = DetectCommandLineFlag("--dedicated-server");
+        private static readonly string? CachedRunHomeArg = DetectRunHomeCommandLineArg();
+
+        public static DedicatedServerConfigData Current
+        {
+            get
+            {
+                EnsureLoadedIfPossible();
+                return _current;
+            }
+        }
+
+        public static string ConfigFilePath => _loadedPath;
+
+        /// <summary>
+        /// True when dedicated server mode was requested via engine bridge, CLI flag, or environment variable
+        /// (safe to call before Unity/Configuration/SaveLoader initialization).
+        /// </summary>
+        public static bool HasDedicatedLaunchFlag =>
+            CachedDedicatedCmdArg
+            || MoonoDedicatedBridge.IsDedicatedEngine
+            || MultiplayerPauseHold.ServerOverride
+            || string.Equals(Environment.GetEnvironmentVariable("ONI_TOGETHER_DEDICATED"), "1", StringComparison.Ordinal)
+            || string.Equals(Environment.GetEnvironmentVariable("ONI_MOONO_DEDICATED"), "1", StringComparison.Ordinal);
+
+        /// <summary>
+        /// True when dedicated server mode is enabled via launch flag, engine bridge, env var, or mod config.
+        /// </summary>
+        public static bool IsDedicatedProcess =>
+            HasDedicatedLaunchFlag
+            || (Configuration.Instance?.Host?.Server?.DedicatedServer ?? false);
+
+        /// <summary>
+        /// Early headless audio check usable during mod/FMOD startup before a session is hosted.
+        /// </summary>
+        public static bool IsEarlyHeadlessAudioDisabled =>
+            (CachedDedicatedCmdArg
+                || MoonoDedicatedBridge.IsDedicatedEngine
+                || string.Equals(Environment.GetEnvironmentVariable("ONI_TOGETHER_DEDICATED"), "1", StringComparison.Ordinal)
+                || string.Equals(Environment.GetEnvironmentVariable("ONI_MOONO_DEDICATED"), "1", StringComparison.Ordinal))
+            && _current.EnableHeadlessPatches;
+
+        /// <summary>
+        /// Resolves the dedicated server <c>--run-home</c> root directory (or <see cref="SaveLoader.GetSavePrefix"/> fallback).
+        /// </summary>
+        public static string GetRunHomeDirectory()
+        {
+            if (!string.IsNullOrWhiteSpace(CachedRunHomeArg))
+            {
+                try { return Path.GetFullPath(CachedRunHomeArg!); }
+                catch { return CachedRunHomeArg!; }
+            }
+
+            string savePrefix = TryGetSavePrefix();
+            if (!string.IsNullOrWhiteSpace(savePrefix))
+                return TrimTrailingSeparators(savePrefix);
+
+            return Directory.GetCurrentDirectory();
+        }
+
+        /// <summary>
+        /// Resolves the directory where <c>dedicated_server.json</c> is loaded/created
+        /// (<see cref="SaveLoader.GetSavePrefix"/>, falling back to <see cref="GetRunHomeDirectory"/>).
+        /// </summary>
+        public static string GetConfigDirectory()
+        {
+            string savePrefix = TryGetSavePrefix();
+            if (!string.IsNullOrWhiteSpace(savePrefix))
+                return TrimTrailingSeparators(savePrefix);
+            return GetRunHomeDirectory();
+        }
+
+        public static DedicatedServerConfigData LoadOrCreate(bool createIfMissing = true)
+        {
+            lock (SyncLock)
+            {
+                string dir = GetConfigDirectory();
+                if (string.IsNullOrWhiteSpace(dir))
+                {
+                    _current.Normalize();
+                    return _current;
+                }
+
+                string path = Path.Combine(dir, FileName);
+                // If not in SavePrefix yet, also check --run-home root when they differ.
+                if (!File.Exists(path))
+                {
+                    string runHome = GetRunHomeDirectory();
+                    if (!string.IsNullOrWhiteSpace(runHome) && !string.Equals(runHome, dir, StringComparison.OrdinalIgnoreCase))
+                    {
+                        string alt = Path.Combine(runHome, FileName);
+                        if (File.Exists(alt))
+                            path = alt;
+                    }
+                }
+
+                if (_loaded && string.Equals(_loadedPath, path, StringComparison.OrdinalIgnoreCase))
+                    return _current;
+
+                _loadedPath = path;
+                if (File.Exists(path))
+                {
+                    try
+                    {
+                        string json = File.ReadAllText(path, Utf8NoBom);
+                        var parsed = JsonConvert.DeserializeObject<DedicatedServerConfigData>(json);
+                        _current = parsed ?? new DedicatedServerConfigData();
+                        _current.Normalize();
+                        _loaded = true;
+                        DebugConsole.Log($"[DedicatedConfig] Loaded '{path}' (port={_current.Port}, maxPlayers={_current.MaxPlayers}, fps={_current.IdleFrameRate}/{_current.ActiveFrameRate}, hotJoin={_current.HotJoinEnabled}, speedPolicy={_current.SpeedPolicy}).");
+                        return _current;
+                    }
+                    catch (Exception ex)
+                    {
+                        DebugConsole.LogWarning($"[DedicatedConfig] Failed to parse '{path}', using defaults: {ex.Message}");
+                        _current = new DedicatedServerConfigData();
+                        _current.Normalize();
+                        _loaded = true;
+                        return _current;
+                    }
+                }
+
+                _current = new DedicatedServerConfigData();
+                _current.Normalize();
+                _loaded = true;
+
+                if (createIfMissing && IsDedicatedProcess)
+                {
+                    SaveLocked();
+                    DebugConsole.Log($"[DedicatedConfig] Created default config at '{path}'.");
+                }
+                return _current;
+            }
+        }
+
+        public static void Reload()
+        {
+            lock (SyncLock)
+            {
+                _loaded = false;
+            }
+            LoadOrCreate(createIfMissing: IsDedicatedProcess);
+            ApplyToRuntimeServices();
+        }
+
+        public static void Save()
+        {
+            lock (SyncLock)
+            {
+                if (string.IsNullOrWhiteSpace(_loadedPath))
+                    _loadedPath = Path.Combine(GetConfigDirectory(), FileName);
+                SaveLocked();
+            }
+        }
+
+        public static void ApplyToModConfiguration()
+        {
+            var cfg = LoadOrCreate(createIfMissing: IsDedicatedProcess);
+            var modCfg = Configuration.Instance;
+            if (modCfg != null)
+            {
+                modCfg.Host ??= new HostSettings();
+                modCfg.Host.LanSettings ??= new LanSettings();
+                modCfg.Host.Lobby ??= new LobbySettings();
+                modCfg.Host.Server ??= new ServerSettings();
+
+                modCfg.Host.LanSettings.Transport = LanTransportType.LiteNetLib;
+                modCfg.Host.LanSettings.Port = cfg.Port;
+                if (!string.IsNullOrWhiteSpace(cfg.ExternalAddress))
+                    modCfg.Host.LanSettings.Ip = cfg.ExternalAddress;
+                if (!string.IsNullOrWhiteSpace(cfg.ServerName))
+                    modCfg.Host.LanSettings.DisplayName = cfg.ServerName;
+
+                modCfg.Host.MaxLobbySize = cfg.MaxPlayers;
+                modCfg.Host.Server.DedicatedServer = true;
+                modCfg.Host.Server.TotalServerUploadCapBytesPerSecond = cfg.BandwidthCapBytesPerSecTotal;
+
+                if (!string.IsNullOrEmpty(cfg.Password))
+                {
+                    modCfg.Host.Lobby.RequirePassword = true;
+                    modCfg.Host.Lobby.PasswordHash = PasswordHelper.HashPassword(cfg.Password);
+                }
+                else
+                {
+                    modCfg.Host.Lobby.RequirePassword = false;
+                    modCfg.Host.Lobby.PasswordHash = string.Empty;
+                }
+            }
+
+            ApplyToRuntimeServices();
+        }
+
+        public static void ApplyToRuntimeServices()
+        {
+            var cfg = Current;
+            GameSpeedSyncer.Governance.Policy = cfg.ResolvedSpeedPolicy;
+            GameSpeedSyncer.Governance.LockedSpeed = cfg.LockedSpeed;
+        }
+
+        internal static void WriteAllTextAtomic(string path, string content)
+        {
+            string? dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir))
+                Directory.CreateDirectory(dir);
+
+            string tmp = path + ".tmp";
+            File.WriteAllText(tmp, content, Utf8NoBom);
+            try
+            {
+                if (File.Exists(path))
+                {
+                    File.Replace(tmp, path, null);
+                }
+                else
+                {
+                    File.Move(tmp, path);
+                }
+            }
+            catch
+            {
+                try
+                {
+                    if (File.Exists(path))
+                        File.Delete(path);
+                    File.Move(tmp, path);
+                }
+                catch
+                {
+                    File.WriteAllText(path, content, Utf8NoBom);
+                    try { if (File.Exists(tmp)) File.Delete(tmp); }
+                    catch { }
+                }
+            }
+        }
+
+        private static void EnsureLoadedIfPossible()
+        {
+            if (_loaded)
+                return;
+            // Only attempt disk load once SaveLoader/paths are safe to inspect (or when --run-home is explicit).
+            if (string.IsNullOrWhiteSpace(CachedRunHomeArg) && string.IsNullOrWhiteSpace(TryGetSavePrefix()))
+                return;
+            LoadOrCreate(createIfMissing: IsDedicatedProcess);
+        }
+
+        private static void SaveLocked()
+        {
+            try
+            {
+                _current.Normalize();
+                if (string.IsNullOrWhiteSpace(_loadedPath))
+                    return;
+                string json = JsonConvert.SerializeObject(_current, Formatting.Indented);
+                WriteAllTextAtomic(_loadedPath, json + "\n");
+            }
+            catch (Exception ex)
+            {
+                DebugConsole.LogWarning($"[DedicatedConfig] Failed to save '{_loadedPath}': {ex.Message}");
+            }
+        }
+
+        private static string TryGetSavePrefix()
+        {
+            try
+            {
+                return SaveLoader.GetSavePrefix() ?? string.Empty;
+            }
+            catch
+            {
+                return string.Empty;
+            }
+        }
+
+        private static string TrimTrailingSeparators(string path)
+        {
+            string trimmed = path.Trim();
+            while (trimmed.Length > 1 && (trimmed[trimmed.Length - 1] == Path.DirectorySeparatorChar || trimmed[trimmed.Length - 1] == Path.AltDirectorySeparatorChar))
+            {
+                // Preserve Windows drive roots like "C:\"
+                if (trimmed.Length == 3 && trimmed[1] == ':')
+                    break;
+                trimmed = trimmed.Substring(0, trimmed.Length - 1);
+            }
+            return trimmed;
+        }
+
+        private static bool DetectCommandLineFlag(string flag)
+        {
+            try
+            {
+                string[] args = Environment.GetCommandLineArgs();
+                for (int i = 0; i < args.Length; i++)
+                {
+                    if (string.Equals(args[i], flag, StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private static string? DetectRunHomeCommandLineArg()
+        {
+            try
+            {
+                string[] args = Environment.GetCommandLineArgs();
+                for (int i = 0; i < args.Length; i++)
+                {
+                    string a = args[i];
+                    if (string.Equals(a, "--run-home", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                    {
+                        string val = args[i + 1].Trim().Trim('"');
+                        if (!string.IsNullOrWhiteSpace(val))
+                            return val;
+                    }
+                    const string prefix = "--run-home=";
+                    if (a.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                    {
+                        string val = a.Substring(prefix.Length).Trim().Trim('"');
+                        if (!string.IsNullOrWhiteSpace(val))
+                            return val;
+                    }
+                }
+            }
+            catch { }
+            return null;
+        }
+    }
+}

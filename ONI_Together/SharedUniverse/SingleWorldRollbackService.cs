@@ -332,6 +332,7 @@ namespace ONI_Together.SharedUniverse
 				catch { }
 
 				string overlayLabel = $"单星回档「{worldName}」→ {cpLabel}（其他星球保留）";
+				JoinReplayManager.InvalidateAll("world-transition");
 				if (!QuickCheckpointService.ReloadSplicedCheckpoint(splicedPath, overlayLabel, out string reloadErr))
 				{
 					try { if (File.Exists(splicedPath)) File.Delete(splicedPath); } catch { }

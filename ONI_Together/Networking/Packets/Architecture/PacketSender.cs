@@ -400,6 +400,18 @@ namespace ONI_Together.Networking
 			return SendPreSerializedToConnection(player.Connection, packet, ref cachedBytes, sendType);
 		}
 
+		internal static bool SendRawReplayBytesToPlayer(ulong playerId, byte[] rawBytes, PacketSendMode sendType = PacketSendMode.Reliable)
+		{
+			if (rawBytes == null || rawBytes.Length == 0)
+				return false;
+			if (MultiplayerSession.IsHost && playerId == MultiplayerSession.HostUserID)
+				return false;
+			if (!MultiplayerSession.ConnectedPlayers.TryGetValue(playerId, out var player) || player?.Connection == null)
+				return false;
+			return NetworkConfig.TransportPacketSender != null
+				&& NetworkConfig.TransportPacketSender.SendRawBytes(player.Connection, rawBytes, sendType);
+		}
+
 		/// <summary>
 		/// Send a packet to a player by their SteamID.
 		/// </summary>
@@ -481,6 +493,9 @@ namespace ONI_Together.Networking
 			using var _ = Profiler.Scope();
 			byte[] cachedBytes = null;
 
+			if (MultiplayerSession.IsHost && ONI_Together.ServerMode.JoinReplayManager.HasActiveSessions)
+				ONI_Together.ServerMode.JoinReplayManager.RecordBroadcast(packet, sendType, ref cachedBytes);
+
             // Only send this packet if its being observed by a someone
             if (packet is IViewportCullable vp && WorldStateSyncer.Instance != null)
             {
@@ -522,6 +537,9 @@ namespace ONI_Together.Networking
             }
 
             byte[] cachedBytes = null;
+            if (ONI_Together.ServerMode.JoinReplayManager.HasActiveSessions)
+                ONI_Together.ServerMode.JoinReplayManager.RecordBroadcast(packet, sendType, ref cachedBytes);
+
             foreach (var playerId in InterestGroupManager.GetGroupMembersDirect(groupId))
             {
                 if (playerId == MultiplayerSession.HostUserID) continue;
@@ -547,6 +565,9 @@ namespace ONI_Together.Networking
 		{
 			using var _ = Profiler.Scope();
 			byte[] cachedBytes = null;
+
+			if (MultiplayerSession.IsHost && ONI_Together.ServerMode.JoinReplayManager.HasActiveSessions)
+				ONI_Together.ServerMode.JoinReplayManager.RecordBroadcast(packet, sendType, ref cachedBytes);
 
             if (packet is IViewportCullable vp && WorldStateSyncer.Instance != null)
             {

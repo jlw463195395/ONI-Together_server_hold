@@ -117,6 +117,7 @@ namespace ONI_Together.Networking
                 //SpeedControlScreen.Instance?.Unpause(false);
                 ONI_Together.ServerMode.MultiplayerPauseHold.OnServerStarted();
                 Game.Instance.Trigger(MP_HASHES.OnMultiplayerGameSessionInitialized);
+                ONI_Together.ServerMode.DedicatedServerBootstrap.OnHostSessionStarted();
             });
         }
 
@@ -140,6 +141,7 @@ namespace ONI_Together.Networking
             SelectToolPatch.UpdateColor();
             Game.Instance.Trigger(MP_HASHES.OnMultiplayerGameSessionInitialized);
             ONI_Together.ServerMode.MultiplayerPauseHold.OnServerStarted();
+            ONI_Together.ServerMode.DedicatedServerBootstrap.OnHostSessionStarted();
         }
 
         /// <summary>

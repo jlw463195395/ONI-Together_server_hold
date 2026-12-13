@@ -3,6 +3,7 @@ using ONI_Together.Misc;
 using ONI_Together.Networking.Components;
 using ONI_Together.Networking.Packets.World;
 using Shared.Sync;
+using Shared.Time;
 using System.Collections.Generic;
 using System.Linq;
 using UnityEngine;
@@ -27,7 +28,7 @@ namespace ONI_Together.Networking.Synchronization
 		private const double ResyncCooldownSeconds = 10;
 		private const int HeavyStepsPerFrame = 24;
 		/// <summary>Clients stop creating stored chunks themselves only while the host's storage digests keep coming.</summary>
-		private const float DigestsAliveSeconds = 30f;
+		private const double DigestsAliveSeconds = 30.0;
 		private const string Reason = "Multiplayer storage sync";
 
 		/// <summary>
@@ -65,11 +66,11 @@ namespace ONI_Together.Networking.Synchronization
 		private static readonly CorrectionBudget Budget = new CorrectionBudget(HeavyStepsPerFrame);
 		private static readonly Queue<Pending> Queue = new Queue<Pending>();
 		private static readonly Dictionary<int, int> UnresolvedChunkFails = new Dictionary<int, int>();
-		private static readonly Dictionary<int, float> UnresolvedChunkBackoffUntil = new Dictionary<int, float>();
-		private static readonly Dictionary<(int Chunk, int HolderNetId), float> LastBackoffWarnAt = new Dictionary<(int, int), float>();
-		private const float UnresolvedChunkBackoffSeconds = 60f;
-		private const float BackoffWarnThrottleSeconds = 300f;
-		private static float _lastDigestAt = -1000f;
+		private static readonly Dictionary<int, double> UnresolvedChunkBackoffUntil = new Dictionary<int, double>();
+		private static readonly Dictionary<(int Chunk, int HolderNetId), double> LastBackoffWarnAt = new Dictionary<(int, int), double>();
+		private const double UnresolvedChunkBackoffSeconds = 60.0;
+		private const double BackoffWarnThrottleSeconds = 300.0;
+		private static double _lastDigestAt = -1000.0;
 
 		private sealed class Pending
 		{
@@ -222,9 +223,9 @@ namespace ONI_Together.Networking.Synchronization
 		internal static void OnDigest(StorageDigestPacket packet)
 		{
 			if (MultiplayerSession.IsHost || packet.GridWidth != Grid.WidthInCells || !Utils.IsInGame()) return;
-			_lastDigestAt = Time.unscaledTime;
+			double now = MonotonicClock.Seconds;
+			_lastDigestAt = now;
 			var local = Compute(packet.Chunks, packet.GridWidth);
-			float now = Time.unscaledTime;
 			for (int i = 0; i < packet.Chunks.Count; i++)
 			{
 				int chunk = packet.Chunks[i];
@@ -238,13 +239,13 @@ namespace ONI_Together.Networking.Synchronization
 				else
 				{
 					Mismatches++;
-					if (UnresolvedChunkBackoffUntil.TryGetValue(chunk, out float until) && now < until)
+					if (UnresolvedChunkBackoffUntil.TryGetValue(chunk, out double until) && now < until)
 						continue;
 				}
 				Planner.Observe(chunk, match);
 			}
 			DigestsChecked++;
-			var request = Planner.Take(Time.unscaledTime);
+			var request = Planner.Take(now);
 			if (request.Count == 0) return;
 			Requests++;
 			PacketSender.SendToHost(new StorageResyncRequestPacket { RequesterId = MultiplayerSession.LocalUserID, Chunks = request });
@@ -290,12 +291,12 @@ namespace ONI_Together.Networking.Synchronization
 					UnresolvedChunkFails[pending.Chunk] = fails;
 					if (fails >= 3)
 					{
-						float now = Time.unscaledTime;
+						double now = MonotonicClock.Seconds;
 						UnresolvedChunkBackoffUntil[pending.Chunk] = now + UnresolvedChunkBackoffSeconds;
 						if (fails == 3)
 						{
 							var warnKey = (pending.Chunk, pending.Entry.HolderNetId);
-							if (!LastBackoffWarnAt.TryGetValue(warnKey, out float lastWarn) || now - lastWarn >= BackoffWarnThrottleSeconds)
+							if (!LastBackoffWarnAt.TryGetValue(warnKey, out double lastWarn) || now - lastWarn >= BackoffWarnThrottleSeconds)
 							{
 								if (LastBackoffWarnAt.Count > 256)
 									LastBackoffWarnAt.Clear();
@@ -556,7 +557,7 @@ namespace ONI_Together.Networking.Synchronization
 		internal static bool ShouldBlockLocalCreate(Storage storage, SimHashes element)
 		{
 			if (!BlockLocalCreation || Applying > 0 || storage == null || !MultiplayerSession.IsClient || !MultiplayerSession.InActiveSession) return false;
-			if (Time.unscaledTime - _lastDigestAt > DigestsAliveSeconds || !Utils.IsInGame()) return false;
+			if (MonotonicClock.Seconds - _lastDigestAt > DigestsAliveSeconds || !Utils.IsInGame()) return false;
 			var go = storage.gameObject;
 			if (go.GetComponent<BuildingComplete>() == null
 				&& !go.HasTag(GameTags.Plant)
@@ -575,7 +576,7 @@ namespace ONI_Together.Networking.Synchronization
 			UnresolvedChunkFails.Clear();
 			UnresolvedChunkBackoffUntil.Clear();
 			LastBackoffWarnAt.Clear();
-			_lastDigestAt = -1000f;
+			_lastDigestAt = -1000.0;
 		}
 
 		internal static void ResetOnLevelLoad()

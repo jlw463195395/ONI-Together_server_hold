@@ -43,6 +43,20 @@ namespace ONI_Together.Networking.Transport.External
                 (_, chunkBytes, chunkPacket, chunkMode) => SendRaw(playerId, chunkBytes, chunkPacket, chunkMode));
         }
 
+        public override bool SendRawBytes(object conn, byte[] bytes, PacketSendMode sendType = PacketSendMode.Reliable)
+        {
+            if (conn is not ulong playerId)
+                return false;
+
+            return SendRawChunkedIfNeeded(conn, bytes, sendType,
+                (_, chunkBytes, chunkMode) =>
+                {
+                    if (MultiplayerSession.IsHost)
+                        return _server != null && _server.SendRaw(playerId, chunkBytes, chunkMode);
+                    return _client != null && _client.SendRaw(playerId, chunkBytes, chunkMode);
+                });
+        }
+
         private bool SendRaw(ulong playerId, byte[] bytes, IPacket packet, PacketSendMode sendMode)
         {
             bool sent;

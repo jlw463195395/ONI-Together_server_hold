@@ -1,0 +1,30 @@
+# Example systemd service unit for ONI Together Dedicated Server on Linux (e.g. 8ka / cloud host).
+# Copy to /etc/systemd/system/oni-dedicated.service, adjust User and paths, then run:
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now oni-dedicated.service
+
+[Unit]
+Description=ONI Together Dedicated Server (OniMoono)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=oni
+Group=oni
+WorkingDirectory=/opt/oni-dedicated/server
+Environment=ONI_TOGETHER_DEDICATED=1
+Environment=ONI_MOONO_DEDICATED=1
+ExecStart=/opt/oni-dedicated/tools/start_dedicated_server.sh \
+  --server-dir /opt/oni-dedicated/server \
+  --game-dir /opt/oni-game \
+  --moono-exe /opt/oni-game/OniMoono \
+  --gc low-memory
+KillSignal=SIGTERM
+TimeoutStopSec=60
+Restart=on-failure
+RestartSec=10
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

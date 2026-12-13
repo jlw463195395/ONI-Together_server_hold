@@ -43,7 +43,7 @@ namespace ONI_Together.SharedUniverse
 
 		public static int PendingCount => _queue.Count;
 
-		private static double Now => Time.realtimeSinceStartup;
+		private static double Now => Shared.Time.MonotonicClock.Seconds;
 
 		public static bool IsSharedUniverse
 		{
@@ -339,6 +339,9 @@ namespace ONI_Together.SharedUniverse
 					PlayerScheduleState.OnHomeClaimed(c.WorldId, decision.Key, result.Outcome);
 					PlayerDefaultsState.OnHomeClaimed(c.WorldId, decision.Key, result.Outcome);
 					PerPlayerOwnership.NotifyOwnershipChanged();
+					if (WorldTimelineState.Instance != null)
+						WorldTimelineService.SyncAutoGlobalPauseWhenAllWorldsFrozen(WorldTimelineState.Instance.Model);
+					GameSpeedSyncer.ReevaluateDedicatedSpeed();
 				}
 			}
 			return Finish(result);

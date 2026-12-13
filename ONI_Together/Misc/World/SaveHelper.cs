@@ -457,6 +457,105 @@ public static class SaveHelper
 	}
 
 	/// <summary>
+	/// Captures an isolated join snapshot WITHOUT overwriting the active colony <c>.sav</c>.
+	/// When OniMoono's zero-disk in-memory snapshot ABI is available, serializes into RAM on the main thread
+	/// and offloads compression to a background worker thread, delivering the compressed bytes back on the main thread.
+	/// </summary>
+	public static void CaptureJoinSnapshotAsync(
+		ulong forPlayer,
+		System.Action<string, byte[]> onSuccess,
+		System.Action<Exception> onError)
+	{
+		using var _ = Profiler.Scope();
+
+		string fileName = (WorldName ?? "Colony") + ".sav";
+		string tempStubPath = Path.Combine(Path.GetTempPath(), $"oni_join_snap_{Guid.NewGuid():N}.sav");
+
+		try
+		{
+			if (ONI_Together.ServerMode.MoonoDedicatedBridge.SupportsMemorySnapshot)
+			{
+				byte[] header = null;
+				byte[] rawBody = null;
+				int rawLength = 0;
+				bool gotMemSnapshot = false;
+
+				ONI_Together.ServerMode.MoonoDedicatedBridge.BeginMemorySnapshot();
+				try
+				{
+					SaveLoader.Instance.Save(tempStubPath, isAutoSave: false, updateSavePointer: false);
+					ONI_Together.Networking.Synchronization.CellDeltaSyncer.OnTransferSaveTaken(forPlayer);
+					gotMemSnapshot = ONI_Together.ServerMode.MoonoDedicatedBridge.TryTakeMemorySnapshot(out header, out rawBody, out rawLength);
+				}
+				finally
+				{
+					ONI_Together.ServerMode.MoonoDedicatedBridge.EndMemorySnapshot();
+					TryDeleteQuietly(tempStubPath);
+					TryDeleteQuietly(Path.ChangeExtension(tempStubPath, ".png"));
+				}
+
+				if (gotMemSnapshot && header != null && rawBody != null && rawLength > 0)
+				{
+					Task.Run(() =>
+					{
+						try
+						{
+							byte[] compressed = ONI_Together.ServerMode.MoonoDedicatedBridge.CompressMemorySnapshot(header, rawBody, rawLength);
+							if (compressed == null || compressed.Length == 0)
+								throw new InvalidOperationException("Moono CompressMemorySnapshot returned an empty payload.");
+							DispatchSnapshotCallback(() => onSuccess(fileName, compressed));
+						}
+						catch (Exception ex)
+						{
+							DispatchSnapshotCallback(() => onError(ex));
+						}
+					});
+					return;
+				}
+			}
+
+			// Fallback when in-memory snapshot is unavailable: isolated temp file (never overwrites active .sav).
+			byte[] data;
+			try
+			{
+				SaveLoader.Instance.Save(tempStubPath, isAutoSave: false, updateSavePointer: false);
+				ONI_Together.Networking.Synchronization.CellDeltaSyncer.OnTransferSaveTaken(forPlayer);
+				data = File.ReadAllBytes(tempStubPath);
+			}
+			finally
+			{
+				TryDeleteQuietly(tempStubPath);
+				TryDeleteQuietly(Path.ChangeExtension(tempStubPath, ".png"));
+			}
+
+			onSuccess(fileName, data);
+		}
+		catch (Exception ex)
+		{
+			onError(ex);
+		}
+	}
+
+	private static void DispatchSnapshotCallback(System.Action action)
+	{
+		ONI_Together.ServerMode.MoonoDedicatedBridge.WakeFrameSleep();
+		if (MainThreadExecutor.dispatcher != null)
+			MainThreadExecutor.dispatcher.QueueEvent(action);
+		else
+			NetworkingComponent.scheduler.Run(action);
+	}
+
+	private static void TryDeleteQuietly(string path)
+	{
+		try
+		{
+			if (!string.IsNullOrEmpty(path) && File.Exists(path))
+				File.Delete(path);
+		}
+		catch { }
+	}
+
+	/// <summary>
 	/// Saves the current world snapshot
 	/// </summary>
 	public static void CaptureWorldSnapshot()

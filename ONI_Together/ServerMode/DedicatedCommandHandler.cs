@@ -1,0 +1,535 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Text;
+using ONI_Together.DebugTools;
+using ONI_Together.Misc;
+using ONI_Together.Networking;
+using ONI_Together.Networking.Components;
+using ONI_Together.Networking.OxySync.Components;
+using ONI_Together.Networking.Synchronization;
+using ONI_Together.SharedUniverse;
+using Shared.ServerMode;
+using Shared.SharedUniverse;
+using Shared.Time;
+
+namespace ONI_Together.ServerMode
+{
+    /// <summary>
+    /// Host-side OP chat command executor and local control channel poller
+    /// (<c>&lt;run-home&gt;/control/cmd.txt</c> -&gt; <c>&lt;run-home&gt;/control/last_response.txt</c>).
+    /// </summary>
+    internal static class DedicatedCommandHandler
+    {
+        private const double ControlPollIntervalSeconds = 0.5;
+        private static readonly Encoding Utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+
+        private static double _nextControlPollAt;
+        private static bool _controlChannelInitialized;
+        private static System.DateTime _processStartUtc;
+
+        /// <summary>
+        /// Called from <see cref="OxySyncChat.CmdSendMessage"/> on the host.
+        /// Returns true if the message started with '/' and was handled (suppressing public chat broadcast).
+        /// </summary>
+        public static bool TryHandleHostChatCommand(ulong senderPeerId, string? senderName, string? message)
+        {
+            if (!MultiplayerSession.IsHost || !DedicatedCommandParser.LooksLikeCommand(message))
+                return false;
+
+            bool isLocalListenHost = !MultiplayerSession.IsDedicatedServer && senderPeerId == MultiplayerSession.HostUserID;
+            string? senderKey = null;
+            if (isLocalListenHost)
+                senderKey = LocalPlayerKey.Get();
+            else
+                PlayerIdentityService.TryGetPlayerKey(senderPeerId, out senderKey);
+
+            string reply = Execute(message!, senderPeerId, senderKey, senderName, isConsole: false, out bool broadcastPublic, out string? publicNotice);
+
+            // Private/direct feedback to the caller.
+            if (!string.IsNullOrEmpty(reply))
+                WorldTimelineService.SendToast(senderPeerId, reply);
+
+            // Public system notice for world-affecting admin actions (never leaks sensitive /op keys).
+            if (broadcastPublic && !string.IsNullOrEmpty(publicNotice))
+                BroadcastSystemNotice(publicNotice!, excludePeerId: senderPeerId);
+
+            return true;
+        }
+
+        public static void PollControlChannel()
+        {
+            if (!DedicatedServerConfig.IsDedicatedProcess)
+                return;
+
+            double now = MonotonicClock.Seconds;
+            if (now < _nextControlPollAt)
+                return;
+            _nextControlPollAt = now + ControlPollIntervalSeconds;
+
+            string runHome = DedicatedServerConfig.GetRunHomeDirectory();
+            if (string.IsNullOrWhiteSpace(runHome))
+                return;
+
+            string controlDir = Path.Combine(runHome, "control");
+            string cmdPath = Path.Combine(controlDir, "cmd.txt");
+            string responsePath = Path.Combine(controlDir, "last_response.txt");
+
+            if (!_controlChannelInitialized)
+            {
+                _controlChannelInitialized = true;
+                try
+                {
+                    _processStartUtc = Process.GetCurrentProcess().StartTime.ToUniversalTime();
+                }
+                catch
+                {
+                    _processStartUtc = System.DateTime.UtcNow;
+                }
+
+                // Ignore stale cmd.txt left over from an earlier crashed run (e.g. an old /stop).
+                try
+                {
+                    if (File.Exists(cmdPath))
+                    {
+                        var fi = new FileInfo(cmdPath);
+                        if (fi.LastWriteTimeUtc < _processStartUtc)
+                        {
+                            File.Delete(cmdPath);
+                            DebugConsole.Log("[DedicatedControl] Removed stale pre-startup control/cmd.txt.");
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    DebugConsole.LogWarning($"[DedicatedControl] Failed cleaning stale cmd.txt: {ex.Message}");
+                }
+                return;
+            }
+
+            if (!File.Exists(cmdPath))
+                return;
+
+            string rawText;
+            string processingPath = Path.Combine(controlDir, $"cmd.{Guid.NewGuid():N}.processing");
+            try
+            {
+                File.Move(cmdPath, processingPath);
+                rawText = File.ReadAllText(processingPath, Utf8NoBom);
+                try { File.Delete(processingPath); }
+                catch { }
+            }
+            catch
+            {
+                // Writer may still hold the file handle; retry next 0.5s tick.
+                return;
+            }
+
+            var lines = rawText.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            if (lines.Length == 0)
+                return;
+
+            var output = new StringBuilder();
+            string utcStamp = System.DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string line = lines[i].Trim();
+                if (line.Length == 0 || line.StartsWith("#"))
+                    continue;
+
+                string res;
+                try
+                {
+                    res = Execute(line, MultiplayerSession.HostUserID, "console", "Console", isConsole: true, out bool broadcastPublic, out string? publicNotice);
+                    if (broadcastPublic && !string.IsNullOrEmpty(publicNotice))
+                        BroadcastSystemNotice(publicNotice!);
+                }
+                catch (Exception ex)
+                {
+                    res = $"ERROR: {ex.Message}";
+                }
+
+                DebugConsole.Log($"[DedicatedControl] '{line}' => {res}");
+                output.Append('[').Append(utcStamp).Append("] ").Append(line).Append(" => ").AppendLine(res);
+            }
+
+            try
+            {
+                DedicatedServerConfig.WriteAllTextAtomic(responsePath, output.ToString());
+            }
+            catch (Exception ex)
+            {
+                DebugConsole.LogWarning($"[DedicatedControl] Failed writing last_response.txt: {ex.Message}");
+            }
+        }
+
+        public static string Execute(
+            string input,
+            ulong senderPeerId,
+            string? senderKey,
+            string? senderName,
+            bool isConsole,
+            out bool broadcastPublic,
+            out string? publicNotice)
+        {
+            broadcastPublic = false;
+            publicNotice = null;
+
+            var parsed = DedicatedCommandParser.Parse(input, allowMissingLeadingSlash: isConsole);
+            if (parsed.Kind == DedicatedCommandKind.None)
+                return string.Empty;
+
+            bool isLocalListenHost = !isConsole && !MultiplayerSession.IsDedicatedServer && senderPeerId == MultiplayerSession.HostUserID;
+            var authority = DedicatedCommandParser.EvaluateAuthority(
+                senderKey,
+                isConsole,
+                isLocalListenHost,
+                DedicatedServerConfig.Current.AdminPlayerKeys);
+
+            if (parsed.Kind == DedicatedCommandKind.Unknown)
+                return parsed.ParseError ?? "未知命令，输入 /help 查看可用命令。";
+
+            if (!DedicatedCommandParser.IsAuthorized(parsed, authority))
+                return $"权限不足：命令 '/{parsed.CommandName}' 仅限服务器管理员 (OP) 执行。";
+
+            if (!string.IsNullOrEmpty(parsed.ParseError))
+                return parsed.ParseError!;
+
+            string actor = isConsole ? "Console" : (string.IsNullOrWhiteSpace(senderName) ? $"Player#{senderPeerId}" : senderName!.Trim());
+
+            switch (parsed.Kind)
+            {
+                case DedicatedCommandKind.Help:
+                    return DedicatedCommandParser.BuildHelpText(authority != CommandAuthority.Player);
+
+                case DedicatedCommandKind.Status:
+                    return DedicatedServerBootstrap.BuildStatusSummary();
+
+                case DedicatedCommandKind.Save:
+                {
+                    bool ok = DedicatedBackupScheduler.SaveActiveColonyNow(out string msg);
+                    if (ok)
+                    {
+                        broadcastPublic = true;
+                        publicNotice = $"[Server] {actor} 手动保存了存档：{msg}";
+                    }
+                    return msg;
+                }
+
+                case DedicatedCommandKind.Backup:
+                {
+                    bool ok = DedicatedBackupScheduler.CreateBackupNow(parsed.Tag, out string msg);
+                    if (ok)
+                    {
+                        broadcastPublic = true;
+                        publicNotice = $"[Server] {actor} 创建了服务器备份：{msg}";
+                    }
+                    return msg;
+                }
+
+                case DedicatedCommandKind.Pause:
+                    return HandlePause(parsed, actor, out broadcastPublic, out publicNotice);
+
+                case DedicatedCommandKind.Unpause:
+                    return HandleUnpause(parsed, actor, out broadcastPublic, out publicNotice);
+
+                case DedicatedCommandKind.Speed:
+                    return HandleSpeed(parsed, actor, out broadcastPublic, out publicNotice);
+
+                case DedicatedCommandKind.Kick:
+                    return HandleKick(parsed, actor, out broadcastPublic, out publicNotice);
+
+                case DedicatedCommandKind.Resync:
+                    return HandleResync(parsed, actor, out broadcastPublic, out publicNotice);
+
+                case DedicatedCommandKind.Op:
+                    return HandleOp(parsed);
+
+                case DedicatedCommandKind.Stop:
+                {
+                    broadcastPublic = true;
+                    publicNotice = $"[Server] 管理员 {actor} 正在安全保存并关闭服务器...";
+                    DedicatedServerBootstrap.RequestGracefulShutdown($"command-stop-by-{actor}");
+                    return "已启动安全停服流程（保存 -> 等待后台写盘 -> 断开连接 -> 退出）。";
+                }
+
+                default:
+                    return "未知命令。";
+            }
+        }
+
+        private static string HandlePause(ParsedDedicatedCommand parsed, string actor, out bool broadcastPublic, out string? publicNotice)
+        {
+            broadcastPublic = false;
+            publicNotice = null;
+
+            if (parsed.WorldId.HasValue)
+            {
+                int wid = parsed.WorldId.Value;
+                string res = WorldTimelineService.ExecuteHostOp(
+                    MultiplayerSession.HostUserID,
+                    "op",
+                    actor,
+                    WorldPauseOpKind.PauseWorld,
+                    wid,
+                    isHost: true);
+                broadcastPublic = true;
+                publicNotice = $"[Server] {actor} 暂停了星球 w{wid} ({PodMailState.WorldName(wid)})。";
+                return $"已暂停星球 w{wid}: {res}";
+            }
+
+            WorldTimelineService.SetManualGlobalPauseByOp(true);
+            broadcastPublic = true;
+            publicNotice = $"[Server] 管理员 {actor} 开启了全服总暂停。";
+            return "已开启全服总暂停。";
+        }
+
+        private static string HandleUnpause(ParsedDedicatedCommand parsed, string actor, out bool broadcastPublic, out string? publicNotice)
+        {
+            broadcastPublic = false;
+            publicNotice = null;
+
+            if (parsed.WorldId.HasValue)
+            {
+                int wid = parsed.WorldId.Value;
+                string res = WorldTimelineService.ExecuteHostOp(
+                    MultiplayerSession.HostUserID,
+                    "op",
+                    actor,
+                    WorldPauseOpKind.ResumeWorld,
+                    wid,
+                    isHost: true);
+                broadcastPublic = true;
+                publicNotice = $"[Server] {actor} 恢复了星球 w{wid} ({PodMailState.WorldName(wid)})。";
+                return $"已恢复星球 w{wid}: {res}";
+            }
+
+            bool explicitAll = parsed.Args.Length > 0 && parsed.Args[0].Equals("all", StringComparison.OrdinalIgnoreCase);
+            if (explicitAll)
+            {
+                int resumed = WorldTimelineService.ResumeAllPausedWorldsForOp();
+                WorldTimelineService.SetManualGlobalPauseByOp(false);
+                broadcastPublic = true;
+                publicNotice = $"[Server] 管理员 {actor} 恢复了全部星球与全服运行。";
+                return $"已解除全服暂停并恢复 {resumed} 颗已暂停星球。";
+            }
+
+            WorldTimelineService.SetManualGlobalPauseByOp(false);
+            if (WorldTimelineService.AutoGlobalPauseFromAllWorlds)
+                return "已解除管理员手动全服暂停（当前所有已认领星球仍处于暂停/离线冻结状态，按空格恢复单星或执行 /unpause all）。";
+
+            broadcastPublic = true;
+            publicNotice = $"[Server] 管理员 {actor} 解除了全服总暂停。";
+            return "已解除全服总暂停。";
+        }
+
+        private static string HandleSpeed(ParsedDedicatedCommand parsed, string actor, out bool broadcastPublic, out string? publicNotice)
+        {
+            broadcastPublic = false;
+            publicNotice = null;
+
+            if (!parsed.SpeedAuto && !parsed.SpeedValue.HasValue)
+            {
+                var d = GameSpeedSyncer.LastDecision;
+                string ov = GameSpeedSyncer.Governance.OpOverrideSpeed.HasValue
+                    ? $"{GameSpeedSyncer.Governance.OpOverrideSpeed.Value + 1}x"
+                    : "auto";
+                string limiter = string.IsNullOrEmpty(d.LimitingPlayerName) ? "无" : d.LimitingPlayerName!;
+                return $"速度策略={GameSpeedSyncer.Governance.Policy}, 当前={d.EffectiveSpeed + 1}x, OP覆盖={ov}, 限速者={limiter}";
+            }
+
+            if (parsed.SpeedAuto)
+            {
+                GameSpeedSyncer.Governance.SetOpOverride(null);
+                var decision = GameSpeedSyncer.ReevaluateDedicatedSpeed();
+                broadcastPublic = true;
+                publicNotice = $"[Server] {actor} 已将速度恢复为自动协商（当前 {decision.EffectiveSpeed + 1}x）。";
+                return $"已恢复自动速度治理（当前 {decision.EffectiveSpeed + 1}x）。";
+            }
+
+            int spd = parsed.SpeedValue!.Value;
+            GameSpeedSyncer.Governance.SetOpOverride(spd);
+            var forced = GameSpeedSyncer.ReevaluateDedicatedSpeed();
+            broadcastPublic = true;
+            publicNotice = $"[Server] {actor} 将服务器速度设为 {forced.EffectiveSpeed + 1}x（OP 覆盖）。";
+            return $"已将服务器速度设为 {forced.EffectiveSpeed + 1}x（输入 /speed auto 解除覆盖）。";
+        }
+
+        private static string HandleKick(ParsedDedicatedCommand parsed, string actor, out bool broadcastPublic, out string? publicNotice)
+        {
+            broadcastPublic = false;
+            publicNotice = null;
+
+            if (!TryFindRemotePlayer(parsed.TargetQuery, out ulong targetId, out string targetName))
+                return $"未找到在线玩家 '{parsed.TargetQuery}'。";
+
+            WorldTimelineService.SendToast(targetId, $"你已被管理员 {actor} 移出服务器。");
+            NetworkConfig.TransportServer?.KickClient(targetId);
+            broadcastPublic = true;
+            publicNotice = $"[Server] 玩家 {targetName} 已被管理员 {actor} 移出服务器。";
+            return $"已踢出玩家 {targetName} (conn={targetId})。";
+        }
+
+        private static string HandleResync(ParsedDedicatedCommand parsed, string actor, out bool broadcastPublic, out string? publicNotice)
+        {
+            broadcastPublic = false;
+            publicNotice = null;
+
+            if (parsed.TargetAll)
+            {
+                if (!MultiplayerSession.HasRemotePlayers)
+                    return "当前没有在线玩家需要同步。";
+                GameServerHardSync.PerformHardSync(consumeDailyUse: false);
+                broadcastPublic = true;
+                publicNotice = $"[Server] 管理员 {actor} 发起了全服强制重同步。";
+                return "已发起全服 HardSync 重同步。";
+            }
+
+            if (!TryFindRemotePlayer(parsed.TargetQuery, out ulong targetId, out string targetName))
+                return $"未找到在线玩家 '{parsed.TargetQuery}'。";
+
+            OxySyncManager.SendDirtyCatchUpToPlayer(targetId);
+            WorldTimelineState.OnClientReady(targetId);
+            ConduitFlowSyncer.ForceRefreshForPlayer(targetId);
+            CellDeltaSyncer.ForceViewportCatchUpForPlayer(targetId);
+            WorldTimelineService.SendToast(targetId, $"管理员 {actor} 已向你推送增量重同步数据。");
+            return $"已向玩家 {targetName} (conn={targetId}) 推送即时重同步（实体/管道/视野区块/时间线）。";
+        }
+
+        private static string HandleOp(ParsedDedicatedCommand parsed)
+        {
+            var cfg = DedicatedServerConfig.Current;
+            switch (parsed.OpAction)
+            {
+                case "list":
+                    if (cfg.AdminPlayerKeys == null || cfg.AdminPlayerKeys.Count == 0)
+                        return "当前未配置 OP 管理员（可通过 /op add <key|玩家名> 或编辑 dedicated_server.json 添加）。";
+                    return $"OP 列表 ({cfg.AdminPlayerKeys.Count}): {string.Join(", ", cfg.AdminPlayerKeys)}";
+
+                case "add":
+                {
+                    string key = ResolvePlayerKeyOrLiteral(parsed.TargetQuery, out string? resolvedName);
+                    if (string.IsNullOrWhiteSpace(key))
+                        return "无效的玩家 Key 或名称。";
+                    bool added = cfg.AddAdminKey(key);
+                    DedicatedServerConfig.Save();
+                    string who = string.IsNullOrEmpty(resolvedName) ? key : $"{resolvedName} ({key})";
+                    return added ? $"已添加 OP: {who}" : $"该玩家已是 OP: {who}";
+                }
+
+                case "remove":
+                {
+                    string key = ResolvePlayerKeyOrLiteral(parsed.TargetQuery, out string? resolvedName);
+                    if (string.IsNullOrWhiteSpace(key))
+                        return "无效的玩家 Key 或名称。";
+                    bool removed = cfg.RemoveAdminKey(key);
+                    DedicatedServerConfig.Save();
+                    string who = string.IsNullOrEmpty(resolvedName) ? key : $"{resolvedName} ({key})";
+                    return removed ? $"已移除 OP: {who}" : $"OP 列表中未找到: {who}";
+                }
+
+                default:
+                    return "用法: /op <add|remove|list> [key|玩家名]";
+            }
+        }
+
+        private static bool TryFindRemotePlayer(string? query, out ulong connId, out string playerName)
+        {
+            connId = 0;
+            playerName = string.Empty;
+            if (string.IsNullOrWhiteSpace(query))
+                return false;
+
+            string needle = query!.Trim();
+            ulong hostId = MultiplayerSession.HostUserID;
+
+            if (ulong.TryParse(needle, NumberStyles.Integer, CultureInfo.InvariantCulture, out ulong parsedId) && parsedId != hostId)
+            {
+                if (MultiplayerSession.ConnectedPlayers.TryGetValue(parsedId, out var byId) && byId != null)
+                {
+                    connId = parsedId;
+                    playerName = string.IsNullOrWhiteSpace(byId.PlayerName) ? $"Player {parsedId}" : byId.PlayerName;
+                    return true;
+                }
+            }
+
+            foreach (var kv in MultiplayerSession.ConnectedPlayers)
+            {
+                if (kv.Key == hostId || kv.Value == null)
+                    continue;
+                if (string.Equals(kv.Value.PlayerName, needle, StringComparison.OrdinalIgnoreCase))
+                {
+                    connId = kv.Key;
+                    playerName = kv.Value.PlayerName;
+                    return true;
+                }
+                if (PlayerIdentityService.TryGetPlayerKey(kv.Key, out string key)
+                    && string.Equals(key, needle, StringComparison.OrdinalIgnoreCase))
+                {
+                    connId = kv.Key;
+                    playerName = string.IsNullOrWhiteSpace(kv.Value.PlayerName) ? key : kv.Value.PlayerName;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static string ResolvePlayerKeyOrLiteral(string? query, out string? resolvedName)
+        {
+            resolvedName = null;
+            if (string.IsNullOrWhiteSpace(query))
+                return string.Empty;
+
+            string needle = query!.Trim();
+            if (PlayerKey.TryNormalize(needle, out string? normalized) && PlayerKey.IsPersistent(normalized) && !string.IsNullOrEmpty(normalized))
+                return normalized!;
+
+            // Search online players first
+            if (TryFindRemotePlayer(needle, out ulong connId, out string onlineName)
+                && PlayerIdentityService.TryGetPlayerKey(connId, out string onlineKey)
+                && !string.IsNullOrEmpty(onlineKey))
+            {
+                resolvedName = onlineName;
+                return onlineKey;
+            }
+
+            // Search known players persisted in SharedUniverse PlayerRegistry
+            foreach (var p in PlayerIdentityService.Registry.Snapshot())
+            {
+                if (string.Equals(p.DisplayName, needle, StringComparison.OrdinalIgnoreCase))
+                {
+                    resolvedName = p.DisplayName;
+                    return p.Key;
+                }
+            }
+
+            return needle;
+        }
+
+        public static void BroadcastSystemNotice(string text, ulong excludePeerId = 0)
+        {
+            if (string.IsNullOrEmpty(text))
+                return;
+
+            try { OxySyncChat.AddSystemMessage(text); }
+            catch { }
+
+            if (!MultiplayerSession.IsHostInSession)
+                return;
+
+            var packet = new WorldTimelineNoticePacket { Message = text };
+            if (excludePeerId != 0)
+            {
+                var excluded = new HashSet<ulong> { MultiplayerSession.HostUserID, excludePeerId };
+                PacketSender.SendToAllExcluding(packet, excluded, PacketSendMode.ReliableImmediate);
+            }
+            else
+            {
+                PacketSender.SendToAllClients(packet, PacketSendMode.ReliableImmediate);
+            }
+        }
+    }
+}

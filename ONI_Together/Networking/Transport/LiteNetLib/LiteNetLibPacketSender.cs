@@ -35,6 +35,35 @@ namespace ONI_Together.Networking.Transport.Lan
             return SendChunkedIfNeeded(peer, bytes, packet, sendType, SendRaw);
         }
 
+        public override bool SendRawBytes(object conn, byte[] bytes, PacketSendMode sendType = PacketSendMode.Reliable)
+        {
+            if (conn is not NetPeer peer || peer.ConnectionState != ConnectionState.Connected)
+                return false;
+
+            return SendRawChunkedIfNeeded(peer, bytes, sendType, SendRawPayload);
+        }
+
+        private bool SendRawPayload(object conn, byte[] bytes, PacketSendMode sendType)
+        {
+            if (conn is not NetPeer peer || peer.ConnectionState != ConnectionState.Connected)
+                return false;
+
+            DeliveryMethod deliveryMethod = (sendType & PacketSendMode.Reliable) != 0 && (sendType & PacketSendMode.NoDelay) == 0
+                ? DeliveryMethod.ReliableOrdered
+                : DeliveryMethod.Unreliable;
+            byte channel = (sendType & PacketSendMode.Priority) != 0 ? PriorityChannel : DefaultChannel;
+            try
+            {
+                peer.Send(bytes, channel, deliveryMethod);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                DebugConsole.LogError($"[LiteNetLibPacketSender] Failed to send raw replay bytes ({bytes.Length} bytes): " + ex.Message);
+                return false;
+            }
+        }
+
         private bool SendRaw(object conn, byte[] bytes, IPacket packet, PacketSendMode sendType)
         {
             if (conn is not NetPeer peer)

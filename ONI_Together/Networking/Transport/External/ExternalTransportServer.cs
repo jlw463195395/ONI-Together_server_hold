@@ -3,8 +3,10 @@ using ONI_Together.Misc;
 using ONI_Together.Networking.OxySync.Components;
 using ONI_Together.Networking.Packets.Architecture;
 using ONI_Together.Networking.Transfer;
+using ONI_Together.ServerMode;
 using Shared;
 using Shared.Profiling;
+using Shared.Time;
 using System;
 using System.Collections.Generic;
 using UnityEngine;
@@ -35,17 +37,17 @@ namespace ONI_Together.Networking.Transport.External
         private string _lastReportedError = string.Empty;
         private bool _stopping;
 
-        private const float LOADING_CLIENT_TIMEOUT_SECONDS = 180f;
+        private static double LoadingClientTimeoutSeconds => DedicatedServerConfig.Current.LoadingClientTimeoutSeconds;
 
         private struct LoadingClientEntry
         {
             public ulong ClientId;
             public string PlayerName;
-            public float MarkedAt;
+            public double MarkedAt;
         }
 
         private readonly List<LoadingClientEntry> _loadingClients = new();
-        private float _lastLoadingPruneTime;
+        private double _lastLoadingPruneTime;
 
         public Dictionary<string, string> Settings { get; set; } = new();
 
@@ -204,8 +206,8 @@ namespace ONI_Together.Networking.Transport.External
             ReportErrorIfChanged();
             ReconcilePlayers(initial: false);
 
-            float now = Time.realtimeSinceStartup;
-            if (now - _lastLoadingPruneTime >= 1f)
+            double now = MonotonicClock.Seconds;
+            if (now - _lastLoadingPruneTime >= 1.0)
             {
                 _lastLoadingPruneTime = now;
                 PruneExpiredLoadingClients(now, notifyReadyManager: true);
@@ -218,7 +220,7 @@ namespace ONI_Together.Networking.Transport.External
                 ? playerName
                 : (MultiplayerSession.ConnectedPlayers.TryGetValue(clientId, out var p) ? p.PlayerName : $"Player {clientId}");
 
-            float now = Time.realtimeSinceStartup;
+            double now = MonotonicClock.Seconds;
             for (int i = 0; i < _loadingClients.Count; i++)
             {
                 if (_loadingClients[i].ClientId == clientId ||
@@ -268,13 +270,13 @@ namespace ONI_Together.Networking.Transport.External
 
         public override bool HasPendingLoadingClients()
         {
-            PruneExpiredLoadingClients(Time.realtimeSinceStartup, notifyReadyManager: false);
+            PruneExpiredLoadingClients(MonotonicClock.Seconds, notifyReadyManager: false);
             return _loadingClients.Count > 0;
         }
 
         public override List<string> GetPendingLoadingClientNames()
         {
-            PruneExpiredLoadingClients(Time.realtimeSinceStartup, notifyReadyManager: false);
+            PruneExpiredLoadingClients(MonotonicClock.Seconds, notifyReadyManager: false);
             var names = new List<string>(_loadingClients.Count);
             foreach (var entry in _loadingClients)
             {
@@ -296,14 +298,15 @@ namespace ONI_Together.Networking.Transport.External
             return false;
         }
 
-        private void PruneExpiredLoadingClients(float now, bool notifyReadyManager)
+        private void PruneExpiredLoadingClients(double now, bool notifyReadyManager)
         {
             bool removedAny = false;
+            double timeoutSeconds = LoadingClientTimeoutSeconds;
             for (int i = _loadingClients.Count - 1; i >= 0; i--)
             {
-                if (now - _loadingClients[i].MarkedAt > LOADING_CLIENT_TIMEOUT_SECONDS)
+                if (now - _loadingClients[i].MarkedAt > timeoutSeconds)
                 {
-                    DebugConsole.LogWarning($"[Transport-API] '{_provider.Id}' timed out waiting for loading client '{_loadingClients[i].PlayerName}' to reconnect.");
+                    DebugConsole.LogWarning($"[Transport-API] '{_provider.Id}' timed out waiting for loading client '{_loadingClients[i].PlayerName}' to reconnect ({timeoutSeconds:F0}s).");
                     _loadingClients.RemoveAt(i);
                     removedAny = true;
                 }

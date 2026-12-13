@@ -1,7 +1,13 @@
+using System.Collections.Generic;
 using KSerialization;
+using ONI_Together.DebugTools;
 using ONI_Together.Patches;
+using ONI_Together.ServerMode;
+using ONI_Together.SharedUniverse;
 using Shared.OxySync;
 using Shared.OxySync.Attributes;
+using Shared.ServerMode;
+using Shared.SharedUniverse;
 using Shared.Time;
 using UnityEngine;
 
@@ -21,10 +27,153 @@ namespace ONI_Together.Networking.OxySync.Components
 
         public static GameSpeedSyncer? Instance { get; private set; }
 
+        public static SpeedGovernanceModel Governance { get; } = new SpeedGovernanceModel();
+
+        public static SpeedGovernanceDecision LastDecision { get; private set; }
+
+        private static readonly Dictionary<ulong, double> LastClampNoticeByPeer = new Dictionary<ulong, double>();
+        private const double ClampNoticeCooldownSeconds = 5.0;
+
         private SpeedState _currentState;
         private double _lastForceSyncTime;
         private int _lastPlayerCount;
         private const double FORCE_SYNC_INTERVAL = 2.0;
+
+        public static void ResetGovernance()
+        {
+            Governance.Reset();
+            LastClampNoticeByPeer.Clear();
+            var cfg = DedicatedServerConfig.Current;
+            Governance.Policy = cfg.ResolvedSpeedPolicy;
+            Governance.LockedSpeed = cfg.LockedSpeed;
+            LastDecision = default;
+        }
+
+        public static void OnPlayerDisconnected(string playerKey)
+        {
+            if (string.IsNullOrEmpty(playerKey))
+                return;
+            Governance.RemovePlayer(playerKey);
+            if (MultiplayerSession.IsDedicatedServer && MultiplayerSession.IsHostInSession)
+                ReevaluateDedicatedSpeed();
+        }
+
+        public static SpeedGovernanceDecision ReevaluateDedicatedSpeed(ulong notifyRequesterPeerId = 0, int? requestedSpeed = null)
+        {
+            var cfg = DedicatedServerConfig.Current;
+            Governance.Policy = cfg.ResolvedSpeedPolicy;
+            Governance.LockedSpeed = cfg.LockedSpeed;
+
+            var voters = BuildOnlineVoters();
+            var decision = Governance.Evaluate(voters);
+            LastDecision = decision;
+
+            if (!MultiplayerSession.IsDedicatedServer || !MultiplayerSession.IsHostInSession)
+                return decision;
+
+            var screen = SpeedControlScreen.Instance;
+            var inst = Instance;
+            if (screen != null && !screen.IsPaused)
+            {
+                int currentSpeed = screen.GetSpeed();
+                if (currentSpeed != decision.EffectiveSpeed || notifyRequesterPeerId != 0)
+                {
+                    if (inst != null)
+                        inst.ApplyAndBroadcast((SpeedState)decision.EffectiveSpeed);
+                    else
+                    {
+                        SpeedControlScreen_SendSpeedPacketPatch.IsSyncing = true;
+                        try { screen.SetSpeed(decision.EffectiveSpeed); }
+                        finally { SpeedControlScreen_SendSpeedPacketPatch.IsSyncing = false; }
+                    }
+                }
+            }
+
+            if (notifyRequesterPeerId != 0 && requestedSpeed.HasValue && requestedSpeed.Value > decision.EffectiveSpeed)
+            {
+                SendThrottledClampNotice(notifyRequesterPeerId, requestedSpeed.Value, decision);
+            }
+
+            return decision;
+        }
+
+        private static List<SpeedVoter> BuildOnlineVoters()
+        {
+            var voters = new List<SpeedVoter>();
+            ulong hostId = MultiplayerSession.HostUserID;
+            var timeline = WorldTimelineState.Instance;
+            bool perWorld = WorldTimelineService.IsPerWorldPauseActive && timeline != null;
+
+            foreach (var kv in MultiplayerSession.ConnectedPlayers)
+            {
+                ulong id = kv.Key;
+                var player = kv.Value;
+                if (id == hostId || player == null || player.Connection == null)
+                    continue;
+                if (player.readyState != States.ClientReadyState.Ready)
+                    continue;
+                if (!PlayerIdentityService.TryGetPlayerKey(id, out string key) || string.IsNullOrEmpty(key))
+                    continue;
+
+                string name = !string.IsNullOrWhiteSpace(player.PlayerName) ? player.PlayerName : PerPlayerOwnership.NameOf(key);
+                var owned = WorldTimelineService.GetOwnedWorldIds(key);
+                bool hasAnyOwned = owned.Count > 0;
+                bool hasRunningOwned = false;
+                if (hasAnyOwned)
+                {
+                    if (!perWorld)
+                    {
+                        hasRunningOwned = true;
+                    }
+                    else
+                    {
+                        for (int i = 0; i < owned.Count; i++)
+                        {
+                            if (!timeline!.Model.IsWorldPaused(owned[i]))
+                            {
+                                hasRunningOwned = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                voters.Add(new SpeedVoter(key, name, hasRunningOwned, hasAnyOwned));
+            }
+
+            voters.Sort((a, b) => string.CompareOrdinal(a.PlayerKey, b.PlayerKey));
+            return voters;
+        }
+
+        private static void SendThrottledClampNotice(ulong peerId, int requestedSpeed, SpeedGovernanceDecision decision)
+        {
+            double now = MonotonicClock.Seconds;
+            if (LastClampNoticeByPeer.TryGetValue(peerId, out double lastAt) && now - lastAt < ClampNoticeCooldownSeconds)
+                return;
+            if (LastClampNoticeByPeer.Count > 64)
+                LastClampNoticeByPeer.Clear();
+            LastClampNoticeByPeer[peerId] = now;
+
+            string msg;
+            if (decision.IsOpOverride)
+            {
+                msg = $"当前服务器速度已由管理员锁定在 {decision.EffectiveSpeed + 1}x（你的期望速度 {requestedSpeed + 1}x 已记录）。";
+            }
+            else if (decision.Policy == DedicatedSpeedPolicy.Locked)
+            {
+                msg = $"当前服务器配置为固定 {decision.EffectiveSpeed + 1}x 速度。";
+            }
+            else if (!string.IsNullOrEmpty(decision.LimitingPlayerName))
+            {
+                msg = $"当前由 {decision.LimitingPlayerName} 限制在 {decision.EffectiveSpeed + 1}x 速度（你的期望速度 {requestedSpeed + 1}x 已记录，对方提速或暂停后将自动恢复）。";
+            }
+            else
+            {
+                msg = $"当前服务器有效速度为 {decision.EffectiveSpeed + 1}x。";
+            }
+
+            WorldTimelineService.SendToast(peerId, msg);
+        }
 
         public override void OnSpawn()
         {
@@ -59,18 +208,46 @@ namespace ONI_Together.Networking.OxySync.Components
         private void CmdSetSpeed(int speed)
         {
             var reqState = (SpeedState)speed;
+            ulong rxPeer = ONI_Together.DebugTools.NetStats.CurrentRxPeer;
             if (ONI_Together.SharedUniverse.WorldTimelineService.IsPerWorldPauseActive
                 && SpeedControlScreen.Instance != null
                 && SpeedControlScreen.Instance.IsPaused
                 && !ONI_Together.SharedUniverse.WorldTimelineService.AutoGlobalPauseFromAllWorlds
                 && reqState != SpeedState.Paused
-                && ONI_Together.DebugTools.NetStats.CurrentRxPeer != 0
-                && ONI_Together.DebugTools.NetStats.CurrentRxPeer != MultiplayerSession.HostUserID)
+                && rxPeer != 0
+                && rxPeer != MultiplayerSession.HostUserID)
             {
-                ONI_Together.SharedUniverse.WorldTimelineService.SendToast(ONI_Together.DebugTools.NetStats.CurrentRxPeer, "当前为全服暂停状态，仅房主可恢复全服运行。");
+                ONI_Together.SharedUniverse.WorldTimelineService.SendToast(rxPeer, "当前为全服暂停状态，仅房主可恢复全服运行。");
                 CallClientRpc(nameof(RpcApplySpeed), (int)SpeedState.Paused);
                 return;
             }
+
+            if (MultiplayerSession.IsDedicatedServer && rxPeer != 0 && rxPeer != MultiplayerSession.HostUserID)
+            {
+                if (reqState == SpeedState.Paused)
+                {
+                    if (WorldTimelineService.IsPerWorldPauseActive)
+                    {
+                        WorldTimelineService.SendToast(rxPeer, "专服分星暂停模式下，请按空格暂停你自己的星球。");
+                        int cur = SpeedControlScreen.Instance != null && SpeedControlScreen.Instance.IsPaused
+                            ? (int)SpeedState.Paused
+                            : (SpeedControlScreen.Instance != null ? SpeedControlScreen.Instance.GetSpeed() : 0);
+                        CallClientRpc(nameof(RpcApplySpeed), cur);
+                        return;
+                    }
+                }
+                else
+                {
+                    if (PlayerIdentityService.TryGetPlayerKey(rxPeer, out string playerKey) && !string.IsNullOrEmpty(playerKey))
+                    {
+                        int clamped = SpeedGovernanceModel.ClampSpeed((int)reqState);
+                        Governance.SetPlayerDesiredSpeed(playerKey, clamped);
+                        ReevaluateDedicatedSpeed(notifyRequesterPeerId: rxPeer, requestedSpeed: clamped);
+                        return;
+                    }
+                }
+            }
+
             ApplyAndBroadcast(reqState);
         }
 
@@ -84,7 +261,10 @@ namespace ONI_Together.Networking.OxySync.Components
                 if (state == SpeedState.Paused)
                 {
                     if (!SpeedControlScreen.Instance.IsPaused)
-                        SpeedControlScreen.Instance.TogglePause();
+                    {
+                        using (DedicatedPauseGuard.AuthorizedScope())
+                            SpeedControlScreen.Instance.TogglePause();
+                    }
                 }
                 else
                 {

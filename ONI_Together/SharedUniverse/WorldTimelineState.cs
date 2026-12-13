@@ -125,6 +125,7 @@ namespace ONI_Together.SharedUniverse
 					WorldTimelineUi.Ensure();
 				if (MultiplayerSession.IsHostInSession)
 				{
+					WorldTimelineService.EnsureDedicatedColdBootApplied(Model);
 					WorldTimelineService.SyncAutoGlobalPauseWhenAllWorldsFrozen(Model);
 					BroadcastNow();
 				}
@@ -167,6 +168,7 @@ namespace ONI_Together.SharedUniverse
 			WorldTimelineService.SyncNativeConduitFreezeState();
 			if (MultiplayerSession.IsHostInSession)
 			{
+				WorldTimelineService.EnsureDedicatedColdBootApplied(Model);
 				WorldTimelineService.SyncAutoGlobalPauseWhenAllWorldsFrozen(Model);
 				BroadcastNow();
 			}
@@ -298,7 +300,11 @@ namespace ONI_Together.SharedUniverse
 					WorldTimelineService.RebuildFastLookupFromModel(state.Model, true);
 					WorldTimelineService.SyncNativeConduitFreezeState();
 					state.MarkDirty();
+					if (MultiplayerSession.IsDedicatedServer)
+						WorldTimelineService.SendToast(connectionId, "你的星球当前处于暂停保护状态，按空格键即可恢复运行。");
 				}
+				WorldTimelineService.SyncAutoGlobalPauseWhenAllWorldsFrozen(state.Model);
+				ONI_Together.Networking.OxySync.Components.GameSpeedSyncer.ReevaluateDedicatedSpeed();
 			}
 
 			double now = GameClock.Instance != null ? GameClock.Instance.GetTime() : 0.0;

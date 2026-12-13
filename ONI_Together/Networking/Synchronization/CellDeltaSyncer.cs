@@ -129,6 +129,19 @@ namespace ONI_Together.Networking.Synchronization
             }
         }
 
+        /// <summary>Hot-join / targeted resync helper: wakes viewport &amp; resync scheduling for one client immediately.</summary>
+        internal static void ForceViewportCatchUpForPlayer(ulong playerId)
+        {
+            if (!MultiplayerSession.IsHost)
+                return;
+            _nextTick = 0.0;
+            if (Clients.TryGetValue(playerId, out var client) && client != null)
+            {
+                client.Scheduler?.InvalidateView();
+                client.Resync?.Planner.InvalidateMap();
+            }
+        }
+
         /// <summary>The legacy scan is active: drop the per-player shadows (a later switch back starts fresh).</summary>
         public static void Release()
         {

@@ -250,6 +250,14 @@ namespace ONI_Together.Networking
 			}
 			else
 			{
+				// During Zero-Pause Hot-Join, do not cover live playing teammates' screens with a blocking waiting overlay.
+				if (MultiplayerSession.IsDedicatedServer
+					&& !ONI_Together.ServerMode.MultiplayerPauseHold.HasTransientOperationalHold
+					&& ONI_Together.ServerMode.JoinReplayManager.AreAllPendingLoadingClientsHotJoin())
+				{
+					return;
+				}
+
 				if (MultiplayerSession.IsHost && MultiplayerOverlay.IsOpen)
 					ReadyManager.RefreshScreen();
 

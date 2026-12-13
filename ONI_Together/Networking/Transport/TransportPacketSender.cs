@@ -86,6 +86,48 @@ namespace ONI_Together.Networking.Transport
         public virtual bool SendSerializedPacket(object conn, IPacket packet, byte[] bytes, PacketSendMode sendType = PacketSendMode.ReliableImmediate)
             => SendPacket(conn, packet, sendType);
 
+        /// <summary>
+        /// Sends already-framed <c>[int32 packetId][body]</c> bytes directly over the transport
+        /// (used for ordered hot-join replay delivery without adding any new protocol packet type).
+        /// </summary>
+        public virtual bool SendRawBytes(object conn, byte[] bytes, PacketSendMode sendType = PacketSendMode.Reliable)
+            => false;
+
+        protected bool SendRawChunkedIfNeeded(object conn, byte[] bytes, PacketSendMode sendType, Func<object, byte[], PacketSendMode, bool> sendRaw)
+        {
+            if (bytes == null || bytes.Length == 0)
+                return false;
+
+            if (bytes.Length <= MAX_PAYLOAD_BYTES)
+                return sendRaw(conn, bytes, sendType);
+
+            int chunkDataSize = MAX_PAYLOAD_BYTES - 20;
+            int totalChunks = (bytes.Length + chunkDataSize - 1) / chunkDataSize;
+            int sequenceId = ChunkedPacket.GetNextSequenceId();
+
+            for (int i = 0; i < totalChunks; i++)
+            {
+                int offset = i * chunkDataSize;
+                int length = Math.Min(chunkDataSize, bytes.Length - offset);
+                byte[] chunkData = new byte[length];
+                Array.Copy(bytes, offset, chunkData, 0, length);
+
+                var chunk = new ChunkedPacket
+                {
+                    SequenceId = sequenceId,
+                    ChunkIndex = i,
+                    TotalChunks = totalChunks,
+                    ChunkData = chunkData
+                };
+
+                byte[] chunkBytes = PacketSender.SerializePacketForSending(chunk);
+                if (!sendRaw(conn, chunkBytes, sendType))
+                    return false;
+                DebugTools.NetStats.RecordSentFragment(chunkBytes.Length);
+            }
+            return true;
+        }
+
         private const int MAX_PAYLOAD_BYTES = 1000;
 
         /// <summary>
