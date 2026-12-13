@@ -1,0 +1,403 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using ONI_Together.Networking;
+using ONI_Together.Networking.Components;
+using ONI_Together.Networking.OxySync.Components;
+using ONI_Together.Networking.Packets.World;
+using ONI_Together.Rockets;
+using ONI_Together.SharedUniverse;
+using Shared.Sync;
+using UnityEngine;
+
+namespace ONI_Together.DebugTools
+{
+	/// <summary>
+	/// TestHarness-only live verification probes for Protocol 30 state synchronization.
+	/// Inactive unless ONI_TOGETHER_TEST_DIR is set.
+	/// </summary>
+	internal static class Protocol30Harness
+	{
+		internal static string Execute(string[] a)
+		{
+			if (a.Length < 2)
+				return "usage: p30 <op|plants|reconstruct_find|reconstruct|reconstruct_complete|reconstruct_status|farmdecon|workables|suits|dehydrated|rockethep|progress>";
+
+			string sub = a[1].ToLowerInvariant();
+			switch (sub)
+			{
+				case "op":
+					return InspectOperational();
+				case "plants":
+					return InspectPlants();
+				case "reconstruct_find":
+					return FindReconstructable();
+				case "reconstruct":
+					return RequestReconstruct(a);
+				case "reconstruct_complete":
+					return CompleteReconstruct(a);
+				case "reconstruct_status":
+					return ReconstructStatus(a);
+				case "farmdecon":
+					return FindOrRunFarmDecon(a);
+				case "workables":
+					return InspectOrExerciseWorkables(a);
+				case "suits":
+					return InspectOrSpawnSuits(a);
+				case "dehydrated":
+					return InspectOrSpawnDehydrated(a);
+				case "rockethep":
+					return InspectRocketSyncers();
+				case "progress":
+					return InspectProgress(a);
+				case "instantbuild":
+					DebugHandler.InstantBuildMode = a.Length >= 3 && a[2] == "on";
+					return $"instantbuild={DebugHandler.InstantBuildMode}";
+				case "logic_toggle":
+					return ToggleOrInspectLogic(a);
+				default:
+					return $"unknown p30 subcommand: {sub}";
+			}
+		}
+
+		private static string InspectOperational()
+		{
+			int elecTotal = 0, elecOp = 0, elecPow = 0, nonElecTotal = 0, nonElecOp = 0;
+			int hash = 17;
+			var items = new List<(int netId, bool elec, bool op, bool func, bool act, bool pow)>();
+
+			foreach (var op in UnityEngine.Object.FindObjectsByType<Operational>(FindObjectsInactive.Exclude, FindObjectsSortMode.None))
+			{
+				if (op == null || op.gameObject == null) continue;
+				var nid = op.gameObject.GetExistingNetIdentity();
+				if (nid == null || nid.NetId == 0) continue;
+				bool elec = op.GetComponent<EnergyConsumer>() != null;
+				bool pow = elec && op.GetFlag(EnergyConsumer.PoweredFlag);
+				items.Add((nid.NetId, elec, op.IsOperational, op.IsFunctional, op.IsActive, pow));
+			}
+
+			items.Sort((x, y) => x.netId.CompareTo(y.netId));
+			foreach (var it in items)
+			{
+				if (it.elec)
+				{
+					elecTotal++;
+					if (it.op) elecOp++;
+					if (it.pow) elecPow++;
+				}
+				else
+				{
+					nonElecTotal++;
+					if (it.op) nonElecOp++;
+				}
+				unchecked
+				{
+					hash = hash * 31 + it.netId;
+					hash = hash * 31 + ((it.elec ? 16 : 0) | (it.op ? 8 : 0) | (it.func ? 4 : 0) | (it.act ? 2 : 0) | (it.pow ? 1 : 0));
+				}
+			}
+
+			return $"elec={elecTotal}/{elecOp}/{elecPow} nonElec={nonElecTotal}/{nonElecOp} total={items.Count} hash={hash:X8}";
+		}
+
+		private static string InspectPlants()
+		{
+			int total = 0, wilting = 0, withMask = 0;
+			int hash = 17;
+			var items = new List<(int netId, bool wilt, int mask)>();
+
+			foreach (var wc in UnityEngine.Object.FindObjectsByType<WiltCondition>(FindObjectsInactive.Exclude, FindObjectsSortMode.None))
+			{
+				if (wc == null || wc.gameObject == null) continue;
+				var nid = wc.gameObject.GetExistingNetIdentity();
+				if (nid == null || nid.NetId == 0) continue;
+				bool w = wc.IsWilting();
+				int mask = WiltConditionMask.Encode(wc.WiltConditions);
+				items.Add((nid.NetId, w, mask));
+			}
+
+			items.Sort((x, y) => x.netId.CompareTo(y.netId));
+			var samples = new List<string>();
+			foreach (var it in items)
+			{
+				total++;
+				if (it.wilt) wilting++;
+				if (it.mask != WiltConditionMask.AllHealthyMask) withMask++;
+				if (it.wilt && samples.Count < 4)
+					samples.Add($"{it.netId}:m{it.mask:X}");
+				unchecked
+				{
+					hash = hash * 31 + it.netId;
+					hash = hash * 31 + (it.wilt ? 1 : 0);
+					hash = hash * 31 + it.mask;
+				}
+			}
+
+			return $"total={total} wilting={wilting} withMask={withMask} hash={hash:X8} sample=[{string.Join(",", samples)}]";
+		}
+
+		private static GameObject FindReconstructableAt(int cell)
+		{
+			if (!Grid.IsValidCell(cell)) return null;
+			var a = Grid.Objects[cell, (int)ObjectLayer.FoundationTile];
+			if (a != null && a.GetComponent<Reconstructable>() != null) return a;
+			var b = Grid.Objects[cell, (int)ObjectLayer.Building];
+			if (b != null && b.GetComponent<Reconstructable>() != null) return b;
+			return null;
+		}
+
+		private static string FindReconstructable()
+		{
+			foreach (var rec in UnityEngine.Object.FindObjectsByType<Reconstructable>(FindObjectsInactive.Exclude, FindObjectsSortMode.None))
+			{
+				if (rec == null || !rec.AllowReconstruct || rec.ReconstructRequested) continue;
+				var b = rec.GetComponent<BuildingComplete>();
+				if (b == null || b.Def == null) continue;
+				if (b.Def.PrefabID != "Tile" && b.Def.PrefabID != "InsulationTile" && b.Def.PrefabID != "Ladder") continue;
+				int cell = Grid.PosToCell(rec.gameObject);
+				if (!Grid.IsValidCell(cell)) continue;
+				var pe = rec.GetComponent<PrimaryElement>();
+				var nid = rec.gameObject.GetExistingNetIdentity();
+				return $"cell={cell} prefab={b.Def.PrefabID} elem={pe?.ElementID} netId={nid?.NetId ?? 0}";
+			}
+			return "none";
+		}
+
+		private static string RequestReconstruct(string[] a)
+		{
+			if (a.Length < 4) return "usage: p30 reconstruct CELL ELEMENT";
+			int cell = int.Parse(a[2], CultureInfo.InvariantCulture);
+			var go = FindReconstructableAt(cell);
+			var rec = go != null ? go.GetComponent<Reconstructable>() : null;
+			if (rec == null) return $"no reconstructable at {cell}";
+			rec.RequestReconstruct(TagManager.Create(a[3]));
+			return $"requested={rec.ReconstructRequested} elem={a[3]} cell={cell}";
+		}
+
+		private static string CompleteReconstruct(string[] a)
+		{
+			if (a.Length < 3) return "usage: p30 reconstruct_complete CELL";
+			int cell = int.Parse(a[2], CultureInfo.InvariantCulture);
+			var go = FindReconstructableAt(cell);
+			var decon = go != null ? go.GetComponent<Deconstructable>() : null;
+			if (decon == null) return $"no deconstructable at {cell}";
+			// Invoke OnCompleteWork on host to execute real Reconstructable.TryCommenceReconstruct() + next-tick BuildPacket!
+			var m = HarmonyLib.AccessTools.Method(typeof(Deconstructable), "OnCompleteWork", new[] { typeof(WorkerBase) });
+			m?.Invoke(decon, new object[] { null });
+			return $"completed cell={cell}";
+		}
+
+		private static string ReconstructStatus(string[] a)
+		{
+			if (a.Length < 3) return "usage: p30 reconstruct_status CELL";
+			int cell = int.Parse(a[2], CultureInfo.InvariantCulture);
+			var recGo = FindReconstructableAt(cell);
+			var rec = recGo != null ? recGo.GetComponent<Reconstructable>() : null;
+			GameObject site = null;
+			foreach (var layer in new[] { ObjectLayer.FoundationTile, ObjectLayer.Building, ObjectLayer.ReplacementTile })
+			{
+				var cand = Grid.Objects[cell, (int)layer];
+				if (cand != null && cand.GetComponent<Constructable>() != null)
+				{
+					site = cand;
+					break;
+				}
+			}
+			var siteNid = site != null ? site.GetExistingNetIdentity() : null;
+			return $"cell={cell} hasRec={rec != null} req={rec?.ReconstructRequested ?? false} hasSite={site != null} sitePrefab={site?.PrefabID().Name ?? "none"} siteNetId={siteNid?.NetId ?? 0}";
+		}
+
+		private static string FindOrRunFarmDecon(string[] a)
+		{
+			if (a.Length >= 3 && a[2] == "find")
+			{
+				foreach (var plot in UnityEngine.Object.FindObjectsByType<PlantablePlot>(FindObjectsInactive.Exclude, FindObjectsSortMode.None))
+				{
+					if (plot == null || plot.Occupant == null) continue;
+					if (plot.GetComponent<Deconstructable>() == null) continue;
+					int cell = Grid.PosToCell(plot.gameObject);
+					var plotNid = plot.gameObject.GetExistingNetIdentity();
+					var occNid = plot.Occupant.GetExistingNetIdentity();
+					return $"cell={cell} plot={plot.PrefabID().Name} plotNetId={plotNid?.NetId ?? 0} occ={plot.Occupant.PrefabID().Name} occNetId={occNid?.NetId ?? 0}";
+				}
+				return "none";
+			}
+			if (a.Length >= 4 && a[2] == "complete")
+			{
+				int cell = int.Parse(a[3], CultureInfo.InvariantCulture);
+				var go = Grid.Objects[cell, (int)ObjectLayer.FoundationTile] ?? Grid.Objects[cell, (int)ObjectLayer.Building];
+				var decon = go != null ? go.GetComponent<Deconstructable>() : null;
+				if (decon == null) return $"no deconstructable at {cell}";
+				var m = HarmonyLib.AccessTools.Method(typeof(Deconstructable), "OnCompleteWork", new[] { typeof(WorkerBase) });
+				m?.Invoke(decon, new object[] { null });
+				return $"farm_deconstructed cell={cell}";
+			}
+			if (a.Length >= 4 && a[2] == "check")
+			{
+				int cell = int.Parse(a[3], CultureInfo.InvariantCulture);
+				var go = Grid.Objects[cell, (int)ObjectLayer.FoundationTile] ?? Grid.Objects[cell, (int)ObjectLayer.Building];
+				var plot = go != null ? go.GetComponent<PlantablePlot>() : null;
+				int plantAbove = Grid.CellAbove(cell);
+				var plantAt = Grid.IsValidCell(plantAbove) ? Grid.Objects[plantAbove, (int)ObjectLayer.Building] : null;
+				return $"cell={cell} hasPlot={plot != null} occ={plot?.Occupant != null} above={plantAt?.PrefabID().Name ?? "none"}";
+			}
+			return "usage: p30 farmdecon <find|complete CELL|check CELL>";
+		}
+
+		private static string InspectOrExerciseWorkables(string[] a)
+		{
+			if (a.Length >= 3 && a[2] == "exercise")
+			{
+				// Build or find Disinfectable, DropAllWorkable, Artable, Gantry, ObjectDispenser, LogicWattageSensor, EmptySolidConduitWorkable
+				int triggered = 0;
+				var notes = new List<string>();
+
+				// 1. Disinfectable: mark then complete on a BuildingComplete
+				var dis = UnityEngine.Object.FindObjectsByType<Disinfectable>(FindObjectsInactive.Exclude, FindObjectsSortMode.None).FirstOrDefault();
+				if (dis != null)
+				{
+					dis.MarkForDisinfect(force: true);
+					var m = HarmonyLib.AccessTools.Method(typeof(Disinfectable), "OnCompleteWork", new[] { typeof(WorkerBase) });
+					m?.Invoke(dis, new object[] { null });
+					triggered++;
+					notes.Add($"dis={dis.GetExistingNetIdentity()?.NetId ?? 0}");
+				}
+
+				// 2. DropAllWorkable: trigger DropAll then complete on first found
+				var drop = UnityEngine.Object.FindObjectsByType<DropAllWorkable>(FindObjectsInactive.Exclude, FindObjectsSortMode.None).FirstOrDefault();
+				if (drop != null)
+				{
+					var m = HarmonyLib.AccessTools.Method(typeof(DropAllWorkable), "OnCompleteWork", new[] { typeof(WorkerBase) });
+					m?.Invoke(drop, new object[] { null });
+					triggered++;
+					notes.Add($"drop={drop.GetExistingNetIdentity()?.NetId ?? 0}");
+				}
+
+				// 3. Artable: spawn a Sculpture if none exists, then SetStage
+				var art = UnityEngine.Object.FindObjectsByType<Artable>(FindObjectsInactive.Exclude, FindObjectsSortMode.None).FirstOrDefault();
+				if (art != null)
+				{
+					string stageId = art.CurrentStage ?? "Average";
+					art.SetStage(stageId, skip_effect: true);
+					triggered++;
+					notes.Add($"art={art.GetExistingNetIdentity()?.NetId ?? 0}:{stageId}");
+				}
+
+				// 4. EmptySolidConduitWorkable: mark then cancel on first found
+				var esc = UnityEngine.Object.FindObjectsByType<EmptySolidConduitWorkable>(FindObjectsInactive.Exclude, FindObjectsSortMode.None).FirstOrDefault();
+				if (esc != null)
+				{
+					esc.MarkForEmptying();
+					triggered++;
+					notes.Add($"esc={esc.GetExistingNetIdentity()?.NetId ?? 0}");
+				}
+
+				return $"triggered={triggered} [{string.Join(",", notes)}]";
+			}
+
+			int disCnt = UnityEngine.Object.FindObjectsByType<Disinfectable>(FindObjectsInactive.Exclude, FindObjectsSortMode.None).Length;
+			int dropCnt = UnityEngine.Object.FindObjectsByType<DropAllWorkable>(FindObjectsInactive.Exclude, FindObjectsSortMode.None).Length;
+			int artCnt = UnityEngine.Object.FindObjectsByType<Artable>(FindObjectsInactive.Exclude, FindObjectsSortMode.None).Length;
+			int escCnt = UnityEngine.Object.FindObjectsByType<EmptySolidConduitWorkable>(FindObjectsInactive.Exclude, FindObjectsSortMode.None).Length;
+			int gantryCnt = UnityEngine.Object.FindObjectsByType<Gantry>(FindObjectsInactive.Exclude, FindObjectsSortMode.None).Length;
+			int dispCnt = UnityEngine.Object.FindObjectsByType<ObjectDispenser>(FindObjectsInactive.Exclude, FindObjectsSortMode.None).Length;
+			int wattCnt = UnityEngine.Object.FindObjectsByType<LogicWattageSensor>(FindObjectsInactive.Exclude, FindObjectsSortMode.None).Length;
+			return $"dis={disCnt} drop={dropCnt} art={artCnt} esc={escCnt} gantry={gantryCnt} disp={dispCnt} watt={wattCnt}";
+		}
+
+		private static string InspectOrSpawnSuits(string[] a)
+		{
+			if (a.Length >= 4 && a[2] == "spawn")
+			{
+				int cell = int.Parse(a[3], CultureInfo.InvariantCulture);
+				var prefab = Assets.TryGetPrefab(new Tag("Atmo_Suit"));
+				if (prefab == null) return "no Atmo_Suit prefab";
+				var go = Util.KInstantiate(prefab, Grid.CellToPosCCC(cell, Grid.SceneLayer.Ore));
+				go.SetActive(true);
+				if (go.TryGetComponent<SuitTank>(out var tank) && tank != null)
+				{
+					tank.storage?.AddGasChunk(SimHashes.Oxygen, 37.5f, 293.15f, byte.MaxValue, 0, keep_zero_mass: false, do_disease_transfer: false);
+				}
+				var nid = go.GetExistingNetIdentity();
+				return $"spawned Atmo_Suit netId={nid?.NetId ?? 0} o2={go.GetComponent<SuitTank>()?.GetTankAmount() ?? 0f:F2}";
+			}
+
+			var tanks = UnityEngine.Object.FindObjectsByType<SuitTank>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);
+			var parts = new List<string>();
+			foreach (var t in tanks.OrderBy(x => x.gameObject.GetExistingNetIdentity()?.NetId ?? 0))
+			{
+				int nid = t.gameObject.GetExistingNetIdentity()?.NetId ?? 0;
+				float o2 = t.GetTankAmount();
+				var dur = t.GetComponent<Durability>();
+				float d = dur != null ? dur.GetDurability() : -1f;
+				parts.Add($"{nid}:{o2:F1}:{d:F2}");
+			}
+			return $"count={tanks.Length} suits=[{string.Join(",", parts)}]";
+		}
+
+		private static string InspectOrSpawnDehydrated(string[] a)
+		{
+			if (a.Length >= 4 && a[2] == "spawn")
+			{
+				int cell = int.Parse(a[3], CultureInfo.InvariantCulture);
+				var prefab = Assets.TryGetPrefab(DehydratedFoodPackageConfig.ID);
+				if (prefab == null) return "no DehydratedFoodPackage prefab";
+				var go = Util.KInstantiate(prefab, Grid.CellToPosCCC(cell, Grid.SceneLayer.Ore));
+				go.SetActive(true);
+				var pkg = go.GetComponent<DehydratedFoodPackage>();
+				var nid = go.GetExistingNetIdentity();
+				return $"spawned DehydratedFoodPackage netId={nid?.NetId ?? 0} innerItems={pkg?.storage?.items?.Count ?? -1}";
+			}
+
+			var pkgs = UnityEngine.Object.FindObjectsByType<DehydratedFoodPackage>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);
+			var parts = new List<string>();
+			foreach (var p in pkgs.OrderBy(x => x.gameObject.GetExistingNetIdentity()?.NetId ?? 0))
+			{
+				int nid = p.gameObject.GetExistingNetIdentity()?.NetId ?? 0;
+				int inner = p.storage?.items?.Count ?? -1;
+				parts.Add($"{nid}:inner={inner}");
+			}
+			return $"count={pkgs.Length} pkgs=[{string.Join(",", parts)}]";
+		}
+
+		private static string InspectRocketSyncers()
+		{
+			int mods = UnityEngine.Object.FindObjectsByType<RocketModuleCluster>(FindObjectsInactive.Exclude, FindObjectsSortMode.None).Length;
+			int storageSyncers = UnityEngine.Object.FindObjectsByType<StorageSyncer>(FindObjectsInactive.Exclude, FindObjectsSortMode.None).Length;
+			int hepSyncers = UnityEngine.Object.FindObjectsByType<HighEnergyParticleStorageSyncer>(FindObjectsInactive.Exclude, FindObjectsSortMode.None).Length;
+			int landerSyncers = UnityEngine.Object.FindObjectsByType<LanderDeploySyncer>(FindObjectsInactive.Exclude, FindObjectsSortMode.None).Length;
+			int payloadSyncers = UnityEngine.Object.FindObjectsByType<PayloadSyncer>(FindObjectsInactive.Exclude, FindObjectsSortMode.None).Length;
+			int dupeLanders = UnityEngine.Object.FindObjectsByType<DupeLanderSyncer>(FindObjectsInactive.Exclude, FindObjectsSortMode.None).Length;
+			return $"modules={mods} storageSyncers={storageSyncers} hepSyncers={hepSyncers} landerDeploy={landerSyncers} payload={payloadSyncers} dupeLander={dupeLanders}";
+		}
+
+		private static string InspectProgress(string[] a)
+		{
+			int worldId = a.Length >= 3 ? int.Parse(a[2], CultureInfo.InvariantCulture) : 0;
+			bool paused = WorldTimelineService.IsWorldPaused(worldId);
+			return $"world={worldId} isWorldPaused={paused}";
+		}
+
+		private static string ToggleOrInspectLogic(string[] a)
+		{
+			bool doToggle = a.Length >= 3 && a[2] == "toggle";
+			var parts = new List<string>();
+			foreach (var g in UnityEngine.Object.FindObjectsByType<Gantry>(FindObjectsInactive.Exclude, FindObjectsSortMode.None))
+			{
+				if (doToggle) g.SetState(!g.IsSwitchedOn);
+				parts.Add($"Gantry#{g.GetExistingNetIdentity()?.NetId ?? 0}={g.IsSwitchedOn}");
+			}
+			foreach (var d in UnityEngine.Object.FindObjectsByType<ObjectDispenser>(FindObjectsInactive.Exclude, FindObjectsSortMode.None))
+			{
+				if (doToggle) d.SetState(!d.IsSwitchedOn);
+				parts.Add($"ObjDisp#{d.GetExistingNetIdentity()?.NetId ?? 0}={d.IsSwitchedOn}");
+			}
+			foreach (var w in UnityEngine.Object.FindObjectsByType<LogicWattageSensor>(FindObjectsInactive.Exclude, FindObjectsSortMode.None))
+			{
+				parts.Add($"Watt#{w.GetExistingNetIdentity()?.NetId ?? 0}={w.IsSwitchedOn}:{w.GetWattageUsed():F0}W");
+			}
+			return $"count={parts.Count} [{string.Join(",", parts)}]";
+		}
+	}
+}

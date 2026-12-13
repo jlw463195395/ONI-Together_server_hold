@@ -329,6 +329,8 @@ namespace ONI_Together.DebugTools
 					return ONI_Together.ServerMode.QuickCheckpointService.Command(a, WriteJson);
 				case "worldpause":
 					return ONI_Together.SharedUniverse.WorldTimelineService.Command(a, WriteJson);
+				case "p30":
+					return Protocol30Harness.Execute(a);
 				case "xy":
 				{
 					int cell = ParseCell(a[1]);
