@@ -504,7 +504,8 @@ namespace ONI_Together.Patches.World
 		{
 			private static bool Prefix(ref GameObject __result)
 			{
-				if (!IsClientInSession()) return true;
+				if (!IsClientInSession() || ONI_Together.Rockets.DupeLanderSyncer.ClientReleasing || ONI_Together.Rockets.RocketSeatSyncer.ClientReleasing)
+					return true;
 				__result = null;
 				return false;
 			}
@@ -515,7 +516,8 @@ namespace ONI_Together.Patches.World
 		{
 			private static bool Prefix(ref GameObject __result)
 			{
-				if (!IsClientInSession()) return true;
+				if (!IsClientInSession() || ONI_Together.Rockets.DupeLanderSyncer.ClientReleasing || ONI_Together.Rockets.RocketSeatSyncer.ClientReleasing)
+					return true;
 				__result = null;
 				return false;
 			}

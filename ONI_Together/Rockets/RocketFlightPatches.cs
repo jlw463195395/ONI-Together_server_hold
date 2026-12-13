@@ -453,5 +453,40 @@ namespace ONI_Together.Rockets
 		{
 			public static void Postfix(OxidizerTank __instance) => __instance.gameObject.AddOrGet<StorageSyncer>();
 		}
+
+		[HarmonyPatch(typeof(RoboPilotModule), "OnSpawn")]
+		internal static class RoboPilotModule_OnSpawn_Patch
+		{
+			public static void Postfix(RoboPilotModule __instance)
+			{
+				if (__instance != null && __instance.gameObject != null)
+					__instance.gameObject.AddOrGet<StorageSyncer>();
+			}
+		}
+
+		[HarmonyPatch(typeof(RocketModuleCluster), "OnSpawn")]
+		internal static class RocketModuleCluster_OnSpawn_CompletenessPatch
+		{
+			public static void Postfix(RocketModuleCluster __instance)
+			{
+				if (__instance == null || __instance.gameObject == null)
+					return;
+				var go = __instance.gameObject;
+				if (go.GetDef<ResourceHarvestModule.Def>() != null)
+					go.AddOrGet<StorageSyncer>();
+				if (go.GetDef<JettisonableCargoModule.Def>() != null)
+					go.AddOrGet<LanderDeploySyncer>();
+			}
+		}
+
+		[HarmonyPatch(typeof(BaseModularLaunchpadPortConfig), nameof(BaseModularLaunchpadPortConfig.ConfigureBuildingTemplate))]
+		internal static class BaseModularLaunchpadPortConfig_StorageSync_Patch
+		{
+			public static void Postfix(GameObject go)
+			{
+				if (go != null)
+					go.AddOrGet<StorageSyncer>();
+			}
+		}
 	}
 }

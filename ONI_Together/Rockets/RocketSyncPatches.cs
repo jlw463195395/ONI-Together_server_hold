@@ -300,7 +300,19 @@ namespace ONI_Together.Rockets
 		[HarmonyPatch(typeof(WorldContainer), nameof(WorldContainer.SpacePodAllDupes))]
 		internal static class WorldContainer_SpacePodAllDupes_Patch
 		{
-			public static bool Prefix() => SkipOnClient();
+			public static bool Prefix(WorldContainer __instance, AxialI sourceLocation, SimHashes podElement, out EscapePodHostCapture.State __state)
+			{
+				__state = default;
+				if (!SkipOnClient())
+					return false;
+				__state = EscapePodHostCapture.Begin(__instance, sourceLocation, podElement);
+				return true;
+			}
+
+			public static void Postfix(EscapePodHostCapture.State __state)
+			{
+				EscapePodHostCapture.End(__state);
+			}
 		}
 
 		[HarmonyPatch(typeof(WorldContainer), nameof(WorldContainer.TransferResourcesToParentWorld))]
@@ -312,7 +324,29 @@ namespace ONI_Together.Rockets
 		[HarmonyPatch(typeof(WorldContainer), nameof(WorldContainer.TransferResourcesToDebris))]
 		internal static class WorldContainer_TransferResourcesToDebris_Patch
 		{
-			public static bool Prefix() => SkipOnClient();
+			public static bool Prefix(WorldContainer __instance)
+			{
+				if (!MultiplayerSession.IsClient)
+					return true;
+				if (__instance != null && GameScenePartitioner.Instance != null)
+				{
+					var entries = ListPool<ScenePartitionerEntry, WorldContainer>.Allocate();
+					GameScenePartitioner.Instance.GatherEntries(
+						(int)__instance.minimumBounds.x,
+						(int)__instance.minimumBounds.y,
+						__instance.Width,
+						__instance.Height,
+						GameScenePartitioner.Instance.pickupablesLayer,
+						entries);
+					for (int i = 0; i < entries.Count; i++)
+					{
+						if (entries[i].obj is Pickupable item && item != null && item.gameObject != null)
+							ONI_Together.Misc.Utils.DestroyReplicatedItem(item.gameObject);
+					}
+					entries.Recycle();
+				}
+				return SkipOnClient();
+			}
 		}
 
 		/// <summary>Interior buildings go without the refund spawn on clients (the host's refunds reach them as items).</summary>

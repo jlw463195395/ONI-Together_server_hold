@@ -910,7 +910,34 @@ namespace ONI_Together.Patches.World.SideScreen
 		[HarmonyPatch(typeof(JettisonableCargoModule.StatesInstance), nameof(JettisonableCargoModule.StatesInstance.FinalDeploy))]
 		public static class JettisonableCargoModule_FinalDeploy_ClientBlockPatch
 		{
-			public static bool Prefix() => !MultiplayerSession.IsClient;
+			public static bool Prefix(JettisonableCargoModule.StatesInstance __instance, out GameObject __state)
+			{
+				__state = null;
+				if (MultiplayerSession.IsClient)
+				{
+					return __instance != null
+						&& __instance.gameObject != null
+						&& __instance.gameObject.TryGetComponent<ONI_Together.Rockets.LanderDeploySyncer>(out var syncer)
+						&& syncer.ClientMayDeploy;
+				}
+				if (MultiplayerSession.IsHostInSession && __instance != null && __instance.landerContainer != null)
+				{
+					__state = __instance.landerContainer.FindFirst(__instance.def.landerPrefabID);
+					ONI_Together.Rockets.LanderDeploySyncer.HostDeployStarts();
+				}
+				return true;
+			}
+
+			public static void Postfix(JettisonableCargoModule.StatesInstance __instance, GameObject __state)
+			{
+				if (__state != null && MultiplayerSession.IsHostInSession && __instance != null && __instance.gameObject != null
+					&& __instance.gameObject.TryGetComponent<ONI_Together.Rockets.LanderDeploySyncer>(out var syncer))
+				{
+					syncer.HostDeployed(__instance, __state);
+				}
+			}
+
+			public static void Finalizer() => ONI_Together.Rockets.LanderDeploySyncer.HostDeployEnds();
 		}
 
 		[HarmonyPatch(typeof(OrbitalDeployCargoModule.StatesInstance), nameof(OrbitalDeployCargoModule.StatesInstance.AutoDeploy), MethodType.Setter)]

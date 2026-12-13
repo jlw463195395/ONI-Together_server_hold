@@ -183,6 +183,15 @@ namespace ONI_Together.Networking
 		// - Reconstructable ("Change Material") full sync, StateMachineSyncer periodic drift self-heal (protecting
 		//   NuclearReactorSyncer meltdown.pre -> meltdown.loop), TemperatureSwitchSideScreen, EmptySolidConduitWorkable,
 		//   LightColorMenu, and Hard Sync / Late Join first-frame convergence snapshots.
+		// - Wave 3: Logic sensor anti-fight (keep Sim200ms UI readings, guard auto Switch.SetState/Toggle + Timer/Counter/
+		//   Buffer/Filter/CometDetector + LogicWattageSensor readout + Reliable broadcasts), SuitTankSyncer (O2/Jet/Lead/
+		//   Durability + LeadSuitLocker meter), BuildingMeterVisualSync (MercuryLight/SapTree/UnderwaterVentDrill/DataMiner +
+		//   client storage-backed meter refreshes), AttributeLevels XP/level sync, critter MilkProductionMonitor, Overheatable
+		//   client damage trigger guard, and GridVisibility.Reveal incremental fog sync.
+		// - Wave 4 (ONI_Together/Rockets completeness): EscapePodBatchPacket + DupeLanderSyncer (EscapePod/Pioneer/PodLander),
+		//   PayloadSyncer (RailGunPayload/DebrisPayload), LanderDeploySyncer (Pioneer/Scout JettisonableCargoModule),
+		//   base-game SpacecraftSyncer/RocketSeatSyncer/StarmapSyncer, and global-interest rocket module/launchpad storages
+		//   (HEPFuelTank, ResourceHarvestModule, RoboPilotModule, BaseModularLaunchpadPortConfig).
 		public const int CurrentProtocolVersion = 30;
 
 		private static int? _packetFingerprint;

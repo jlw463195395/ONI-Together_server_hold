@@ -21,6 +21,8 @@ namespace ONI_Together.Networking.OxySync.Components
 
         public override void OnSpawn()
         {
+            if (GetComponent<RocketModuleCluster>() != null)
+                InterestGroup = -1;
             base.OnSpawn();
             _storage = GetComponent<HighEnergyParticleStorage>();
             _spawner = GetComponent<HighEnergyParticleSpawner>();

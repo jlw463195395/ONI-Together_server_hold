@@ -19,6 +19,9 @@ namespace ONI_Together.Patches.ToolPatches.Deconstruct
 			if (ONI_Together.Rockets.RocketAssemblySync.OwnsDestruction(__instance.gameObject))
 				return; // a rocket op removes this module; clients replay the op (the module above moves into this cell)
 
+			if (__instance.TryGetComponent<ONI_Together.Rockets.RocketSeatSyncer>(out var seat))
+				seat.HostDeconstructed();
+
 			int cell = __instance.NaturalBuildingCell();
 			int objectLayer = (int) ObjectLayer.Building;
 			if (__instance.TryGetComponent<Building>(out var building))
