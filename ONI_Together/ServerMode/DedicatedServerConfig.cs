@@ -79,15 +79,14 @@ namespace ONI_Together.ServerMode
 
         /// <summary>
         /// Resolves the dedicated server <c>--run-home</c> root directory
-        /// (falling back to <see cref="Util.RootFolder"/>, then <see cref="SaveLoader.GetSavePrefix"/>).
+        /// (checking OniMoono's <c>DedicatedServerRuntime.RunHome</c>, <c>ONI_DEDICATED_RUN_HOME</c>,
+        /// raw CLI <c>--run-home</c>, then <see cref="Util.RootFolder"/> and <see cref="SaveLoader.GetSavePrefix"/>).
         /// </summary>
         public static string GetRunHomeDirectory()
         {
-            if (!string.IsNullOrWhiteSpace(CachedRunHomeArg))
-            {
-                try { return Path.GetFullPath(CachedRunHomeArg!); }
-                catch { return CachedRunHomeArg!; }
-            }
+            string? explicitRunHome = TryGetExplicitRunHome();
+            if (!string.IsNullOrWhiteSpace(explicitRunHome))
+                return explicitRunHome!;
 
             string rootFolder = TryGetRootFolder();
             if (!string.IsNullOrWhiteSpace(rootFolder))
@@ -100,12 +99,54 @@ namespace ONI_Together.ServerMode
             return Directory.GetCurrentDirectory();
         }
 
+        private static string? TryGetExplicitRunHome()
+        {
+            string? bridgeRunHome = MoonoDedicatedBridge.RunHomeDirectory;
+            if (!string.IsNullOrWhiteSpace(bridgeRunHome))
+            {
+                try { return TrimTrailingSeparators(Path.GetFullPath(bridgeRunHome!)); }
+                catch { return TrimTrailingSeparators(bridgeRunHome!); }
+            }
+
+            string? envRunHome = Environment.GetEnvironmentVariable("ONI_DEDICATED_RUN_HOME");
+            if (!string.IsNullOrWhiteSpace(envRunHome))
+            {
+                try { return TrimTrailingSeparators(Path.GetFullPath(envRunHome!)); }
+                catch { return TrimTrailingSeparators(envRunHome!); }
+            }
+
+            if (!string.IsNullOrWhiteSpace(CachedRunHomeArg))
+            {
+                try { return TrimTrailingSeparators(Path.GetFullPath(CachedRunHomeArg!)); }
+                catch { return TrimTrailingSeparators(CachedRunHomeArg!); }
+            }
+
+            return null;
+        }
+
         /// <summary>
-        /// Resolves the directory where <c>dedicated_server.json</c> is loaded/created
-        /// (<see cref="SaveLoader.GetSavePrefix"/>, falling back to <see cref="GetRunHomeDirectory"/>).
+        /// Resolves ONI's <c>save_files/</c> directory (<see cref="SaveLoader.GetSavePrefix"/>,
+        /// falling back to <c>&lt;run-home&gt;/save_files</c>).
+        /// </summary>
+        public static string GetSaveFilesDirectory()
+        {
+            string savePrefix = TryGetSavePrefix();
+            if (!string.IsNullOrWhiteSpace(savePrefix))
+                return TrimTrailingSeparators(savePrefix);
+            string runHome = GetRunHomeDirectory();
+            return string.IsNullOrWhiteSpace(runHome) ? string.Empty : Path.Combine(runHome, "save_files");
+        }
+
+        /// <summary>
+        /// Resolves the primary directory where <c>dedicated_server.json</c> is loaded/created
+        /// (explicit <c>--run-home</c> root when launched with one, else <see cref="SaveLoader.GetSavePrefix"/>).
         /// </summary>
         public static string GetConfigDirectory()
         {
+            string? explicitRunHome = TryGetExplicitRunHome();
+            if (!string.IsNullOrWhiteSpace(explicitRunHome))
+                return explicitRunHome!;
+
             string savePrefix = TryGetSavePrefix();
             if (!string.IsNullOrWhiteSpace(savePrefix))
                 return TrimTrailingSeparators(savePrefix);
@@ -124,7 +165,17 @@ namespace ONI_Together.ServerMode
                 }
 
                 string path = Path.Combine(dir, FileName);
-                // If not in SavePrefix yet, also check --run-home root when they differ.
+                // If not in primary dir yet, also check SavePrefix / --run-home fallback when they differ.
+                if (!File.Exists(path))
+                {
+                    string savePrefix = TryGetSavePrefix();
+                    if (!string.IsNullOrWhiteSpace(savePrefix) && !string.Equals(savePrefix, dir, StringComparison.OrdinalIgnoreCase))
+                    {
+                        string altSave = Path.Combine(TrimTrailingSeparators(savePrefix), FileName);
+                        if (File.Exists(altSave))
+                            path = altSave;
+                    }
+                }
                 if (!File.Exists(path))
                 {
                     string runHome = GetRunHomeDirectory();

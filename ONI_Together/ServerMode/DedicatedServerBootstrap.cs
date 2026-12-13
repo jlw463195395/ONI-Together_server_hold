@@ -147,7 +147,7 @@ namespace ONI_Together.ServerMode
             string? resolvedSave = ResolveBootSavePath(cfg);
             if (string.IsNullOrEmpty(resolvedSave) || !File.Exists(resolvedSave))
             {
-                DebugConsole.LogError($"[DedicatedBootstrap] No save file found to auto-load (SavePath='{cfg.SavePath}', AutoLoadLatestSave={cfg.AutoLoadLatestSave}, SavePrefix='{DedicatedServerConfig.GetConfigDirectory()}'). Place a .sav under save_files/ or configure SavePath in dedicated_server.json.");
+                DebugConsole.LogError($"[DedicatedBootstrap] No save file found to auto-load (SavePath='{cfg.SavePath}', AutoLoadLatestSave={cfg.AutoLoadLatestSave}, SavePrefix='{DedicatedServerConfig.GetSaveFilesDirectory()}'). Place a .sav under save_files/ or configure SavePath in dedicated_server.json.");
                 WriteStatusHeartbeat("waiting_for_save");
                 yield break;
             }
@@ -398,7 +398,7 @@ namespace ONI_Together.ServerMode
         internal static string? ResolveBootSavePath(Shared.ServerMode.DedicatedServerConfigData cfg)
         {
             // Note: SaveLoader.GetSavePrefix() ALREADY points to "<RootFolder>/save_files" in ONI!
-            string savePrefix = DedicatedServerConfig.GetConfigDirectory();
+            string savePrefix = DedicatedServerConfig.GetSaveFilesDirectory();
             string runHome = DedicatedServerConfig.GetRunHomeDirectory();
             string runHomeSaveFiles = string.IsNullOrWhiteSpace(runHome) ? string.Empty : Path.Combine(runHome, "save_files");
 

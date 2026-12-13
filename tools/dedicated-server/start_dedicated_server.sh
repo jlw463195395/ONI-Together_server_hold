@@ -125,6 +125,7 @@ while (( STOP_REQUESTED == 0 )); do
 
   export ONI_TOGETHER_DEDICATED=1
   export ONI_MOONO_DEDICATED=1
+  export ONI_DEDICATED_RUN_HOME="$SERVER_DIR"
 
   log "Launching $MOONO_EXE -> logs/moono_${STAMP}.log"
   "$MOONO_EXE" \

@@ -55,7 +55,11 @@ else {
 
 $srcDir = Split-Path -Path $savFile -Parent
 $colonyName = [System.IO.Path]::GetFileNameWithoutExtension($savFile)
-$destColonyDir = Join-Path (Join-Path $resolvedServerDir "save_files") $colonyName
+# Canonical Windows OniMoono --run-home Klei save_files directory:
+# RunHome redirects MyDocuments -> <ServerDir>\Documents, so SaveLoader.GetSavePrefix() is
+# <ServerDir>\Documents\Klei\OxygenNotIncluded\save_files\.
+$destSaveRoot = Join-Path $resolvedServerDir "Documents\Klei\OxygenNotIncluded\save_files"
+$destColonyDir = Join-Path $destSaveRoot $colonyName
 $destSavPath = Join-Path $destColonyDir ([System.IO.Path]::GetFileName($savFile))
 
 if ((Test-Path -LiteralPath $destSavPath) -and -not $Force) {

@@ -20,6 +20,9 @@ namespace ONI_Together.ServerMode
         private static PropertyInfo? _isDedicatedProp;
         private static FieldInfo? _isDedicatedField;
         private static MethodInfo? _isDedicatedMethod;
+        private static Func<string?>? _runHomeGetter;
+        private static PropertyInfo? _runHomeProp;
+        private static FieldInfo? _runHomeField;
         private static System.Action? _wakeFrameSleepDelegate;
         private static MethodInfo? _wakeFrameSleep;
         private static Action<bool>? _setSkipCanvasBuildDelegate;
@@ -101,6 +104,9 @@ namespace ONI_Together.ServerMode
             _isDedicatedProp = null;
             _isDedicatedField = null;
             _isDedicatedMethod = null;
+            _runHomeGetter = null;
+            _runHomeProp = null;
+            _runHomeField = null;
             _wakeFrameSleepDelegate = null;
             _wakeFrameSleep = null;
             _setSkipCanvasBuildDelegate = null;
@@ -156,6 +162,10 @@ namespace ONI_Together.ServerMode
             _isDedicatedMethod = runtimeType.GetMethod("GetIsDedicatedEngine", StaticFlags, null, Type.EmptyTypes, null);
             _isDedicatedGetter = TryCreateDelegate<Func<bool>>(_isDedicatedProp?.GetGetMethod(nonPublic: true))
                 ?? TryCreateDelegate<Func<bool>>(_isDedicatedMethod);
+
+            _runHomeProp = runtimeType.GetProperty("RunHome", StaticFlags);
+            _runHomeField = runtimeType.GetField("RunHome", StaticFlags);
+            _runHomeGetter = TryCreateDelegate<Func<string?>>(_runHomeProp?.GetGetMethod(nonPublic: true));
 
             _wakeFrameSleep = runtimeType.GetMethod("WakeFrameSleep", StaticFlags, null, Type.EmptyTypes, null);
             _wakeFrameSleepDelegate = TryCreateDelegate<System.Action>(_wakeFrameSleep);
@@ -247,6 +257,26 @@ namespace ONI_Together.ServerMode
                 }
                 catch { }
                 return false;
+            }
+        }
+
+        public static string? RunHomeDirectory
+        {
+            get
+            {
+                EnsureInitialized();
+                try
+                {
+                    var getter = _runHomeGetter;
+                    if (getter != null)
+                        return getter();
+                    if (_runHomeProp != null)
+                        return _runHomeProp.GetValue(null) as string;
+                    if (_runHomeField != null)
+                        return _runHomeField.GetValue(null) as string;
+                }
+                catch { }
+                return null;
             }
         }
 

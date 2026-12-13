@@ -158,6 +158,7 @@ try {
 
         $env:ONI_TOGETHER_DEDICATED = "1"
         $env:ONI_MOONO_DEDICATED = "1"
+        $env:ONI_DEDICATED_RUN_HOME = $resolvedServerDir
 
         Write-WatchdogLog "Launching OniMoono -> logs/moono_${stamp}.out.log"
         $startedAt = Get-Date
