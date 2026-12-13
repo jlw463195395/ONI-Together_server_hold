@@ -126,7 +126,7 @@ namespace ONI_Together.Networking.Components
 				// DebugConsole.Log($"[NetworkIdentity] Registered Existing NetId {NetId} for {gameObject.name}");
 			}
 			IsRegistered = true;
-			if (Game.Instance == null || !Game.Instance.isSpawned)
+			if (Game.Instance == null || !Game.Instance.isSpawned || !MultiplayerSession.InActiveSession)
 				AnnouncedToClients = true;
 
 			if (NetId != 0 && NetId != oldNetId)

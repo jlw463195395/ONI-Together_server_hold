@@ -270,11 +270,18 @@ namespace ONI_Together.Networking.Packets.World
 						BuildingConfigPacket.IsApplyingPacket = true;
 						try
 						{
-							artable.SetStage(StrVal, skip_effect: Flag);
-							artable.userChosenTargetStage = null;
-							artable.shouldShowSkillPerkStatusItem = false;
-							artable.UpdateStatusItem();
-							Prioritizable.RemoveRef(go);
+							if (string.Equals(StrVal, "Default", StringComparison.Ordinal))
+							{
+								artable.SetDefault();
+							}
+							else if (Db.GetArtableStages().TryGet(StrVal) != null)
+							{
+								artable.SetStage(StrVal, skip_effect: Flag);
+								artable.userChosenTargetStage = null;
+								artable.shouldShowSkillPerkStatusItem = false;
+								artable.UpdateStatusItem();
+								Prioritizable.RemoveRef(go);
+							}
 						}
 						finally
 						{

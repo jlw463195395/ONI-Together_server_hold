@@ -139,11 +139,41 @@ namespace ONI_Together.Networking.Packets.World
 				return;
 			}
 
-			var existing = storage.FindFirstWithMass(elemTag, 0f);
-			if (existing != null)
+			PrimaryElement keeper = null;
+			var items = storage.items;
+			if (items != null)
 			{
-				existing.Mass = targetMass;
-				storage.Trigger((int)GameHashes.OnStorageChange, existing.gameObject);
+				for (int i = items.Count - 1; i >= 0; i--)
+				{
+					var item = items[i];
+					if (item == null || item.IsNullOrDestroyed() || !item.HasTag(elemTag))
+						continue;
+					if (!item.TryGetComponent<PrimaryElement>(out var itemPe) || itemPe == null)
+						continue;
+
+					if (keeper == null)
+					{
+						keeper = itemPe;
+					}
+					else
+					{
+						// Collapse any duplicate gas chunks so GetTankAmount() cannot double-count.
+						storage.Remove(item, do_disease_transfer: false);
+						if (item.TryGetComponent<NetworkIdentity>(out var dupNid) && dupNid != null)
+						{
+							if (dupNid.NetId != 0)
+								NetworkIdentityRegistry.Unregister(dupNid.NetId, dupNid);
+							UnityEngine.Object.DestroyImmediate(dupNid);
+						}
+						Util.KDestroyGameObject(item);
+					}
+				}
+			}
+
+			if (keeper != null)
+			{
+				keeper.Mass = targetMass;
+				storage.Trigger((int)GameHashes.OnStorageChange, keeper.gameObject);
 				return;
 			}
 
@@ -154,7 +184,13 @@ namespace ONI_Together.Networking.Packets.World
 			ONI_Together.Patches.World.PickupablePatches.SuppressClientIdentityDepth++;
 			try
 			{
-				storage.AddGasChunk(simElem, targetMass, temp, byte.MaxValue, 0, keep_zero_mass: false, do_disease_transfer: false);
+				var added = storage.AddGasChunk(simElem, targetMass, temp, byte.MaxValue, 0, keep_zero_mass: false, do_disease_transfer: false);
+				if (added != null && added.gameObject.TryGetComponent<NetworkIdentity>(out var addedNid) && addedNid != null)
+				{
+					if (addedNid.NetId != 0)
+						NetworkIdentityRegistry.Unregister(addedNid.NetId, addedNid);
+					UnityEngine.Object.DestroyImmediate(addedNid);
+				}
 			}
 			finally
 			{
@@ -501,8 +537,21 @@ namespace ONI_Together.Networking.Packets.World
 			}
 		}
 
-		// LeadSuitLocker.FillBattery mutates LeadSuitTank.batteryCharge locally on clients;
-		// host SuitTankSyncManager owns batteryCharge and refreshes client LeadSuitLocker meters.
+		// SuitLocker.ChargeSuit / JetSuitLocker.FuelSuit / LeadSuitLocker.FillBattery mutate stored suit
+		// oxygen, jet fuel, and battery locally on clients (and ChargeSuit creates duplicate oxygen chunks
+		// alongside SuitTankSyncPacket). Host SuitTankSyncManager owns all three values and refreshes meters.
+		[HarmonyPatch(typeof(SuitLocker), "ChargeSuit", new[] { typeof(float) })]
+		public static class SuitLocker_ChargeSuit_ClientGuard
+		{
+			private static bool Prefix() => !MultiplayerSession.IsClient;
+		}
+
+		[HarmonyPatch(typeof(JetSuitLocker), "FuelSuit", new[] { typeof(float) })]
+		public static class JetSuitLocker_FuelSuit_ClientGuard
+		{
+			private static bool Prefix() => !MultiplayerSession.IsClient;
+		}
+
 		[HarmonyPatch(typeof(LeadSuitLocker), "FillBattery", new[] { typeof(float) })]
 		public static class LeadSuitLocker_FillBattery_ClientGuard
 		{

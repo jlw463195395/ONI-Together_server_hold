@@ -199,18 +199,53 @@ namespace ONI_Together.Networking.OxySync.Components
                 return;
             }
 
-            var existing = storage.FindFirstWithMass(GameTags.Breathable, 0f);
-            if (existing != null)
+            PrimaryElement keeper = null;
+            var items = storage.items;
+            if (items != null)
             {
-                existing.Mass = clamped;
-                storage.Trigger((int)GameHashes.OnStorageChange, existing.gameObject);
+                for (int i = items.Count - 1; i >= 0; i--)
+                {
+                    var item = items[i];
+                    if (item == null || item.IsNullOrDestroyed() || !item.HasTag(GameTags.Breathable))
+                        continue;
+                    if (!item.TryGetComponent<PrimaryElement>(out var itemPe) || itemPe == null)
+                        continue;
+
+                    if (keeper == null)
+                    {
+                        keeper = itemPe;
+                    }
+                    else
+                    {
+                        storage.Remove(item, do_disease_transfer: false);
+                        if (item.TryGetComponent<NetworkIdentity>(out var dupNid) && dupNid != null)
+                        {
+                            if (dupNid.NetId != 0)
+                                NetworkIdentityRegistry.Unregister(dupNid.NetId, dupNid);
+                            UnityEngine.Object.DestroyImmediate(dupNid);
+                        }
+                        Util.KDestroyGameObject(item);
+                    }
+                }
+            }
+
+            if (keeper != null)
+            {
+                keeper.Mass = clamped;
+                storage.Trigger((int)GameHashes.OnStorageChange, keeper.gameObject);
                 return;
             }
 
             ONI_Together.Patches.World.PickupablePatches.SuppressClientIdentityDepth++;
             try
             {
-                storage.AddGasChunk(SimHashes.Oxygen, clamped, BionicOxygenTankMonitor.INITIAL_OXYGEN_TEMP, byte.MaxValue, 0, keep_zero_mass: false, do_disease_transfer: false);
+                var added = storage.AddGasChunk(SimHashes.Oxygen, clamped, BionicOxygenTankMonitor.INITIAL_OXYGEN_TEMP, byte.MaxValue, 0, keep_zero_mass: false, do_disease_transfer: false);
+                if (added != null && added.gameObject.TryGetComponent<NetworkIdentity>(out var addedNid) && addedNid != null)
+                {
+                    if (addedNid.NetId != 0)
+                        NetworkIdentityRegistry.Unregister(addedNid.NetId, addedNid);
+                    UnityEngine.Object.DestroyImmediate(addedNid);
+                }
             }
             finally
             {

@@ -58,6 +58,8 @@ namespace ONI_Together.DebugTools
 					return ToggleOrInspectLogic(a);
 				case "find_open":
 					return FindOpenBuildCells(a);
+				case "build_direct":
+					return BuildDirectFixture(a);
 				default:
 					return $"unknown p30 subcommand: {sub}";
 			}
@@ -279,14 +281,18 @@ namespace ONI_Together.DebugTools
 					notes.Add($"drop={drop.GetExistingNetIdentity()?.NetId ?? 0}");
 				}
 
-				// 3. Artable: spawn a Sculpture if none exists, then SetStage
+				// 3. Artable: apply a real registered ArtableStage (not "Default") to verify ArtableStage sync
 				var art = UnityEngine.Object.FindObjectsByType<Artable>(FindObjectsInactive.Exclude, FindObjectsSortMode.None).FirstOrDefault();
 				if (art != null)
 				{
-					string stageId = art.CurrentStage ?? "Average";
-					art.SetStage(stageId, skip_effect: true);
-					triggered++;
-					notes.Add($"art={art.GetExistingNetIdentity()?.NetId ?? 0}:{stageId}");
+					var stages = Db.GetArtableStages().GetPrefabStages(art.PrefabID());
+					string stageId = stages?.FirstOrDefault(s => s != null && !string.Equals(s.id, "Default", StringComparison.Ordinal))?.id;
+					if (!string.IsNullOrEmpty(stageId))
+					{
+						art.SetStage(stageId, skip_effect: true);
+						triggered++;
+						notes.Add($"art={art.GetExistingNetIdentity()?.NetId ?? 0}:{stageId}");
+					}
 				}
 
 				// 4. EmptySolidConduitWorkable: mark then cancel on first found
@@ -437,6 +443,35 @@ namespace ONI_Together.DebugTools
 				}
 			}
 			return $"cells=[{string.Join(",", found)}]";
+		}
+
+		private static string BuildDirectFixture(string[] a)
+		{
+			if (a.Length < 5) return "usage: p30 build_direct PREFAB CELL ELEMENT";
+			var def = Assets.GetBuildingDef(a[2]);
+			if (def == null) return $"unknown def {a[2]}";
+			int cell = int.Parse(a[3], CultureInfo.InvariantCulture);
+			var elements = new List<Tag> { TagManager.Create(a[4]) };
+			var tool = BuildTool.Instance;
+			if (tool == null) return "no BuildTool";
+			bool prevInstant = DebugHandler.InstantBuildMode;
+			DebugHandler.InstantBuildMode = true;
+			try
+			{
+				tool.Activate(def, elements);
+				tool.buildingOrientation = Orientation.Neutral;
+				tool.lastDragCell = -1;
+				if (tool.visualizer != null)
+					tool.visualizer.transform.SetPosition(Grid.CellToPosCBC(cell, Grid.SceneLayer.Building));
+				tool.TryBuild(cell);
+				PlayerController.Instance.ActivateTool(SelectTool.Instance);
+			}
+			finally
+			{
+				DebugHandler.InstantBuildMode = prevInstant;
+			}
+			var built = Grid.Objects[cell, (int)def.ObjectLayer];
+			return built != null ? $"built {built.PrefabID().Name}#{built.GetExistingNetIdentity()?.NetId ?? 0}@{cell}" : $"not placed @{cell}";
 		}
 	}
 }

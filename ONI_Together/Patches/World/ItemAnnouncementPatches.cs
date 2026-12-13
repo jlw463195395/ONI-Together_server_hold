@@ -107,10 +107,22 @@ namespace ONI_Together.Patches.World
 		}
 	}
 
-	/// <summary>Host: the pile that absorbed another one has a new mass (the absorbed pile's cleanup removes it on clients).</summary>
+	/// <summary>Host: the pile that absorbed another one has a new mass (and explicitly removes the absorbed pile on clients).</summary>
 	[HarmonyPatch(typeof(Pickupable), "Absorb")]
 	internal static class Pickupable_Absorb_AnnouncePatch
 	{
+		private static void Prefix(Pickupable __instance, Pickupable pickupable)
+		{
+			if (!MultiplayerSession.IsHostInSession || __instance == null || __instance.storage != null || pickupable == null) return;
+			if (pickupable.GetComponent<CreatureBrain>() != null || pickupable.GetComponent<Health>() != null || pickupable.GetComponent<MinionIdentity>() != null) return;
+			var otherId = pickupable.GetExistingNetIdentity();
+			if (otherId != null && otherId.NetId != 0 && !otherId.RemovalBroadcastSent)
+			{
+				otherId.RemovalBroadcastSent = true;
+				PacketSender.SendToAllClients(new GroundItemPickedUpPacket { NetId = otherId.NetId });
+			}
+		}
+
 		private static void Postfix(Pickupable __instance)
 		{
 			if (!MultiplayerSession.IsHostInSession || __instance == null || __instance.storage != null) return;
