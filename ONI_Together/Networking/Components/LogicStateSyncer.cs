@@ -12,6 +12,7 @@ namespace ONI_Together.Networking.Components
     public class LogicStateSyncer : KMonoBehaviour
     {
         public static LogicStateSyncer Instance { get; private set; }
+        public static bool IsApplyingPacket { get; private set; }
 
         private const float SEND_INTERVAL = 1f;
         private const float INIT_DELAY = 5f;
@@ -55,6 +56,8 @@ namespace ONI_Together.Networking.Components
             public LogicRibbonWriter ribbonWriter;
             public Automatable automatable;
             public LogicBroadcastReceiver receiver;
+            public LogicWattageSensor wattageSensor;
+            public bool isCometDetector;
             public LogicPorts logicPorts;
             public bool hasAny;
         }
@@ -64,6 +67,7 @@ namespace ONI_Together.Networking.Components
         private static readonly FieldInfo LogicGateOutputFourSenderField = AccessTools.Field(typeof(LogicGate), "outputFourSender");
         private static readonly MethodInfo LogicGateRefreshAnimMethod = AccessTools.Method(typeof(LogicGate), "RefreshAnimation");
         private static readonly FieldInfo LogicMemoryPortsField = AccessTools.Field(typeof(LogicMemory), "ports");
+        private static readonly FieldInfo LogicWattageCurrentField = AccessTools.Field(typeof(LogicWattageSensor), "currentWattage");
         private static readonly MethodInfo LogicCounterUpdateCircuitMethod = AccessTools.Method(typeof(LogicCounter), "UpdateLogicCircuit");
         private static readonly MethodInfo LogicCounterUpdateMeterMethod = AccessTools.Method(typeof(LogicCounter), "UpdateMeter");
         private static readonly MethodInfo LogicCounterUpdateVisualMethod = AccessTools.Method(typeof(LogicCounter), "UpdateVisualState", new[] { typeof(bool) });
@@ -169,11 +173,11 @@ namespace ONI_Together.Networking.Components
                 {
                     WorldStateSyncer.Instance.GetClientsViewingCell(cell, _viewportScratch, 2);
                     foreach (var playerId in _viewportScratch)
-                        PacketSender.SendToPlayer(playerId, packet, PacketSendMode.Unreliable);
+                        PacketSender.SendToPlayer(playerId, packet, PacketSendMode.Reliable);
                 }
                 else
                 {
-                    PacketSender.SendToAllClients(packet, PacketSendMode.Unreliable);
+                    PacketSender.SendToAllClients(packet, PacketSendMode.Reliable);
                 }
             }
 
@@ -188,7 +192,7 @@ namespace ONI_Together.Networking.Components
         }
 
         private readonly Dictionary<int, float> _lastRequestTime = new Dictionary<int, float>();
-        private const float CLIENT_IDLE_RESYNC_INTERVAL = 15f;
+        private const float CLIENT_IDLE_RESYNC_INTERVAL = 5f;
 
         private void ClientUpdate()
         {
@@ -273,6 +277,30 @@ namespace ONI_Together.Networking.Components
             }, PacketSendMode.ReliableImmediate);
         }
 
+        public void SendAllStatesToPlayer(ulong playerId)
+        {
+            if (!MultiplayerSession.IsHostInSession || _tracked.Count == 0)
+                return;
+
+            foreach (var kvp in _tracked)
+            {
+                var entry = kvp.Value;
+                if (entry == null || entry.go.IsNullOrDestroyed())
+                    continue;
+                if (!SampleBuilding(entry, out var value, out var active, _optionalScratch))
+                    continue;
+
+                PacketSender.SendToPlayer(playerId, new LogicStatePacket
+                {
+                    NetId = kvp.Key,
+                    Cell = Grid.PosToCell(entry.go),
+                    Value = value,
+                    IsActive = active,
+                    OptionalValues = CloneOptional(_optionalScratch),
+                }, PacketSendMode.Reliable);
+            }
+        }
+
         public void Register(GameObject go)
         {
             if (go.IsNullOrDestroyed()) return;
@@ -291,6 +319,9 @@ namespace ONI_Together.Networking.Components
             var ribbonWriter = go.GetComponent<LogicRibbonWriter>();
             var automatable = go.GetComponent<Automatable>();
             var receiver = go.GetComponent<LogicBroadcastReceiver>();
+            var wattageSensor = sw as LogicWattageSensor ?? go.GetComponent<LogicWattageSensor>();
+            bool isCometDetector = go.GetDef<CometDetector.Def>() != null
+                || go.GetDef<ClusterCometDetector.Def>() != null;
 
             _tracked[netId] = new BuildingEntry
             {
@@ -310,8 +341,10 @@ namespace ONI_Together.Networking.Components
                 ribbonWriter = ribbonWriter,
                 automatable = automatable,
                 receiver = receiver,
-                logicPorts = receiver != null ? go.GetComponent<LogicPorts>() : null,
-                hasAny = sw != null || gate != null || memory != null || ribbonReader != null || ribbonWriter != null || automatable != null || receiver != null,
+                wattageSensor = wattageSensor,
+                isCometDetector = isCometDetector,
+                logicPorts = (receiver != null || isCometDetector) ? go.GetComponent<LogicPorts>() : null,
+                hasAny = sw != null || gate != null || memory != null || ribbonReader != null || ribbonWriter != null || automatable != null || receiver != null || isCometDetector,
             };
         }
 
@@ -468,10 +501,38 @@ namespace ONI_Together.Networking.Components
                 optional["rxSignal"] = entry.logicPorts.GetOutputValue(entry.receiver.PORT_ID);
             }
 
+            // LogicWattageSensor: clients do not run full power grid simulation, so carry host wattage reading
+            if (entry.wattageSensor != null)
+            {
+                optional["wattage"] = entry.wattageSensor.GetWattageUsed();
+            }
+
+            // CometDetector / ClusterCometDetector (GameStateMachines writing LogicSwitch.PORT_ID)
+            if (entry.isCometDetector && entry.logicPorts != null)
+            {
+                int sig = entry.logicPorts.GetOutputValue(LogicSwitch.PORT_ID);
+                value = (Variant)sig;
+                optional["cometSig"] = sig;
+            }
+
             return true;
         }
 
         private void ApplyBuildingState(GameObject go, LogicStatePacket packet)
+        {
+            bool prevApplying = IsApplyingPacket;
+            IsApplyingPacket = true;
+            try
+            {
+                ApplyBuildingStateCore(go, packet);
+            }
+            finally
+            {
+                IsApplyingPacket = prevApplying;
+            }
+        }
+
+        private void ApplyBuildingStateCore(GameObject go, LogicStatePacket packet)
         {
             // Switch subclasses
             var sw = go.GetComponent<Switch>();
@@ -598,6 +659,27 @@ namespace ONI_Together.Networking.Components
             if (receiver != null && packet.OptionalValues.TryGetValue("rxSignal", out var rxSig))
             {
                 go.GetComponent<LogicPorts>()?.SendSignal(receiver.PORT_ID, rxSig.Int);
+            }
+
+            // LogicWattageSensor wattage readout
+            if (packet.OptionalValues.TryGetValue("wattage", out var wattageVal) && LogicWattageCurrentField != null)
+            {
+                var wattSensor = go.GetComponent<LogicWattageSensor>();
+                if (wattSensor != null)
+                    LogicWattageCurrentField.SetValue(wattSensor, wattageVal.Float);
+            }
+
+            // CometDetector / ClusterCometDetector signal
+            if (packet.OptionalValues.TryGetValue("cometSig", out var cometSig))
+            {
+                bool detected = cometSig.Int != 0;
+                go.GetComponent<LogicPorts>()?.SendSignal(LogicSwitch.PORT_ID, detected ? 1 : 0);
+                var clusterDet = go.GetSMI<ClusterCometDetector.Instance>();
+                if (clusterDet != null && clusterDet.sm != null)
+                    clusterDet.sm.lastIsTargetDetected.Set(detected, clusterDet, false);
+                var baseDet = go.GetSMI<CometDetector.Instance>();
+                if (baseDet != null && baseDet.sm != null)
+                    baseDet.sm.lastIsTargetDetected.Set(detected, baseDet, false);
             }
         }
     }

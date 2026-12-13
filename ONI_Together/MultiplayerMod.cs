@@ -82,6 +82,8 @@ namespace ONI_Together
 				go.AddComponent<AnimResyncRequester>();
 				go.AddComponent<BulkPacketMonitor>();
 				go.AddComponent<LogicStateSyncer>();
+				go.AddComponent<ONI_Together.Networking.Packets.World.SuitTankSyncManager>();
+				go.AddComponent<ONI_Together.Networking.Packets.World.BuildingMeterVisualSyncManager>();
 				go.AddComponent<OxySyncManager>();
 				go.AddComponent<ONI_Together.Networking.Synchronization.ResourceSyncer>();
 				go.AddComponent<NetIdActivityTracker>();

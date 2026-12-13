@@ -56,6 +56,8 @@ namespace ONI_Together.Patches.World
                 if (go.GetComponent(type) != null)
                     return true;
             }
+            if (go.GetDef<CometDetector.Def>() != null || go.GetDef<ClusterCometDetector.Def>() != null)
+                return true;
             return false;
         }
     }

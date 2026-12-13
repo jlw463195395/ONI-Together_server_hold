@@ -220,6 +220,7 @@ namespace ONI_Together.Networking.Packets.World
                     storage.Remove(pickupable.gameObject, do_disease_transfer: false);
                     if (pickupable.transform.parent == storage.transform)
                         pickupable.transform.SetParent(null);
+                    BuildingMeterVisualSyncManager.RefreshStorageBackedMeters(storage.gameObject);
                 }
                 return;
             }
@@ -269,7 +270,7 @@ namespace ONI_Together.Networking.Packets.World
                     // Host merged another chunk into this already-stored item; mirror the updated mass/temp/germs
                     // and notify event-driven listeners (IrrigationMonitor / FertilizationMonitor).
                     if (ApplyPrimaryElementState(pickupable.gameObject, storage, triggerStorageChange: true))
-                        return;
+                        BuildingMeterVisualSyncManager.RefreshStorageBackedMeters(storage.gameObject);
                     return;
                 }
                 if (pickupable.storage != null)
@@ -277,6 +278,7 @@ namespace ONI_Together.Networking.Packets.World
                 else
                     storage.Store(pickupable.gameObject, hide_popups: true, block_events: false, do_disease_transfer: DoDiseaseTransfer);
                 ApplyPrimaryElementState(pickupable.gameObject, storage, triggerStorageChange: true);
+                BuildingMeterVisualSyncManager.RefreshStorageBackedMeters(storage.gameObject);
                 return;
             }
 

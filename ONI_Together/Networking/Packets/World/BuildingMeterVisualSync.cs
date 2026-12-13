@@ -1,0 +1,490 @@
+using HarmonyLib;
+using ONI_Together.DebugTools;
+using ONI_Together.Networking.Components;
+using ONI_Together.Networking.Packets.Architecture;
+using Shared.Profiling;
+using Shared.Sync;
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Reflection;
+using UnityEngine;
+
+namespace ONI_Together.Networking.Packets.World
+{
+	public enum BuildingVisualStateKind : byte
+	{
+		MercuryLightCharge = 0,
+		SapTreeStoredSap = 1,
+		UnderwaterVentDrillProgress = 2,
+		DataMinerEfficiency = 3,
+	}
+
+	/// <summary>
+	/// Host -> Client sync of non-storage building meters and DLC5 progress visuals:
+	/// MercuryLight warmup/lux, SapTree stored sap, UnderwaterVentDrill drill progress, and DataMiner efficiency meter.
+	/// </summary>
+	public class BuildingVisualStatePacket : IPacket
+	{
+		public int NetId;
+		public int Cell;
+		public byte Kind;
+		public float Value;
+		public bool Flag;
+
+		private static readonly FieldInfo SapTreeStoredSapField = AccessTools.Field(typeof(SapTree), "storedSap");
+		private static readonly FieldInfo DataMinerMeterField = AccessTools.Field(typeof(DataMiner), "meter");
+		private static readonly FieldInfo DataMinerMinEfficiencyField = AccessTools.Field(typeof(DataMiner), "minEfficiency");
+
+		public void Serialize(BinaryWriter writer)
+		{
+			using var _ = Profiler.Scope();
+			writer.Write(NetId);
+			writer.Write(Cell);
+			writer.Write(Kind);
+			writer.Write(Value);
+			writer.Write(Flag);
+		}
+
+		public void Deserialize(BinaryReader reader)
+		{
+			using var _ = Profiler.Scope();
+			NetId = reader.ReadInt32();
+			Cell = reader.ReadInt32();
+			Kind = reader.ReadByte();
+			Value = reader.ReadSingle();
+			Flag = reader.ReadBoolean();
+		}
+
+		public void OnDispatched()
+		{
+			using var _ = Profiler.Scope();
+			if (!MultiplayerSession.IsClient)
+				return;
+
+			GameObject go = ResolveTarget(NetId, Cell);
+			if (go == null || go.IsNullOrDestroyed())
+				return;
+
+			try
+			{
+				switch ((BuildingVisualStateKind)Kind)
+				{
+					case BuildingVisualStateKind.MercuryLightCharge:
+					{
+						var smi = go.GetSMI<MercuryLight.Instance>();
+						if (smi != null)
+							smi.SetChargeLevel(BuildingVisualDeltaPolicy.Clamp01(Value));
+						break;
+					}
+					case BuildingVisualStateKind.SapTreeStoredSap:
+					{
+						var smi = go.GetSMI<SapTree.StatesInstance>();
+						if (smi != null && smi.sm != null && SapTreeStoredSapField?.GetValue(smi.sm) is StateMachine<SapTree, SapTree.StatesInstance, IStateMachineTarget, SapTree.Def>.FloatParameter param)
+							param.Set(Mathf.Max(0f, Value), smi, false);
+						break;
+					}
+					case BuildingVisualStateKind.UnderwaterVentDrillProgress:
+					{
+						var smi = go.GetSMI<UnderwaterVentDrill.Instance>();
+						if (smi != null && smi.sm != null)
+						{
+							float clamped = BuildingVisualDeltaPolicy.Clamp01(Value);
+							smi.sm.DrillProgress.Set(clamped, smi, false);
+							smi.UpdateDiamondMeter();
+							if (Flag)
+								smi.CreateProgressBar();
+							else
+								smi.ClearProgressBar();
+						}
+						break;
+					}
+					case BuildingVisualStateKind.DataMinerEfficiency:
+					{
+						if (go.TryGetComponent<DataMiner>(out var dm) && dm != null)
+						{
+							float clamped = BuildingVisualDeltaPolicy.Clamp01(Value);
+							if (DataMinerMeterField?.GetValue(dm) is MeterController meter && meter != null)
+								meter.SetPositionPercent(clamped);
+							if (DataMinerMinEfficiencyField != null)
+								DataMinerMinEfficiencyField.SetValue(dm, clamped);
+						}
+						break;
+					}
+				}
+			}
+			catch (Exception ex)
+			{
+				DebugConsole.LogWarning($"[BuildingVisualStatePacket] Apply kind={Kind} NetId={NetId} failed: {ex.Message}");
+			}
+		}
+
+		private static GameObject ResolveTarget(int netId, int cell)
+		{
+			if (netId != 0 && NetworkIdentityRegistry.TryGetGameObject(netId, out var go) && go != null)
+				return go;
+			if (!Grid.IsValidCell(cell))
+				return null;
+			return Grid.Objects[cell, (int)ObjectLayer.Building] ?? Grid.Objects[cell, (int)ObjectLayer.AttachableBuilding];
+		}
+	}
+
+	/// <summary>
+	/// Handles two complementary responsibilities:
+	/// 1. Host periodic + join snapshot sync for non-storage visual states (MercuryLight, SapTree, UnderwaterVentDrill, DataMiner)
+	///    and passive critter MilkProductionMonitor amounts.
+	/// 2. Zero-bandwidth client-side meter refresh for storage-backed buildings whenever StorageReconciler / StorageItemPacket
+	///    updates storage contents (LiquidCooledRefinery, OilRefinery, WaterCooler, MilkFeeder, StorageTile, LeadSuitLocker,
+	///    SuitLocker, MaskStation, OilWellCap, UnderwaterVentDrill).
+	/// </summary>
+	public class BuildingMeterVisualSyncManager : KMonoBehaviour
+	{
+		public static BuildingMeterVisualSyncManager Instance { get; private set; }
+
+		private const float VISUAL_SYNC_INTERVAL = 0.5f;
+		private const float MILK_SYNC_INTERVAL = 2.0f;
+
+		private static readonly MethodInfo LiquidCooledRefineryOnStorageChange = AccessTools.Method(typeof(LiquidCooledRefinery), "OnStorageChange", new[] { typeof(object) });
+		private static readonly MethodInfo OilRefineryOnStorageChanged = AccessTools.Method(typeof(OilRefinery), "OnStorageChanged", new[] { typeof(object) });
+		private static readonly MethodInfo SuitLockerRefreshMeter = AccessTools.Method(typeof(SuitLocker), "RefreshMeter");
+		private static readonly MethodInfo LeadSuitLockerRefreshMeter = AccessTools.Method(typeof(LeadSuitLocker), "RefreshMeter");
+		private static readonly MethodInfo MaskStationRefreshMeters = AccessTools.Method(typeof(MaskStation), "RefreshMeters");
+		private static readonly FieldInfo SapTreeStoredSapField = AccessTools.Field(typeof(SapTree), "storedSap");
+
+		private struct TrackedVisual
+		{
+			public GameObject Go;
+			public BuildingVisualStateKind Kind;
+			public bool HasSent;
+			public float LastValue;
+			public bool LastFlag;
+		}
+
+		private readonly Dictionary<int, TrackedVisual> _tracked = new Dictionary<int, TrackedVisual>();
+		private readonly Dictionary<int, float> _lastMilkSent = new Dictionary<int, float>();
+		private readonly List<int> _deadIds = new List<int>();
+		private float _visualTimer;
+		private float _milkTimer;
+
+		public override void OnSpawn()
+		{
+			base.OnSpawn();
+			Instance = this;
+		}
+
+		public override void OnCleanUp()
+		{
+			base.OnCleanUp();
+			if (Instance == this)
+				Instance = null;
+		}
+
+		public static void ResetOnLevelLoad()
+		{
+			var inst = Instance;
+			if (inst == null) return;
+			inst._tracked.Clear();
+			inst._lastMilkSent.Clear();
+			inst._deadIds.Clear();
+			inst._visualTimer = 0f;
+			inst._milkTimer = 0f;
+		}
+
+		public static void Register(GameObject go, BuildingVisualStateKind kind)
+		{
+			var inst = Instance;
+			if (inst == null || go == null || go.IsNullOrDestroyed())
+				return;
+
+			var nid = go.AddOrGet<NetworkIdentity>();
+			if (nid.NetId == 0)
+				nid.RegisterIdentity();
+			if (nid.NetId == 0)
+				return;
+
+			inst._tracked[nid.NetId] = new TrackedVisual
+			{
+				Go = go,
+				Kind = kind,
+			};
+		}
+
+		/// <summary>
+		/// Refreshes storage-backed building meters on clients immediately after StorageReconciler or
+		/// StorageItemPacket modifies storage contents (even when block_events or mass-in-place updates were used).
+		/// </summary>
+		public static void RefreshStorageBackedMeters(GameObject go)
+		{
+			if (!MultiplayerSession.IsClient || go == null || go.IsNullOrDestroyed())
+				return;
+
+			try
+			{
+				if (go.TryGetComponent<LiquidCooledRefinery>(out var lcr) && lcr != null)
+					LiquidCooledRefineryOnStorageChange?.Invoke(lcr, new object[] { null });
+
+				if (go.TryGetComponent<OilRefinery>(out var oilRef) && oilRef != null)
+					OilRefineryOnStorageChanged?.Invoke(oilRef, new object[] { null });
+
+				if (go.TryGetComponent<WaterCooler>(out var wc) && wc != null && wc.smi != null)
+					wc.smi.StartMeter();
+
+				var milkFeeder = go.GetSMI<MilkFeeder.Instance>();
+				if (milkFeeder != null)
+				{
+					milkFeeder.UpdateStorageMeter();
+					milkFeeder.RefreshLiquidColor();
+				}
+
+				var storageTile = go.GetSMI<StorageTile.Instance>();
+				if (storageTile != null)
+					storageTile.UpdateContentSymbol();
+
+				if (go.TryGetComponent<LeadSuitLocker>(out var leadLocker) && leadLocker != null)
+					LeadSuitLockerRefreshMeter?.Invoke(leadLocker, null);
+
+				if (go.TryGetComponent<SuitLocker>(out var suitLocker) && suitLocker != null)
+					SuitLockerRefreshMeter?.Invoke(suitLocker, null);
+
+				if (go.TryGetComponent<MaskStation>(out var maskStation) && maskStation != null)
+					MaskStationRefreshMeters?.Invoke(maskStation, null);
+
+				if (go.TryGetComponent<OilWellCap>(out var oilCap) && oilCap != null)
+					oilCap.UpdatePressurePercent();
+
+				var drill = go.GetSMI<UnderwaterVentDrill.Instance>();
+				if (drill != null)
+					drill.UpdateDiamondMeter();
+			}
+			catch (Exception ex)
+			{
+				DebugConsole.LogWarning($"[BuildingMeterVisualSync] RefreshStorageBackedMeters failed on {go.name}: {ex.Message}");
+			}
+		}
+
+		private void Update()
+		{
+			if (!MultiplayerSession.IsHostInSession || !MultiplayerSession.SessionHasPlayers)
+				return;
+			if (Game.Instance == null || !Game.Instance.isSpawned)
+				return;
+
+			float dt = Time.unscaledDeltaTime;
+			_visualTimer += dt;
+			if (_visualTimer >= VISUAL_SYNC_INTERVAL)
+			{
+				_visualTimer = 0f;
+				TickVisuals();
+			}
+
+			_milkTimer += dt;
+			if (_milkTimer >= MILK_SYNC_INTERVAL)
+			{
+				_milkTimer = 0f;
+				TickCritterMilk();
+			}
+		}
+
+		private void TickVisuals()
+		{
+			if (_tracked.Count == 0)
+				return;
+
+			_deadIds.Clear();
+			var keys = new List<int>(_tracked.Keys);
+			for (int i = 0; i < keys.Count; i++)
+			{
+				int netId = keys[i];
+				var entry = _tracked[netId];
+				if (entry.Go == null || entry.Go.IsNullOrDestroyed())
+				{
+					_deadIds.Add(netId);
+					continue;
+				}
+
+				if (!SampleVisual(entry, out float val, out bool flag))
+					continue;
+
+				float eps = entry.Kind == BuildingVisualStateKind.SapTreeStoredSap ? 0.5f : BuildingVisualDeltaPolicy.DefaultEpsilon;
+				bool changed = !entry.HasSent
+					|| entry.LastFlag != flag
+					|| BuildingVisualDeltaPolicy.ShouldSend(entry.HasSent, entry.LastValue, val, eps);
+
+				if (!changed)
+					continue;
+
+				entry.HasSent = true;
+				entry.LastValue = val;
+				entry.LastFlag = flag;
+				_tracked[netId] = entry;
+
+				PacketSender.SendToAllClients(new BuildingVisualStatePacket
+				{
+					NetId = netId,
+					Cell = Grid.PosToCell(entry.Go),
+					Kind = (byte)entry.Kind,
+					Value = val,
+					Flag = flag,
+				}, PacketSendMode.Reliable);
+			}
+
+			for (int i = 0; i < _deadIds.Count; i++)
+				_tracked.Remove(_deadIds[i]);
+			_deadIds.Clear();
+		}
+
+		private void TickCritterMilk()
+		{
+			foreach (var nid in NetworkIdentityRegistry.AllIdentities)
+			{
+				if (nid == null || nid.NetId == 0 || nid.gameObject == null || nid.gameObject.IsNullOrDestroyed())
+					continue;
+
+				var milkSmi = nid.gameObject.GetSMI<MilkProductionMonitor.Instance>();
+				if (milkSmi == null || milkSmi.milkAmountInstance == null)
+					continue;
+
+				float val = milkSmi.milkAmountInstance.value;
+				bool hasPrev = _lastMilkSent.TryGetValue(nid.NetId, out float prev);
+				if (hasPrev && Mathf.Abs(val - prev) < 1.0f && (val <= 0f) == (prev <= 0f))
+					continue;
+
+				_lastMilkSent[nid.NetId] = val;
+				PacketSender.SendToAllClients(new CritterScaleSyncPacket
+				{
+					NetId = nid.NetId,
+					Kind = (byte)CritterScaleKind.MilkProductionMonitor,
+					Level = milkSmi.IsFull ? 1 : 0,
+					Value = val,
+				}, PacketSendMode.Reliable);
+			}
+		}
+
+		public static void SendJoinSnapshot(ulong clientId)
+		{
+			var inst = Instance;
+			if (inst == null || !MultiplayerSession.IsHostInSession)
+				return;
+
+			foreach (var kvp in inst._tracked)
+			{
+				var entry = kvp.Value;
+				if (entry.Go == null || entry.Go.IsNullOrDestroyed())
+					continue;
+				if (!SampleVisual(entry, out float val, out bool flag))
+					continue;
+
+				PacketSender.SendToPlayer(clientId, new BuildingVisualStatePacket
+				{
+					NetId = kvp.Key,
+					Cell = Grid.PosToCell(entry.Go),
+					Kind = (byte)entry.Kind,
+					Value = val,
+					Flag = flag,
+				}, PacketSendMode.Reliable);
+			}
+		}
+
+		private static bool SampleVisual(in TrackedVisual entry, out float value, out bool flag)
+		{
+			value = 0f;
+			flag = false;
+
+			switch (entry.Kind)
+			{
+				case BuildingVisualStateKind.MercuryLightCharge:
+				{
+					var smi = entry.Go.GetSMI<MercuryLight.Instance>();
+					if (smi == null) return false;
+					value = BuildingVisualDeltaPolicy.Clamp01(smi.ChargeLevel);
+					flag = smi.HasEnoughFuel;
+					return true;
+				}
+				case BuildingVisualStateKind.SapTreeStoredSap:
+				{
+					var smi = entry.Go.GetSMI<SapTree.StatesInstance>();
+					if (smi == null || smi.sm == null) return false;
+					if (SapTreeStoredSapField?.GetValue(smi.sm) is StateMachine<SapTree, SapTree.StatesInstance, IStateMachineTarget, SapTree.Def>.FloatParameter param)
+					{
+						value = Mathf.Max(0f, param.Get(smi));
+						return true;
+					}
+					return false;
+				}
+				case BuildingVisualStateKind.UnderwaterVentDrillProgress:
+				{
+					var smi = entry.Go.GetSMI<UnderwaterVentDrill.Instance>();
+					if (smi == null || smi.sm == null) return false;
+					value = BuildingVisualDeltaPolicy.Clamp01(smi.DrillProgress);
+					flag = smi.IsInsideState(smi.sm.operational.working);
+					return true;
+				}
+				case BuildingVisualStateKind.DataMinerEfficiency:
+				{
+					if (!entry.Go.TryGetComponent<DataMiner>(out var dm) || dm == null) return false;
+					value = BuildingVisualDeltaPolicy.Clamp01(dm.TemperatureScaleFactor);
+					return true;
+				}
+				default:
+					return false;
+			}
+		}
+	}
+
+	internal static class BuildingMeterVisualPatches
+	{
+		[HarmonyPatch(typeof(MercuryLight.Instance), nameof(MercuryLight.Instance.StartSM))]
+		public static class MercuryLight_StartSM_RegisterPatch
+		{
+			private static void Postfix(MercuryLight.Instance __instance)
+			{
+				if (__instance != null && __instance.gameObject != null)
+					BuildingMeterVisualSyncManager.Register(__instance.gameObject, BuildingVisualStateKind.MercuryLightCharge);
+			}
+		}
+
+		[HarmonyPatch(typeof(MercuryLight.Instance), nameof(MercuryLight.Instance.ChargeUpdate), new[] { typeof(float) })]
+		public static class MercuryLight_ChargeUpdate_ClientGuard
+		{
+			private static bool Prefix() => !MultiplayerSession.IsClient;
+		}
+
+		[HarmonyPatch(typeof(MercuryLight.Instance), nameof(MercuryLight.Instance.DepleteUpdate), new[] { typeof(float) })]
+		public static class MercuryLight_DepleteUpdate_ClientGuard
+		{
+			private static bool Prefix() => !MultiplayerSession.IsClient;
+		}
+
+		[HarmonyPatch(typeof(UnderwaterVentDrill.Instance), nameof(UnderwaterVentDrill.Instance.StartSM))]
+		public static class UnderwaterVentDrill_StartSM_RegisterPatch
+		{
+			private static void Postfix(UnderwaterVentDrill.Instance __instance)
+			{
+				if (__instance != null && __instance.gameObject != null)
+					BuildingMeterVisualSyncManager.Register(__instance.gameObject, BuildingVisualStateKind.UnderwaterVentDrillProgress);
+			}
+		}
+
+		[HarmonyPatch(typeof(DataMiner), "OnSpawn")]
+		public static class DataMiner_OnSpawn_RegisterPatch
+		{
+			private static void Postfix(DataMiner __instance)
+			{
+				if (__instance != null && __instance.gameObject != null)
+					BuildingMeterVisualSyncManager.Register(__instance.gameObject, BuildingVisualStateKind.DataMinerEfficiency);
+			}
+		}
+
+		[HarmonyPatch(typeof(WiltCondition), "OnSpawn")]
+		public static class SapTree_OnSpawn_RegisterPatch
+		{
+			private static void Postfix(WiltCondition __instance)
+			{
+				if (__instance == null || __instance.gameObject == null)
+					return;
+				if (__instance.gameObject.GetDef<SapTree.Def>() != null)
+					BuildingMeterVisualSyncManager.Register(__instance.gameObject, BuildingVisualStateKind.SapTreeStoredSap);
+			}
+		}
+	}
+}

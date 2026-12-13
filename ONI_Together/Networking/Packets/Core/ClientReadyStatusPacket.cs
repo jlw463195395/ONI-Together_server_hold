@@ -174,10 +174,15 @@ namespace ONI_Together.Networking.Packets.Core
 				ONI_Together.Networking.Packets.World.MutantPlantSyncManager.SendJoinSnapshot(SenderId);
 				ONI_Together.Networking.Packets.World.CritterScaleAndSicknessSyncManager.SendJoinSnapshot(SenderId);
 				ONI_Together.Networking.Packets.World.CosmeticsAndUserMenuSyncManager.SendJoinSnapshot(SenderId);
-				// Protocol 30: push operational states and active worker lasers before dropping the ready overlay
+				// Protocol 30: push operational states, active worker lasers, logic states, suit tanks,
+				// building visuals, and duplicant attribute levels before dropping the ready overlay
 				// so late join & Hard Sync converge on the very first frame.
 				ONI_Together.Networking.Packets.World.Buildings.RequestOperationalStatePacket.SendAllToPlayer(SenderId);
 				ONI_Together.Patches.DuplicantActions.StandardWorker_Patches.SendActiveWorkersSnapshotToPlayer(SenderId);
+				ONI_Together.Networking.Components.LogicStateSyncer.Instance?.SendAllStatesToPlayer(SenderId);
+				ONI_Together.Networking.Packets.World.SuitTankSyncManager.SendJoinSnapshot(SenderId);
+				ONI_Together.Networking.Packets.World.BuildingMeterVisualSyncManager.SendJoinSnapshot(SenderId);
+				ONI_Together.Networking.Packets.World.AttributeLevelsSyncManager.SendJoinSnapshot(SenderId);
 
 				// P1-8: Immediately arm cell & conduit sync when a player reaches Ready so the first
 				// joining player never experiences a 5-second initial sync blackout.

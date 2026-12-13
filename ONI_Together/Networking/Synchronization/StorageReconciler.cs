@@ -490,6 +490,8 @@ namespace ONI_Together.Networking.Synchronization
 			if (lastValueChangedGo != null && !storage.IsNullOrDestroyed())
 				storage.Trigger((int)GameHashes.OnStorageChange, lastValueChangedGo);
 			appliedAnyChange = (spawned + removed + moved + adopted + updated) > 0;
+			if (appliedAnyChange && !storage.IsNullOrDestroyed())
+				BuildingMeterVisualSyncManager.RefreshStorageBackedMeters(storage.gameObject);
 			Spawned += spawned; Removed += removed; Moved += moved; Adopted += adopted;
 			if (spawned + removed + moved + adopted > 0 && DebugConsole.VerboseEnabled)
 				DebugConsole.LogVerbose($"[StorageReconciler] {EntityDump.PrefabOf(storage.gameObject)} {storage.gameObject.GetExistingNetIdentity()?.NetId}: spawned {spawned}, removed {removed}, moved {moved}, adopted {adopted} (host {host.Count}, local {localItems.Count})");

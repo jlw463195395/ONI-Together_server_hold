@@ -102,6 +102,48 @@ namespace ONI_Together.Patches.World
 			}
 		}
 
+		[HarmonyPatch(typeof(MilkProductionMonitor.Instance), nameof(MilkProductionMonitor.Instance.OnCaloriesConsumed), new[] { typeof(object) })]
+		public static class MilkProductionMonitor_OnCaloriesConsumed_Patch
+		{
+			static bool Prefix() => !MultiplayerSession.IsClient;
+		}
+
+		[HarmonyPatch(typeof(MilkProductionMonitor.Instance), "RemoveMilk", new[] { typeof(float) })]
+		public static class MilkProductionMonitor_RemoveMilk_Patch
+		{
+			static bool Prefix() => !MultiplayerSession.IsClient;
+
+			static void Postfix(MilkProductionMonitor.Instance __instance)
+			{
+				using var _ = Profiler.Scope();
+				if (!MultiplayerSession.IsHostInSession || __instance == null || __instance.milkAmountInstance == null)
+					return;
+				BroadcastCritterScale(
+					__instance.gameObject,
+					CritterScaleKind.MilkProductionMonitor,
+					__instance.IsFull ? 1 : 0,
+					__instance.milkAmountInstance.value);
+			}
+		}
+
+		[HarmonyPatch(typeof(MilkProductionMonitor.Instance), nameof(MilkProductionMonitor.Instance.MilkingComplete), new[] { typeof(Storage) })]
+		public static class MilkProductionMonitor_MilkingComplete_Patch
+		{
+			static bool Prefix() => !MultiplayerSession.IsClient;
+
+			static void Postfix(MilkProductionMonitor.Instance __instance)
+			{
+				using var _ = Profiler.Scope();
+				if (!MultiplayerSession.IsHostInSession || __instance == null || __instance.milkAmountInstance == null)
+					return;
+				BroadcastCritterScale(
+					__instance.gameObject,
+					CritterScaleKind.MilkProductionMonitor,
+					__instance.IsFull ? 1 : 0,
+					__instance.milkAmountInstance.value);
+			}
+		}
+
 		// =========================================================================
 		// 2. GermExposureMonitor, Sicknesses, SicknessInstance & SlimeSickness
 		// =========================================================================

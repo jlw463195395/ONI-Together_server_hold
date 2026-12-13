@@ -74,6 +74,10 @@ namespace ONI_Together.Patches.GamePatches
             ONI_Together.Networking.Packets.World.MutantPlantSyncManager.ResetOnLevelLoad();
             ONI_Together.Networking.Packets.World.CritterScaleAndSicknessSyncManager.ResetOnLevelLoad();
             ONI_Together.Networking.Packets.World.CosmeticsAndUserMenuSyncManager.ResetOnLevelLoad();
+            ONI_Together.Networking.Packets.World.SuitTankSyncManager.ResetOnLevelLoad();
+            ONI_Together.Networking.Packets.World.BuildingMeterVisualSyncManager.ResetOnLevelLoad();
+            ONI_Together.Networking.Packets.World.AttributeLevelsSyncManager.ResetOnLevelLoad();
+            ONI_Together.Networking.Packets.World.FogRevealSyncManager.ResetOnLevelLoad();
 		}
     }
 

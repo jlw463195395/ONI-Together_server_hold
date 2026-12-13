@@ -1,0 +1,365 @@
+using HarmonyLib;
+using ONI_Together.DebugTools;
+using ONI_Together.Networking.Components;
+using ONI_Together.Networking.Packets.Architecture;
+using Shared.Profiling;
+using Shared.Sync;
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Reflection;
+using UnityEngine;
+
+namespace ONI_Together.Networking.Packets.World
+{
+	/// <summary>
+	/// Host -> Client synchronization for equippable suit tanks, jet fuel, lead suit batteries,
+	/// and equipment durability (which StorageReconciler intentionally excludes via Equippable filter).
+	/// </summary>
+	public class SuitTankSyncPacket : IPacket
+	{
+		public int NetId;
+		public byte Fields;
+		public int ElementHash;
+		public float OxygenMass;
+		public float JetFuel;
+		public float LeadBattery;
+		public float Durability;
+
+		private static readonly FieldInfo DurabilityValueField = AccessTools.Field(typeof(Durability), "durability");
+		private static readonly MethodInfo SuitLockerRefreshMeterMethod = AccessTools.Method(typeof(SuitLocker), "RefreshMeter");
+		private static readonly MethodInfo LeadSuitLockerRefreshMeterMethod = AccessTools.Method(typeof(LeadSuitLocker), "RefreshMeter");
+
+		public void Serialize(BinaryWriter writer)
+		{
+			using var _ = Profiler.Scope();
+			writer.Write(NetId);
+			writer.Write(Fields);
+			writer.Write(ElementHash);
+			writer.Write(OxygenMass);
+			writer.Write(JetFuel);
+			writer.Write(LeadBattery);
+			writer.Write(Durability);
+		}
+
+		public void Deserialize(BinaryReader reader)
+		{
+			using var _ = Profiler.Scope();
+			NetId = reader.ReadInt32();
+			Fields = reader.ReadByte();
+			ElementHash = reader.ReadInt32();
+			OxygenMass = reader.ReadSingle();
+			JetFuel = reader.ReadSingle();
+			LeadBattery = reader.ReadSingle();
+			Durability = reader.ReadSingle();
+		}
+
+		public void OnDispatched()
+		{
+			using var _ = Profiler.Scope();
+			if (!MultiplayerSession.IsClient || NetId == 0)
+				return;
+
+			if (!NetworkIdentityRegistry.TryGetGameObject(NetId, out var go) || go == null || go.IsNullOrDestroyed())
+				return;
+
+			try
+			{
+				var mask = (SuitTankFields)Fields;
+				bool tankChanged = false;
+
+				if ((mask & SuitTankFields.Oxygen) != 0 && go.TryGetComponent<SuitTank>(out var suitTank) && suitTank != null)
+				{
+					ApplySuitOxygen(suitTank, SuitTankDeltaPolicy.ClampNonNegative(OxygenMass), (SimHashes)ElementHash);
+					tankChanged = true;
+				}
+
+				if ((mask & SuitTankFields.JetFuel) != 0 && go.TryGetComponent<JetSuitTank>(out var jetTank) && jetTank != null)
+				{
+					jetTank.amount = Mathf.Clamp(SuitTankDeltaPolicy.ClampNonNegative(JetFuel), 0f, JetSuitTank.FUEL_CAPACITY);
+					tankChanged = true;
+				}
+
+				if ((mask & SuitTankFields.LeadBattery) != 0 && go.TryGetComponent<LeadSuitTank>(out var leadTank) && leadTank != null)
+				{
+					leadTank.batteryCharge = SuitTankDeltaPolicy.ClampUnit(LeadBattery);
+					tankChanged = true;
+				}
+
+				if ((mask & SuitTankFields.Durability) != 0 && DurabilityValueField != null && go.TryGetComponent<Durability>(out var dur) && dur != null)
+				{
+					DurabilityValueField.SetValue(dur, SuitTankDeltaPolicy.ClampUnit(Durability));
+				}
+
+				if (tankChanged && go.TryGetComponent<Pickupable>(out var pickupable) && pickupable != null && pickupable.storage != null)
+				{
+					var holderGo = pickupable.storage.gameObject;
+					if (holderGo != null && !holderGo.IsNullOrDestroyed())
+					{
+						if (holderGo.TryGetComponent<LeadSuitLocker>(out var leadLocker) && leadLocker != null)
+							LeadSuitLockerRefreshMeterMethod?.Invoke(leadLocker, null);
+						if (holderGo.TryGetComponent<SuitLocker>(out var suitLocker) && suitLocker != null)
+							SuitLockerRefreshMeterMethod?.Invoke(suitLocker, null);
+					}
+				}
+			}
+			catch (Exception ex)
+			{
+				DebugConsole.LogWarning($"[SuitTankSyncPacket] Apply failed for NetId={NetId}: {ex.Message}");
+			}
+		}
+
+		private static void ApplySuitOxygen(SuitTank suitTank, float targetMass, SimHashes elementHash)
+		{
+			var storage = suitTank.storage ?? suitTank.GetComponent<Storage>();
+			if (storage == null)
+				return;
+
+			Tag elemTag = suitTank.elementTag.IsValid ? suitTank.elementTag : GameTags.Oxygen;
+			float currentMass = storage.GetMassAvailable(elemTag);
+			if (Mathf.Abs(currentMass - targetMass) < 0.001f)
+				return;
+
+			if (targetMass <= 0.0001f)
+			{
+				if (currentMass > 0f)
+					storage.ConsumeIgnoringDisease(elemTag, currentMass);
+				return;
+			}
+
+			var existing = storage.FindFirstWithMass(elemTag, 0f);
+			if (existing != null)
+			{
+				existing.Mass = targetMass;
+				storage.Trigger((int)GameHashes.OnStorageChange, existing.gameObject);
+				return;
+			}
+
+			SimHashes simElem = elementHash != 0 ? elementHash : SimHashes.Oxygen;
+			float temp = suitTank.TryGetComponent<PrimaryElement>(out var pe) && pe != null && pe.Temperature > 0f
+				? pe.Temperature
+				: 293.15f;
+			storage.AddGasChunk(simElem, targetMass, temp, byte.MaxValue, 0, keep_zero_mass: false, do_disease_transfer: false);
+		}
+	}
+
+	public class SuitTankSyncManager : KMonoBehaviour
+	{
+		public static SuitTankSyncManager Instance { get; private set; }
+
+		private const float SYNC_INTERVAL = 1.0f;
+
+		private struct TrackedSuit
+		{
+			public GameObject Go;
+			public SuitTank SuitTank;
+			public JetSuitTank JetTank;
+			public LeadSuitTank LeadTank;
+			public Durability Durability;
+			public bool HasSent;
+			public SuitTankSnapshot LastSnapshot;
+		}
+
+		private readonly Dictionary<int, TrackedSuit> _tracked = new Dictionary<int, TrackedSuit>();
+		private readonly List<int> _deadIds = new List<int>();
+		private float _timer;
+
+		public override void OnSpawn()
+		{
+			base.OnSpawn();
+			Instance = this;
+		}
+
+		public override void OnCleanUp()
+		{
+			base.OnCleanUp();
+			if (Instance == this)
+				Instance = null;
+		}
+
+		public static void ResetOnLevelLoad()
+		{
+			var inst = Instance;
+			if (inst == null) return;
+			inst._tracked.Clear();
+			inst._deadIds.Clear();
+			inst._timer = 0f;
+		}
+
+		public static void Track(GameObject go)
+		{
+			var inst = Instance;
+			if (inst == null || go == null || go.IsNullOrDestroyed())
+				return;
+
+			var suitTank = go.GetComponent<SuitTank>();
+			var jetTank = go.GetComponent<JetSuitTank>();
+			var leadTank = go.GetComponent<LeadSuitTank>();
+			var durability = go.GetComponent<Durability>();
+			if (suitTank == null && jetTank == null && leadTank == null && durability == null)
+				return;
+
+			var nid = go.GetExistingNetIdentity();
+			if (nid == null && MultiplayerSession.IsHostInSession)
+			{
+				nid = go.AddOrGet<NetworkIdentity>();
+				if (nid.NetId == 0)
+					nid.RegisterIdentity();
+			}
+			if (nid == null || nid.NetId == 0)
+				return;
+
+			if (inst._tracked.ContainsKey(nid.NetId))
+				return;
+
+			inst._tracked[nid.NetId] = new TrackedSuit
+			{
+				Go = go,
+				SuitTank = suitTank,
+				JetTank = jetTank,
+				LeadTank = leadTank,
+				Durability = durability,
+			};
+		}
+
+		private void Update()
+		{
+			if (!MultiplayerSession.IsHostInSession || !MultiplayerSession.SessionHasPlayers)
+				return;
+			if (Game.Instance == null || !Game.Instance.isSpawned)
+				return;
+
+			_timer += Time.unscaledDeltaTime;
+			if (_timer < SYNC_INTERVAL)
+				return;
+			_timer = 0f;
+
+			if (_tracked.Count == 0)
+				return;
+
+			_deadIds.Clear();
+			var keys = new List<int>(_tracked.Keys);
+			for (int i = 0; i < keys.Count; i++)
+			{
+				int netId = keys[i];
+				var entry = _tracked[netId];
+				if (entry.Go == null || entry.Go.IsNullOrDestroyed())
+				{
+					_deadIds.Add(netId);
+					continue;
+				}
+
+				if (!Sample(entry, out var snap, out var elemHash))
+					continue;
+
+				if (!entry.HasSent || SuitTankDeltaPolicy.ShouldSend(entry.LastSnapshot, snap))
+				{
+					entry.HasSent = true;
+					entry.LastSnapshot = snap;
+					_tracked[netId] = entry;
+
+					PacketSender.SendToAllClients(BuildPacket(netId, snap, elemHash), PacketSendMode.Reliable);
+				}
+			}
+
+			for (int i = 0; i < _deadIds.Count; i++)
+				_tracked.Remove(_deadIds[i]);
+			_deadIds.Clear();
+		}
+
+		public static void SendJoinSnapshot(ulong clientId)
+		{
+			var inst = Instance;
+			if (inst == null || !MultiplayerSession.IsHostInSession)
+				return;
+
+			foreach (var kvp in inst._tracked)
+			{
+				var entry = kvp.Value;
+				if (entry.Go == null || entry.Go.IsNullOrDestroyed())
+					continue;
+				if (!Sample(entry, out var snap, out var elemHash))
+					continue;
+
+				PacketSender.SendToPlayer(clientId, BuildPacket(kvp.Key, snap, elemHash), PacketSendMode.Reliable);
+			}
+		}
+
+		private static bool Sample(in TrackedSuit entry, out SuitTankSnapshot snap, out SimHashes elemHash)
+		{
+			snap = default;
+			elemHash = SimHashes.Oxygen;
+
+			if (entry.SuitTank != null)
+			{
+				snap.Fields |= SuitTankFields.Oxygen;
+				snap.OxygenMass = SuitTankDeltaPolicy.ClampNonNegative(entry.SuitTank.GetTankAmount());
+				var elem = ElementLoader.FindElementByTag(entry.SuitTank.elementTag);
+				if (elem != null)
+					elemHash = elem.id;
+			}
+			if (entry.JetTank != null)
+			{
+				snap.Fields |= SuitTankFields.JetFuel;
+				snap.JetFuel = SuitTankDeltaPolicy.ClampNonNegative(entry.JetTank.amount);
+			}
+			if (entry.LeadTank != null)
+			{
+				snap.Fields |= SuitTankFields.LeadBattery;
+				snap.LeadBattery = SuitTankDeltaPolicy.ClampUnit(entry.LeadTank.batteryCharge);
+			}
+			if (entry.Durability != null)
+			{
+				snap.Fields |= SuitTankFields.Durability;
+				snap.Durability = SuitTankDeltaPolicy.ClampUnit(entry.Durability.GetDurability());
+			}
+
+			return snap.Fields != SuitTankFields.None;
+		}
+
+		private static SuitTankSyncPacket BuildPacket(int netId, in SuitTankSnapshot snap, SimHashes elemHash)
+		{
+			return new SuitTankSyncPacket
+			{
+				NetId = netId,
+				Fields = (byte)snap.Fields,
+				ElementHash = (int)elemHash,
+				OxygenMass = snap.OxygenMass,
+				JetFuel = snap.JetFuel,
+				LeadBattery = snap.LeadBattery,
+				Durability = snap.Durability,
+			};
+		}
+	}
+
+	internal static class SuitTankTrackingPatches
+	{
+		[HarmonyPatch(typeof(SuitTank), "OnSpawn")]
+		public static class SuitTank_OnSpawn_TrackPatch
+		{
+			private static void Postfix(SuitTank __instance)
+			{
+				if (__instance != null && __instance.gameObject != null)
+					SuitTankSyncManager.Track(__instance.gameObject);
+			}
+		}
+
+		[HarmonyPatch(typeof(Durability), "OnSpawn")]
+		public static class Durability_OnSpawn_TrackPatch
+		{
+			private static void Postfix(Durability __instance)
+			{
+				if (__instance != null && __instance.gameObject != null)
+					SuitTankSyncManager.Track(__instance.gameObject);
+			}
+		}
+
+		// LeadSuitLocker.FillBattery mutates LeadSuitTank.batteryCharge locally on clients;
+		// host SuitTankSyncManager owns batteryCharge and refreshes client LeadSuitLocker meters.
+		[HarmonyPatch(typeof(LeadSuitLocker), "FillBattery", new[] { typeof(float) })]
+		public static class LeadSuitLocker_FillBattery_ClientGuard
+		{
+			private static bool Prefix() => !MultiplayerSession.IsClient;
+		}
+	}
+}

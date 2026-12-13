@@ -17,6 +17,7 @@ namespace ONI_Together.Networking.Packets.World
 	{
 		ScaleGrowthMonitor = 0,
 		WellFedShearable = 1,
+		MilkProductionMonitor = 2,
 	}
 
 	public enum SicknessSyncAction : byte
@@ -110,6 +111,15 @@ namespace ONI_Together.Networking.Packets.World
 							smi.animController.SetSymbolVisiblity(smi.def.scaleGrowthSymbols[i], i <= clampedLevel - 1);
 					}
 					smi.currentScaleLevel = clampedLevel;
+				}
+				else if (kind == CritterScaleKind.MilkProductionMonitor)
+				{
+					var smi = go.GetSMI<MilkProductionMonitor.Instance>();
+					if (smi == null || smi.milkAmountInstance == null)
+						return;
+
+					float clamped = Mathf.Clamp(Value, smi.milkAmountInstance.GetMin(), smi.milkAmountInstance.GetMax());
+					smi.milkAmountInstance.SetValue(clamped);
 				}
 			}
 			catch (Exception ex)
@@ -517,6 +527,18 @@ namespace ONI_Together.Networking.Packets.World
 							Kind = (byte)CritterScaleKind.WellFedShearable,
 							Level = shearSmi.currentScaleLevel,
 							Value = shearSmi.scaleGrowth != null ? shearSmi.scaleGrowth.value : 0f,
+						});
+					}
+
+					var milkSmi = nid.gameObject.GetSMI<MilkProductionMonitor.Instance>();
+					if (milkSmi != null && milkSmi.milkAmountInstance != null)
+					{
+						PacketSender.SendToPlayer(clientId, new CritterScaleSyncPacket
+						{
+							NetId = nid.NetId,
+							Kind = (byte)CritterScaleKind.MilkProductionMonitor,
+							Level = milkSmi.IsFull ? 1 : 0,
+							Value = milkSmi.milkAmountInstance.value,
 						});
 					}
 
