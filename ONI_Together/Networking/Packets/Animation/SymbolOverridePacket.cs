@@ -57,11 +57,11 @@ namespace ONI_Together.Networking.Packets.Animation
 			writer.Write(NetId);
 			writer.Write((int)PacketMode);
 			if (PacketMode == Mode.AddSymbolOverride || PacketMode == Mode.RemoveSymbolOverride)
-				writer.Write(Target_Symbol.hash);
+				writer.Write(Target_Symbol.HashValue);
 			if (PacketMode == Mode.AddSymbolOverride)
 			{
 				writer.Write(Override_Symbol_Kanim);
-				writer.Write(Override_Symbol_Name.hash);
+				writer.Write(Override_Symbol_Name.HashValue);
 			}
 			writer.Write(Priority);
 		}

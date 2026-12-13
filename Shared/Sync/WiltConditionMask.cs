@@ -64,5 +64,16 @@ namespace Shared.Sync
 		{
 			return (mask & AllHealthyMask) != AllHealthyMask;
 		}
+
+		/// <summary>
+		/// True when a plant's wilt state must be sent in a hot-join snapshot:
+		/// includes currently wilting plants, plants with any failing wilt condition bit,
+		/// and plants that previously wilted during the session (so a client loading an older
+		/// save snapshot where the plant was wilted receives its recovered healthy state).
+		/// </summary>
+		public static bool ShouldSendJoinSnapshot(bool isWilting, int mask, bool hasEverBeenWilted)
+		{
+			return isWilting || HasAnyWiltCause(mask) || hasEverBeenWilted;
+		}
 	}
 }

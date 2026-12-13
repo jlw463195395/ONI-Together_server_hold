@@ -27,6 +27,7 @@ namespace ONI_Together.Networking.OxySync.Components
         private KBatchedAnimController _kbac;
         private float _visualCheckTimer;
         private bool _hasReceivedHostWilt;
+        private bool _hasEverBeenWilted;
         private bool _hasBroadcastWilt;
         private bool _lastBroadcastWilting;
         private int _lastBroadcastWiltMask = WiltConditionMask.AllHealthyMask;
@@ -66,6 +67,8 @@ namespace ONI_Together.Networking.OxySync.Components
             {
                 _isWilting = _wilt.IsWilting();
                 _wiltConditionsMask = WiltConditionMask.Encode(_wilt.WiltConditions);
+                if (_isWilting || _wiltConditionsMask != WiltConditionMask.AllHealthyMask)
+                    _hasEverBeenWilted = true;
             }
             ActiveSyncers.Add(this);
             base.OnSpawn();
@@ -93,18 +96,18 @@ namespace ONI_Together.Networking.OxySync.Components
                     continue;
                 bool nowWilt = syncer._wilt.IsWilting();
                 int nowMask = WiltConditionMask.Encode(syncer._wilt.WiltConditions);
-                if (!nowWilt && nowMask == WiltConditionMask.AllHealthyMask)
+                if (nowWilt || nowMask != WiltConditionMask.AllHealthyMask)
+                    syncer._hasEverBeenWilted = true;
+                if (!WiltConditionMask.ShouldSendJoinSnapshot(nowWilt, nowMask, syncer._hasEverBeenWilted))
                     continue;
-                syncer._isWilting = nowWilt;
-                syncer._wiltConditionsMask = nowMask;
-                syncer._hasBroadcastWilt = true;
-                syncer._lastBroadcastWilting = nowWilt;
-                syncer._lastBroadcastWiltMask = nowMask;
-                syncer.SendWiltSyncVars(clientId);
+                // Do NOT mutate _hasBroadcastWilt / _lastBroadcastWilting / _lastBroadcastWiltMask here:
+                // this snapshot only goes to the single joining clientId, so mutating host-global
+                // change detection would suppress the transition for already-connected clients!
+                syncer.SendWiltSyncVars(clientId, nowWilt, nowMask);
             }
         }
 
-        private void SendWiltSyncVars(ulong targetPlayerId)
+        private void SendWiltSyncVars(ulong targetPlayerId, bool isWilting, int wiltMask)
         {
             int netId = NetId;
             if (netId == 0)
@@ -119,8 +122,8 @@ namespace ONI_Together.Networking.OxySync.Components
                 FieldHashes = new[] { WiltMaskHash, WiltFlagHash },
                 Values = new[]
                 {
-                    new Variant { Type = Variant.TypeCode.Int, Int = _wiltConditionsMask },
-                    new Variant { Type = Variant.TypeCode.Boolean, Boolean = _isWilting },
+                    new Variant { Type = Variant.TypeCode.Int, Int = wiltMask },
+                    new Variant { Type = Variant.TypeCode.Boolean, Boolean = isWilting },
                 },
             };
 
@@ -143,6 +146,8 @@ namespace ONI_Together.Networking.OxySync.Components
                     return;
                 bool nowWilt = _wilt.IsWilting();
                 int nowMask = WiltConditionMask.Encode(_wilt.WiltConditions);
+                if (nowWilt || nowMask != WiltConditionMask.AllHealthyMask)
+                    _hasEverBeenWilted = true;
                 bool wasWilting = _hasBroadcastWilt && (_lastBroadcastWilting || _lastBroadcastWiltMask != WiltConditionMask.AllHealthyMask);
                 bool changed = !_hasBroadcastWilt || nowWilt != _lastBroadcastWilting || nowMask != _lastBroadcastWiltMask;
                 if (!changed)
@@ -157,7 +162,7 @@ namespace ONI_Together.Networking.OxySync.Components
                 // Keep steady-state _maturity viewport-scoped, while pushing rare wilt transitions globally
                 // so off-screen wilting/recovery stays synchronized across all clients and colony diagnostics.
                 if (nowWilt || nowMask != WiltConditionMask.AllHealthyMask || wasWilting)
-                    SendWiltSyncVars(targetPlayerId: 0);
+                    SendWiltSyncVars(targetPlayerId: 0, nowWilt, nowMask);
                 return;
             }
 

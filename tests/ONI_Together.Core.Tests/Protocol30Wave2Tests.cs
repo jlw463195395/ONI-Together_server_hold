@@ -8,6 +8,7 @@ static class Protocol30Wave2Tests
     {
         ("P30-W2: WiltConditionMask encodes all 15 conditions with exact polarity and preserves plant subsets", WiltMaskRoundTripAndSubset),
         ("P30-W2: WiltConditionMask handles null, empty, and out-of-range keys safely", WiltMaskBoundaryGuards),
+        ("P30-W2: WiltConditionMask join snapshot includes recovered plants that previously wilted", WiltJoinSnapshotIncludesRecovered),
         ("P30-W2: OperationalStateModel gates HasReceivedState before overriding local save/spawn values", OperationalHasReceivedStateGate),
         ("P30-W2: OperationalStateModel computes exact event diffs without steady-state storms", OperationalDiffEdgeDetection),
         ("P30-W2: OperationalStateModel only writes PoweredFlag when building has EnergyConsumer/flag", OperationalPoweredFlagGuard),
@@ -78,6 +79,18 @@ static class Protocol30Wave2Tests
             throw new Exception("Null target must return false");
         if (WiltConditionMask.ApplyToExisting(new Dictionary<int, bool>(), 0))
             throw new Exception("Empty target must return false");
+    }
+
+    private static void WiltJoinSnapshotIncludesRecovered()
+    {
+        if (WiltConditionMask.ShouldSendJoinSnapshot(isWilting: false, WiltConditionMask.AllHealthyMask, hasEverBeenWilted: false))
+            throw new Exception("Always-healthy plant should not be sent in wilt join snapshot");
+        if (!WiltConditionMask.ShouldSendJoinSnapshot(isWilting: true, WiltConditionMask.AllHealthyMask, hasEverBeenWilted: false))
+            throw new Exception("Currently wilting plant must be sent in wilt join snapshot");
+        if (!WiltConditionMask.ShouldSendJoinSnapshot(isWilting: false, WiltConditionMask.AllHealthyMask & ~(1 << 2), hasEverBeenWilted: false))
+            throw new Exception("Plant with any failing wilt condition bit must be sent in wilt join snapshot");
+        if (!WiltConditionMask.ShouldSendJoinSnapshot(isWilting: false, WiltConditionMask.AllHealthyMask, hasEverBeenWilted: true))
+            throw new Exception("Previously-wilted plant that recovered must still be sent in wilt join snapshot so hot-join saves recover");
     }
 
     private static void OperationalHasReceivedStateGate()

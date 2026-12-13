@@ -42,7 +42,7 @@ namespace ONI_Together.Networking.Packets.Animation
 			using var _ = Profiler.Scope();
 
 			writer.Write(NetId);
-			writer.Write(Symbol.hash);
+			writer.Write(Symbol.HashValue);
 			writer.Write(Is_Visible);
 		}
 		public void OnDispatched()

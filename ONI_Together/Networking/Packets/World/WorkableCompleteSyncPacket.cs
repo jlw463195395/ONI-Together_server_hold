@@ -193,6 +193,17 @@ namespace ONI_Together.Networking.Packets.World
 			}
 		}
 
+		private static void SafeRemovePrioritizableRef(GameObject go, bool hadMatchingRef)
+		{
+			// Prioritizable.RemoveRef blindly decrements refCount without clamping at 0;
+			// only decrement when this client actually held a matching pending chore/mark ref
+			// and Prioritizable currently reports a positive refCount.
+			if (!hadMatchingRef || go == null || go.IsNullOrDestroyed())
+				return;
+			if (go.TryGetComponent<Prioritizable>(out var prio) && prio != null && prio.IsPrioritizable())
+				Prioritizable.RemoveRef(go);
+		}
+
 		private void ApplyToTarget(GameObject go)
 		{
 			switch (Kind)
@@ -200,6 +211,7 @@ namespace ONI_Together.Networking.Packets.World
 				case WorkableCompleteKind.Disinfectable:
 					if (go.TryGetComponent<Disinfectable>(out var dis) && dis != null)
 					{
+						bool hadRef = dis.isMarkedForDisinfect || dis.chore != null;
 						if (go.TryGetComponent<PrimaryElement>(out var pe) && pe != null && pe.DiseaseCount > 0)
 							pe.ModifyDiseaseCount(-pe.DiseaseCount, "Disinfectable.OnCompleteWork");
 						if (go.TryGetComponent<KSelectable>(out var sel) && sel != null)
@@ -211,7 +223,7 @@ namespace ONI_Together.Networking.Packets.World
 							dis.chore = null;
 						}
 						dis.ShowProgressBar(false);
-						Prioritizable.RemoveRef(go);
+						SafeRemovePrioritizableRef(go, hadRef);
 						Game.Instance?.userMenu?.Refresh(go);
 					}
 					break;
@@ -251,6 +263,7 @@ namespace ONI_Together.Networking.Packets.World
 				case WorkableCompleteKind.Dumpable:
 					if (go.TryGetComponent<Dumpable>(out var dumpable) && dumpable != null)
 					{
+						bool hadRef = dumpable.isMarkedForDumping || dumpable.chore != null;
 						dumpable.isMarkedForDumping = false;
 						if (dumpable.chore != null)
 						{
@@ -258,7 +271,7 @@ namespace ONI_Together.Networking.Packets.World
 							dumpable.chore = null;
 						}
 						dumpable.ShowProgressBar(false);
-						Prioritizable.RemoveRef(go);
+						SafeRemovePrioritizableRef(go, hadRef);
 						Game.Instance?.userMenu?.Refresh(go);
 					}
 					break;
@@ -266,6 +279,9 @@ namespace ONI_Together.Networking.Packets.World
 				case WorkableCompleteKind.ArtableStage:
 					if (go.TryGetComponent<Artable>(out var artable) && artable != null && !string.IsNullOrEmpty(StrVal))
 					{
+						bool hadRef = string.Equals(artable.CurrentStage, "Default", StringComparison.Ordinal)
+							|| !string.IsNullOrEmpty(artable.userChosenTargetStage)
+							|| artable.chore != null;
 						bool prevCfg = BuildingConfigPacket.IsApplyingPacket;
 						BuildingConfigPacket.IsApplyingPacket = true;
 						try
@@ -278,9 +294,15 @@ namespace ONI_Together.Networking.Packets.World
 							{
 								artable.SetStage(StrVal, skip_effect: Flag);
 								artable.userChosenTargetStage = null;
+								if (artable.chore != null)
+								{
+									artable.chore.Cancel("SyncedArtableComplete");
+									artable.chore = null;
+								}
+								artable.ShowProgressBar(false);
 								artable.shouldShowSkillPerkStatusItem = false;
 								artable.UpdateStatusItem();
-								Prioritizable.RemoveRef(go);
+								SafeRemovePrioritizableRef(go, hadRef);
 							}
 						}
 						finally
@@ -311,6 +333,7 @@ namespace ONI_Together.Networking.Packets.World
 				case WorkableCompleteKind.Activatable:
 					if (go.TryGetComponent<Activatable>(out var activatable) && activatable != null)
 					{
+						bool hadRef = Flag && (activatable.awaitingActivation || activatable.activateChore != null);
 						activatable.activated = Flag;
 						activatable.awaitingActivation = false;
 						if (activatable.activateChore != null)
@@ -320,8 +343,7 @@ namespace ONI_Together.Networking.Packets.World
 						}
 						activatable.ShowProgressBar(false);
 						activatable.UpdateFlag();
-						if (Flag)
-							Prioritizable.RemoveRef(go);
+						SafeRemovePrioritizableRef(go, hadRef);
 						Game.Instance?.userMenu?.Refresh(go);
 					}
 					break;
@@ -353,7 +375,7 @@ namespace ONI_Together.Networking.Packets.World
 					if (go.TryGetComponent<Repairable>(out var repairable) && repairable != null)
 					{
 						repairable.ShowProgressBar(false);
-						if (go.TryGetComponent<Operational>(out var op) && op != null)
+						if (go.TryGetComponent<Operational>(out var op) && op != null && op.Flags != null)
 							op.Flags[Repairable.repairedFlag] = true;
 						var smi = go.GetSMI<Repairable.SMInstance>();
 						if (smi != null && smi.sm != null && !smi.IsInsideState(smi.sm.repaired))
@@ -384,13 +406,14 @@ namespace ONI_Together.Networking.Packets.World
 				case WorkableCompleteKind.POITechUnlock:
 					{
 						var poiSmi = go.GetSMI<POITechItemUnlocks.Instance>();
+						bool hadRef = poiSmi != null && poiSmi.sm != null && poiSmi.sm.pendingChore.Get(poiSmi);
 						if (poiSmi != null)
 						{
 							poiSmi.UnlockTechItems();
 							poiSmi.sm.pendingChore.Set(false, poiSmi);
 						}
 						go.Trigger(1980521255, null);
-						Prioritizable.RemoveRef(go);
+						SafeRemovePrioritizableRef(go, hadRef);
 						Game.Instance?.userMenu?.Refresh(go);
 					}
 					break;
@@ -428,6 +451,7 @@ namespace ONI_Together.Networking.Packets.World
 				case WorkableCompleteKind.SetLocker:
 					if (go.TryGetComponent<SetLocker>(out var locker) && locker != null)
 					{
+						bool hadRef = Flag && (locker.pendingRummage || locker.chore != null);
 						locker.used = Flag;
 						locker.pendingRummage = false;
 						if (locker.chore != null)
@@ -437,7 +461,7 @@ namespace ONI_Together.Networking.Packets.World
 						}
 						if (locker.smi != null && locker.smi.sm != null)
 							locker.smi.GoTo(locker.skipAnim ? locker.smi.sm.off : locker.smi.sm.open);
-						Prioritizable.RemoveRef(go);
+						SafeRemovePrioritizableRef(go, hadRef);
 						Game.Instance?.userMenu?.Refresh(go);
 					}
 					break;
@@ -511,9 +535,10 @@ namespace ONI_Together.Networking.Packets.World
 				case WorkableCompleteKind.SandboxStage:
 					if (go.TryGetComponent<SandboxWorkable>(out var sandbox) && sandbox != null && !string.IsNullOrEmpty(StrVal))
 					{
+						bool hadRef = !string.Equals(sandbox.CurrentStageId, StrVal, StringComparison.Ordinal);
 						sandbox.SetStage(StrVal);
 						sandbox.ShowProgressBar(false);
-						Prioritizable.RemoveRef(go);
+						SafeRemovePrioritizableRef(go, hadRef);
 					}
 					break;
 

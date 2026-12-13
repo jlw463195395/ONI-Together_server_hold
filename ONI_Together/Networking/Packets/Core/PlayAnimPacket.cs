@@ -50,7 +50,7 @@ public class PlayAnimPacket : IPacket
 
 		writer.Write(AnimHashes.Count());
 		foreach (var hashedString in AnimHashes)
-			writer.Write(hashedString.hash);
+			writer.Write(hashedString.HashValue);
 	}
 
 	public void Deserialize(BinaryReader reader)

@@ -233,6 +233,7 @@ namespace ONI_Together.Networking.OxySync.Components
             {
                 keeper.Mass = clamped;
                 storage.Trigger((int)GameHashes.OnStorageChange, keeper.gameObject);
+                storage.OnStorageChange?.Invoke(keeper.gameObject);
                 return;
             }
 

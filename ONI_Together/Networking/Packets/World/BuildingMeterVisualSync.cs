@@ -34,7 +34,6 @@ namespace ONI_Together.Networking.Packets.World
 
 		private static readonly FieldInfo SapTreeStoredSapField = AccessTools.Field(typeof(SapTree), "storedSap");
 		private static readonly FieldInfo DataMinerMeterField = AccessTools.Field(typeof(DataMiner), "meter");
-		private static readonly FieldInfo DataMinerMinEfficiencyField = AccessTools.Field(typeof(DataMiner), "minEfficiency");
 		private static readonly FieldInfo UnderwaterVentDrillProgressBarField = AccessTools.Field(typeof(UnderwaterVentDrill.Instance), "progressBar");
 
 		public void Serialize(BinaryWriter writer)
@@ -113,10 +112,9 @@ namespace ONI_Together.Networking.Packets.World
 						if (go.TryGetComponent<DataMiner>(out var dm) && dm != null)
 						{
 							float clamped = BuildingVisualDeltaPolicy.Clamp01(Value);
+							BuildingMeterVisualSyncManager.RecordClientDataMinerMeter(dm, clamped);
 							if (DataMinerMeterField?.GetValue(dm) is MeterController meter && meter != null)
 								meter.SetPositionPercent(clamped);
-							if (DataMinerMinEfficiencyField != null)
-								DataMinerMinEfficiencyField.SetValue(dm, clamped);
 						}
 						break;
 					}
@@ -156,9 +154,12 @@ namespace ONI_Together.Networking.Packets.World
 		private static readonly MethodInfo LiquidCooledRefineryOnStorageChange = AccessTools.Method(typeof(LiquidCooledRefinery), "OnStorageChange", new[] { typeof(object) });
 		private static readonly MethodInfo OilRefineryOnStorageChanged = AccessTools.Method(typeof(OilRefinery), "OnStorageChanged", new[] { typeof(object) });
 		private static readonly MethodInfo SuitLockerRefreshMeter = AccessTools.Method(typeof(SuitLocker), "RefreshMeter");
+		private static readonly MethodInfo JetSuitLockerRefreshMeter = AccessTools.Method(typeof(JetSuitLocker), "RefreshMeter");
 		private static readonly MethodInfo LeadSuitLockerRefreshMeter = AccessTools.Method(typeof(LeadSuitLocker), "RefreshMeter");
 		private static readonly MethodInfo MaskStationRefreshMeters = AccessTools.Method(typeof(MaskStation), "RefreshMeters");
 		private static readonly FieldInfo SapTreeStoredSapField = AccessTools.Field(typeof(SapTree), "storedSap");
+		private static readonly FieldInfo DataMinerMeterField = AccessTools.Field(typeof(DataMiner), "meter");
+		private static readonly Dictionary<int, float> ClientDataMinerMeters = new Dictionary<int, float>();
 
 		private struct TrackedVisual
 		{
@@ -169,6 +170,7 @@ namespace ONI_Together.Networking.Packets.World
 			public bool LastFlag;
 		}
 
+		// Keyed by GameObject.GetInstanceID() so post-spawn OverrideNetId cannot orphan tracked visuals.
 		private readonly Dictionary<int, TrackedVisual> _tracked = new Dictionary<int, TrackedVisual>();
 		private readonly List<MilkProductionMonitor.Instance> _trackedMilkCritters = new List<MilkProductionMonitor.Instance>();
 		private readonly HashSet<MilkProductionMonitor.Instance> _trackedMilkSet = new HashSet<MilkProductionMonitor.Instance>();
@@ -193,6 +195,7 @@ namespace ONI_Together.Networking.Packets.World
 
 		public static void ResetOnLevelLoad()
 		{
+			ClientDataMinerMeters.Clear();
 			var inst = Instance;
 			if (inst == null) return;
 			inst._tracked.Clear();
@@ -205,8 +208,27 @@ namespace ONI_Together.Networking.Packets.World
 			inst._milkTimer = 0f;
 		}
 
+		internal static void RecordClientDataMinerMeter(DataMiner dm, float value)
+		{
+			if (dm == null)
+				return;
+			ClientDataMinerMeters[dm.GetInstanceID()] = value;
+		}
+
+		internal static void ApplyClientDataMinerMeter(DataMiner dm)
+		{
+			if (dm == null || !MultiplayerSession.IsClient)
+				return;
+			if (!ClientDataMinerMeters.TryGetValue(dm.GetInstanceID(), out float synced))
+				return;
+			if (DataMinerMeterField?.GetValue(dm) is MeterController meter && meter != null)
+				meter.SetPositionPercent(synced);
+		}
+
 		public static void RegisterMilkCritter(MilkProductionMonitor.Instance smi)
 		{
+			if (MultiplayerSession.IsClient)
+				return;
 			var inst = Instance;
 			if (inst == null || smi == null || smi.gameObject == null || smi.gameObject.IsNullOrDestroyed())
 				return;
@@ -216,21 +238,35 @@ namespace ONI_Together.Networking.Packets.World
 
 		public static void Register(GameObject go, BuildingVisualStateKind kind)
 		{
+			if (MultiplayerSession.IsClient)
+				return;
 			var inst = Instance;
 			if (inst == null || go == null || go.IsNullOrDestroyed())
 				return;
 
 			var nid = go.AddOrGet<NetworkIdentity>();
-			if (nid.NetId == 0)
+			if (nid != null && nid.NetId == 0)
 				nid.RegisterIdentity();
-			if (nid.NetId == 0)
+
+			int instanceId = go.GetInstanceID();
+			if (inst._tracked.ContainsKey(instanceId))
 				return;
 
-			inst._tracked[nid.NetId] = new TrackedVisual
+			inst._tracked[instanceId] = new TrackedVisual
 			{
 				Go = go,
 				Kind = kind,
 			};
+		}
+
+		private static int ResolveNetId(GameObject go)
+		{
+			if (go == null || go.IsNullOrDestroyed())
+				return 0;
+			var nid = go.GetExistingNetIdentity() ?? go.AddOrGet<NetworkIdentity>();
+			if (nid != null && nid.NetId == 0)
+				nid.RegisterIdentity();
+			return nid != null ? nid.NetId : 0;
 		}
 
 		/// <summary>
@@ -263,6 +299,9 @@ namespace ONI_Together.Networking.Packets.World
 				var storageTile = go.GetSMI<StorageTile.Instance>();
 				if (storageTile != null)
 					storageTile.UpdateContentSymbol();
+
+				if (go.TryGetComponent<JetSuitLocker>(out var jetLocker) && jetLocker != null)
+					JetSuitLockerRefreshMeter?.Invoke(jetLocker, null);
 
 				if (go.TryGetComponent<LeadSuitLocker>(out var leadLocker) && leadLocker != null)
 					LeadSuitLockerRefreshMeter?.Invoke(leadLocker, null);
@@ -320,13 +359,17 @@ namespace ONI_Together.Networking.Packets.World
 				_keyScratch.Add(k);
 			for (int i = 0; i < _keyScratch.Count; i++)
 			{
-				int netId = _keyScratch[i];
-				var entry = _tracked[netId];
+				int instanceId = _keyScratch[i];
+				var entry = _tracked[instanceId];
 				if (entry.Go == null || entry.Go.IsNullOrDestroyed())
 				{
-					_deadIds.Add(netId);
+					_deadIds.Add(instanceId);
 					continue;
 				}
+
+				int netId = ResolveNetId(entry.Go);
+				if (netId == 0)
+					continue;
 
 				if (!SampleVisual(entry, out float val, out bool flag))
 					continue;
@@ -342,7 +385,7 @@ namespace ONI_Together.Networking.Packets.World
 				entry.HasSent = true;
 				entry.LastValue = val;
 				entry.LastFlag = flag;
-				_tracked[netId] = entry;
+				_tracked[instanceId] = entry;
 
 				PacketSender.SendToAllClients(new BuildingVisualStatePacket
 				{
@@ -406,16 +449,39 @@ namespace ONI_Together.Networking.Packets.World
 				var entry = kvp.Value;
 				if (entry.Go == null || entry.Go.IsNullOrDestroyed())
 					continue;
+				int netId = ResolveNetId(entry.Go);
+				if (netId == 0)
+					continue;
 				if (!SampleVisual(entry, out float val, out bool flag))
 					continue;
 
 				PacketSender.SendToPlayer(clientId, new BuildingVisualStatePacket
 				{
-					NetId = kvp.Key,
+					NetId = netId,
 					Cell = Grid.PosToCell(entry.Go),
 					Kind = (byte)entry.Kind,
 					Value = val,
 					Flag = flag,
+				}, PacketSendMode.Reliable);
+			}
+
+			for (int i = inst._trackedMilkCritters.Count - 1; i >= 0; i--)
+			{
+				var milkSmi = inst._trackedMilkCritters[i];
+				if (milkSmi == null || milkSmi.gameObject == null || milkSmi.gameObject.IsNullOrDestroyed() || !milkSmi.IsRunning())
+					continue;
+				if (milkSmi.milkAmountInstance == null)
+					continue;
+				var nid = milkSmi.gameObject.GetExistingNetIdentity();
+				if (nid == null || nid.NetId == 0)
+					continue;
+
+				PacketSender.SendToPlayer(clientId, new CritterScaleSyncPacket
+				{
+					NetId = nid.NetId,
+					Kind = (byte)CritterScaleKind.MilkProductionMonitor,
+					Level = milkSmi.IsFull ? 1 : 0,
+					Value = milkSmi.milkAmountInstance.value,
 				}, PacketSendMode.Reliable);
 			}
 		}
@@ -507,6 +573,18 @@ namespace ONI_Together.Networking.Packets.World
 			{
 				if (__instance != null && __instance.gameObject != null)
 					BuildingMeterVisualSyncManager.Register(__instance.gameObject, BuildingVisualStateKind.DataMinerEfficiency);
+			}
+		}
+
+		// DataMiner.Sim1000ms resets meter.SetPositionPercent(TemperatureScaleFactor) every second locally;
+		// re-apply the host-synced efficiency value on clients without blocking ComplexFabricator.Sim1000ms.
+		[HarmonyPatch(typeof(DataMiner), nameof(DataMiner.Sim1000ms), new[] { typeof(float) })]
+		public static class DataMiner_Sim1000ms_ClientMeterPatch
+		{
+			private static void Postfix(DataMiner __instance)
+			{
+				if (MultiplayerSession.IsClient && __instance != null)
+					BuildingMeterVisualSyncManager.ApplyClientDataMinerMeter(__instance);
 			}
 		}
 

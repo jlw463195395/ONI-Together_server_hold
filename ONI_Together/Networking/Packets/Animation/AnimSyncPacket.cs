@@ -80,7 +80,7 @@ namespace ONI_Together.Networking.Packets.Animation
 			for (int level = 1; level <= 3; level++)
 			{
 				string wiltName = cropPlant.anims.GetWiltLevel(level);
-				if (!string.IsNullOrEmpty(wiltName) && new HashedString(wiltName).hash == animHash)
+				if (!string.IsNullOrEmpty(wiltName) && new HashedString(wiltName).HashValue == animHash)
 					return true;
 			}
 			return false;

@@ -28,6 +28,7 @@ namespace ONI_Together.Networking.Packets.World
 
 		private static readonly FieldInfo DurabilityValueField = AccessTools.Field(typeof(Durability), "durability");
 		private static readonly MethodInfo SuitLockerRefreshMeterMethod = AccessTools.Method(typeof(SuitLocker), "RefreshMeter");
+		private static readonly MethodInfo JetSuitLockerRefreshMeterMethod = AccessTools.Method(typeof(JetSuitLocker), "RefreshMeter");
 		private static readonly MethodInfo LeadSuitLockerRefreshMeterMethod = AccessTools.Method(typeof(LeadSuitLocker), "RefreshMeter");
 
 		public void Serialize(BinaryWriter writer)
@@ -75,6 +76,8 @@ namespace ONI_Together.Networking.Packets.World
 			if (!NetworkIdentityRegistry.TryGetGameObject(NetId, out var go) || go == null || go.IsNullOrDestroyed())
 				return;
 
+			SuitTankSyncManager.ClearPendingClientRequest(go);
+
 			try
 			{
 				var mask = (SuitTankFields)Fields;
@@ -108,6 +111,8 @@ namespace ONI_Together.Networking.Packets.World
 					var holderGo = pickupable.storage.gameObject;
 					if (holderGo != null && !holderGo.IsNullOrDestroyed())
 					{
+						if (holderGo.TryGetComponent<JetSuitLocker>(out var jetLocker) && jetLocker != null)
+							JetSuitLockerRefreshMeterMethod?.Invoke(jetLocker, null);
 						if (holderGo.TryGetComponent<LeadSuitLocker>(out var leadLocker) && leadLocker != null)
 							LeadSuitLockerRefreshMeterMethod?.Invoke(leadLocker, null);
 						if (holderGo.TryGetComponent<SuitLocker>(out var suitLocker) && suitLocker != null)
@@ -174,6 +179,7 @@ namespace ONI_Together.Networking.Packets.World
 			{
 				keeper.Mass = targetMass;
 				storage.Trigger((int)GameHashes.OnStorageChange, keeper.gameObject);
+				storage.OnStorageChange?.Invoke(keeper.gameObject);
 				return;
 			}
 
@@ -216,12 +222,20 @@ namespace ONI_Together.Networking.Packets.World
 			public SuitTankSnapshot LastSnapshot;
 		}
 
+		private struct PendingClientRequest
+		{
+			public GameObject Go;
+			public float QueuedAt;
+		}
+
+		private const float CLIENT_REQUEST_TTL_SECONDS = 5.0f;
+
 		// Keyed by GameObject.GetInstanceID() so suits spawned during save-load (before hosting begins
 		// or before sibling NetworkIdentity.OnSpawn runs) are never dropped from tracking.
 		private readonly Dictionary<int, TrackedSuit> _tracked = new Dictionary<int, TrackedSuit>();
 		private readonly List<int> _deadIds = new List<int>();
 		private readonly List<int> _keyScratch = new List<int>();
-		private readonly List<GameObject> _clientPendingRequests = new List<GameObject>();
+		private readonly List<PendingClientRequest> _clientPendingRequests = new List<PendingClientRequest>();
 		private float _timer;
 
 		public override void OnSpawn()
@@ -263,8 +277,18 @@ namespace ONI_Together.Networking.Packets.World
 
 			if (MultiplayerSession.IsClient)
 			{
-				if (MultiplayerSession.InActiveSession && !inst._clientPendingRequests.Contains(go))
-					inst._clientPendingRequests.Add(go);
+				// Only queue resync requests for suits spawned live during InGame; initial save-loaded suits
+				// are already covered by host SendJoinSnapshot on ClientReadyStatusPacket.
+				if (MultiplayerSession.InActiveSession
+					&& GameClient.State == ONI_Together.Networking.States.ClientState.InGame)
+				{
+					for (int i = 0; i < inst._clientPendingRequests.Count; i++)
+					{
+						if (ReferenceEquals(inst._clientPendingRequests[i].Go, go))
+							return;
+					}
+					inst._clientPendingRequests.Add(new PendingClientRequest { Go = go, QueuedAt = Time.unscaledTime });
+				}
 				return;
 			}
 
@@ -332,6 +356,18 @@ namespace ONI_Together.Networking.Packets.World
 			PacketSender.SendToAllClients(BuildPacket(netId, snap, elemHash), PacketSendMode.Reliable);
 		}
 
+		internal static void ClearPendingClientRequest(GameObject go)
+		{
+			var inst = Instance;
+			if (inst == null || go == null || inst._clientPendingRequests.Count == 0)
+				return;
+			for (int i = inst._clientPendingRequests.Count - 1; i >= 0; i--)
+			{
+				if (ReferenceEquals(inst._clientPendingRequests[i].Go, go))
+					inst._clientPendingRequests.RemoveAt(i);
+			}
+		}
+
 		private static int ResolveSuitNetId(GameObject go)
 		{
 			if (go == null || go.IsNullOrDestroyed())
@@ -351,10 +387,12 @@ namespace ONI_Together.Networking.Packets.World
 			{
 				if (_clientPendingRequests.Count == 0 || !MultiplayerSession.InActiveSession || GameClient.State != ONI_Together.Networking.States.ClientState.InGame)
 					return;
+				float now = Time.unscaledTime;
 				for (int i = _clientPendingRequests.Count - 1; i >= 0; i--)
 				{
-					var go = _clientPendingRequests[i];
-					if (go == null || go.IsNullOrDestroyed())
+					var req = _clientPendingRequests[i];
+					var go = req.Go;
+					if (go == null || go.IsNullOrDestroyed() || (now - req.QueuedAt) > CLIENT_REQUEST_TTL_SECONDS)
 					{
 						_clientPendingRequests.RemoveAt(i);
 						continue;

@@ -15,7 +15,7 @@ namespace ONI_Together.Networking.Components
         public static bool IsApplyingPacket { get; private set; }
 
         private const float SEND_INTERVAL = 1f;
-        private const float INIT_DELAY = 5f;
+        private const float INIT_DELAY = 1f;
         private const float CLIENT_STALE_THRESHOLD = 2f;
         private const float CLIENT_REQUEST_COOLDOWN = 0.5f;
 
@@ -40,6 +40,7 @@ namespace ONI_Together.Networking.Components
         {
             public GameObject go;
             public bool hasSampled;
+            public bool seedSilently;
             public Variant lastValue;
             public bool lastActive;
             public Dictionary<string, Variant> lastOptional;
@@ -131,12 +132,16 @@ namespace ONI_Together.Networking.Components
 
         private void Update()
         {
-            if (!MultiplayerSession.SessionHasPlayers) return;
-
             if (MultiplayerSession.IsHost)
+            {
+                if (Game.Instance == null || !Game.Instance.isSpawned)
+                    return;
                 HostUpdate();
-            else
-                ClientUpdate();
+                return;
+            }
+
+            if (!MultiplayerSession.SessionHasPlayers) return;
+            ClientUpdate();
         }
 
         private void HostUpdate()
@@ -148,6 +153,8 @@ namespace ONI_Together.Networking.Components
                 return;
             }
             if (Time.unscaledTime - _initTime < INIT_DELAY) return;
+
+            bool hasPlayers = MultiplayerSession.InActiveSession && MultiplayerSession.SessionHasPlayers;
 
             _timer += Time.unscaledDeltaTime;
             if (_timer < SEND_INTERVAL) return;
@@ -172,6 +179,21 @@ namespace ONI_Together.Networking.Components
                 if (!SampleBuilding(entry, out var value, out var active, _optionalScratch))
                     continue;
 
+                if (!entry.hasSampled && entry.seedSilently)
+                {
+                    // Save-loaded buildings are already delivered via SendAllStatesToPlayer on join;
+                    // seed their baseline once silently to avoid a mega-base duplicate broadcast burst.
+                    entry.hasSampled = true;
+                    entry.seedSilently = false;
+                    entry.lastValue = value;
+                    entry.lastActive = active;
+                    CopyOptionalInto(ref entry.lastOptional, _optionalScratch);
+                    continue;
+                }
+
+                if (!hasPlayers)
+                    continue;
+
                 bool discreteChanged = !entry.hasSampled
                     || LogicStatePacket.VariantValueChanged(value, entry.lastValue)
                     || active != entry.lastActive
@@ -183,6 +205,7 @@ namespace ONI_Together.Networking.Components
                     continue;
 
                 entry.hasSampled = true;
+                entry.seedSilently = false;
                 entry.lastValue = value;
                 entry.lastActive = active;
                 CopyOptionalInto(ref entry.lastOptional, _optionalScratch);
@@ -401,9 +424,15 @@ namespace ONI_Together.Networking.Components
             bool isCometDetector = go.GetDef<CometDetector.Def>() != null
                 || go.GetDef<ClusterCometDetector.Def>() != null;
 
+            bool seedSilently = Game.Instance == null
+                || !Game.Instance.isSpawned
+                || !MultiplayerSession.InActiveSession
+                || !MultiplayerSession.SessionHasPlayers;
+
             _tracked[netId] = new BuildingEntry
             {
                 go = go,
+                seedSilently = seedSilently,
                 lastValue = default,
                 lastActive = false,
                 lastOptional = null,

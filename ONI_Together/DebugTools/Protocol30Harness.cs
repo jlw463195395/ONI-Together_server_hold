@@ -60,6 +60,14 @@ namespace ONI_Together.DebugTools
 					return FindOpenBuildCells(a);
 				case "build_direct":
 					return BuildDirectFixture(a);
+				case "artable":
+					return InspectArtables();
+				case "attr":
+					return InspectOrBumpAttributes(a);
+				case "fog":
+					return InspectOrRevealFog(a);
+				case "meters":
+					return InspectOrSetMeters(a);
 				default:
 					return $"unknown p30 subcommand: {sub}";
 			}
@@ -319,19 +327,28 @@ namespace ONI_Together.DebugTools
 
 		private static string InspectOrSpawnSuits(string[] a)
 		{
-			if (a.Length >= 4 && a[2] == "spawn")
+			if (a.Length >= 4 && (a[2] == "spawn" || a[2] == "spawn_jet" || a[2] == "spawn_lead"))
 			{
 				int cell = int.Parse(a[3], CultureInfo.InvariantCulture);
-				var prefab = Assets.TryGetPrefab(new Tag("Atmo_Suit"));
-				if (prefab == null) return "no Atmo_Suit prefab";
+				string prefabName = a[2] == "spawn_jet" ? "Jet_Suit" : (a[2] == "spawn_lead" ? "Lead_Suit" : "Atmo_Suit");
+				var prefab = Assets.TryGetPrefab(new Tag(prefabName));
+				if (prefab == null) return $"no {prefabName} prefab";
 				var go = Util.KInstantiate(prefab, Grid.CellToPosCCC(cell, Grid.SceneLayer.Ore));
 				go.SetActive(true);
 				if (go.TryGetComponent<SuitTank>(out var tank) && tank != null)
 				{
 					tank.storage?.AddGasChunk(SimHashes.Oxygen, 37.5f, 293.15f, byte.MaxValue, 0, keep_zero_mass: false, do_disease_transfer: false);
 				}
+				if (go.TryGetComponent<JetSuitTank>(out var jet) && jet != null)
+				{
+					jet.amount = 42.5f;
+				}
+				if (go.TryGetComponent<LeadSuitTank>(out var lead) && lead != null)
+				{
+					lead.batteryCharge = 0.63f;
+				}
 				var nid = go.GetExistingNetIdentity();
-				return $"spawned Atmo_Suit netId={nid?.NetId ?? 0} o2={go.GetComponent<SuitTank>()?.GetTankAmount() ?? 0f:F2}";
+				return $"spawned {prefabName} netId={nid?.NetId ?? 0} o2={go.GetComponent<SuitTank>()?.GetTankAmount() ?? 0f:F2}";
 			}
 
 			var tanks = UnityEngine.Object.FindObjectsByType<SuitTank>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);
@@ -342,7 +359,10 @@ namespace ONI_Together.DebugTools
 				float o2 = t.GetTankAmount();
 				var dur = t.GetComponent<Durability>();
 				float d = dur != null ? dur.GetDurability() : -1f;
-				parts.Add($"{nid}:{o2:F1}:{d:F2}");
+				var jet = t.GetComponent<JetSuitTank>();
+				var lead = t.GetComponent<LeadSuitTank>();
+				string extra = jet != null ? $":j{jet.amount:F1}" : (lead != null ? $":b{lead.batteryCharge:F2}" : string.Empty);
+				parts.Add($"{nid}:{o2:F1}:{d:F2}{extra}");
 			}
 			return $"count={tanks.Length} suits=[{string.Join(",", parts)}]";
 		}
@@ -472,6 +492,97 @@ namespace ONI_Together.DebugTools
 			}
 			var built = Grid.Objects[cell, (int)def.ObjectLayer];
 			return built != null ? $"built {built.PrefabID().Name}#{built.GetExistingNetIdentity()?.NetId ?? 0}@{cell}" : $"not placed @{cell}";
+		}
+
+		private static string InspectArtables()
+		{
+			var refField = HarmonyLib.AccessTools.Field(typeof(Prioritizable), "refCount");
+			var parts = new List<string>();
+			foreach (var art in UnityEngine.Object.FindObjectsByType<Artable>(FindObjectsInactive.Exclude, FindObjectsSortMode.None)
+				.OrderBy(x => x.gameObject.GetExistingNetIdentity()?.NetId ?? 0))
+			{
+				int nid = art.gameObject.GetExistingNetIdentity()?.NetId ?? 0;
+				var prio = art.GetComponent<Prioritizable>();
+				int rc = prio != null && refField != null ? (int)refField.GetValue(prio) : -99;
+				parts.Add($"{nid}:{art.CurrentStage}:rc={rc}");
+			}
+			return $"count={parts.Count} [{string.Join(",", parts)}]";
+		}
+
+		private static string InspectOrBumpAttributes(string[] a)
+		{
+			var minions = global::Components.LiveMinionIdentities?.Items;
+			if (minions == null || minions.Count == 0) return "none";
+			var first = minions.OrderBy(m => m.GetExistingNetIdentity()?.NetId ?? 0).FirstOrDefault();
+			if (first == null || !first.TryGetComponent<Klei.AI.AttributeLevels>(out var levels) || levels == null)
+				return "no_levels";
+			if (a.Length >= 3 && a[2] == "bump")
+			{
+				var al = levels.GetAttributeLevel("Digging");
+				if (al != null)
+				{
+					levels.SetLevel("Digging", al.GetLevel() + 1);
+					levels.AddExperience("Digging", 120f, 1f);
+				}
+			}
+			var cur = levels.GetAttributeLevel("Digging");
+			return $"netId={first.GetExistingNetIdentity()?.NetId ?? 0} digging=L{cur?.GetLevel() ?? -1}:xp{cur?.experience ?? -1f:F1}";
+		}
+
+		private static string InspectOrRevealFog(string[] a)
+		{
+			if (a.Length >= 3 && a[2] == "reveal")
+			{
+				var w = ClusterManager.Instance?.GetWorld(0);
+				if (w == null) return "no_world0";
+				int minX = w.WorldOffset.x + 4, maxX = w.WorldOffset.x + w.WorldSize.x - 5;
+				int minY = w.WorldOffset.y + 4, maxY = w.WorldOffset.y + w.WorldSize.y - 5;
+				for (int y = minY; y <= maxY; y += 2)
+				{
+					for (int x = minX; x <= maxX; x += 2)
+					{
+						int c = Grid.XYToCell(x, y);
+						if (Grid.IsValidCell(c) && !Grid.Revealed[c])
+						{
+							GridVisibility.Reveal(x, y, 4, 2f);
+							return $"revealed cell={c} ({x},{y}) now={Grid.Revealed[c]}";
+						}
+					}
+				}
+				return "no_unrevealed";
+			}
+			if (a.Length >= 4 && a[2] == "check")
+			{
+				int c = int.Parse(a[3], CultureInfo.InvariantCulture);
+				return $"cell={c} revealed={(Grid.IsValidCell(c) && Grid.Revealed[c])}";
+			}
+			return "usage: p30 fog <reveal|check CELL>";
+		}
+
+		private static string InspectOrSetMeters(string[] a)
+		{
+			bool doSet = a.Length >= 3 && a[2] == "set";
+			var parts = new List<string>();
+			foreach (var b in UnityEngine.Object.FindObjectsByType<BuildingComplete>(FindObjectsInactive.Exclude, FindObjectsSortMode.None)
+				.OrderBy(x => x.gameObject.GetExistingNetIdentity()?.NetId ?? 0))
+			{
+				var ml = b.GetSMI<MercuryLight.Instance>();
+				if (ml != null)
+				{
+					if (doSet) ml.SetChargeLevel(0.65f);
+					parts.Add($"ML#{b.GetExistingNetIdentity()?.NetId ?? 0}={ml.ChargeLevel:F2}");
+				}
+				if (b.TryGetComponent<DataMiner>(out var dm) && dm != null)
+				{
+					var mf = HarmonyLib.AccessTools.Field(typeof(DataMiner), "meter");
+					var minF = HarmonyLib.AccessTools.Field(typeof(DataMiner), "minEfficiency");
+					var meter = mf?.GetValue(dm) as MeterController;
+					float pct = meter?.meterController != null ? meter.meterController.GetPositionPercent() : -1f;
+					float minEff = minF != null ? (float)minF.GetValue(dm) : -1f;
+					parts.Add($"DM#{b.GetExistingNetIdentity()?.NetId ?? 0}=m{pct:F2}:min{minEff:F2}");
+				}
+			}
+			return $"count={parts.Count} [{string.Join(",", parts)}]";
 		}
 	}
 }

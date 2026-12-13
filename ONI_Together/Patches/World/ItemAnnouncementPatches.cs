@@ -114,6 +114,7 @@ namespace ONI_Together.Patches.World
 		private static void Prefix(Pickupable __instance, Pickupable pickupable)
 		{
 			if (!MultiplayerSession.IsHostInSession || __instance == null || __instance.storage != null || pickupable == null) return;
+			if (pickupable == __instance || pickupable.wasAbsorbed || pickupable.storage != null) return;
 			if (pickupable.GetComponent<CreatureBrain>() != null || pickupable.GetComponent<Health>() != null || pickupable.GetComponent<MinionIdentity>() != null) return;
 			var otherId = pickupable.GetExistingNetIdentity();
 			if (otherId != null && otherId.NetId != 0 && !otherId.RemovalBroadcastSent)
