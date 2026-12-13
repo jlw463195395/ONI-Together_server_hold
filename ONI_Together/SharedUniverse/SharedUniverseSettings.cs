@@ -13,9 +13,14 @@ namespace ONI_Together.SharedUniverse
 
 		/// <summary>
 		/// The host does not play: it claims no home, and the start world (with the duplicants created at worldgen) is
-		/// claimable like any home. <c>ONI_TOGETHER_SERVER=1</c> or <c>Host.Server.DedicatedServer</c>.
+		/// claimable like any home. <c>ONI_TOGETHER_SERVER=1</c>, <c>ONI_TOGETHER_DEDICATED=1</c>, Moono dedicated
+		/// engine, or <c>Host.Server.DedicatedServer</c>.
 		/// </summary>
-		public static bool IsDedicatedServer => ONI_Together.ServerMode.MultiplayerPauseHold.ServerOverride || (Configuration.Instance?.Host?.Server?.DedicatedServer ?? false);
+		public static bool IsDedicatedServer =>
+			ONI_Together.ServerMode.MultiplayerPauseHold.ServerOverride
+			|| ONI_Together.ServerMode.MoonoDedicatedBridge.IsDedicatedEngine
+			|| string.Equals(System.Environment.GetEnvironmentVariable("ONI_TOGETHER_DEDICATED"), "1", System.StringComparison.Ordinal)
+			|| (Configuration.Instance?.Host?.Server?.DedicatedServer ?? false);
 
 		/// <summary>Raw story-trait setting for a new universe (see <see cref="StoryTraitSelection"/>).</summary>
 		public static string StoryTraits

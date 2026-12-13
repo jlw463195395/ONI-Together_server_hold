@@ -101,7 +101,7 @@ namespace ONI_Together.UI
 		{
 			using var _ = Profiler.Scope();
 
-			if (MultiplayerSession.ConnectedPlayers.Count > 0)
+			if (MultiplayerSession.HasRemotePlayers)
 			{
 				GameServerHardSync.PerformHardSync(true);
 			}

@@ -323,19 +323,19 @@ namespace ONI_Together.Networking.Overlay
 					? STRINGS.UI.OVERLAYS.NETWORKACTIVITY.SYNC_MODE_OXYSYNC
 					: STRINGS.UI.OVERLAYS.NETWORKACTIVITY.SYNC_MODE_ADHOC;
 
-				float lastTime = behaviour != null
+				double lastTime = behaviour != null
 					? behaviour._lastActiveSyncTime
 					: tracker.GetLastActivityTime(identity.NetId);
 				string lastSynced;
-				if (lastTime > 0f)
+				if (lastTime > 0.0)
 				{
-					float elapsed = Time.unscaledTime - lastTime;
-					if (elapsed < 1f)
+					double elapsed = Shared.Time.MonotonicClock.Seconds - lastTime;
+					if (elapsed < 1.0)
 						lastSynced = string.Format(STRINGS.UI.OVERLAYS.NETWORKACTIVITY.LAST_SYNCED_NOW);
-					else if (elapsed < 60f)
+					else if (elapsed < 60.0)
 						lastSynced = string.Format(STRINGS.UI.OVERLAYS.NETWORKACTIVITY.LAST_SYNCED_SECS, (int)elapsed);
 					else
-						lastSynced = string.Format(STRINGS.UI.OVERLAYS.NETWORKACTIVITY.LAST_SYNCED_MINS, (int)(elapsed / 60f));
+						lastSynced = string.Format(STRINGS.UI.OVERLAYS.NETWORKACTIVITY.LAST_SYNCED_MINS, (int)(elapsed / 60.0));
 				}
 				else
 				{

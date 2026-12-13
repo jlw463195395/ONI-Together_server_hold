@@ -1,7 +1,10 @@
 using ONI_Together.DebugTools;
 using ONI_Together.Networking.Packets.World;
+using ONI_Together.Networking.Synchronization;
 using ONI_Together.Networking.Transport.Steamworks;
+using ONI_Together.SharedUniverse;
 using Shared.Profiling;
+using Shared.Time;
 using System;
 using System.Collections.Generic;
 using UnityEngine;
@@ -31,26 +34,17 @@ namespace ONI_Together.Networking.Components
 	{
 		public static ConduitFlowSyncer Instance { get; private set; }
 
-		private const float SYNC_INTERVAL = 1.5f;        // delta cadence — matches WorldStateSyncer.GAS_SYNC_INTERVAL
-		private const float FORCE_REFRESH_INTERVAL = 4.5f; // full re-emit cadence; 3x delta is the smallest spacing that does not duplicate the delta tick
-		private const float INITIAL_DELAY = 5f;
+		private const double INITIAL_DELAY = 5.0;
 		// 31 bytes/update including visual flow direction/element/mass. 35 updates
 		// remain below Steam P2P's ~1200 byte unreliable MTU.
 		private const int MAX_UPDATES_PER_PACKET = 35;
 		private const float MASS_THRESHOLD = 0.01f;      // 10 g
 		private const float TEMP_THRESHOLD = 0.5f;       // 0.5 K
 
-		// Per-cell rate limit for the event-driven "empty→non-empty" fast path.
-		// Matches SYNC_INTERVAL: if a cell already fired immediately within the
-		// last interval, the next sweep tick is already scheduled and would
-		// re-broadcast the same state anyway. Defers to invariant #2's "min
-		// interval floor" requirement.
-		private const float IMMEDIATE_RATE_LIMIT = 1.5f;
-
-		private float _lastSyncTime;
-		private float _lastForceRefresh;
+		private double _lastSyncTime;
+		private double _lastForceRefresh;
 		private bool _initialized;
-		private float _initializationTime;
+		private double _initializationTime;
 
 		// Dense pipe-cell slot map: maps only cells that actually have gas or liquid pipes
 		// into compact indices [0.._pipeSlotCount), keeping per-client shadows ~200 KB instead of ~5 MB.
@@ -110,8 +104,8 @@ namespace ONI_Together.Networking.Components
 		// Fast-path state: separate per-cell immediate emit timestamps for gas and liquid
 		// conduits (both conduit layers can coexist on the same cell), plus per-client queues
 		// that LateUpdate flushes once per frame to coalesce bursts into Reliable packets.
-		private float[] _lastImmediateEmitGas;
-		private float[] _lastImmediateEmitLiquid;
+		private double[] _lastImmediateEmitGas;
+		private double[] _lastImmediateEmitLiquid;
 		private int _forceRefreshCounter;
 		private readonly Dictionary<ulong, List<ConduitCellUpdate>> _pendingImmediateByClient = new Dictionary<ulong, List<ConduitCellUpdate>>();
 		private readonly Stack<List<ConduitCellUpdate>> _immediateListPool = new Stack<List<ConduitCellUpdate>>();
@@ -134,8 +128,8 @@ namespace ONI_Together.Networking.Components
 			var inst = Instance;
 			if (inst == null) return;
 			inst._initialized = false;
-			inst._lastSyncTime = 0f;
-			inst._lastForceRefresh = 0f;
+			inst._lastSyncTime = 0.0;
+			inst._lastForceRefresh = 0.0;
 			inst._forceRefreshCounter = 0;
 			inst._cellToPipeSlot = null;
 			inst._pipeSlotCount = 0;
@@ -223,27 +217,29 @@ namespace ONI_Together.Networking.Components
 			if (!MultiplayerSession.InActiveSession || !MultiplayerSession.IsHost)
 				return;
 
-			if (MultiplayerSession.ConnectedPlayers.Count == 0)
+			if (!MultiplayerSession.HasRemotePlayers)
 				return;
 
+			double now = MonotonicClock.Seconds;
 			if (!_initialized)
 			{
-				_initializationTime = Time.unscaledTime;
+				_initializationTime = now;
 				_initialized = true;
 				return;
 			}
 
-			if (Time.unscaledTime - _initializationTime < INITIAL_DELAY)
+			if (now - _initializationTime < INITIAL_DELAY)
 				return;
 
-			if (Time.unscaledTime - _lastSyncTime <= SYNC_INTERVAL)
+			double syncInterval = HighTickSettings.ConduitSyncIntervalSeconds;
+			if (now - _lastSyncTime <= syncInterval)
 				return;
 
-			_lastSyncTime = Time.unscaledTime;
+			_lastSyncTime = now;
 
 			try
 			{
-				SyncConduits();
+				SyncConduits(now, syncInterval);
 			}
 			catch (Exception ex)
 			{
@@ -251,7 +247,7 @@ namespace ONI_Together.Networking.Components
 			}
 		}
 
-		private void SyncConduits()
+		private void SyncConduits(double now, double syncInterval)
 		{
 			using var _ = Profiler.Scope();
 
@@ -275,20 +271,21 @@ namespace ONI_Together.Networking.Components
 				_pipeSlotCount = 0;
 				_pipeSlotCapacity = INITIAL_PIPE_SLOT_CAPACITY;
 				_clientShadows.Clear();
-				_lastImmediateEmitGas = new float[count];
-				_lastImmediateEmitLiquid = new float[count];
+				_lastImmediateEmitGas = new double[count];
+				_lastImmediateEmitLiquid = new double[count];
 				_visitStamp = new int[count];
 				_visitGen = 0;
-				_lastForceRefresh = Time.unscaledTime;
+				_lastForceRefresh = now;
 			}
 
 			PruneDisconnectedShadows();
 
-			bool forceRefresh = (Time.unscaledTime - _lastForceRefresh) >= FORCE_REFRESH_INTERVAL;
+			double forceRefreshInterval = syncInterval * 3.0;
+			bool forceRefresh = (now - _lastForceRefresh) >= forceRefreshInterval;
 			bool includeEmptyOnForce = false;
 			if (forceRefresh)
 			{
-				_lastForceRefresh = Time.unscaledTime;
+				_lastForceRefresh = now;
 				includeEmptyOnForce = (++_forceRefreshCounter % 3) == 0;
 			}
 
@@ -339,6 +336,9 @@ namespace ONI_Together.Networking.Components
 								continue;
 							_visitStamp[cell] = gen;
 						}
+
+						if (WorldTimelineService.HasAnyPausedWorld && WorldTimelineService.IsCellPaused(cell))
+							continue;
 
 						bool hasGas = gasFlow != null && Grid.Objects[cell, gasLayer] != null;
 						bool hasLiquid = liquidFlow != null && Grid.Objects[cell, liquidLayer] != null;
@@ -545,11 +545,12 @@ namespace ONI_Together.Networking.Components
 			try
 			{
 				if (!MultiplayerSession.IsHost) return;
-				if (MultiplayerSession.ConnectedPlayers.Count == 0) return;
-				if (!_initialized || Time.unscaledTime - _initializationTime < INITIAL_DELAY) return;
+				if (!MultiplayerSession.HasRemotePlayers) return;
+				double now = MonotonicClock.Seconds;
+				if (!_initialized || now - _initializationTime < INITIAL_DELAY) return;
 				if (_cellToPipeSlot == null || !Grid.IsValidCell(cell) || cell >= _cellToPipeSlot.Length) return;
 
-				float[] emitTimes = conduitType == ConduitContentsPacket.CONDUIT_GAS
+				double[] emitTimes = conduitType == ConduitContentsPacket.CONDUIT_GAS
 					? _lastImmediateEmitGas
 					: _lastImmediateEmitLiquid;
 				if (emitTimes == null || cell >= emitTimes.Length) return;
@@ -559,8 +560,8 @@ namespace ONI_Together.Networking.Components
 				ws.GetClientsViewingCell(cell, _recipientScratch, 2);
 				if (_recipientScratch.Count == 0) return;
 
-				float now = Time.unscaledTime;
-				if (now - emitTimes[cell] < IMMEDIATE_RATE_LIMIT) return;
+				double immediateLimit = HighTickSettings.ConduitSyncIntervalSeconds;
+				if (now - emitTimes[cell] < immediateLimit) return;
 				emitTimes[cell] = now;
 
 				int slot = GetOrAssignPipeSlot(cell);

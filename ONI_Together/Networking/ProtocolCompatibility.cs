@@ -157,7 +157,17 @@ namespace ONI_Together.Networking
 		// - Adds WorldTimelineStatePacket, WorldPauseRequestPacket, WorldTimelineNoticePacket, CheckpointListRequestPacket,
 		//   CheckpointListResponsePacket, SingleWorldRollbackRequestPacket, SingleWorldRollbackResultPacket.
 		// - Adds MoveToLocationToolSyncer Movable.ClearStorageProxy null-proxy safety guard.
-		public const int CurrentProtocolVersion = 28;
+		// Version 29 (Track B Part 1 — Dedicated Server & 64-Tick Authoritative Netcode Foundation):
+		// - Adds MoonoDedicatedBridge reflection bridge for OniMoono.Engine.DedicatedServerRuntime.
+		// - Migrates hot-path timers/throttles/timeouts from float32 Time.unscaledTime/realtimeSinceStartup to
+		//   64-bit double Shared.Time.MonotonicClock for drift-free 7x24 operation.
+		// - Purifies Ghost Host (CLIENT_ID = 1) via MultiplayerSession.IsDedicatedServer / RemotePlayerCount /
+		//   HasRemotePlayers, PlayerIdentityService guard, and ReadyManager dedicated display cleanup.
+		// - Adds 64-Tick authoritative netcode (ServerTickRate.TPS_64, 250 Hz LiteNetLib polling, 1024-slot OxySync
+		//   time wheel, tiered entity/transform frequencies, frozen-world sync skip, 25ms/next-frame CommandClient,
+		//   64 Hz BulkPacketMonitor, RTT/Jitter-adaptive client interpolation buffer, AIMD AdaptiveBandwidthGovernor,
+		//   multi-endpoint LAN/Tailscale/Public-IP racing, and NAT-safe TCP+UDP save transfer with 3s connect fallback).
+		public const int CurrentProtocolVersion = 29;
 
 		private static int? _packetFingerprint;
 		private static string _modVersion;

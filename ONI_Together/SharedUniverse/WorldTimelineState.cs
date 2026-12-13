@@ -4,6 +4,7 @@ using KSerialization;
 using ONI_Together.DebugTools;
 using ONI_Together.Networking;
 using Shared.SharedUniverse;
+using Shared.Time;
 using UnityEngine;
 
 namespace ONI_Together.SharedUniverse
@@ -31,7 +32,7 @@ namespace ONI_Together.SharedUniverse
 
 		private bool _clientEnabled;
 		private bool _clientConduitsSyncedOnce;
-		private float _nextHeartbeat;
+		private double _nextHeartbeat;
 		private bool _dirty;
 		private int _inSessionSub = -1;
 		private readonly Dictionary<int, int> _lastTickCycles = new Dictionary<int, int>();
@@ -46,6 +47,8 @@ namespace ONI_Together.SharedUniverse
 				return universe != null && universe.IsSharedUniverse && SharedUniverseSettings.PerWorldPause;
 			}
 		}
+
+		public bool IsWorldFrozen(int worldId) => WorldTimelineService.IsWorldPaused(worldId);
 
 		public override void OnPrefabInit()
 		{
@@ -257,11 +260,11 @@ namespace ONI_Together.SharedUniverse
 				WorldTimelineUi.Ensure();
 			if (!MultiplayerSession.IsHostInSession)
 				return;
-			float t = Time.unscaledTime;
+			double t = MonotonicClock.Seconds;
 			if (_dirty || t >= _nextHeartbeat)
 			{
 				_dirty = false;
-				_nextHeartbeat = t + 2.0f;
+				_nextHeartbeat = t + 2.0;
 				BroadcastNow();
 			}
 		}

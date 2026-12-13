@@ -20,9 +20,12 @@ namespace ONI_Together.Networking
 
 		public const float MaxMissedTicks = 3f;
 
-		private static float _tickAccumulator;
+		private static double _tickAccumulator;
 		private static float _tickInterval = 1f / 60f;
+		private static ServerTickRate _effectiveTickRate = ServerTickRate.TPS_60;
 		public static float TickInterval => _tickInterval;
+		public static ServerTickRate EffectiveTickRate => _effectiveTickRate;
+		public static int EffectiveTps => TickRateToTps(_effectiveTickRate);
 
 		private static void SetState(ServerState newState)
 		{
@@ -38,15 +41,24 @@ namespace ONI_Together.Networking
 
 		public static void RefreshTickRate()
 		{
-			if (Configuration.Instance?.Host?.Server != null)
-				_tickInterval = 1f / TickRateToTps(Configuration.Instance.Host.Server.TickRate);
+			var server = Configuration.Instance?.Host?.Server;
+			ServerTickRate configured = server?.TickRate ?? ServerTickRate.TPS_60;
+			bool userConfigured = server?.TickRateUserConfigured ?? false;
+
+			// Default Dedicated Server profile to 64 Hz (1/64 s = 0.015625 s) unless explicitly overridden.
+			if (MultiplayerSession.IsDedicatedServer && !userConfigured && configured == ServerTickRate.TPS_60)
+				configured = ServerTickRate.TPS_64;
+
+			_effectiveTickRate = configured;
+			_tickInterval = 1f / TickRateToTps(configured);
 		}
 
-		private static int TickRateToTps(ServerTickRate rate) => rate switch
+		public static int TickRateToTps(ServerTickRate rate) => rate switch
 		{
 			ServerTickRate.TPS_20 => 20,
 			ServerTickRate.TPS_30 => 30,
 			ServerTickRate.TPS_60 => 60,
+			ServerTickRate.TPS_64 => 64,
 			ServerTickRate.TPS_90 => 90,
 			ServerTickRate.TPS_120 => 120,
 			ServerTickRate.TPS_128 => 128,
@@ -73,12 +85,11 @@ namespace ONI_Together.Networking
 			NetworkConfig.TransportServer.Prepare();
 			CursorManager.Instance.AssignColor();
 
-			RefreshTickRate();
-			_tickAccumulator = 0f;
-
 			SetState(ServerState.Starting);
 
 			MultiplayerSession.IsHost = true;
+			RefreshTickRate();
+			_tickAccumulator = 0.0;
 			NetworkConfig.TransportServer.Start();
 			if (State == ServerState.Error)
 			{
@@ -116,7 +127,9 @@ namespace ONI_Together.Networking
 			using var _ = Profiler.Scope();
 
 			_tickAccumulator += Time.unscaledDeltaTime;
-			_tickAccumulator = Mathf.Min(_tickAccumulator, _tickInterval * MaxMissedTicks);
+			double maxAccum = _tickInterval * (double)MaxMissedTicks;
+			if (_tickAccumulator > maxAccum)
+				_tickAccumulator = maxAccum;
 			if (_tickAccumulator < _tickInterval)
 				return;
 			_tickAccumulator -= _tickInterval;

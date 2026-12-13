@@ -1044,6 +1044,7 @@ namespace ONI_Together.SharedUniverse
 						RebuildFastLookupFromModel(model, true);
 						SyncNativeConduitFreezeState(worldId);
 						ApplyTimeShiftToWorld(worldId, shift);
+						ONI_Together.Networking.Synchronization.CellDeltaSyncer.OnWorldUnfrozen(worldId);
 						PodMailState.Instance?.DeliverDue("world released");
 						SyncAutoGlobalPauseWhenAllWorldsFrozen(model);
 					}
@@ -1119,6 +1120,7 @@ namespace ONI_Together.SharedUniverse
 					RebuildFastLookupFromModel(model, true);
 					SyncNativeConduitFreezeState();
 					ApplyTimeShiftToWorld(worldId, shift);
+					ONI_Together.Networking.Synchronization.CellDeltaSyncer.OnWorldUnfrozen(worldId);
 					// Deliver any PodMail shipments that arrived while this world was frozen!
 					PodMailState.Instance?.DeliverDue("world resumed");
 					return true;

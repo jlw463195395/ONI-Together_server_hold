@@ -1,3 +1,4 @@
+using Shared.Time;
 using UnityEngine;
 
 namespace ONI_Together.Networking.Synchronization
@@ -17,7 +18,7 @@ namespace ONI_Together.Networking.Synchronization
         {
             if (!HighTickSettings.CellResync || _map == null) return 0;
             if (!Clients.TryGetValue(player, out var client) || client.Resync == null) return 0;
-            return QueueWorldResync(client, world, Shared.Sync.CellResyncReason.World, Time.unscaledTime);
+            return QueueWorldResync(client, world, Shared.Sync.CellResyncReason.World, MonotonicClock.Seconds);
         }
     }
 }

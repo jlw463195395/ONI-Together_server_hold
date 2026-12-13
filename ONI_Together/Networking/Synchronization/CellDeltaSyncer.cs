@@ -4,8 +4,10 @@ using ONI_Together.DebugTools;
 using ONI_Together.Networking.Components;
 using ONI_Together.Networking.Packets.World;
 using ONI_Together.Networking.States;
+using ONI_Together.SharedUniverse;
 using Shared.OxySync;
 using Shared.Sync;
+using Shared.Time;
 using UnityEngine;
 
 namespace ONI_Together.Networking.Synchronization
@@ -30,14 +32,14 @@ namespace ONI_Together.Networking.Synchronization
     /// </summary>
     internal static partial class CellDeltaSyncer
     {
-        private const float TickSeconds = 0.05f;
+        private const double TickSeconds = 0.05;
         private const int MaxChunksPerTick = 64;
         private const double BurstSeconds = 0.5;
         /// <summary>A deflated WorldUpdatePacket.CellUpdate (19 bytes raw); NetStats has the real totals.</summary>
         private const int BytesPerUpdate = 14;
         private const int BytesPerPacket = 16;
-        private const float BaselineMaxAgeSeconds = 600f;
-        private const float SharedBaselineMaxAgeSeconds = 180f;
+        private const double BaselineMaxAgeSeconds = 600.0;
+        private const double SharedBaselineMaxAgeSeconds = 180.0;
         private const int ViewportMargin = 2;
 
         private sealed class Client
@@ -50,6 +52,7 @@ namespace ONI_Together.Networking.Synchronization
             public int[] DiseaseCount;
             public CellChunkScheduler Scheduler;
             public ByteBudget Budget;
+            public readonly AdaptiveBandwidthGovernor Governor = new AdaptiveBandwidthGovernor();
             public bool FromBaseline;
             /// <summary>The viewport's chunk rectangle (inclusive; ViewX1 &lt; ViewX0 for none), for the resync planner.</summary>
             public int ViewX0, ViewY0, ViewX1 = -1, ViewY1 = -1;
@@ -65,11 +68,11 @@ namespace ONI_Together.Networking.Synchronization
         private static readonly Dictionary<ulong, Client> Clients = new Dictionary<ulong, Client>();
         private static readonly List<ulong> Gone = new List<ulong>();
         private static readonly double[] Intervals = new double[3];
-        private const float MapRefreshSeconds = 30f;
+        private const double MapRefreshSeconds = 30.0;
         private static ChunkWorldMap _map;
         private static int _mapWorlds = -1;
-        private static float _mapFilledAt;
-        private static float _nextTick;
+        private static double _mapFilledAt;
+        private static double _nextTick;
         private sealed class TransferBaseline
         {
             public ulong PlayerId;
@@ -78,7 +81,7 @@ namespace ONI_Together.Networking.Synchronization
             public float[] Temperature;
             public byte[] DiseaseIdx;
             public int[] DiseaseCount;
-            public float CapturedAt;
+            public double CapturedAt;
         }
 
         private const int MaxTransferBaselines = 4;
@@ -96,7 +99,7 @@ namespace ONI_Together.Networking.Synchronization
         /// <summary>WorldStateSyncer.Update on the host, after the post-load grace period, while CellInterestSync is on.</summary>
         public static void Tick()
         {
-            float now = Time.unscaledTime;
+            double now = MonotonicClock.Seconds;
             if (now < _nextTick) return;
             _nextTick = now + TickSeconds;
             try
@@ -109,6 +112,17 @@ namespace ONI_Together.Networking.Synchronization
                 _lastError = ex.Message;
                 if (_errors <= 5 || _errors % 100 == 0)
                     DebugConsole.LogError($"[CellDeltaSyncer] tick failed (#{_errors}): {ex}");
+            }
+        }
+
+        /// <summary>Called when a frozen planet resumes so viewport/world chunks catch up immediately.</summary>
+        internal static void OnWorldUnfrozen(int worldId)
+        {
+            if (Clients.Count == 0) return;
+            foreach (var client in Clients.Values)
+            {
+                client.Scheduler?.InvalidateView();
+                client.Resync?.Planner.InvalidateMap();
             }
         }
 
@@ -125,8 +139,8 @@ namespace ONI_Together.Networking.Synchronization
             Release();
             _map = null;
             _mapWorlds = -1;
-            _mapFilledAt = 0f;
-            _nextTick = 0f;
+            _mapFilledAt = 0.0;
+            _nextTick = 0.0;
         }
 
         /// <summary>SaveHelper.GetWorldSave: the save a joining or hard-synced player is going to load was just written.</summary>
@@ -137,7 +151,7 @@ namespace ONI_Together.Networking.Synchronization
                 if (!Enabled || !MultiplayerSession.IsHost) return;
                 int count = Grid.CellCount;
                 if (count <= 0) return;
-                float now = Time.unscaledTime;
+                double now = MonotonicClock.Seconds;
                 PruneBaselines(now, count);
 
                 TransferBaseline slot = null;
@@ -190,12 +204,12 @@ namespace ONI_Together.Networking.Synchronization
             }
         }
 
-        private static void PruneBaselines(float now, int expectedCount)
+        private static void PruneBaselines(double now, int expectedCount)
         {
             for (int i = Baselines.Count - 1; i >= 0; i--)
             {
                 var b = Baselines[i];
-                float maxAge = b.PlayerId == 0 ? SharedBaselineMaxAgeSeconds : BaselineMaxAgeSeconds;
+                double maxAge = b.PlayerId == 0 ? SharedBaselineMaxAgeSeconds : BaselineMaxAgeSeconds;
                 if (b.Element == null || b.Element.Length != expectedCount || now - b.CapturedAt > maxAge)
                     Baselines.RemoveAt(i);
             }
@@ -211,7 +225,7 @@ namespace ONI_Together.Networking.Synchronization
             }
         }
 
-        private static TransferBaseline TakeBaselineFor(ulong playerId, float now, int count)
+        private static TransferBaseline TakeBaselineFor(ulong playerId, double now, int count)
         {
             PruneBaselines(now, count);
             for (int i = Baselines.Count - 1; i >= 0; i--)
@@ -237,7 +251,7 @@ namespace ONI_Together.Networking.Synchronization
             player != null && player.PlayerId != MultiplayerSession.HostUserID && player.Connection != null
             && player.ProtocolVerified && player.readyState == ClientReadyState.Ready;
 
-        private static void TickPlayers(float now)
+        private static void TickPlayers(double now)
         {
             int width = Grid.WidthInCells, height = Grid.HeightInCells;
             if (width <= 0 || height <= 0 || Grid.CellCount != width * height) return;
@@ -282,12 +296,25 @@ namespace ONI_Together.Networking.Synchronization
                 _scanThresholds.DiseaseMinCount = CellDeltaThresholds.DefaultDiseaseMinCount;
             if (_scanThresholds.DiseaseRelative <= 0f)
                 _scanThresholds.DiseaseRelative = CellDeltaThresholds.DefaultDiseaseRelative;
-            int budget = HighTickSettings.CellBudgetBytesPerSecond;
+            int baseBudget = HighTickSettings.CellBudgetBytesPerSecond;
+            int totalUploadCap = HighTickSettings.TotalServerUploadCapBytesPerSecond;
+            int activePlayers = Math.Max(1, Clients.Count);
+            var transportServer = NetworkConfig.TransportServer;
             bool lan = NetworkConfig.IsLanConfig();
             foreach (var client in Clients.Values)
             {
-                if (Math.Abs(client.Budget.RatePerSecond - budget) > 0.5)
-                    client.Budget.SetRate(budget, BurstSeconds);
+                int peerRttMs = 0;
+                int reliableQueueDepth = 0;
+                transportServer?.TryGetPeerMetrics(client.Player.PlayerId, out peerRttMs, out reliableQueueDepth);
+                int effectiveBudget = client.Governor.ComputeBudget(
+                    baseBudget,
+                    activePlayers,
+                    totalUploadCap,
+                    peerRttMs,
+                    reliableQueueDepth,
+                    now);
+                if (Math.Abs(client.Budget.RatePerSecond - effectiveBudget) > 0.5)
+                    client.Budget.SetRate(effectiveBudget, BurstSeconds);
                 UpdateView(client, now);
                 ResyncTick(client, now);
                 _scanClient = client;
@@ -309,7 +336,7 @@ namespace ONI_Together.Networking.Synchronization
             }
         }
 
-        private static void FillMap(int worlds, float now)
+        private static void FillMap(int worlds, double now)
         {
             int count = _map.GridWidth * _map.GridHeight;
             for (int cell = 0; cell < count; cell++)
@@ -321,7 +348,7 @@ namespace ONI_Together.Networking.Synchronization
             _mapFilledAt = now;
         }
 
-        private static Client CreateClient(MultiplayerPlayer player, float now)
+        private static Client CreateClient(MultiplayerPlayer player, double now)
         {
             int count = Grid.CellCount;
             var baseline = TakeBaselineFor(player.PlayerId, now, count);
@@ -385,7 +412,7 @@ namespace ONI_Together.Networking.Synchronization
             }
         }
 
-        private static void UpdateView(Client client, float now)
+        private static void UpdateView(Client client, double now)
         {
             ulong id = client.Player.PlayerId;
             int x0 = 0, y0 = 0, x1 = -1, y1 = -1;
@@ -401,9 +428,21 @@ namespace ONI_Together.Networking.Synchronization
             client.Scheduler.SetView(x0, y0, x1, y1, WorldViewRegistry.GetActiveWorld(id), now);
         }
 
+        private static bool IsChunkFrozen(int chunk)
+        {
+            int wA = _map.PrimaryWorld(chunk);
+            if (wA < 0 || !WorldTimelineService.IsWorldPaused(wA))
+                return false;
+            int wB = _map.SecondaryWorld(chunk);
+            return wB < 0 || WorldTimelineService.IsWorldPaused(wB);
+        }
+
         /// <summary>Scans one chunk against the player's shadow, queues its updates and returns their estimated bytes.</summary>
         private static int ScanChunk(Client client, int chunk, CellDeltaThresholds t)
         {
+            if (WorldTimelineService.HasAnyPausedWorld && IsChunkFrozen(chunk))
+                return 0;
+
             _map.CellRect(chunk, out int x0, out int y0, out int x1, out int y1);
             int width = _map.GridWidth;
             int queued = 0;
@@ -524,6 +563,8 @@ namespace ONI_Together.Networking.Synchronization
                     ["starvedTicks"] = c.StarvedTicks,
                     ["backoff"] = Math.Round(s.LowerTierMultiplier, 3),
                     ["budgetAvailable"] = Math.Round(c.Budget.Available),
+                    ["governedBudgetBps"] = c.Governor.LastComputedBudget,
+                    ["governorScale"] = Math.Round(c.Governor.CurrentScale, 3),
                 });
             }
             return new Dictionary<string, object>
@@ -531,7 +572,7 @@ namespace ONI_Together.Networking.Synchronization
                 ["mode"] = Enabled ? "interest" : "legacy",
                 ["chunks"] = _map?.Count ?? 0,
                 ["clients"] = clients,
-                ["baselineAgeS"] = Baselines.Count > 0 ? Math.Round(Time.unscaledTime - Baselines[Baselines.Count - 1].CapturedAt, 1) : -1.0,
+                ["baselineAgeS"] = Baselines.Count > 0 ? Math.Round(MonotonicClock.Seconds - Baselines[Baselines.Count - 1].CapturedAt, 1) : -1.0,
                 ["errors"] = _errors,
                 ["lastError"] = _lastError,
                 // SyncStats.Gas: the legacy scan's last run, or this syncer's last tick (all players)

@@ -1,9 +1,11 @@
 using System.Collections.Generic;
 using KSerialization;
 using ONI_Together.Networking.Components;
+using ONI_Together.SharedUniverse;
 using Shared.OxySync;
 using Shared.OxySync.Attributes;
 using Shared.Sync;
+using Shared.Time;
 using UnityEngine;
 
 namespace ONI_Together.Networking.OxySync.Components
@@ -27,14 +29,15 @@ namespace ONI_Together.Networking.OxySync.Components
         private NavType _netNavType;
 
         private const int VIEWPORT_MARGIN = 2;
-        private const float STALE_THRESHOLD = 2f;
-        private const float HEARTBEAT_INTERVAL = 1f;
+        private const double STALE_THRESHOLD = 2.0;
+        private const double HEARTBEAT_INTERVAL = 1.0;
         // A visual event is never held back longer than this, whatever the buffer estimate says.
         private const long MAX_VISUAL_DELAY_MS = 600;
-        private float _lastHeartbeatTime;
+        private double _lastHeartbeatTime;
         private Vector3 _lastPosition;
 
         private bool _isMinion;
+        public EntitySyncCategory SyncCategory { get; private set; } = EntitySyncCategory.Other;
 
         private static readonly int FlipXHash = Shared.Helpers.DeterministicHash.Hash32(nameof(_netFlipX));
         private static readonly int FlipYHash = Shared.Helpers.DeterministicHash.Hash32(nameof(_netFlipY));
@@ -61,7 +64,23 @@ namespace ONI_Together.Networking.OxySync.Components
         {
             _isMinion = TryGetComponent<MinionIdentity>(out _);
             if (_isMinion)
+            {
+                SyncCategory = EntitySyncCategory.Duplicant;
                 InterestGroup = -1; // Always broadcast duplicant transforms so chunk-edge dropouts never trigger 0.5s resync teleports
+            }
+            else if (GetComponent<CreatureBrain>() != null || GetComponent<RemoteWorker>() != null || gameObject.HasTag(GameTags.Creature))
+            {
+                SyncCategory = EntitySyncCategory.Critter;
+            }
+            else if (GetComponent<Pickupable>() != null)
+            {
+                SyncCategory = EntitySyncCategory.Pickupable;
+            }
+            else
+            {
+                SyncCategory = EntitySyncCategory.Other;
+            }
+
             base.OnSpawn();
             syncRotation = false;
             syncScale = false;
@@ -69,11 +88,16 @@ namespace ONI_Together.Networking.OxySync.Components
             updateMethod = UpdateMethod.LateUpdate;
             if (_isMinion)
             {
-                SyncInterval = 0.033f; // 30 Hz for duplicants
+                SyncInterval = EntitySyncRatePolicy.DuplicantViewportInterval64Hz; // 64 Hz viewport cadence (tiered down off-viewport/off-world)
                 InterestGroup = -1;
             }
-            _lastHeartbeatTime = Time.unscaledTime;
-            _lastAcceptedSnapshotTime = Time.unscaledTime;
+            else if (SyncCategory == EntitySyncCategory.Critter || SyncCategory == EntitySyncCategory.Pickupable)
+            {
+                SyncInterval = EntitySyncRatePolicy.CritterViewportInterval32Hz; // 32 Hz viewport cadence
+            }
+            double now = MonotonicClock.Seconds;
+            _lastHeartbeatTime = now;
+            _lastAcceptedSnapshotTime = now;
             _lastPosition = transform.position;
             _shownFlipX = _netFlipX;
             _shownFlipY = _netFlipY;
@@ -107,16 +131,19 @@ namespace ONI_Together.Networking.OxySync.Components
                 _netNavType = navigator.CurrentNavType;
 
             Vector3 currentPos = transform.position;
+            double now = MonotonicClock.Seconds;
             if (Vector3.Distance(currentPos, _lastPosition) >= 0.01f)
             {
-                _lastHeartbeatTime = Time.unscaledTime;
+                _lastHeartbeatTime = now;
                 _lastPosition = currentPos;
             }
-            else if (Time.unscaledTime - _lastHeartbeatTime >= HEARTBEAT_INTERVAL)
+            else if (SyncCategory != EntitySyncCategory.Pickupable
+                && (!WorldTimelineService.HasAnyPausedWorld || !WorldTimelineService.IsGameObjectPaused(gameObject))
+                && now - _lastHeartbeatTime >= HEARTBEAT_INTERVAL)
             {
                 //MarkAllDirty();
                 MarkSyncVarAsDirty(NetPositionHash);
-                _lastHeartbeatTime = Time.unscaledTime;
+                _lastHeartbeatTime = now;
             }
         }
 
@@ -218,7 +245,7 @@ namespace ONI_Together.Networking.OxySync.Components
 
         protected override bool ShouldRequestPosition()
         {
-            if (Time.unscaledTime - _lastAcceptedSnapshotTime <= STALE_THRESHOLD)
+            if (MonotonicClock.Seconds - _lastAcceptedSnapshotTime <= STALE_THRESHOLD)
                 return false;
             if (!WorldStateSyncer.TryGetLocalViewport(out var viewport, 0))
                 return false;
@@ -275,8 +302,9 @@ namespace ONI_Together.Networking.OxySync.Components
             if (navigator != null)
                 navigator.SetCurrentNavType(navType);
 
-            _lastAcceptedSnapshotTime = Time.unscaledTime;
-            _lastRequestTime = Time.unscaledTime;
+            double now = MonotonicClock.Seconds;
+            _lastAcceptedSnapshotTime = now;
+            _lastRequestTime = now;
         }
 
         private void OnNavTypeChanged(NavType old, NavType current)

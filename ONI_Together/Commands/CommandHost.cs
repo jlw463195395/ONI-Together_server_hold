@@ -3,6 +3,7 @@ using System.Text;
 using ONI_Together.DebugTools;
 using ONI_Together.Networking;
 using Shared.Commands;
+using Shared.Time;
 using UnityEngine;
 
 namespace ONI_Together.Commands
@@ -44,7 +45,7 @@ namespace ONI_Together.Commands
 		private static readonly Dictionary<PlayerCommandKind, long> _byKind = new Dictionary<PlayerCommandKind, long>();
 		private static bool? _enabledOverride;
 		private static bool _wasHost;
-		private static float _nextGapCheck;
+		private static double _nextGapCheck;
 		private static readonly List<CommandEnvelope> _released = new List<CommandEnvelope>();
 		private static readonly List<(ulong Player, uint First, uint Last)> _lost = new List<(ulong Player, uint First, uint Last)>();
 
@@ -105,7 +106,7 @@ namespace ONI_Together.Commands
 				return;
 			}
 			var ready = new List<CommandEnvelope>();
-			var verdict = _sequencer.Offer(envelope.PlayerId, envelope.Session, envelope.Sequence, envelope, Time.unscaledTime, ready);
+			var verdict = _sequencer.Offer(envelope.PlayerId, envelope.Session, envelope.Sequence, envelope, MonotonicClock.Seconds, ready);
 			switch (verdict)
 			{
 				case SequenceVerdict.Waiting:
@@ -179,12 +180,13 @@ namespace ONI_Together.Commands
 			}
 			_wasHost = true;
 
-			if (Time.unscaledTime >= _nextGapCheck)
+			double now = MonotonicClock.Seconds;
+			if (now >= _nextGapCheck)
 			{
-				_nextGapCheck = Time.unscaledTime + 0.25f;
+				_nextGapCheck = now + 0.25;
 				_released.Clear();
 				_lost.Clear();
-				if (_sequencer.ExpireGaps(Time.unscaledTime, _released, _lost) > 0 || _lost.Count > 0)
+				if (_sequencer.ExpireGaps(now, _released, _lost) > 0 || _lost.Count > 0)
 				{
 					foreach (var gap in _lost)
 						DebugConsole.LogWarning($"[Commands] Player {gap.Player}: commands #{gap.First}..#{gap.Last} never arrived; moving on");

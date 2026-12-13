@@ -65,16 +65,19 @@ namespace ONI_Together.Patches.GamePatches
 				int currentCycle = __instance.GetCycle();
 				bool cycleChanged = currentCycle != _lastCycle;
 
-				// 1. Broadcast world time every 1s (in-game or if time jumped backwards on save load)
+				// 1. Broadcast world time every 0.2s (dedicated high-tick) / 1s (listen)
 				// and immediately on cycle transitions.
-				if (cycleChanged || Mathf.Abs(currentTime - _lastSentTime) >= 1f)
+				float broadcastInterval = ONI_Together.Networking.Synchronization.HighTickSettings.UseDedicatedHighTickProfile
+					? ONI_Together.Networking.Synchronization.HighTickSettings.DedicatedClockSyncIntervalSeconds
+					: 1f;
+				if (cycleChanged || Mathf.Abs(currentTime - _lastSentTime) >= broadcastInterval)
 				{
 					_lastSentTime = currentTime;
 					float cycleTime = __instance.GetTimeSinceStartOfCycle();
 
 					GameTimeSyncer.Instance?.BroadcastTime(currentCycle, cycleTime);
 
-					if (MultiplayerSession.ConnectedPlayers.Count > 0)
+					if (MultiplayerSession.HasRemotePlayers)
 					{
 						PacketSender.SendToAllClients(new ONI_Together.Networking.Packets.World.WorldCyclePacket
 						{

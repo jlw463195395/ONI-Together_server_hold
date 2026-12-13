@@ -51,8 +51,8 @@ namespace Shared.OxySync
         }
 
         public float SyncInterval = 0.5f;
-        public float _lastSyncTime;
-        public float _lastActiveSyncTime;
+        public double _lastSyncTime;
+        public double _lastActiveSyncTime;
         public object? _cachedIdentityObj;
         public int InterestGroup { get; set; } = -1;
         public int BehaviourId { get; set; } = -1;

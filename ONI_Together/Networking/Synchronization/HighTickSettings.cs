@@ -12,27 +12,96 @@ namespace ONI_Together.Networking.Synchronization
     /// </summary>
     internal static class HighTickSettings
     {
+        public const int DedicatedCellViewportIntervalMs = 100;
+        public const int DedicatedCellViewedWorldIntervalMs = 350;
+        public const int DedicatedCellBudgetBytesPerSecond = AdaptiveBandwidthGovernor.DefaultBaseBudgetBytesPerSecond; // 192 KiB/s
+        public const float DedicatedDupeOffWorldHz = 3f;
+        public const double DedicatedConduitSyncIntervalSeconds = 0.5;
+        public const double ListenConduitSyncIntervalSeconds = 1.5;
+        public const double DedicatedAnimTickIntervalSeconds = 0.05;
+        public const double ListenAnimTickIntervalSeconds = 0.2;
+        public const float DedicatedClockSyncIntervalSeconds = 0.2f;
+        public const float ListenClockSyncIntervalSeconds = 0.5f;
+        public const float HighTickCursorSendIntervalSeconds = 1f / 30f;
+
+        private static readonly HashSet<string> LiveOverrides = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
         private static ServerSettings Server => Configuration.Instance?.Host?.Server;
+
+        public static bool UseDedicatedHighTickProfile => MultiplayerSession.IsDedicatedServer;
 
         public static bool DupeWorldInterest => Server?.DupeWorldInterest ?? false;
 
-        public static float DupeOffWorldHz => Mathf.Clamp(Server?.DupeOffWorldHz ?? 4f, 0.2f, 30f);
+        public static float DupeOffWorldHz
+        {
+            get
+            {
+                float configured = Server?.DupeOffWorldHz ?? 4f;
+                if (UseDedicatedHighTickProfile && !LiveOverrides.Contains("dupehz") && Mathf.Approximately(configured, 4f))
+                    configured = DedicatedDupeOffWorldHz;
+                return Mathf.Clamp(configured, 0.2f, 30f);
+            }
+        }
 
         /// <summary>Off-world interval of duplicant state other than the transform (vitals).</summary>
         public const float DupeOffWorldSlowSeconds = 5f;
 
         public static bool CellInterestSync => Server?.CellInterestSync ?? false;
 
+        public static int EffectiveCellViewportIntervalMs
+        {
+            get
+            {
+                int configured = Server?.CellViewportIntervalMs ?? 250;
+                if (UseDedicatedHighTickProfile && !LiveOverrides.Contains("viewportms") && configured == 250)
+                    configured = DedicatedCellViewportIntervalMs;
+                return Mathf.Clamp(configured, 50, 10000);
+            }
+        }
+
+        public static int EffectiveCellViewedWorldIntervalMs
+        {
+            get
+            {
+                int configured = Server?.CellViewedWorldIntervalMs ?? 500;
+                if (UseDedicatedHighTickProfile && !LiveOverrides.Contains("worldms") && configured == 500)
+                    configured = DedicatedCellViewedWorldIntervalMs;
+                return Mathf.Clamp(configured, 50, 30000);
+            }
+        }
+
+        public static int EffectiveCellOtherWorldIntervalMs => Mathf.Clamp(Server?.CellOtherWorldIntervalMs ?? 5000, 100, 600000);
+
         public static double[] CellIntervals(double[] into)
         {
-            var s = Server;
-            into[0] = Mathf.Clamp(s?.CellViewportIntervalMs ?? 250, 50, 10000) / 1000.0;
-            into[1] = Mathf.Clamp(s?.CellViewedWorldIntervalMs ?? 500, 50, 30000) / 1000.0;
-            into[2] = Mathf.Clamp(s?.CellOtherWorldIntervalMs ?? 5000, 100, 600000) / 1000.0;
+            into[0] = EffectiveCellViewportIntervalMs / 1000.0;
+            into[1] = EffectiveCellViewedWorldIntervalMs / 1000.0;
+            into[2] = EffectiveCellOtherWorldIntervalMs / 1000.0;
             return into;
         }
 
-        public static int CellBudgetBytesPerSecond => Mathf.Clamp(Server?.CellBudgetBytesPerSecond ?? 48 * 1024, 1024, 16 * 1024 * 1024);
+        public static int CellBudgetBytesPerSecond
+        {
+            get
+            {
+                int configured = Server?.CellBudgetBytesPerSecond ?? 48 * 1024;
+                if (UseDedicatedHighTickProfile && !LiveOverrides.Contains("budget") && configured == 48 * 1024)
+                    configured = DedicatedCellBudgetBytesPerSecond;
+                return Mathf.Clamp(configured, 1024, 16 * 1024 * 1024);
+            }
+        }
+
+        public static int TotalServerUploadCapBytesPerSecond =>
+            Mathf.Clamp(Server?.TotalServerUploadCapBytesPerSecond ?? AdaptiveBandwidthGovernor.DefaultServerUploadCapBytesPerSecond, 32 * 1024, 16 * 1024 * 1024);
+
+        public static double ConduitSyncIntervalSeconds =>
+            UseDedicatedHighTickProfile ? DedicatedConduitSyncIntervalSeconds : ListenConduitSyncIntervalSeconds;
+
+        public static double AnimTickIntervalSeconds =>
+            UseDedicatedHighTickProfile ? DedicatedAnimTickIntervalSeconds : ListenAnimTickIntervalSeconds;
+
+        public static float ClockSyncIntervalSeconds =>
+            UseDedicatedHighTickProfile ? DedicatedClockSyncIntervalSeconds : ListenClockSyncIntervalSeconds;
 
         public static CellDeltaThresholds CellThresholds => new CellDeltaThresholds
         {
@@ -79,10 +148,13 @@ namespace ONI_Together.Networking.Synchronization
                 ["dupeWorldInterest"] = DupeWorldInterest,
                 ["dupeOffWorldHz"] = DupeOffWorldHz,
                 ["cellInterestSync"] = CellInterestSync,
-                ["cellViewportIntervalMs"] = s?.CellViewportIntervalMs ?? 0,
-                ["cellViewedWorldIntervalMs"] = s?.CellViewedWorldIntervalMs ?? 0,
-                ["cellOtherWorldIntervalMs"] = s?.CellOtherWorldIntervalMs ?? 0,
+                ["cellViewportIntervalMs"] = EffectiveCellViewportIntervalMs,
+                ["cellViewedWorldIntervalMs"] = EffectiveCellViewedWorldIntervalMs,
+                ["cellOtherWorldIntervalMs"] = EffectiveCellOtherWorldIntervalMs,
                 ["cellBudgetBytesPerSecond"] = CellBudgetBytesPerSecond,
+                ["totalServerUploadCapBytesPerSecond"] = TotalServerUploadCapBytesPerSecond,
+                ["dedicatedHighTick"] = UseDedicatedHighTickProfile,
+                ["adaptiveInterpolation"] = AdaptiveInterpolationBuffer.AdaptiveEnabled,
                 ["cellTemperatureThresholdK"] = s?.CellTemperatureThresholdK ?? 0f,
                 ["cellMassRelativeThreshold"] = s?.CellMassRelativeThreshold ?? 0f,
                 ["cellResync"] = CellResync,
@@ -100,7 +172,7 @@ namespace ONI_Together.Networking.Synchronization
                 ["cellResyncWorldEscalation"] = CellResyncWorldEscalation,
                 ["cellResyncEscalationPercent"] = CellResyncEscalationPercent,
                 ["cellResyncEscalationRounds"] = CellResyncEscalationRounds,
-                ["serverTickRate"] = s?.TickRate.ToString() ?? "",
+                ["serverTickRate"] = GameServer.EffectiveTickRate.ToString(),
             };
         }
 
@@ -136,6 +208,7 @@ namespace ONI_Together.Networking.Synchronization
                 }
                 if (arg == "m5")
                 {
+                    LiveOverrides.Clear();
                     var d = new ServerSettings();
                     s.DupeWorldInterest = d.DupeWorldInterest;
                     s.DupeOffWorldHz = d.DupeOffWorldHz;
@@ -172,12 +245,14 @@ namespace ONI_Together.Networking.Synchronization
                 switch (key)
                 {
                     case "dupeinterest": s.DupeWorldInterest = flag; break;
-                    case "dupehz": s.DupeOffWorldHz = number; break;
+                    case "dupehz": s.DupeOffWorldHz = number; LiveOverrides.Add("dupehz"); break;
                     case "cellinterest": s.CellInterestSync = flag; break;
-                    case "viewportms": s.CellViewportIntervalMs = (int)number; break;
-                    case "worldms": s.CellViewedWorldIntervalMs = (int)number; break;
+                    case "viewportms": s.CellViewportIntervalMs = (int)number; LiveOverrides.Add("viewportms"); break;
+                    case "worldms": s.CellViewedWorldIntervalMs = (int)number; LiveOverrides.Add("worldms"); break;
                     case "otherms": s.CellOtherWorldIntervalMs = (int)number; break;
-                    case "budget": s.CellBudgetBytesPerSecond = (int)number; break;
+                    case "budget": s.CellBudgetBytesPerSecond = (int)number; LiveOverrides.Add("budget"); break;
+                    case "uploadcap": s.TotalServerUploadCapBytesPerSecond = (int)number; break;
+                    case "adaptiveinterp": AdaptiveInterpolationBuffer.AdaptiveEnabled = flag; break;
                     case "tempk": s.CellTemperatureThresholdK = number; break;
                     case "massrel": s.CellMassRelativeThreshold = number; break;
                     case "resync": s.CellResync = flag; break;

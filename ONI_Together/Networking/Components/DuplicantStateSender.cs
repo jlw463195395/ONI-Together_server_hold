@@ -65,8 +65,8 @@ namespace ONI_Together.Networking.Components
 			if (!MultiplayerSession.InActiveSession || MultiplayerSession.IsClient)
 				return;
 
-			// Skip if no clients connected
-			if (MultiplayerSession.ConnectedPlayers.Count == 0)
+			// Skip if no remote clients connected
+			if (!MultiplayerSession.HasRemotePlayers)
 				return;
 
 			SendStatePacket(heartbeat);

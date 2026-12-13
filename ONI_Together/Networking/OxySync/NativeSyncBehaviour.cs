@@ -136,12 +136,12 @@ namespace ONI_Together.Networking.OxySync
         }
 
         public float SyncInterval => _behaviour.SyncInterval;
-        public float LastSyncTime
+        public double LastSyncTime
         {
             get => _behaviour._lastSyncTime;
             set => _behaviour._lastSyncTime = value;
         }
-        public float LastActiveSyncTime
+        public double LastActiveSyncTime
         {
             get => _behaviour._lastActiveSyncTime;
             set => _behaviour._lastActiveSyncTime = value;

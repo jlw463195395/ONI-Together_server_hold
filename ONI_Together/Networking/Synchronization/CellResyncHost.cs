@@ -2,7 +2,9 @@ using System;
 using System.Collections.Generic;
 using ONI_Together.DebugTools;
 using ONI_Together.Networking.Packets.World;
+using ONI_Together.SharedUniverse;
 using Shared.Sync;
+using Shared.Time;
 using UnityEngine;
 
 namespace ONI_Together.Networking.Synchronization
@@ -24,7 +26,7 @@ namespace ONI_Together.Networking.Synchronization
     /// </summary>
     internal static partial class CellDeltaSyncer
     {
-        private const float ResyncReplyTimeoutSeconds = 5f;
+        private const double ResyncReplyTimeoutSeconds = 5.0;
         private const int ResyncRepairsPerTick = 2;
         private const double ResyncBurstSeconds = 1.0;
         private const int RepairHeaderBytes = 4 + 4 + 4 + 2 + 1 + 4 + 4;
@@ -54,10 +56,10 @@ namespace ONI_Together.Networking.Synchronization
             public ByteBudget Budget;
             public bool Outstanding;
             public ushort RequestId;
-            public float SentAt;
+            public double SentAt;
             public int RequestWorld = -1;
             public readonly List<int> RequestChunks = new List<int>();
-            public float NextRequestAt;
+            public double NextRequestAt;
             public int LastWorld = int.MinValue;
             public readonly Dictionary<int, CellResyncErrors> Errors = new Dictionary<int, CellResyncErrors>();
             public readonly Dictionary<int, LiquidMotionState> LastHostLiquidHash = new Dictionary<int, LiquidMotionState>();
@@ -91,7 +93,7 @@ namespace ONI_Together.Networking.Synchronization
         internal static bool ResyncHold;
 
         /// <summary>Per tick and player, before the delta scan: repairs first (they replace whole chunks), then the next request.</summary>
-        private static void ResyncTick(Client client, float now)
+        private static void ResyncTick(Client client, double now)
         {
             if (!HighTickSettings.CellResync)
             {
@@ -102,7 +104,7 @@ namespace ONI_Together.Networking.Synchronization
             {
                 Planner = new CellResyncPlanner(_map),
                 Tracker = new CellResyncTracker(_map.Count),
-                Budget = new ByteBudget(ResyncRate(), ResyncBurstSeconds, now),
+                Budget = new ByteBudget(ResyncRate(client), ResyncBurstSeconds, now),
                 NextRequestAt = now + HighTickSettings.CellResyncIntervalSeconds,
             };
             if (ResyncHold) return;
@@ -116,13 +118,19 @@ namespace ONI_Together.Networking.Synchronization
                 SendDigestRequest(client, s, now);
         }
 
-        private static double ResyncRate() => HighTickSettings.CellBudgetBytesPerSecond * HighTickSettings.CellResyncBudgetShare;
+        private static double ResyncRate(Client client)
+        {
+            double baseRate = client?.Budget != null ? client.Budget.RatePerSecond : HighTickSettings.CellBudgetBytesPerSecond;
+            return baseRate * HighTickSettings.CellResyncBudgetShare;
+        }
 
-        private static void SendDigestRequest(Client client, ResyncState s, float now)
+        private static void SendDigestRequest(Client client, ResyncState s, double now)
         {
             ulong id = client.Player.PlayerId;
             s.NextRequestAt = now + HighTickSettings.CellResyncIntervalSeconds;
             int world = WorldViewRegistry.GetActiveWorld(id);
+            if (world >= 0 && WorldTimelineService.HasAnyPausedWorld && WorldTimelineService.IsWorldPaused(world))
+                return;
             if (world != s.LastWorld)
             {
                 s.Tracker.ClearRechecks();
@@ -148,7 +156,7 @@ namespace ONI_Together.Networking.Synchronization
             s.Requests++;
         }
 
-        private static void EndResyncRound(Client client, ResyncState s, int world, float now)
+        private static void EndResyncRound(Client client, ResyncState s, int world, double now)
         {
             var chunks = s.Planner.WorldChunks(world);
             s.Tracker.Count(chunks, out int observed, out int mismatched);
@@ -170,7 +178,7 @@ namespace ONI_Together.Networking.Synchronization
             }
         }
 
-        private static int QueueWorldResync(Client client, int world, CellResyncReason reason, float now)
+        private static int QueueWorldResync(Client client, int world, CellResyncReason reason, double now)
         {
             var s = client.Resync;
             if (s == null) return 0;
@@ -191,7 +199,7 @@ namespace ONI_Together.Networking.Synchronization
                 s.Stale++;
                 return;
             }
-            float now = Time.unscaledTime;
+            double now = MonotonicClock.Seconds;
             s.Outstanding = false;
             s.Replies++;
             s.RttMs.Record((now - s.SentAt) * 1000.0);
@@ -248,10 +256,10 @@ namespace ONI_Together.Networking.Synchronization
             }
         }
 
-        private static void SendRepairs(Client client, ResyncState s, float now)
+        private static void SendRepairs(Client client, ResyncState s, double now)
         {
             if (s.Tracker.QueueCount == 0) return;
-            double rate = ResyncRate();
+            double rate = ResyncRate(client);
             if (Math.Abs(s.Budget.RatePerSecond - rate) > 0.5) s.Budget.SetRate(rate, ResyncBurstSeconds);
             s.Budget.Refill(now);
             client.Budget.Refill(now);
@@ -277,7 +285,7 @@ namespace ONI_Together.Networking.Synchronization
         }
 
         /// <summary>Sends the host's state of the chunk's cells of that world and makes it the player's shadow there.</summary>
-        private static int SendRepair(Client client, ResyncState s, CellResyncRepair repair, float now)
+        private static int SendRepair(Client client, ResyncState s, CellResyncRepair repair, double now)
         {
             _map.CellRect(repair.Chunk, out int x0, out int y0, out int x1, out int y1);
             int width = _map.GridWidth;

@@ -6,6 +6,7 @@ using System.Linq;
 using Newtonsoft.Json;
 using ONI_Together.Networking.Components;
 using Shared.Sync;
+using Shared.Time;
 using UnityEngine;
 
 namespace ONI_Together.Networking.Synchronization
@@ -93,7 +94,7 @@ namespace ONI_Together.Networking.Synchronization
         {
             if (!HighTickSettings.CellResync) return "resync is off (synccfg resync=1; needs cellInterest=1)";
             if (_map == null) return "no chunk map yet";
-            float now = Time.unscaledTime;
+            double now = MonotonicClock.Seconds;
             int queued = 0, players = 0;
             foreach (var kv in Clients)
             {

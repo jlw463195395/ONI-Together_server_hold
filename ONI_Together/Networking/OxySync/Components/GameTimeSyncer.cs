@@ -1,4 +1,5 @@
 using KSerialization;
+using ONI_Together.Networking.Synchronization;
 using ONI_Together.Patches.GamePatches;
 using Shared.OxySync;
 using Shared.OxySync.Attributes;
@@ -27,7 +28,7 @@ namespace ONI_Together.Networking.OxySync.Components
             InterestGroup = -1;
             base.OnSpawn();
             Instance = this;
-            SyncInterval = 0.5f;
+            SyncInterval = HighTickSettings.ClockSyncIntervalSeconds;
         }
 
         public override void OnCleanUp()
@@ -39,6 +40,7 @@ namespace ONI_Together.Networking.OxySync.Components
 
         public void BroadcastTime(int cycle, float cycleTime)
         {
+            SyncInterval = HighTickSettings.ClockSyncIntervalSeconds;
             _cycle = cycle;
             _cycleTime = cycleTime;
         }

@@ -7,13 +7,16 @@ using ONI_Together.Networking.OxySync.Components;
 using ONI_Together.Networking.Packets.Architecture;
 using ONI_Together.Networking.States;
 using Shared;
+using Shared.Networking;
 using Shared.Profiling;
+using Shared.Time;
 using System;
 using System.Collections;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Net;
 using System.Net.Sockets;
+using System.Threading.Tasks;
 using UnityEngine;
 using static ONI_Together.Menus.NetworkIndicatorsScreen;
 
@@ -48,6 +51,12 @@ namespace ONI_Together.Networking.Transport.Lan
         public static NetManager Client => _client;
         public static NetPeer ServerPeer => _serverPeer;
         public static ulong CLIENT_ID { get; private set; }
+        /// <summary>Exact remote host/IP that won endpoint selection and completed UDP connect.</summary>
+        public static string ConnectedRemoteHost { get; private set; }
+        /// <summary>Exact remote UDP port connected to (used for NAT-safe TCP save transfer on port + 1).</summary>
+        public static int ConnectedUdpPort { get; private set; }
+
+        public int CurrentRttMs { get; private set; }
 
         public override ulong LocalPlayerId => CLIENT_ID;
         public override ulong HostPlayerId => 1UL;
@@ -66,7 +75,7 @@ namespace ONI_Together.Networking.Transport.Lan
         private long _lastPacketsIn, _lastPacketsOut;
         private float _clientInBw, _clientOutBw;
         private int _clientInPps, _clientOutPps;
-        private float _lastBwPollTime;
+        private double _lastBwPollTime;
 
         public override float IncomingBandwidth => _clientInBw;
         public override float OutgoingBandwidth => _clientOutBw;
@@ -167,6 +176,29 @@ namespace ONI_Together.Networking.Transport.Lan
                 Disconnect();
             }
 
+            int gen = ++_connectGeneration;
+            var endpoints = EndpointListParser.Parse(ip, port);
+            if (endpoints.Count > 1)
+            {
+                MultiplayerSession.ServerIp = ip;
+                MultiplayerSession.ServerPort = port;
+                DebugConsole.Log($"[LiteNetLibClient] Racing {endpoints.Count} candidate endpoints for lowest RTT...");
+                CoroutineRunner.RunOne(RaceAndConnectEndpoints(endpoints, gen));
+                return;
+            }
+
+            string targetHost = endpoints.Count == 1 ? endpoints[0].Host : ip;
+            int targetPort = endpoints.Count == 1 ? endpoints[0].Port : port;
+            ConnectSingleEndpoint(targetHost, targetPort, gen);
+        }
+
+        private void ConnectSingleEndpoint(string ip, int port, int generation)
+        {
+            if (generation != _connectGeneration)
+                return;
+
+            ConnectedRemoteHost = ip;
+            ConnectedUdpPort = port;
             MultiplayerSession.ServerIp = ip;
             MultiplayerSession.ServerPort = port;
 
@@ -183,6 +215,8 @@ namespace ONI_Together.Networking.Transport.Lan
                 DisconnectTimeout = Configuration.Instance.Client.TimeoutSeconds * 1000,
                 UnsyncedEvents = false,
                 ChannelsCount = 4,
+                UpdateTime = 4,
+                PingInterval = 1000,
                 EnableStatistics = true
             };
 
@@ -195,8 +229,239 @@ namespace ONI_Together.Networking.Transport.Lan
             _serverPeer = _client.Connect(ip, port, writer);
 
             int timeout = GameClient.IsWaitingForHostReload ? 2 : Configuration.Instance.Client.TimeoutSeconds;
-            int gen = ++_connectGeneration;
-            CoroutineRunner.RunOne(WaitForConnectionSuccess(timeout, gen));
+            CoroutineRunner.RunOne(WaitForConnectionSuccess(timeout, generation));
+        }
+
+        private static Task<IPEndPoint> ResolveEndpointAsync(ParsedEndpoint ep)
+        {
+            if (IPAddress.TryParse(ep.Host, out var literal))
+                return Task.FromResult(new IPEndPoint(literal, ep.Port));
+
+            return Task.Run(async () =>
+            {
+                try
+                {
+                    var addresses = await Dns.GetHostAddressesAsync(ep.Host).ConfigureAwait(false);
+                    if (addresses != null && addresses.Length > 0)
+                    {
+                        for (int i = 0; i < addresses.Length; i++)
+                        {
+                            if (addresses[i].AddressFamily == AddressFamily.InterNetwork)
+                                return new IPEndPoint(addresses[i], ep.Port);
+                        }
+                        return new IPEndPoint(addresses[0], ep.Port);
+                    }
+                }
+                catch { }
+                return (IPEndPoint)null;
+            });
+        }
+
+        private IEnumerator RaceAndConnectEndpoints(IReadOnlyList<ParsedEndpoint> endpoints, int generation)
+        {
+            const double ProbeMaxSeconds = 1.2;
+            const double LanEarlyExitSeconds = 0.12;
+            const double LanFastRttMs = 15.0;
+            const double RetryProbeAtSeconds = 0.25;
+
+            int count = endpoints.Count;
+            var resolveTasks = new Task<IPEndPoint>[count];
+            var resolved = new IPEndPoint[count];
+            var sentProbes = new int[count];
+            var replied = new bool[count];
+            var bestRttMs = new double[count];
+            for (int i = 0; i < count; i++)
+            {
+                bestRttMs[i] = double.PositiveInfinity;
+                resolveTasks[i] = ResolveEndpointAsync(endpoints[i]);
+            }
+
+            var probeListener = new EventBasedNetListener();
+            int repliedCount = 0;
+            double lowestRttMs = double.PositiveInfinity;
+            int winnerIdx = -1;
+            double ticksToMs = 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+
+            probeListener.NetworkReceiveUnconnectedEvent += (remoteEp, reader, msgType) =>
+            {
+                try
+                {
+                    string tag = reader.GetString();
+                    if (tag != "ONI_PING_RESP")
+                        return;
+                    int magic = reader.GetInt();
+                    int idx = reader.GetInt();
+                    long sentTicks = reader.GetLong();
+                    if (magic != generation || idx < 0 || idx >= count)
+                        return;
+                    double rttMs = Math.Max(0.1, (System.Diagnostics.Stopwatch.GetTimestamp() - sentTicks) * ticksToMs);
+                    if (!replied[idx])
+                    {
+                        replied[idx] = true;
+                        repliedCount++;
+                    }
+                    if (rttMs < bestRttMs[idx])
+                        bestRttMs[idx] = rttMs;
+                    if (rttMs < lowestRttMs)
+                    {
+                        lowestRttMs = rttMs;
+                        winnerIdx = idx;
+                    }
+                }
+                catch { }
+            };
+
+            NetManager probeManager = null;
+            try
+            {
+                probeManager = new NetManager(probeListener)
+                {
+                    AutoRecycle = true,
+                    UnsyncedEvents = false,
+                    UnconnectedMessagesEnabled = true,
+                    UpdateTime = 4,
+                };
+                probeManager.Start();
+
+                double startTime = MonotonicClock.Seconds;
+                var writer = new NetDataWriter();
+                while (generation == _connectGeneration)
+                {
+                    double elapsed = MonotonicClock.Seconds - startTime;
+                    long nowTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+
+                    for (int i = 0; i < count; i++)
+                    {
+                        if (resolved[i] == null && resolveTasks[i].IsCompleted && !resolveTasks[i].IsFaulted)
+                            resolved[i] = resolveTasks[i].Result;
+
+                        if (resolved[i] != null && !replied[i])
+                        {
+                            bool shouldSend = sentProbes[i] == 0 || (sentProbes[i] == 1 && elapsed >= RetryProbeAtSeconds);
+                            if (shouldSend)
+                            {
+                                sentProbes[i]++;
+                                writer.Reset();
+                                writer.Put("ONI_PING_REQ");
+                                writer.Put(generation);
+                                writer.Put(i);
+                                writer.Put(nowTicks);
+                                try { probeManager.SendUnconnectedMessage(writer, resolved[i]); }
+                                catch { }
+                            }
+                        }
+                    }
+
+                    probeManager.PollEvents();
+
+                    if (repliedCount >= count)
+                        break;
+                    if (winnerIdx >= 0 && lowestRttMs <= LanFastRttMs && elapsed >= LanEarlyExitSeconds)
+                        break;
+                    if (elapsed >= ProbeMaxSeconds)
+                        break;
+
+                    yield return null;
+                }
+            }
+            finally
+            {
+                try { probeManager?.Stop(); } catch { }
+            }
+
+            if (generation != _connectGeneration)
+                yield break;
+
+            if (winnerIdx >= 0)
+            {
+                var winner = endpoints[winnerIdx];
+                DebugConsole.Log($"[LiteNetLibClient] Selected lowest-RTT endpoint {winner.Host}:{winner.Port} ({lowestRttMs:F1} ms) from {count} candidates.");
+                ConnectSingleEndpoint(winner.Host, winner.Port, generation);
+                yield break;
+            }
+
+            // Fallback when UDP unconnected probes are blocked (e.g. strict firewall):
+            // attempt direct staggered connection across candidates until one succeeds.
+            int perAttemptTimeout = Math.Max(3, Math.Min(6, Configuration.Instance.Client.TimeoutSeconds / count));
+            for (int i = 0; i < count; i++)
+            {
+                if (generation != _connectGeneration)
+                    yield break;
+
+                var ep = endpoints[i];
+                bool isLast = i == count - 1;
+                DebugConsole.Log($"[LiteNetLibClient] Probe received no reply; trying candidate {i + 1}/{count}: {ep.Host}:{ep.Port}");
+
+                if (isLast)
+                {
+                    ConnectSingleEndpoint(ep.Host, ep.Port, generation);
+                    yield break;
+                }
+
+                // Tear down any previous timed-out candidate socket cleanly before next attempt.
+                if (_client != null)
+                {
+                    try { _serverPeer?.Disconnect(); } catch { }
+                    try { _client.Stop(); } catch { }
+                    _serverPeer = null;
+                    _client = null;
+                    _connectedEventDelivered = false;
+                }
+
+                ConnectedRemoteHost = ep.Host;
+                ConnectedUdpPort = ep.Port;
+                MultiplayerSession.ServerIp = ep.Host;
+                MultiplayerSession.ServerPort = ep.Port;
+
+                _listener = new EventBasedNetListener();
+                bool attemptFailed = false;
+                _listener.PeerConnectedEvent += peer =>
+                {
+                    if (generation != _connectGeneration)
+                        return;
+                    OnConnectedToServer(peer);
+                };
+                _listener.PeerDisconnectedEvent += (peer, info) =>
+                {
+                    if (!_connectedEventDelivered)
+                    {
+                        attemptFailed = true;
+                        return;
+                    }
+                    OnDisconnectedFromServer(peer, info);
+                };
+                _listener.NetworkReceiveEvent += OnNetworkReceive;
+                _listener.NetworkErrorEvent += OnNetworkError;
+
+                _client = new NetManager(_listener)
+                {
+                    AutoRecycle = true,
+                    DisconnectTimeout = Configuration.Instance.Client.TimeoutSeconds * 1000,
+                    UnsyncedEvents = false,
+                    ChannelsCount = 4,
+                    UpdateTime = 4,
+                    PingInterval = 1000,
+                    EnableStatistics = true
+                };
+                _client.Start();
+                var reqWriter = new NetDataWriter();
+                reqWriter.Put("ONI_TOGETHER");
+                _connectedEventDelivered = false;
+                _serverPeer = _client.Connect(ep.Host, ep.Port, reqWriter);
+
+                double attemptStart = MonotonicClock.Seconds;
+                while (generation == _connectGeneration && !attemptFailed && MonotonicClock.Seconds - attemptStart < perAttemptTimeout)
+                {
+                    if (_connectedEventDelivered)
+                        yield break;
+                    if (_serverPeer != null && _serverPeer.ConnectionState == ConnectionState.Connected)
+                    {
+                        OnConnectedToServer(_serverPeer);
+                        yield break;
+                    }
+                    yield return null;
+                }
+            }
         }
 
         private IEnumerator WaitForConnectionSuccess(int timeoutSeconds, int generation)
@@ -261,6 +526,13 @@ namespace ONI_Together.Networking.Transport.Lan
 
             _serverPeer = peer;
             CLIENT_ID = (ulong)peer.RemoteId + 2;
+            if (string.IsNullOrWhiteSpace(ConnectedRemoteHost) && peer.Address != null)
+                ConnectedRemoteHost = peer.Address.ToString();
+            if (ConnectedUdpPort <= 0 && peer.Port > 0)
+                ConnectedUdpPort = peer.Port;
+            int initialRtt = peer.RoundTripTime > 0 ? peer.RoundTripTime : peer.Ping * 2;
+            CurrentRttMs = initialRtt > 0 ? initialRtt : 0;
+            NetworkConfig.CurrentRttMs = CurrentRttMs;
 
             OnClientConnected?.Invoke();
             MultiplayerSession.SetHost(1);
@@ -281,6 +553,8 @@ namespace ONI_Together.Networking.Transport.Lan
             using var _ = Profiler.Scope();
 
             _serverPeer = null;
+            CurrentRttMs = 0;
+            NetworkConfig.CurrentRttMs = 0;
             MultiplayerSession.InActiveSession = false;
 
             OnClientDisconnected?.Invoke();
@@ -358,6 +632,10 @@ namespace ONI_Together.Networking.Transport.Lan
             _serverPeer = null;
             _connectedEventDelivered = false;
             _client = null;
+            ConnectedRemoteHost = null;
+            ConnectedUdpPort = 0;
+            CurrentRttMs = 0;
+            NetworkConfig.CurrentRttMs = 0;
             MultiplayerSession.InActiveSession = false;
 
             while (_incomingPackets.TryDequeue(out var _)) { }
@@ -382,6 +660,17 @@ namespace ONI_Together.Networking.Transport.Lan
                 return;
 
             _client.PollEvents();
+            if (_serverPeer != null && _serverPeer.ConnectionState == ConnectionState.Connected)
+            {
+                int rtt = _serverPeer.RoundTripTime > 0 ? _serverPeer.RoundTripTime : _serverPeer.Ping * 2;
+                CurrentRttMs = rtt > 0 ? rtt : 0;
+                NetworkConfig.CurrentRttMs = CurrentRttMs;
+            }
+            else
+            {
+                CurrentRttMs = 0;
+                NetworkConfig.CurrentRttMs = 0;
+            }
             OnMessageRecieved();
             UpdateMetrics();
         }
@@ -417,7 +706,7 @@ namespace ONI_Together.Networking.Transport.Lan
         public override int GetPing()
         {
             if (_serverPeer == null) return -1;
-            return _serverPeer.Ping * 2; // RTT
+            return _serverPeer.RoundTripTime > 0 ? _serverPeer.RoundTripTime : _serverPeer.Ping * 2; // RTT
         }
 
         public override NetworkIndicatorsScreen.NetworkState GetJitterState()
@@ -469,9 +758,19 @@ namespace ONI_Together.Networking.Transport.Lan
             if (_client == null)
                 return;
 
-            float now = Time.realtimeSinceStartup;
-            float dt = now - _lastBwPollTime;
-            if (dt < 1f)
+            double now = MonotonicClock.Seconds;
+            if (_lastBwPollTime <= 0.0)
+            {
+                _lastBwPollTime = now;
+                _lastBytesIn = _client.Statistics.BytesReceived;
+                _lastBytesOut = _client.Statistics.BytesSent;
+                _lastPacketsIn = _client.Statistics.PacketsReceived;
+                _lastPacketsOut = _client.Statistics.PacketsSent;
+                return;
+            }
+
+            double dt = now - _lastBwPollTime;
+            if (dt < 1.0)
                 return;
 
             long totalBytesIn = _client.Statistics.BytesReceived;
@@ -479,8 +778,8 @@ namespace ONI_Together.Networking.Transport.Lan
             long totalPacketsIn = _client.Statistics.PacketsReceived;
             long totalPacketsOut = _client.Statistics.PacketsSent;
 
-            _clientInBw = (totalBytesIn - _lastBytesIn) / dt;
-            _clientOutBw = (totalBytesOut - _lastBytesOut) / dt;
+            _clientInBw = (float)((totalBytesIn - _lastBytesIn) / dt);
+            _clientOutBw = (float)((totalBytesOut - _lastBytesOut) / dt);
             _clientInPps = (int)((totalPacketsIn - _lastPacketsIn) / dt);
             _clientOutPps = (int)((totalPacketsOut - _lastPacketsOut) / dt);
 

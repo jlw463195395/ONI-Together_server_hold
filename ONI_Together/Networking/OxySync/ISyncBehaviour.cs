@@ -102,8 +102,8 @@ namespace ONI_Together.Networking.OxySync
         int InterestGroup { get; set; }
 
         float SyncInterval { get; }
-        float LastSyncTime { get; set; }
-        float LastActiveSyncTime { get; set; }
+        double LastSyncTime { get; set; }
+        double LastActiveSyncTime { get; set; }
 
         GameObject GameObject { get; }
         bool IsDestroyed { get; }

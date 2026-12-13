@@ -110,9 +110,17 @@ namespace ONI_Together.Networking
 			using var _ = Profiler.Scope();
 
 			var pendingLanNames = GetPendingLanLoadingNames();
-			bool includeImplicitHost = MultiplayerSession.IsHost && !MultiplayerSession.ConnectedPlayers.ContainsKey(MultiplayerSession.HostUserID);
+			bool dedicated = MultiplayerSession.IsDedicatedServer;
+			bool includeImplicitHost = !dedicated && MultiplayerSession.IsHost && !MultiplayerSession.ConnectedPlayers.ContainsKey(MultiplayerSession.HostUserID);
 			int readyCount = GetReadyCount() + (includeImplicitHost ? 1 : 0);
-			int maxPlayers = MultiplayerSession.ConnectedPlayers.Values.Count + pendingLanNames.Count + (includeImplicitHost ? 1 : 0);
+			int playerRowCount = 0;
+			foreach (MultiplayerPlayer player in MultiplayerSession.ConnectedPlayers.Values)
+			{
+				if (dedicated && player.PlayerId == MultiplayerSession.HostUserID)
+					continue;
+				playerRowCount++;
+			}
+			int maxPlayers = playerRowCount + pendingLanNames.Count + (includeImplicitHost ? 1 : 0);
 			string message = string.Format(STRINGS.UI.MP_OVERLAY.SYNC.WAITING_FOR_PLAYERS_SYNC, readyCount, maxPlayers);
 			if (includeImplicitHost)
 			{
@@ -120,6 +128,8 @@ namespace ONI_Together.Networking
 			}
 			foreach (MultiplayerPlayer player in MultiplayerSession.ConnectedPlayers.Values)
 			{
+				if (dedicated && player.PlayerId == MultiplayerSession.HostUserID)
+					continue;
 				message += $"{player.PlayerName}: {GetReadyText(player.readyState)}\n";
 			}
 			foreach (string loadingName in pendingLanNames)
@@ -144,9 +154,12 @@ namespace ONI_Together.Networking
 		{
 			using var _ = Profiler.Scope();
 
+			bool dedicated = MultiplayerSession.IsDedicatedServer;
 			int count = 0;
 			foreach (MultiplayerPlayer player in MultiplayerSession.ConnectedPlayers.Values)
 			{
+				if (dedicated && player.PlayerId == MultiplayerSession.HostUserID)
+					continue;
 				if (player.readyState.Equals(ClientReadyState.Ready))
 				{
 					count++;
@@ -192,9 +205,12 @@ namespace ONI_Together.Networking
 			if (HasPendingLanLoadingClients())
 				return false;
 
+			bool dedicated = MultiplayerSession.IsDedicatedServer;
 			bool result = true;
 			foreach (MultiplayerPlayer player in MultiplayerSession.ConnectedPlayers.Values)
 			{
+				if (dedicated && player.PlayerId == MultiplayerSession.HostUserID)
+					continue;
 				if (player.readyState != ClientReadyState.Ready)
 				{
 					result = false;
@@ -207,12 +223,7 @@ namespace ONI_Together.Networking
 
 		private static bool HasAnyRemotePlayers()
 		{
-			foreach (MultiplayerPlayer player in MultiplayerSession.ConnectedPlayers.Values)
-			{
-				if (player.PlayerId != MultiplayerSession.HostUserID)
-					return true;
-			}
-			return false;
+			return MultiplayerSession.HasRemotePlayers;
 		}
 
 		internal static void RefreshReadyState()

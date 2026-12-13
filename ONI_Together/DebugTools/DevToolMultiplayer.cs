@@ -761,7 +761,7 @@ namespace ONI_Together.DebugTools
                 if (ImGui.CollapsingHeader("Sync Statistics"))
                 {
                     float fps = 1f / Time.unscaledDeltaTime;
-                    ImGui.Text($"FPS: {fps:F0} | Clients: {MultiplayerSession.ConnectedPlayers.Count}");
+                    ImGui.Text($"FPS: {fps:F0} | Clients: {MultiplayerSession.RemotePlayerCount}");
                     ImGui.Spacing();
 
                     foreach (var m in SyncStats.AllMetrics)
@@ -1068,7 +1068,7 @@ namespace ONI_Together.DebugTools
                 }
 
                 if (_oxySyncShowSyncingOnly && MultiplayerSession.IsHost &&
-                    (Time.unscaledTime - b._lastActiveSyncTime) > 2f) continue;
+                    (b._lastActiveSyncTime <= 0.0 || (Shared.Time.MonotonicClock.Seconds - b._lastActiveSyncTime) > 2.0)) continue;
 
                 filteredBehaviours.Add(b);
             }
@@ -1123,7 +1123,8 @@ namespace ONI_Together.DebugTools
 
                     if (MultiplayerSession.IsHost)
                     {
-                        bool anySyncing = group.Any(b => (Time.unscaledTime - b._lastActiveSyncTime) <= 2f);
+                        double monoNow = Shared.Time.MonotonicClock.Seconds;
+                        bool anySyncing = group.Any(b => b._lastActiveSyncTime > 0.0 && (monoNow - b._lastActiveSyncTime) <= 2.0);
                         if (anySyncing)
                             ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(0.3f, 1f, 0.3f, 1f));
                     }
@@ -1136,7 +1137,8 @@ namespace ONI_Together.DebugTools
 
                     if (MultiplayerSession.IsHost)
                     {
-                        bool anySyncing = group.Any(b => (Time.unscaledTime - b._lastActiveSyncTime) <= 2f);
+                        double monoNow = Shared.Time.MonotonicClock.Seconds;
+                        bool anySyncing = group.Any(b => b._lastActiveSyncTime > 0.0 && (monoNow - b._lastActiveSyncTime) <= 2.0);
                         if (anySyncing)
                             ImGui.PopStyleColor();
                     }
@@ -1169,7 +1171,8 @@ namespace ONI_Together.DebugTools
                         string label = $"{typeName}  (BehaviourId: {b.BehaviourId})";
                         bool isSelected = b == _selectedBehaviour;
 
-                        if (MultiplayerSession.IsHost && (Time.unscaledTime - b._lastActiveSyncTime) <= 2f)
+                        bool syncingNow = MultiplayerSession.IsHost && b._lastActiveSyncTime > 0.0 && (Shared.Time.MonotonicClock.Seconds - b._lastActiveSyncTime) <= 2.0;
+                        if (syncingNow)
                             ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(0.3f, 1f, 0.3f, 1f));
 
                         if (ImGui.Selectable(label, isSelected))
@@ -1177,7 +1180,7 @@ namespace ONI_Together.DebugTools
                             _selectedBehaviour = b;
                         }
 
-                        if (MultiplayerSession.IsHost && (Time.unscaledTime - b._lastActiveSyncTime) <= 2f)
+                        if (syncingNow)
                             ImGui.PopStyleColor();
                     }
                 }
@@ -1245,7 +1248,7 @@ namespace ONI_Together.DebugTools
 
             if (MultiplayerSession.IsHost)
             {
-                bool isSyncing = (Time.unscaledTime - behaviour._lastActiveSyncTime) <= 2f;
+                bool isSyncing = behaviour._lastActiveSyncTime > 0.0 && (Shared.Time.MonotonicClock.Seconds - behaviour._lastActiveSyncTime) <= 2.0;
                 if (isSyncing)
                     ImGui.TextColored(new Vector4(0.3f, 1f, 0.3f, 1f), "● Syncing");
                 else
@@ -1258,8 +1261,9 @@ namespace ONI_Together.DebugTools
 
             if (MultiplayerSession.IsHost)
             {
-                float lastActive = Time.unscaledTime - behaviour._lastActiveSyncTime;
-                float lastCheck = Time.unscaledTime - behaviour._lastSyncTime;
+                double monoNow = Shared.Time.MonotonicClock.Seconds;
+                double lastActive = monoNow - behaviour._lastActiveSyncTime;
+                double lastCheck = monoNow - behaviour._lastSyncTime;
                 ImGui.Text($"Last synced: {lastActive:F1}s ago  |  Last check: {lastCheck:F1}s ago");
             }
             else
@@ -1618,7 +1622,7 @@ namespace ONI_Together.DebugTools
                 }
 
                 if (_oxySyncForeignShowSyncingOnly && MultiplayerSession.IsHost &&
-                    (Time.unscaledTime - b.LastActiveSyncTime) > 2f) continue;
+                    (b.LastActiveSyncTime <= 0.0 || (Shared.Time.MonotonicClock.Seconds - b.LastActiveSyncTime) > 2.0)) continue;
 
                 int netId = b.NetId;
                 if (!netIdGroups.TryGetValue(netId, out var list))
@@ -1672,7 +1676,8 @@ namespace ONI_Together.DebugTools
 
                     if (MultiplayerSession.IsHost)
                     {
-                        bool anySyncing = group.Any(b => (Time.unscaledTime - b.LastActiveSyncTime) <= 2f);
+                        double monoNow = Shared.Time.MonotonicClock.Seconds;
+                        bool anySyncing = group.Any(b => b.LastActiveSyncTime > 0.0 && (monoNow - b.LastActiveSyncTime) <= 2.0);
                         if (anySyncing)
                             ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(0.3f, 1f, 0.3f, 1f));
                     }
@@ -1685,7 +1690,8 @@ namespace ONI_Together.DebugTools
 
                     if (MultiplayerSession.IsHost)
                     {
-                        bool anySyncing = group.Any(b => (Time.unscaledTime - b.LastActiveSyncTime) <= 2f);
+                        double monoNow = Shared.Time.MonotonicClock.Seconds;
+                        bool anySyncing = group.Any(b => b.LastActiveSyncTime > 0.0 && (monoNow - b.LastActiveSyncTime) <= 2.0);
                         if (anySyncing)
                             ImGui.PopStyleColor();
                     }
@@ -1717,13 +1723,14 @@ namespace ONI_Together.DebugTools
                         string label = $"{typeName}  (BehaviourId: {b.BehaviourId})";
                         bool isSelected = b == _oxySyncForeignSelectedBehaviour;
 
-                        if (MultiplayerSession.IsHost && (Time.unscaledTime - b.LastActiveSyncTime) <= 2f)
+                        bool syncingNow = MultiplayerSession.IsHost && b.LastActiveSyncTime > 0.0 && (Shared.Time.MonotonicClock.Seconds - b.LastActiveSyncTime) <= 2.0;
+                        if (syncingNow)
                             ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(0.3f, 1f, 0.3f, 1f));
 
                         if (ImGui.Selectable(label, isSelected))
                             _oxySyncForeignSelectedBehaviour = b;
 
-                        if (MultiplayerSession.IsHost && (Time.unscaledTime - b.LastActiveSyncTime) <= 2f)
+                        if (syncingNow)
                             ImGui.PopStyleColor();
                     }
                 }
@@ -1766,7 +1773,7 @@ namespace ONI_Together.DebugTools
 
             if (MultiplayerSession.IsHost)
             {
-                bool isSyncing = (Time.unscaledTime - behaviour.LastActiveSyncTime) <= 2f;
+                bool isSyncing = behaviour.LastActiveSyncTime > 0.0 && (Shared.Time.MonotonicClock.Seconds - behaviour.LastActiveSyncTime) <= 2.0;
                 if (isSyncing)
                     ImGui.TextColored(new Vector4(0.3f, 1f, 0.3f, 1f), "● Syncing");
                 else
@@ -1779,8 +1786,9 @@ namespace ONI_Together.DebugTools
 
             if (MultiplayerSession.IsHost)
             {
-                float lastActive = Time.unscaledTime - behaviour.LastActiveSyncTime;
-                float lastCheck = Time.unscaledTime - behaviour.LastSyncTime;
+                double monoNow = Shared.Time.MonotonicClock.Seconds;
+                double lastActive = monoNow - behaviour.LastActiveSyncTime;
+                double lastCheck = monoNow - behaviour.LastSyncTime;
                 ImGui.Text($"Last synced: {lastActive:F1}s ago  |  Last check: {lastCheck:F1}s ago");
             }
             else

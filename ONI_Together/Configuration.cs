@@ -67,7 +67,11 @@ namespace ONI_Together
         public ServerTickRate ServerTickRate
         {
             get => Host.Server.TickRate;
-            set => Host.Server.TickRate = value;
+            set
+            {
+                Host.Server.TickRate = value;
+                Host.Server.TickRateUserConfigured = true;
+            }
         }
 
         // ---- server mode and shared universe (Host.Server; ONI_TOGETHER_SERVER / _STORY_TRAITS / _PER_WORLD_IMMIGRATION /
@@ -440,6 +444,7 @@ namespace ONI_Together
         [JsonProperty] public int PausePolicyVersion { get; set; } = 0;
         [JsonProperty] public bool PauseSimOnPlayerDisconnect { get; set; } = true;
         [JsonProperty] public ServerTickRate TickRate { get; set; } = ServerTickRate.TPS_60;
+        [JsonProperty] public bool TickRateUserConfigured { get; set; } = false;
         // Give back the mod's own pause (server start, join, hard sync) once every player is ready;
         // false (default) keeps the game paused so players manually unpause once everyone is ready.
         [JsonProperty] public bool ResumeWhenAllReady { get; set; } = false;
@@ -496,6 +501,8 @@ namespace ONI_Together
         [JsonProperty] public int CellViewedWorldIntervalMs { get; set; } = 500;
         [JsonProperty] public int CellOtherWorldIntervalMs { get; set; } = 5000;
         [JsonProperty] public int CellBudgetBytesPerSecond { get; set; } = 48 * 1024;
+        // Total server upload cap shared across active remote players by AdaptiveBandwidthGovernor (default 500 KiB/s ~ 4 Mbps).
+        [JsonProperty] public int TotalServerUploadCapBytesPerSecond { get; set; } = Shared.Sync.AdaptiveBandwidthGovernor.DefaultServerUploadCapBytesPerSecond;
         // A temperature change alone is sent above this many kelvin (0 = never, as before M5).
         [JsonProperty] public float CellTemperatureThresholdK { get; set; } = 1f;
         // Mass changes below this share of the cell's mass are noise (the 10 g floor always applies; 0 = floor only, as before M5).
@@ -557,6 +564,7 @@ namespace ONI_Together
         TPS_90 = 3,
         TPS_120 = 4,
         TPS_128 = 5,
+        TPS_64 = 6,
     }
 
     [Serializable]

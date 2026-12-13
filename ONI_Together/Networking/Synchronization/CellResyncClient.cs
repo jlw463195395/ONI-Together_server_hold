@@ -4,6 +4,7 @@ using ONI_Together.DebugTools;
 using ONI_Together.Networking.Components;
 using ONI_Together.Networking.Packets.World;
 using Shared.Sync;
+using Shared.Time;
 using UnityEngine;
 
 namespace ONI_Together.Networking.Synchronization
@@ -62,7 +63,7 @@ namespace ONI_Together.Networking.Synchronization
         private static readonly CellResyncDigestBuilder Builder = new CellResyncDigestBuilder();
         private static long _requests, _chunks, _rejected, _repairs, _repairCells, _repairErrors;
         private static readonly long[] Reasons = new long[16];
-        private static float _lastRepairAt = -1f;
+        private static double _lastRepairAt = -1.0;
         private static string _lastRepair = "";
 
         public static void OnRequest(CellDigestRequestPacket request)
@@ -123,7 +124,7 @@ namespace ONI_Together.Networking.Synchronization
                 _repairs++;
                 _repairCells += updates.Updates.Count;
                 Count(Reasons, (CellResyncReason)repair.Reasons);
-                _lastRepairAt = Time.unscaledTime;
+                _lastRepairAt = MonotonicClock.Seconds;
                 _lastRepair = $"w{repair.WorldId} chunk {x0 / EntityDigest.ChunkSize},{y0 / EntityDigest.ChunkSize} {CellResyncReasons.Format((CellResyncReason)repair.Reasons)} attempt={repair.Attempt} cells={updates.Updates.Count}";
             }
             catch (Exception ex)
@@ -166,7 +167,7 @@ namespace ONI_Together.Networking.Synchronization
             ["repairCells"] = _repairCells,
             ["repairErrors"] = _repairErrors,
             ["reasons"] = ReasonTable(Reasons),
-            ["lastRepairAgoS"] = _lastRepairAt >= 0f ? Math.Round(Time.unscaledTime - _lastRepairAt, 1) : -1.0,
+            ["lastRepairAgoS"] = _lastRepairAt >= 0.0 ? Math.Round(MonotonicClock.Seconds - _lastRepairAt, 1) : -1.0,
             ["lastRepair"] = _lastRepair,
         };
 

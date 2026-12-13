@@ -15,6 +15,68 @@ namespace Shared.Sync
             viewerWorld < 0 || entityWorld < 0 || viewerWorld == entityWorld;
     }
 
+    public enum EntitySyncCategory : byte
+    {
+        Duplicant = 0,
+        Critter = 1,
+        Pickupable = 2,
+        Other = 3,
+    }
+
+    public enum EntityVisibilityTier : byte
+    {
+        ActiveViewport = 0,
+        SameWorldOffViewport = 1,
+        OtherActiveWorld = 2,
+        FrozenWorld = 3,
+    }
+
+    /// <summary>
+    /// Tiered 64-tick authoritative entity transform sync intervals:
+    /// - Active viewport Duplicants: 64 Hz (1/64 s) in 64-tick/dedicated mode (30 Hz in legacy listen mode)
+    /// - Active viewport Critters &amp; moving Pickupables: 32 Hz (1/32 s) in 64-tick/dedicated mode (20 Hz legacy)
+    /// - Same-world off-viewport Duplicants/Critters: 10 Hz (0.1 s)
+    /// - Other active worlds: 3 Hz (1/3 s)
+    /// - Frozen worlds: periodic sync disabled (Infinity)
+    /// </summary>
+    public static class EntitySyncRatePolicy
+    {
+        public const float DuplicantViewportInterval64Hz = 1f / 64f;
+        public const float CritterViewportInterval32Hz = 1f / 32f;
+        public const float SameWorldOffViewportInterval10Hz = 0.1f;
+        public const float OtherActiveWorldInterval3Hz = 1f / 3f;
+
+        public static double ComputeTransformInterval(
+            EntitySyncCategory category,
+            EntityVisibilityTier tier,
+            float baseIntervalSeconds,
+            bool highTick64Enabled)
+        {
+            switch (tier)
+            {
+                case EntityVisibilityTier.FrozenWorld:
+                    return double.PositiveInfinity;
+                case EntityVisibilityTier.OtherActiveWorld:
+                    return OtherActiveWorldInterval3Hz;
+                case EntityVisibilityTier.SameWorldOffViewport:
+                    return category == EntitySyncCategory.Pickupable
+                        ? OtherActiveWorldInterval3Hz
+                        : SameWorldOffViewportInterval10Hz;
+                case EntityVisibilityTier.ActiveViewport:
+                default:
+                    if (!highTick64Enabled)
+                        return baseIntervalSeconds;
+                    return category switch
+                    {
+                        EntitySyncCategory.Duplicant => DuplicantViewportInterval64Hz,
+                        EntitySyncCategory.Critter => CritterViewportInterval32Hz,
+                        EntitySyncCategory.Pickupable => CritterViewportInterval32Hz,
+                        _ => baseIntervalSeconds,
+                    };
+            }
+        }
+    }
+
     /// <summary>
     /// Host: when each entity's low-rate snapshot for players on other worlds is due. Each entity keeps a fixed
     /// phase inside the interval (from its id), so a crew's snapshots spread over the interval instead of going

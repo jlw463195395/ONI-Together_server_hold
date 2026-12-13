@@ -70,7 +70,7 @@ namespace ONI_Together.Networking.OxySync
         public static bool HasPlayersInGroup(int groupId)
         {
             if (groupId == -1)
-                return MultiplayerSession.ConnectedPlayers.Count > 0;
+                return MultiplayerSession.HasRemotePlayers;
 
             return _groupMembers.TryGetValue(groupId, out var members) && members.Count > 0;
         }

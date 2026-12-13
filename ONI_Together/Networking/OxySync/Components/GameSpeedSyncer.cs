@@ -2,6 +2,7 @@ using KSerialization;
 using ONI_Together.Patches;
 using Shared.OxySync;
 using Shared.OxySync.Attributes;
+using Shared.Time;
 using UnityEngine;
 
 namespace ONI_Together.Networking.OxySync.Components
@@ -21,9 +22,9 @@ namespace ONI_Together.Networking.OxySync.Components
         public static GameSpeedSyncer? Instance { get; private set; }
 
         private SpeedState _currentState;
-        private float _lastForceSyncTime;
+        private double _lastForceSyncTime;
         private int _lastPlayerCount;
-        private const float FORCE_SYNC_INTERVAL = 2f;
+        private const double FORCE_SYNC_INTERVAL = 2.0;
 
         public override void OnSpawn()
         {
@@ -136,13 +137,16 @@ namespace ONI_Together.Networking.OxySync.Components
         {
             if (!isServer) return;
 
-            int playerCount = MultiplayerSession.ConnectedPlayers.Count;
+            int playerCount = MultiplayerSession.RemotePlayerCount;
             bool playerJoined = playerCount > _lastPlayerCount;
             _lastPlayerCount = playerCount;
+            if (playerCount == 0)
+                return;
 
-            if (playerJoined || Time.unscaledTime - _lastForceSyncTime >= FORCE_SYNC_INTERVAL)
+            double now = MonotonicClock.Seconds;
+            if (playerJoined || now - _lastForceSyncTime >= FORCE_SYNC_INTERVAL)
             {
-                _lastForceSyncTime = Time.unscaledTime;
+                _lastForceSyncTime = now;
                 if (SpeedControlScreen.Instance != null)
                 {
                     _currentState = SpeedControlScreen.Instance.IsPaused

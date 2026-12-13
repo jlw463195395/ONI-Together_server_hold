@@ -14,6 +14,8 @@ namespace ONI_Together.Networking.Transfer
 	{
 		private const int MaxFileNameBytes = 1024;
 		private const int MaxFileBytes = 256 * 1024 * 1024;
+		/// <summary>Fast connect timeout (3.0s) so NAT/firewall-blocked TCP ports fall back to UDP immediately.</summary>
+		public const int ConnectTimeoutMs = 3000;
 
 		public static void Download(string hostIp, int tcpPort, ulong clientId, string token, System.Action<string, byte[]> onComplete, System.Action<string> onError)
 		{
@@ -40,9 +42,10 @@ namespace ONI_Together.Networking.Transfer
 					IAsyncResult ar = client.BeginConnect(hostIp, tcpPort, null, null);
 					using (ar.AsyncWaitHandle)
 					{
-						if (!ar.AsyncWaitHandle.WaitOne(TimeSpan.FromSeconds(timeoutSeconds)))
+						if (!ar.AsyncWaitHandle.WaitOne(ConnectTimeoutMs))
 						{
-							throw new TimeoutException("TCP connection timed out");
+							try { client.Close(); } catch { }
+							throw new TimeoutException($"TCP connection to {hostIp}:{tcpPort} timed out after {ConnectTimeoutMs}ms");
 						}
 					}
 					client.EndConnect(ar);

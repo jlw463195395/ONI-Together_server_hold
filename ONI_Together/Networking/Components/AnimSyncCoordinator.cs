@@ -2,7 +2,10 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using ONI_Together.DebugTools;
 using ONI_Together.Networking.Packets.Animation;
+using ONI_Together.Networking.Synchronization;
+using ONI_Together.SharedUniverse;
 using Shared.Profiling;
+using Shared.Time;
 using Steamworks;
 using UnityEngine;
 
@@ -14,15 +17,14 @@ namespace ONI_Together.Networking.Components
 		{
 			public bool HasObservedState;
 			public int LastActivityKey;
-			public float LastSentTime;
+			public double LastSentTime;
 		}
 
-		private const float TickInterval = 0.2f;
 		private const int ShardCount = 5;
-		private const float VisibleSyncInterval = 5f;
+		private const double VisibleSyncInterval = 5.0;
 		// Minimum gap between activity-triggered sends per entity. Bounds bandwidth
 		// when activity-key quantization (speed / operational bits) flaps at tick rate.
-		private const float ActivityChangeMinInterval = 2f;
+		private const double ActivityChangeMinInterval = 2.0;
 		private const int VisibilityMargin = 2;
 		private const int PendingUnreliableBackoffBytes = 32768;
 		private const long QueueTimeBackoffUsec = 100000;
@@ -35,15 +37,15 @@ namespace ONI_Together.Networking.Components
 		private readonly Dictionary<AnimStateSyncer, SyncState> _syncStates = [];
 		private readonly Dictionary<ulong, HashSet<int>> _pendingResyncRequests = [];
 		private readonly HashSet<ulong> _visibleRecipients = [];
-		private float _tickTimer;
+		private double _nextTickTime;
 		private int _currentShard;
 
 		// Observability counters (reset on log flush every ~30s).
 		private int _sendsActivity;
 		private int _sendsInterval;
 		private int _skipsOffscreen;
-		private float _lastStatsLogTime;
-		private const float StatsLogInterval = 30f;
+		private double _lastStatsLogTime;
+		private const double StatsLogInterval = 30.0;
 
 		public static void ResetOnLevelLoad()
 		{
@@ -55,6 +57,8 @@ namespace ONI_Together.Networking.Components
 				inst._syncStates.Clear();
 				inst._pendingResyncRequests.Clear();
 				inst._visibleRecipients.Clear();
+				inst._nextTickTime = 0.0;
+				inst._lastStatsLogTime = 0.0;
 			}
 		}
 
@@ -156,23 +160,22 @@ namespace ONI_Together.Networking.Components
 			if (!MultiplayerSession.InActiveSession || !MultiplayerSession.IsHost)
 				return;
 
-			if (MultiplayerSession.ConnectedPlayers.Count == 0)
+			if (!MultiplayerSession.HasRemotePlayers)
 				return;
 
-			_tickTimer += Time.unscaledDeltaTime;
-			while (_tickTimer >= TickInterval)
-			{
-				_tickTimer -= TickInterval;
-				RunTick();
-			}
+			double now = MonotonicClock.Seconds;
+			if (now < _nextTickTime)
+				return;
+			_nextTickTime = now + HighTickSettings.AnimTickIntervalSeconds;
+			RunTick(now);
 		}
 
-		private void RunTick()
+		private void RunTick(double now)
 		{
 			using var _ = Profiler.Scope();
 
-			ProcessPendingRequests();
-			ProcessPendingAnimationChanges();
+			ProcessPendingRequests(now);
+			ProcessPendingAnimationChanges(now);
 
 			FillTrackedScratch();
 			if (_trackedScratch.Count == 0)
@@ -180,21 +183,21 @@ namespace ONI_Together.Networking.Components
 
 			bool applyBackoff = ShouldBackOffForSteamQueue();
 
-			// Spread the full scan across five 200ms ticks to avoid bursty correction traffic.
+			// Spread the full scan across five shards to avoid bursty correction traffic.
 			for (int i = 0; i < _trackedScratch.Count; i++)
 			{
 				if (i % ShardCount != _currentShard)
 					continue;
 
-				ProcessSyncer(_trackedScratch[i], applyBackoff);
+				ProcessSyncer(_trackedScratch[i], applyBackoff, now);
 			}
 
 			_currentShard = (_currentShard + 1) % ShardCount;
 
-			MaybeLogStats(Time.unscaledTime);
+			MaybeLogStats(now);
 		}
 
-		private void ProcessPendingAnimationChanges()
+		private void ProcessPendingAnimationChanges(double now)
 		{
 			if (PendingAnimationChanges.Count == 0)
 				return;
@@ -203,7 +206,6 @@ namespace ONI_Together.Networking.Components
 			foreach (var s in PendingAnimationChanges)
 				_pendingScratch.Add(s);
 			PendingAnimationChanges.Clear();
-			float now = Time.unscaledTime;
 
 			for (int i = 0; i < _pendingScratch.Count; i++)
 			{
@@ -221,14 +223,13 @@ namespace ONI_Together.Networking.Components
 			}
 		}
 
-		private void ProcessPendingRequests()
+		private void ProcessPendingRequests(double now)
 		{
 			using var _ = Profiler.Scope();
 
 			if (_pendingResyncRequests.Count == 0)
 				return;
 
-			float now = Time.unscaledTime;
 			_completedRequestersScratch.Clear();
 
 			foreach (var kvp in _pendingResyncRequests)
@@ -260,11 +261,14 @@ namespace ONI_Together.Networking.Components
 				_pendingResyncRequests.Remove(_completedRequestersScratch[i]);
 		}
 
-		private void ProcessSyncer(AnimStateSyncer syncer, bool applyBackoff)
+		private void ProcessSyncer(AnimStateSyncer syncer, bool applyBackoff, double now)
 		{
 			using var _ = Profiler.Scope();
 
 			if (syncer == null)
+				return;
+
+			if (WorldTimelineService.HasAnyPausedWorld && WorldTimelineService.IsGameObjectPaused(syncer.gameObject))
 				return;
 
 			// Cull off-screen entities BEFORE building/allocating AnimSyncPacket snapshots.
@@ -277,7 +281,6 @@ namespace ONI_Together.Networking.Components
 			if (!syncer.TryBuildSnapshot(out var packet, out var activityKey))
 				return;
 
-			float now = Time.unscaledTime;
 			bool activityChanged = UpdateObservedState(syncer, activityKey, now);
 
 			var syncState = _syncStates[syncer];
@@ -291,9 +294,9 @@ namespace ONI_Together.Networking.Components
 				return;
 			}
 
-			float interval = VisibleSyncInterval;
+			double interval = VisibleSyncInterval;
 			if (applyBackoff)
-				interval *= 2f;
+				interval *= 2.0;
 
 			if (now - syncState.LastSentTime < interval)
 				return;
@@ -302,11 +305,11 @@ namespace ONI_Together.Networking.Components
 			_sendsInterval++;
 		}
 
-		private void MaybeLogStats(float now)
+		private void MaybeLogStats(double now)
 		{
 			using var _ = Profiler.Scope();
 
-			if (_lastStatsLogTime == 0f)
+			if (_lastStatsLogTime == 0.0)
 			{
 				_lastStatsLogTime = now;
 				return;
@@ -321,7 +324,7 @@ namespace ONI_Together.Networking.Components
 			_lastStatsLogTime = now;
 		}
 
-		private bool UpdateObservedState(AnimStateSyncer syncer, int activityKey, float now)
+		private bool UpdateObservedState(AnimStateSyncer syncer, int activityKey, double now)
 		{
 			using var _ = Profiler.Scope();
 
@@ -353,7 +356,7 @@ namespace ONI_Together.Networking.Components
 			return _visibleRecipients.Count > 0;
 		}
 
-		private void SendSnapshotToVisibleClients(AnimSyncPacket packet, AnimStateSyncer syncer, float now)
+		private void SendSnapshotToVisibleClients(AnimSyncPacket packet, AnimStateSyncer syncer, double now)
 		{
 			using var _ = Profiler.Scope();
 

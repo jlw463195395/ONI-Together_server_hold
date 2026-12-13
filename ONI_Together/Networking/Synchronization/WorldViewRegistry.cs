@@ -3,6 +3,7 @@ using ONI_Together.Misc;
 using ONI_Together.Networking.Components;
 using ONI_Together.Networking.OxySync;
 using ONI_Together.Networking.Packets.World;
+using Shared.Time;
 using UnityEngine;
 
 namespace ONI_Together.Networking.Synchronization
@@ -15,11 +16,11 @@ namespace ONI_Together.Networking.Synchronization
     /// </summary>
     internal static class WorldViewRegistry
     {
-        public const float ResendSeconds = 2f;
+        public const double ResendSeconds = 2.0;
 
         private static readonly Dictionary<ulong, int> Reported = new Dictionary<ulong, int>();
         private static int _lastSentWorld = int.MinValue;
-        private static float _lastSentAt;
+        private static double _lastSentAt;
 
         public static int ReportedCount => Reported.Count;
 
@@ -36,6 +37,23 @@ namespace ONI_Together.Networking.Synchronization
         }
 
         public static bool IsReported(ulong playerId) => Reported.ContainsKey(playerId);
+
+        /// <summary>HOST: true when any connected remote client is currently viewing <paramref name="worldId"/> (or has unknown view).</summary>
+        public static bool IsWorldViewedByAnyClient(int worldId)
+        {
+            if (worldId < 0)
+                return true;
+            ulong hostId = MultiplayerSession.HostUserID;
+            foreach (var kv in MultiplayerSession.ConnectedPlayers)
+            {
+                if (kv.Key == hostId || kv.Value?.Connection == null)
+                    continue;
+                int active = GetActiveWorld(kv.Key);
+                if (active < 0 || active == worldId)
+                    return true;
+            }
+            return false;
+        }
 
         public static int GetActiveWorld(ulong playerId)
         {
@@ -61,7 +79,7 @@ namespace ONI_Together.Networking.Synchronization
         {
             Reported.Clear();
             _lastSentWorld = int.MinValue;
-            _lastSentAt = 0f;
+            _lastSentAt = 0.0;
         }
 
         /// <summary>Client, every frame in a session (WorldStateSyncer.Update).</summary>
@@ -73,7 +91,7 @@ namespace ONI_Together.Networking.Synchronization
             if (clusters == null)
                 return;
             int world = clusters.activeWorldId;
-            float now = Time.unscaledTime;
+            double now = MonotonicClock.Seconds;
             if (world == _lastSentWorld && now - _lastSentAt < ResendSeconds)
                 return;
             _lastSentWorld = world;

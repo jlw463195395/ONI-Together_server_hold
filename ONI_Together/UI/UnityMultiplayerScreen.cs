@@ -623,16 +623,19 @@ namespace ONI_Together.UI
 			string ipAdress = JoinIPInput.Text;
 			string portText = JoinPortInput.Text;
 
-			if (int.TryParse(portText, out int port))
+			if (!int.TryParse(portText, out int port) || port <= 0 || port > ushort.MaxValue)
 			{
-				Configuration.Instance.Client.LanSettings.Ip = ipAdress;
-				Configuration.Instance.Client.LanSettings.Port = int.Parse(portText);
-				Configuration.Instance.Save();
-
-				Debug.Log("Trying to join LAN lobby with IP: " + ipAdress + " and Port: " + portText);
-				GameClient.ConnectToHost(ip: ipAdress, port: port);
+				port = Configuration.Instance.Client.LanSettings.Port > 0
+					? Configuration.Instance.Client.LanSettings.Port
+					: Shared.Networking.EndpointListParser.DefaultPort;
 			}
 
+			Configuration.Instance.Client.LanSettings.Ip = ipAdress;
+			Configuration.Instance.Client.LanSettings.Port = port;
+			Configuration.Instance.Save();
+
+			Debug.Log("Trying to join LAN lobby with IP: " + ipAdress + " and Port: " + port);
+			GameClient.ConnectToHost(ip: ipAdress, port: port);
 		}
 
 		void JoinLobbyWithCode()
@@ -994,6 +997,7 @@ namespace ONI_Together.UI
 				new("TPS_20", "20 TPS", ""),
 				new("TPS_30", "30 TPS", ""),
 				new("TPS_60", "60 TPS", ""),
+				new("TPS_64", "64 TPS", ""),
 				new("TPS_90", "90 TPS", ""),
 				new("TPS_120", "120 TPS", ""),
 				new("TPS_128", "128 TPS", ""),
@@ -1038,6 +1042,7 @@ namespace ONI_Together.UI
 			{
 				var config = Configuration.Instance;
 				config.Host.Server.TickRate = rate;
+				config.Host.Server.TickRateUserConfigured = true;
 				config.Save();
 
 				if (MultiplayerSession.IsHost)

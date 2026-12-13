@@ -3,6 +3,7 @@ using ONI_Together.Misc;
 using ONI_Together.Networking.Packets.Core;
 using ONI_Together.Networking.States;
 using Shared.Profiling;
+using Shared.Time;
 using System.Collections.Generic;
 using UnityEngine;
 
@@ -12,7 +13,7 @@ namespace ONI_Together.Networking.Components
 	{
 		public static CursorManager Instance { get; private set; }
 
-		public static float SendInterval = 0.1f;
+		public static float SendInterval = 1f / 30f;
 
 		private float timeSinceLastSend = 0f;
 		private readonly PlayerAreaVisualizer localAreaVisualizer = new PlayerAreaVisualizer();
@@ -23,7 +24,7 @@ namespace ONI_Together.Networking.Components
 		public CursorState cursorState = CursorState.NONE;
 
 		private bool _hasLastSentCursor;
-		private float _lastCursorPacketSentAt;
+		private double _lastCursorPacketSentAt;
 		private Vector3 _lastSentCursorPos;
 		private int _lastViewMinX, _lastViewMinY, _lastViewMaxX, _lastViewMaxY;
 		private CursorState _lastCursorState;
@@ -212,9 +213,9 @@ namespace ONI_Together.Networking.Components
 				}
 			}
 
-			// Skip redundant 10 Hz cursor packets when cursor, viewport, tool, and drag state are unchanged;
+			// Skip redundant cursor packets when cursor, viewport, tool, and drag state are unchanged;
 			// emit a 1 Hz keepalive so remote viewports stay fresh.
-			float now = Time.unscaledTime;
+			double now = MonotonicClock.Seconds;
 			bool changed = !_hasLastSentCursor
 				|| (cursorWorldPos - _lastSentCursorPos).sqrMagnitude > 0.0004f
 				|| minX != _lastViewMinX || minY != _lastViewMinY || maxX != _lastViewMaxX || maxY != _lastViewMaxY
@@ -229,7 +230,7 @@ namespace ONI_Together.Networking.Components
 				|| (hasUtilityPath && utilityPathHash != _lastUtilityPathHash)
 				|| (dragging && (areaDownPos - _lastAreaDownPos).sqrMagnitude > 0.0004f);
 
-			if (!changed && now - _lastCursorPacketSentAt < 1.0f)
+			if (!changed && now - _lastCursorPacketSentAt < 1.0)
 				return;
 
 			_hasLastSentCursor = true;

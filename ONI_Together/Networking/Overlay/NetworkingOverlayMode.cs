@@ -492,7 +492,8 @@ namespace ONI_Together.Networking.Overlay
 				if (identity == null || identity.NetId == 0) continue;
 
 				var behaviours = identity.GetComponents<NetworkBehaviour>();
-				bool isSyncing = behaviours.Any(b => b != null && (Time.unscaledTime - b._lastActiveSyncTime) <= 2f);
+				double monoNow = Shared.Time.MonotonicClock.Seconds;
+				bool isSyncing = behaviours.Any(b => b != null && b._lastActiveSyncTime > 0.0 && (monoNow - b._lastActiveSyncTime) <= 2.0);
 
 				if (!isSyncing)
 					isSyncing = (NetIdActivityTracker.Instance?.GetBytesPerSecond(identity.NetId) ?? 0f) >= 1f;

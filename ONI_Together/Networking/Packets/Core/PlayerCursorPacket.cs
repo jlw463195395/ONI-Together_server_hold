@@ -214,7 +214,7 @@ namespace ONI_Together.Networking.Packets.Core
 				}
 
 				// Forward cursor updates unreliably only to OTHER clients (never echo back to sender or send Reliable)
-				if (MultiplayerSession.ConnectedPlayers.Count > 1)
+				if (MultiplayerSession.RemotePlayerCount > 1)
 				{
 					RelayExcludedScratch.Clear();
 					RelayExcludedScratch.Add(MultiplayerSession.HostUserID);

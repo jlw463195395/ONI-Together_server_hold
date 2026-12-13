@@ -2,6 +2,7 @@
 using ONI_Together.Networking.Packets.Events;
 using System.Collections.Generic;
 using Shared.Profiling;
+using Shared.Time;
 using UnityEngine;
 using static ColonyDiagnostic;
 
@@ -23,14 +24,14 @@ namespace ONI_Together.Networking.Packets.World
 	/// </summary>
 	internal class ColonyDiagnostic_Patches
 	{
-		private const float RefreshSeconds = 30f;
+		private const double RefreshSeconds = 30.0;
 
 		private struct Sent
 		{
 			public DiagnosticResult.Opinion Opinion;
 			public string Message;
 			public int TargetNetId;
-			public float Time;
+			public double Time;
 		}
 
 		private static readonly Dictionary<(int World, string Id), DiagnosticResult> CachedResults = new Dictionary<(int, string), DiagnosticResult>();
@@ -96,11 +97,11 @@ namespace ONI_Together.Networking.Packets.World
 			{
 				using var _ = Profiler.Scope();
 
-				if (!MultiplayerSession.IsHostInSession || MultiplayerSession.ConnectedPlayers.Count == 0)
+				if (!MultiplayerSession.IsHostInSession || !MultiplayerSession.HasRemotePlayers)
 					return;
 
 				var key = (__instance.worldID, __instance.id);
-				float now = Time.unscaledTime;
+				double now = MonotonicClock.Seconds;
 				string message = result.Message ?? string.Empty;
 				var targetGo = result.clickThroughTarget?.second;
 				var targetIdentity = targetGo != null ? targetGo.GetExistingNetIdentity() : null;

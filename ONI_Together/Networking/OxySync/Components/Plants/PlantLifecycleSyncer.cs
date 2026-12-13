@@ -36,18 +36,18 @@ namespace ONI_Together.Networking.OxySync.Components
 
         public static bool IsApplyingState = false;
 
-        private const float LIVE_EVENT_DELAY = 2f;
+        private const double LIVE_EVENT_DELAY = 2.0;
 
         private bool _initialized;
-        private float _initializationTime;
+        private double _initializationTime;
 
         public static bool CanBroadcast =>
             Instance != null &&
             Instance._initialized &&
-            Time.unscaledTime - Instance._initializationTime >= LIVE_EVENT_DELAY &&
+            Shared.Time.MonotonicClock.Seconds - Instance._initializationTime >= LIVE_EVENT_DELAY &&
             MultiplayerSession.InActiveSession &&
             MultiplayerSession.IsHost &&
-            MultiplayerSession.ConnectedPlayers.Count > 0 &&
+            MultiplayerSession.HasRemotePlayers &&
             !GameServerHardSync.IsHardSyncInProgress;
 
         public override void OnSpawn()
@@ -58,7 +58,7 @@ namespace ONI_Together.Networking.OxySync.Components
             InterestGroup = -1;
             base.OnSpawn();
             Instance = this;
-            _initializationTime = Time.unscaledTime;
+            _initializationTime = Shared.Time.MonotonicClock.Seconds;
             _initialized = true;
         }
 

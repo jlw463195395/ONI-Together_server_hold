@@ -323,7 +323,7 @@ namespace ONI_Together.Menus
                     CreateActionButton(container.transform, STRINGS.UI.PAUSESCREEN.DOHARDSYNC.LABEL, () =>
                     {
                         Close();
-                        if (MultiplayerSession.ConnectedPlayers.Count > 0)
+                        if (MultiplayerSession.HasRemotePlayers)
                         {
                             GameServerHardSync.PerformHardSync(true);
                         }

@@ -5,6 +5,7 @@ using ONI_Together.Misc.World;
 using ONI_Together.Networking.Packets.Architecture;
 using ONI_Together.Networking.Transfer;
 using ONI_Together.Networking.Transport.External;
+using ONI_Together.Networking.Transport.Lan;
 using Shared.Profiling;
 
 namespace ONI_Together.Networking.Packets.World
@@ -47,6 +48,7 @@ namespace ONI_Together.Networking.Packets.World
 				return;
 
 			string hostIp = Configuration.Instance.Client.LanSettings.Ip;
+			int targetTcpPort = TcpPort;
 
 			// Direct custom transports know the host address the client actually
 			// joined with, which is more reliable than the LAN setting.
@@ -56,12 +58,29 @@ namespace ONI_Together.Networking.Packets.World
 				if (!string.IsNullOrWhiteSpace(providedHost))
 					hostIp = providedHost;
 			}
+			else if (NetworkConfig.TransportClient is LiteNetLibClient)
+			{
+				// Connect TCP (UDP port + 1) to the exact remote host/IP that won UDP connection,
+				// so multi-endpoint (LAN/Tailscale/Public-IP) and NAT port-forwarding work cleanly.
+				if (!string.IsNullOrWhiteSpace(LiteNetLibClient.ConnectedRemoteHost))
+					hostIp = LiteNetLibClient.ConnectedRemoteHost;
+				else if (LiteNetLibClient.ServerPeer?.Address != null)
+				{
+					var addr = LiteNetLibClient.ServerPeer.Address;
+					hostIp = (addr.IsIPv4MappedToIPv6 ? addr.MapToIPv4() : addr).ToString();
+				}
+				else if (!string.IsNullOrWhiteSpace(MultiplayerSession.ServerIp))
+					hostIp = MultiplayerSession.ServerIp;
 
-			DebugConsole.Log($"[TcpTransferStart] Starting TCP download from {hostIp}:{TcpPort}, file '{FileName}' ({FileSize} bytes), clientId={ClientId}");
+				if (LiteNetLibClient.ConnectedUdpPort > 0 && LiteNetLibClient.ConnectedUdpPort < ushort.MaxValue)
+					targetTcpPort = LiteNetLibClient.ConnectedUdpPort + 1;
+			}
+
+			DebugConsole.Log($"[TcpTransferStart] Starting TCP download from {hostIp}:{targetTcpPort} (server advertised {TcpPort}), file '{FileName}' ({FileSize} bytes), clientId={ClientId}");
 
 			MultiplayerOverlay.ShowTransferStatus("Connecting for save download...");
 
-			TcpFileTransferClient.Download(hostIp, TcpPort, ClientId, Token,
+			TcpFileTransferClient.Download(hostIp, targetTcpPort, ClientId, Token,
 				(fileName, data) =>
 				{
 					DebugConsole.Log($"[TcpTransferStart] TCP download complete: '{fileName}' ({data.Length} bytes)");

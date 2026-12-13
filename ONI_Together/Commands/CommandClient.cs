@@ -3,6 +3,7 @@ using System.Text;
 using ONI_Together.DebugTools;
 using ONI_Together.Networking;
 using Shared.Commands;
+using Shared.Time;
 using UnityEngine;
 
 namespace ONI_Together.Commands
@@ -36,7 +37,7 @@ namespace ONI_Together.Commands
 			public int Tries;
 		}
 
-		public const double BatchSeconds = 0.1;
+		public const double BatchSeconds = 0.025;
 		public const int MaxBatchEntries = 256;
 		public const double ResendSeconds = 3.0;
 		public const int MaxSends = 3;
@@ -54,7 +55,7 @@ namespace ONI_Together.Commands
 		private static Outbox _open;
 		private static readonly Queue<Outbox> _closed = new Queue<Outbox>();
 		private static bool _wasClient;
-		private static float _nextCheck;
+		private static double _nextCheck;
 
 		public static long Converged, ConvergeSkipped, ConvergeFailed, Replicated, ReplicaSkipped, Linked, Relinked, LinkMisses, TimedOutCommands;
 
@@ -100,7 +101,7 @@ namespace ONI_Together.Commands
 			if (_open != null && !_open.Batch.Accepts(kind, header))
 				Flush();
 			if (_open == null)
-				_open = new Outbox { Batch = new CommandBatch(kind, header, Time.unscaledTime) };
+				_open = new Outbox { Batch = new CommandBatch(kind, header, MonotonicClock.Seconds) };
 			_open.Batch.Add(cell, null, data);
 			_open.LastCaptureFrame = Time.frameCount;
 			if (_open.Batch.Count >= MaxBatchEntries)
@@ -115,7 +116,7 @@ namespace ONI_Together.Commands
 		{
 			CommandRunner.Ensure();
 			Flush();
-			var outbox = new Outbox { Batch = new CommandBatch(kind, header, Time.unscaledTime), LastCaptureFrame = Time.frameCount };
+			var outbox = new Outbox { Batch = new CommandBatch(kind, header, MonotonicClock.Seconds), LastCaptureFrame = Time.frameCount };
 			for (int i = 0; i < cells.Count && i < CellCommandPayload.MaxEntries; i++)
 				outbox.Batch.Add(cells[i], null, System.Array.Empty<byte>());
 			if (outbox.Batch.Count > 0)
@@ -165,7 +166,7 @@ namespace ONI_Together.Commands
 			};
 			// A setting command holds one setting: which one, so a newer change of another setting does not hold its result back.
 			int part = batch.Kind == PlayerCommandKind.Setting && batch.Payload.Entries.Count == 1 ? SettingCommandHandler.PartOf(batch.Payload.Entries[0].Data) : 0;
-			_table.Add(sequence, batch.Kind, batch.Payload.DistinctCells(), Time.unscaledTime, new Sent { Envelope = envelope, Payload = batch.Payload, Part = part }, part);
+			_table.Add(sequence, batch.Kind, batch.Payload.DistinctCells(), MonotonicClock.Seconds, new Sent { Envelope = envelope, Payload = batch.Payload, Part = part }, part);
 			PacketSender.SendToHost(new PlayerCommandPacket { Envelope = envelope });
 		}
 
@@ -193,16 +194,18 @@ namespace ONI_Together.Commands
 				return;
 			}
 			_wasClient = true;
-			double now = Time.unscaledTime;
-			if (_open != null && _open.Batch.IsDue(now, BatchSeconds, MaxBatchEntries))
+			double now = MonotonicClock.Seconds;
+			// Flush single-entry commands on the next frame (<= 16 ms) while keeping drag-paint batches coalescing up to BatchSeconds (25 ms).
+			if (_open != null && (_open.Batch.IsDue(now, BatchSeconds, MaxBatchEntries)
+				|| (_open.Batch.Count == 1 && _open.LastCaptureFrame < Time.frameCount)))
 				Flush();
 			while (_closed.Count > 0 && _closed.Peek().LastCaptureFrame < Time.frameCount)
 				Send(_closed.Dequeue().Batch);
 			if (_links.Count > 0)
 				ProcessLinks();
-			if (Time.unscaledTime < _nextCheck || _table.Count == 0)
+			if (now < _nextCheck || _table.Count == 0)
 				return;
-			_nextCheck = Time.unscaledTime + 0.25f;
+			_nextCheck = now + 0.25;
 
 			foreach (var entry in _table.DueForResend(now, ResendSeconds, MaxSends))
 			{
@@ -224,7 +227,7 @@ namespace ONI_Together.Commands
 
 		public static void OnResult(CommandResult result)
 		{
-			if (!_table.TryComplete(result, Time.unscaledTime, out var entry))
+			if (!_table.TryComplete(result, MonotonicClock.Seconds, out var entry))
 			{
 				DebugConsole.Log($"[Commands] Result for {result.Kind}#{result.Sequence} ignored (not pending in session {_table.Session:x8})");
 				return;
@@ -398,7 +401,7 @@ namespace ONI_Together.Commands
 		public static string Describe()
 		{
 			var sb = new StringBuilder();
-			sb.Append($"client enabled={Enabled} ").Append(_table.Describe(Time.unscaledTime));
+			sb.Append($"client enabled={Enabled} ").Append(_table.Describe(MonotonicClock.Seconds));
 			sb.Append($" batch={(_open != null ? _open.Batch.Count : 0)} closed={_closed.Count} converged={Converged} convergeSkipped={ConvergeSkipped} convergeFailed={ConvergeFailed}");
 			sb.Append($" replicated={Replicated} replicaSkipped={ReplicaSkipped} linked={Linked} relinked={Relinked} linkMisses={LinkMisses} pendingLinks={_links.Count}");
 			if (_table.Rejections.Count > 0)
@@ -412,7 +415,7 @@ namespace ONI_Together.Commands
 
 		public static Dictionary<string, object> Snapshot()
 		{
-			double now = Time.unscaledTime;
+			double now = MonotonicClock.Seconds;
 			var rejections = new List<object>();
 			foreach (var r in _table.Rejections)
 			{
@@ -465,16 +468,17 @@ namespace ONI_Together.Commands
 	/// <summary>The short pop-up over a cell the host refused.</summary>
 	internal static class CommandFeedback
 	{
-		private static float _lastShown = -10f;
+		private static double _lastShown = double.NegativeInfinity;
 
 		public static void Show(int cell, string text)
 		{
 			DebugConsole.Log($"[Commands] {text} (cell {cell})");
 			if (PopFXManager.Instance == null || !Grid.IsValidCell(cell))
 				return;
-			if (Time.unscaledTime - _lastShown < 0.25f)
+			double now = MonotonicClock.Seconds;
+			if (now - _lastShown < 0.25)
 				return;
-			_lastShown = Time.unscaledTime;
+			_lastShown = now;
 			PopFXManager.Instance.SpawnFX(PopFXManager.Instance.sprite_Negative, text, null, Grid.CellToPosCBC(cell, Grid.SceneLayer.Front));
 		}
 	}

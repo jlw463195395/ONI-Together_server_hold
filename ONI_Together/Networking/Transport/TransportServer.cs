@@ -46,5 +46,13 @@ namespace ONI_Together.Networking.Transport
         public virtual float OutgoingBandwidth => 0f;
         public virtual int IncomingPps => 0;
         public virtual int OutgoingPps => 0;
+
+        /// <summary>Live per-peer RTT (ms) and reliable send-queue depth for adaptive bandwidth governing.</summary>
+        public virtual bool TryGetPeerMetrics(ulong clientId, out int rttMs, out int reliableQueueDepth)
+        {
+            rttMs = 0;
+            reliableQueueDepth = 0;
+            return false;
+        }
     }
 }

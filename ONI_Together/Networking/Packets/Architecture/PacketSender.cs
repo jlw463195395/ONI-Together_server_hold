@@ -13,6 +13,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.InteropServices;
 using Shared.Profiling;
+using Shared.Time;
 using UnityEngine;
 using ONI_Together.Networking.Components;
 using ONI_Together.Networking.OxySync;
@@ -24,14 +25,14 @@ namespace ONI_Together.Networking
 	{
 		private class PacketUpdateRunner
 		{
-			private readonly float _updateIntervalS;
-			private readonly Dictionary<object, float> _lastDispatchTime = [];
+			private readonly double _updateIntervalS;
+			private readonly Dictionary<object, double> _lastDispatchTime = [];
 			private readonly List<object> _staleConns = [];
-			private float _nextSweepTime;
+			private double _nextSweepTime;
 
 			public PacketUpdateRunner(int packetId, uint updateInterval)
 			{
-				_updateIntervalS = updateInterval / 1000f;
+				_updateIntervalS = updateInterval / 1000.0;
 			}
 
 			public bool CanDispatchNext(object connection)
@@ -41,21 +42,21 @@ namespace ONI_Together.Networking
 				if (!_lastDispatchTime.TryGetValue(connection, out var lastDispatchTime))
 					return true;
 
-				return Time.unscaledTime - lastDispatchTime >= _updateIntervalS;
+				return MonotonicClock.Seconds - lastDispatchTime >= _updateIntervalS;
 			}
 
 			public void RecordDispatch(object connection)
 			{
 				using var _ = Profiler.Scope();
 
-				float now = Time.unscaledTime;
+				double now = MonotonicClock.Seconds;
 				_lastDispatchTime[connection] = now;
 				if (_lastDispatchTime.Count > 16 && now >= _nextSweepTime)
 				{
-					_nextSweepTime = now + 60f;
+					_nextSweepTime = now + 60.0;
 					_staleConns.Clear();
 					foreach (var kv in _lastDispatchTime)
-						if (now - kv.Value > 120f)
+						if (now - kv.Value > 120.0)
 							_staleConns.Add(kv.Key);
 					for (int i = 0; i < _staleConns.Count; i++)
 						_lastDispatchTime.Remove(_staleConns[i]);

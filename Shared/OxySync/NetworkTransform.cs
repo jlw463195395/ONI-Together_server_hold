@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using ONI_Together.Networking;
 using Shared.Helpers;
 using Shared.OxySync.Attributes;
+using Shared.Time;
 using UnityEngine;
 
 namespace Shared.OxySync
@@ -66,21 +67,27 @@ namespace Shared.OxySync
         private double _jitterEstimateMs;
         private long _lastHostTimestamp;
 
-        // When the last position snapshot was actually accepted into the buffer.
+        // When the last position snapshot was actually accepted into the buffer (MonotonicClock.Seconds).
         // Staleness/resync requests must be based on this, not on "a packet arrived".
-        protected float _lastAcceptedSnapshotTime;
+        protected double _lastAcceptedSnapshotTime;
 
         private const long REANCHOR_TOLERANCE_MS = 250L;
-        private const float SNAPSHOT_STALE_SECONDS = 0.25f;
+        private const double SNAPSHOT_STALE_SECONDS = 0.25;
         
         public int NetPositionHash { get; private set; }
         public int NetRotationHash { get; private set; }
         public int NetScaleHash { get; private set; }
 
-        protected float _lastRequestTime;
+        protected double _lastRequestTime;
         /// <summary>Position requests sent since the last update from the host (ResyncBackoff).</summary>
         protected int _unansweredRequests;
         private const float POSITION_EPSILON_SQR = 1e-8f;
+
+        /// <summary>
+        /// Decoupled RTT provider (returns current client RTT in milliseconds), wired by the mod at startup
+        /// so <c>Shared</c> stays free of transport dependencies.
+        /// </summary>
+        public static Func<int>? GetCurrentRttMs;
 
         public override void OnSpawn()
         {
@@ -94,7 +101,7 @@ namespace Shared.OxySync
             NetPositionHash = DeterministicHash.Hash32(nameof(_netPosition));
             NetRotationHash = DeterministicHash.Hash32(nameof(_netRotation));
             NetScaleHash = DeterministicHash.Hash32(nameof(_netScale));
-            _lastAcceptedSnapshotTime = Time.unscaledTime;
+            _lastAcceptedSnapshotTime = MonotonicClock.Seconds;
         }
 
         public override void ApplySyncVar(int fieldHash, object value, long timestamp)
@@ -116,7 +123,7 @@ namespace Shared.OxySync
             {
                 if (isTransformField)
                 {
-                    _lastAcceptedSnapshotTime = Time.unscaledTime;
+                    _lastAcceptedSnapshotTime = MonotonicClock.Seconds;
                     _unansweredRequests = 0;
                 }
                 return;
@@ -126,20 +133,30 @@ namespace Shared.OxySync
             {
                 if (AddSnapshot(timestamp, fieldHash == NetPositionHash))
                 {
-                    _lastAcceptedSnapshotTime = Time.unscaledTime;
+                    _lastAcceptedSnapshotTime = MonotonicClock.Seconds;
                     _unansweredRequests = 0;
                 }
             }
         }
 
-        private static readonly double StopwatchTicksToMs = 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-        private static long GetLocalTimeMs() => (long)(System.Diagnostics.Stopwatch.GetTimestamp() * StopwatchTicksToMs);
+        private static long GetLocalTimeMs() => MonotonicClock.Milliseconds;
 
         /// <summary>The local clock the interpolation runs on (Stopwatch, ms).</summary>
         public static long LocalTimeMs => GetLocalTimeMs();
 
-        /// <summary>How far behind the newest sample the entity is drawn: base buffer plus the adaptive jitter margin.</summary>
-        public long CurrentBufferMs => Math.Max(150L, (long)(SyncInterval * bufferTimeMultiplier * 1000)) + (long)_jitterEstimateMs;
+        /// <summary>How far behind the newest sample the entity is drawn: RTT/jitter-adaptive buffer.</summary>
+        public long CurrentBufferMs
+        {
+            get
+            {
+                int rttMs = GetCurrentRttMs?.Invoke() ?? 0;
+                return Shared.Sync.AdaptiveInterpolationBuffer.ComputeBufferMs(
+                    SyncInterval,
+                    (float)_jitterEstimateMs,
+                    rttMs,
+                    Shared.Sync.AdaptiveInterpolationBuffer.AdaptiveEnabled);
+            }
+        }
 
         /// <summary>
         /// Local time (LocalTimeMs) at which an event the host stamped at <paramref name="hostTimestamp"/> (UTC ms, the
@@ -355,7 +372,7 @@ namespace Shared.OxySync
                 {
                     // Frame-rate independent exponential smoothing eliminates micro-stutter
                     // when unreliable position snapshots arrive with jitter or a dropped packet.
-                    float alpha = 1f - Mathf.Exp(-lerpSpeed * Time.unscaledDeltaTime);
+                    float alpha = 1f - Mathf.Exp(-lerpSpeed * UnityEngine.Time.unscaledDeltaTime);
                     ApplyTargetPosition(Vector3.Lerp(currentPos, desired, alpha));
                 }
                 else
@@ -372,7 +389,7 @@ namespace Shared.OxySync
                     Quaternion currentRot = coordinateSpace == CoordinateSpace.Local
                         ? target.localRotation
                         : target.rotation;
-                    Quaternion slerped = Quaternion.Slerp(currentRot, desired, Mathf.Clamp01(lerpSpeed * Time.unscaledDeltaTime));
+                    Quaternion slerped = Quaternion.Slerp(currentRot, desired, Mathf.Clamp01(lerpSpeed * UnityEngine.Time.unscaledDeltaTime));
                     if (coordinateSpace == CoordinateSpace.Local)
                         target.localRotation = slerped;
                     else
@@ -396,7 +413,7 @@ namespace Shared.OxySync
                     Vector3 currentScale = coordinateSpace == CoordinateSpace.Local
                         ? target.localScale
                         : target.lossyScale;
-                    Vector3 lerped = Vector3.Lerp(currentScale, desired, Mathf.Clamp01(lerpSpeed * Time.unscaledDeltaTime));
+                    Vector3 lerped = Vector3.Lerp(currentScale, desired, Mathf.Clamp01(lerpSpeed * UnityEngine.Time.unscaledDeltaTime));
                     if (coordinateSpace == CoordinateSpace.Local)
                         target.localScale = lerped;
                 }
@@ -532,7 +549,7 @@ namespace Shared.OxySync
                 return;
 
             ResetSnapshots(_netPosition, _netRotation, _netScale);
-            _lastAcceptedSnapshotTime = Time.unscaledTime;
+            _lastAcceptedSnapshotTime = MonotonicClock.Seconds;
         }
 
         private void PruneSnapshots(long now)
@@ -548,10 +565,11 @@ namespace Shared.OxySync
         {
             if (!ShouldRequestPosition()) return;
 
-            if (Time.unscaledTime - _lastRequestTime < Shared.Sync.ResyncBackoff.DelayAfter(_unansweredRequests))
+            double now = MonotonicClock.Seconds;
+            if (now - _lastRequestTime < Shared.Sync.ResyncBackoff.DelayAfter(_unansweredRequests))
                 return;
 
-            _lastRequestTime = Time.unscaledTime;
+            _lastRequestTime = now;
             _unansweredRequests++;
             Shared.Sync.EntitySyncCounters.ResyncRequests++;
             Shared.Sync.EntitySyncCounters.RecordTarget(Shared.Sync.EntitySyncCounters.ResyncTargets, NetId, name);
@@ -584,7 +602,7 @@ namespace Shared.OxySync
             _netRotation = rotation;
             _netScale = scale;
             ResetSnapshots(position, rotation, scale);
-            _lastAcceptedSnapshotTime = Time.unscaledTime;
+            _lastAcceptedSnapshotTime = MonotonicClock.Seconds;
             OnPositionReceived(position, rotation, scale);
         }
 
@@ -606,7 +624,7 @@ namespace Shared.OxySync
                 if (coordinateSpace == CoordinateSpace.Local)
                     target.localScale = scale;
             }
-            _lastRequestTime = Time.unscaledTime;
+            _lastRequestTime = MonotonicClock.Seconds;
         }
     }
 }

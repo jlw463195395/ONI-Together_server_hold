@@ -8,9 +8,11 @@ using ONI_Together.Networking.OxySync.Components;
 using ONI_Together.Networking.Packets.Architecture;
 using ONI_Together.Networking.States;
 using ONI_Together.Networking.Transfer;
+using ONI_Together.ServerMode;
 using ONI_Together.UI;
 using Shared;
 using Shared.Profiling;
+using Shared.Time;
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
@@ -49,13 +51,13 @@ namespace ONI_Together.Networking.Transport.Lan
 
         public override IReadOnlyList<ulong> GetConnectedPlayerIds() => ClientList;
 
-        private const float LOADING_CLIENT_TIMEOUT_SECONDS = 180f;
+        private const double LOADING_CLIENT_TIMEOUT_SECONDS = 180.0;
 
         private struct LoadingClientEntry
         {
             public ulong ClientId;
             public string PlayerName;
-            public float MarkedAt;
+            public double MarkedAt;
         }
 
         private readonly List<LoadingClientEntry> _loadingClients = new List<LoadingClientEntry>();
@@ -66,7 +68,7 @@ namespace ONI_Together.Networking.Transport.Lan
                 ? playerName
                 : (MultiplayerSession.ConnectedPlayers.TryGetValue(clientId, out var p) ? p.PlayerName : $"Player {clientId}");
 
-            float now = Time.realtimeSinceStartup;
+            double now = MonotonicClock.Seconds;
             for (int i = 0; i < _loadingClients.Count; i++)
             {
                 if (_loadingClients[i].ClientId == clientId ||
@@ -119,13 +121,13 @@ namespace ONI_Together.Networking.Transport.Lan
 
         public override bool HasPendingLoadingClients()
         {
-            PruneExpiredLoadingClients(Time.realtimeSinceStartup, notifyReadyManager: false);
+            PruneExpiredLoadingClients(MonotonicClock.Seconds, notifyReadyManager: false);
             return _loadingClients.Count > 0;
         }
 
         public override List<string> GetPendingLoadingClientNames()
         {
-            PruneExpiredLoadingClients(Time.realtimeSinceStartup, notifyReadyManager: false);
+            PruneExpiredLoadingClients(MonotonicClock.Seconds, notifyReadyManager: false);
             var names = new List<string>(_loadingClients.Count);
             foreach (var entry in _loadingClients)
             {
@@ -137,7 +139,7 @@ namespace ONI_Together.Networking.Transport.Lan
             return names;
         }
 
-        private void PruneExpiredLoadingClients(float now, bool notifyReadyManager)
+        private void PruneExpiredLoadingClients(double now, bool notifyReadyManager)
         {
             bool removedAny = false;
             for (int i = _loadingClients.Count - 1; i >= 0; i--)
@@ -160,15 +162,30 @@ namespace ONI_Together.Networking.Transport.Lan
 
         // Bandwidth and PPS tracking
         private long _srvLastBytesIn, _srvLastBytesOut;
-        private int _srvLastMsgIn, _srvLastMsgOut;
+        private long _srvLastMsgIn, _srvLastMsgOut;
         private float _srvInBw, _srvOutBw;
         private int _srvInPps, _srvOutPps;
-        private float _srvLastBwPollTime;
+        private double _srvLastBwPollTime;
 
         public override float IncomingBandwidth => _srvInBw;
         public override float OutgoingBandwidth => _srvOutBw;
         public override int IncomingPps => _srvInPps;
         public override int OutgoingPps => _srvOutPps;
+
+        public override bool TryGetPeerMetrics(ulong clientId, out int rttMs, out int reliableQueueDepth)
+        {
+            if (_peersByClientId.TryGetValue(clientId, out var peer) && peer != null && peer.ConnectionState == ConnectionState.Connected)
+            {
+                int rtt = peer.RoundTripTime > 0 ? peer.RoundTripTime : peer.Ping * 2;
+                rttMs = rtt > 0 ? rtt : 0;
+                reliableQueueDepth = peer.GetPacketsCountInReliableQueue(0, true)
+                    + peer.GetPacketsCountInReliableQueue(1, true);
+                return true;
+            }
+            rttMs = 0;
+            reliableQueueDepth = 0;
+            return false;
+        }
 
         public override void Prepare()
         {
@@ -203,6 +220,9 @@ namespace ONI_Together.Networking.Transport.Lan
                 UnsyncedEvents = false,
                 ChannelsCount = 4,
                 BroadcastReceiveEnabled = true,
+                UnconnectedMessagesEnabled = true,
+                UpdateTime = 4,
+                PingInterval = 1000,
                 EnableStatistics = true
             };
 
@@ -263,13 +283,16 @@ namespace ONI_Together.Networking.Transport.Lan
             }
             MultiplayerSession.KnownPlayerNames[1] = hostPlayer.PlayerName;
 
-            OxySyncChat.AddSystemMessage(string.Format(STRINGS.UI.MP_CHATWINDOW.CHAT_CLIENT_JOINED, hostPlayer.PlayerName));
+            if (!MultiplayerSession.IsDedicatedServer)
+                OxySyncChat.AddSystemMessage(string.Format(STRINGS.UI.MP_CHATWINDOW.CHAT_CLIENT_JOINED, hostPlayer.PlayerName));
         }
 
         private void OnConnectionRequest(ConnectionRequest request)
         {
+            MoonoDedicatedBridge.WakeFrameSleep();
             int maxPlayers = GetMaxPlayerCapacity();
-            if (_server.ConnectedPeersCount < maxPlayers - 1)
+            int maxRemotePeers = MultiplayerSession.IsDedicatedServer ? maxPlayers : Math.Max(1, maxPlayers - 1);
+            if (_server.ConnectedPeersCount < maxRemotePeers)
             {
                 try
                 {
@@ -301,9 +324,23 @@ namespace ONI_Together.Networking.Transport.Lan
 
         private void OnNetworkReceiveUnconnected(IPEndPoint remoteEndPoint, NetPacketReader reader, UnconnectedMessageType messageType)
         {
+            MoonoDedicatedBridge.WakeFrameSleep();
             try
             {
                 string req = reader.GetString();
+                if (req == "ONI_PING_REQ")
+                {
+                    int magic = reader.GetInt();
+                    int candidateIndex = reader.GetInt();
+                    long sentTicks = reader.GetLong();
+                    var pong = new NetDataWriter();
+                    pong.Put("ONI_PING_RESP");
+                    pong.Put(magic);
+                    pong.Put(candidateIndex);
+                    pong.Put(sentTicks);
+                    _server.SendUnconnectedMessage(pong, remoteEndPoint);
+                    return;
+                }
                 if (req == "ONI_DISCOVERY_REQ")
                 {
                     var writer = new NetDataWriter();
@@ -311,7 +348,10 @@ namespace ONI_Together.Networking.Transport.Lan
                     writer.Put(Utils.GetLocalPlayerName() ?? "Host");
                     writer.Put(SaveHelper.WorldName ?? "Colony");
                     writer.Put(GameClock.Instance != null ? GameClock.Instance.GetCycle() + 1 : 1);
-                    writer.Put(MultiplayerSession.ConnectedPlayers.Count);
+                    int visiblePlayers = MultiplayerSession.IsDedicatedServer
+                        ? MultiplayerSession.RemotePlayerCount
+                        : MultiplayerSession.ConnectedPlayers.Count;
+                    writer.Put(visiblePlayers);
                     writer.Put(Configuration.Instance.Host.MaxLobbySize);
                     writer.Put(Configuration.Instance.Host.LanSettings.Port);
                     _server.SendUnconnectedMessage(writer, remoteEndPoint);
@@ -395,6 +435,7 @@ namespace ONI_Together.Networking.Transport.Lan
 
         private void OnNetworkReceive(NetPeer peer, NetPacketReader reader, byte channelNumber, DeliveryMethod deliveryMethod)
         {
+            MoonoDedicatedBridge.WakeFrameSleep();
             if (_clientIdByPeerId.TryGetValue(peer.Id, out ulong clientId))
             {
                 byte[] rawData = reader.GetRemainingBytes();
@@ -512,9 +553,19 @@ namespace ONI_Together.Networking.Transport.Lan
             if (_server == null)
                 return;
 
-            float now = Time.realtimeSinceStartup;
-            float dt = now - _srvLastBwPollTime;
-            if (dt < 1f)
+            double now = MonotonicClock.Seconds;
+            if (_srvLastBwPollTime <= 0.0)
+            {
+                _srvLastBwPollTime = now;
+                _srvLastBytesIn = _server.Statistics.BytesReceived;
+                _srvLastBytesOut = _server.Statistics.BytesSent;
+                _srvLastMsgIn = _server.Statistics.PacketsReceived;
+                _srvLastMsgOut = _server.Statistics.PacketsSent;
+                return;
+            }
+
+            double dt = now - _srvLastBwPollTime;
+            if (dt < 1.0)
                 return;
 
             PruneExpiredLoadingClients(now, notifyReadyManager: true);
@@ -524,15 +575,15 @@ namespace ONI_Together.Networking.Transport.Lan
             long totalPacketsIn = _server.Statistics.PacketsReceived;
             long totalPacketsOut = _server.Statistics.PacketsSent;
 
-            _srvInBw = (totalBytesIn - _srvLastBytesIn) / dt;
-            _srvOutBw = (totalBytesOut - _srvLastBytesOut) / dt;
+            _srvInBw = (float)((totalBytesIn - _srvLastBytesIn) / dt);
+            _srvOutBw = (float)((totalBytesOut - _srvLastBytesOut) / dt);
             _srvInPps = (int)((totalPacketsIn - _srvLastMsgIn) / dt);
             _srvOutPps = (int)((totalPacketsOut - _srvLastMsgOut) / dt);
 
             _srvLastBytesIn = totalBytesIn;
             _srvLastBytesOut = totalBytesOut;
-            _srvLastMsgIn = (int)totalPacketsIn;
-            _srvLastMsgOut = (int)totalPacketsOut;
+            _srvLastMsgIn = totalPacketsIn;
+            _srvLastMsgOut = totalPacketsOut;
             _srvLastBwPollTime = now;
         }
     }

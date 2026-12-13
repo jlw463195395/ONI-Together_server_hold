@@ -1,11 +1,14 @@
 using System;
 using System.Collections.Generic;
 using ONI_Together.Misc;
+using ONI_Together.Networking.Components;
 using ONI_Together.Networking.OxySync.Packets;
 using ONI_Together.Networking.Packets.Architecture;
 using ONI_Together.Networking.Synchronization;
+using ONI_Together.SharedUniverse;
 using Shared.OxySync;
 using Shared.Sync;
+using Shared.Time;
 
 namespace ONI_Together.Networking.OxySync
 {
@@ -33,6 +36,7 @@ namespace ONI_Together.Networking.OxySync
         private static readonly HashSet<ISyncBehaviour> NotDupes = new HashSet<ISyncBehaviour>();
         private static readonly OffWorldSchedule Schedule = new OffWorldSchedule();
         private static readonly Dictionary<ulong, int> SwitchedTo = new Dictionary<ulong, int>();
+        private static readonly Dictionary<(long TrackKey, ulong PlayerId), double> SameWorldOffViewportNextSend = new Dictionary<(long, ulong), double>();
         private static readonly List<MultiplayerPlayer> Recipients = new List<MultiplayerPlayer>();
         private static double _nextCleanup;
 
@@ -60,11 +64,31 @@ namespace ONI_Together.Networking.OxySync
             if (world < 0) return false;
             bool skipped = false;
             byte[] cachedBytes = null;
+            var ws = track.IsTransform ? WorldStateSyncer.Instance : null;
+            int entityCell = ws != null && behaviour.GameObject != null
+                ? Grid.PosToCell(behaviour.GameObject.transform.position)
+                : Grid.InvalidCell;
+            double now = track.IsTransform ? MonotonicClock.Seconds : 0.0;
+
             foreach (var player in MultiplayerSession.ConnectedPlayers.Values)
             {
                 if (!IsRecipient(player)) continue;
                 if (ViewerTier.FullRate(WorldViewRegistry.GetActiveWorld(player.PlayerId), world))
                 {
+                    if (track.IsTransform && ws != null && Grid.IsValidCell(entityCell)
+                        && ws.ClientViewports.ContainsKey(player.PlayerId)
+                        && !ws.IsCellInPlayerViewport(player.PlayerId, entityCell, 2))
+                    {
+                        // Same-world off-viewport duplicants throttle cleanly to 10 Hz per viewer.
+                        var key = (track.Key, player.PlayerId);
+                        if (SameWorldOffViewportNextSend.TryGetValue(key, out double nextAllowed) && now < nextAllowed)
+                        {
+                            SkippedSends++;
+                            continue;
+                        }
+                        SameWorldOffViewportNextSend[key] = now + EntitySyncRatePolicy.SameWorldOffViewportInterval10Hz;
+                    }
+
                     PacketSender.SendPreSerializedToPlayer(player, packet, ref cachedBytes, mode);
                     FullRateSends++;
                 }
@@ -87,6 +111,14 @@ namespace ONI_Together.Networking.OxySync
         public static void ForgetPlayer(ulong playerId)
         {
             SwitchedTo.Remove(playerId);
+            if (SameWorldOffViewportNextSend.Count > 0)
+            {
+                var toRemove = new List<(long, ulong)>();
+                foreach (var k in SameWorldOffViewportNextSend.Keys)
+                    if (k.PlayerId == playerId) toRemove.Add(k);
+                for (int i = 0; i < toRemove.Count; i++)
+                    SameWorldOffViewportNextSend.Remove(toRemove[i]);
+            }
         }
 
         public static void ResetOnLevelLoad()
@@ -96,6 +128,7 @@ namespace ONI_Together.Networking.OxySync
             NotDupes.Clear();
             Schedule.Clear();
             SwitchedTo.Clear();
+            SameWorldOffViewportNextSend.Clear();
             Recipients.Clear();
             _nextCleanup = 0;
         }
@@ -140,7 +173,9 @@ namespace ONI_Together.Networking.OxySync
                 int world = behaviour.GetMyWorldId();
                 if (world < 0) continue; // between worlds: the broadcast path sends it
 
-                bool slot = Schedule.TakeDue(track.Key, now, track.IsTransform ? fast : HighTickSettings.DupeOffWorldSlowSeconds, out bool changed);
+                bool worldFrozen = WorldTimelineService.HasAnyPausedWorld && WorldTimelineService.IsWorldPaused(world);
+                bool changed = false;
+                bool slot = !worldFrozen && Schedule.TakeDue(track.Key, now, track.IsTransform ? fast : HighTickSettings.DupeOffWorldSlowSeconds, out changed);
                 bool due = slot && changed;
                 if (slot && !changed) UnchangedSlots++;
                 if (!due && SwitchedTo.Count == 0) continue;

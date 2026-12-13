@@ -4,6 +4,7 @@ using ONI_Together.Misc;
 using ONI_Together.Networking.Packets.World;
 using Shared.Interfaces.Networking;
 using Shared.Profiling;
+using Shared.Time;
 using UnityEngine;
 
 namespace ONI_Together.Networking.Synchronization
@@ -20,8 +21,8 @@ namespace ONI_Together.Networking.Synchronization
 	/// </summary>
 	public class ResourceSyncer : MonoBehaviour
 	{
-		private const float SEND_INTERVAL = 2f;
-		private const float FULL_RESEND_INTERVAL = 30f;
+		private const double SEND_INTERVAL = 2.0;
+		private const double FULL_RESEND_INTERVAL = 30.0;
 		private const float CHANGE_EPSILON = 0.01f;
 		private static readonly int KcalSyncTagHash = Shared.Helpers.DeterministicHash.Hash32("ONI_TOGETHER_WORLD_KCAL");
 
@@ -38,8 +39,8 @@ namespace ONI_Together.Networking.Synchronization
 
 		// host: worldId -> what was last sent, so an unchanged world is skipped
 		private readonly Dictionary<int, Dictionary<int, Amounts>> _lastSent = new();
-		private float _nextSendTime;
-		private float _nextFullResendTime;
+		private double _nextSendTime;
+		private double _nextFullResendTime;
 		private int _lastPlayerCount;
 
 		public static void ClearClientCounts()
@@ -113,10 +114,11 @@ namespace ONI_Together.Networking.Synchronization
 			if (!MultiplayerSession.IsHost || !MultiplayerSession.InActiveSession) return;
 			if (!Utils.IsInGame() || ClusterManager.Instance == null) return;
 			if (GameServerHardSync.IsHardSyncInProgress) return;
-			if (Time.unscaledTime < _nextSendTime) return;
-			_nextSendTime = Time.unscaledTime + SEND_INTERVAL;
+			double now = MonotonicClock.Seconds;
+			if (now < _nextSendTime) return;
+			_nextSendTime = now + SEND_INTERVAL;
 
-			int players = MultiplayerSession.ConnectedPlayers.Count;
+			int players = MultiplayerSession.RemotePlayerCount;
 			if (players == 0)
 			{
 				_lastPlayerCount = 0;
@@ -125,10 +127,10 @@ namespace ONI_Together.Networking.Synchronization
 
 			// A newcomer needs everything, and so does everyone now and then in case
 			// a packet went missing.
-			if (players != _lastPlayerCount || Time.unscaledTime >= _nextFullResendTime)
+			if (players != _lastPlayerCount || now >= _nextFullResendTime)
 			{
 				_lastSent.Clear();
-				_nextFullResendTime = Time.unscaledTime + FULL_RESEND_INTERVAL;
+				_nextFullResendTime = now + FULL_RESEND_INTERVAL;
 				_lastPlayerCount = players;
 			}
 

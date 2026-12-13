@@ -4,6 +4,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using Shared.Profiling;
+using Shared.Time;
 using UnityEngine;
 
 namespace ONI_Together.Networking.Components
@@ -12,15 +13,15 @@ namespace ONI_Together.Networking.Components
     {
         public static BuildingSyncer Instance { get; private set; }
 
-        private const float SYNC_INTERVAL = 15f;
-        private float _lastSyncTime;
+        private const double SYNC_INTERVAL = 15.0;
+        private double _lastSyncTime;
         // Track local buildings missing from host across 2 consecutive passes before deleting,
         // avoiding races with just-placed buildings while cleaning up missed deconstructions/breaks.
         private readonly HashSet<(int, ObjectLayer)> _missingOnce = new HashSet<(int, ObjectLayer)>();
 
         private bool _initialized = false;
-        private float _initializationTime;
-        private const float INITIAL_DELAY = 5f;
+        private double _initializationTime;
+        private const double INITIAL_DELAY = 5.0;
 
         private void Awake()
         {
@@ -36,22 +37,23 @@ namespace ONI_Together.Networking.Components
             if (!MultiplayerSession.InActiveSession || !MultiplayerSession.IsHost)
                 return;
 
-            if (MultiplayerSession.ConnectedPlayers.Count == 0)
+            if (!MultiplayerSession.HasRemotePlayers)
                 return;
 
+            double now = MonotonicClock.Seconds;
             if (!_initialized)
             {
-                _initializationTime = Time.unscaledTime;
+                _initializationTime = now;
                 _initialized = true;
                 return;
             }
 
-            if (Time.unscaledTime - _initializationTime < INITIAL_DELAY)
+            if (now - _initializationTime < INITIAL_DELAY)
                 return;
 
-            if (Time.unscaledTime - _lastSyncTime > SYNC_INTERVAL)
+            if (now - _lastSyncTime > SYNC_INTERVAL)
             {
-                _lastSyncTime = Time.unscaledTime;
+                _lastSyncTime = now;
                 SendSyncPacket();
             }
 

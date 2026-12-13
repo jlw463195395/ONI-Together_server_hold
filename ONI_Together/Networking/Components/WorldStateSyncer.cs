@@ -6,6 +6,7 @@ using ONI_Together.Networking.Transport.External;
 using System.Collections.Generic;
 using Shared.Networking;
 using Shared.Profiling;
+using Shared.Time;
 using UnityEngine;
 
 namespace ONI_Together.Networking.Components
@@ -21,23 +22,23 @@ namespace ONI_Together.Networking.Components
 		internal static readonly RecentPlacementTracker RecentLocalMops = new RecentPlacementTracker(LocalMarkerGraceSeconds);
 
 		// Staggered sync - each sync runs every 5s but distributed across frames
-		private const float STAGGERED_SYNC_INTERVAL = 1f;
-		private float _lastSyncTime;
+		private const double STAGGERED_SYNC_INTERVAL = 1.0;
+		private double _lastSyncTime;
 		private int _syncCycleIndex = 0;
 
 		// Gas/Liquid Sync - adaptive based on FPS
-		private float _lastGasSyncTime;
-		private const float GAS_SYNC_INTERVAL = 1.5f; // Increased from 0.2s
-		private float _effectiveGasInterval = GAS_SYNC_INTERVAL;
+		private double _lastGasSyncTime;
+		private const double GAS_SYNC_INTERVAL = 1.5; // Increased from 0.2s
+		private double _effectiveGasInterval = GAS_SYNC_INTERVAL;
 
 		// Grace period - skip syncs for first few seconds after world load
 		private bool _initialized = false;
-		private float _initializationTime;
-		private const float INITIAL_DELAY = 5f;
+		private double _initializationTime;
+		private const double INITIAL_DELAY = 5.0;
 
 		// Game info update - runs regardless of client count for lobby browser
-		private float _lastGameInfoTime;
-		private const float GAME_INFO_INTERVAL = 5f;
+		private double _lastGameInfoTime;
+		private const double GAME_INFO_INTERVAL = 5.0;
 
 		private ushort[] _shadowElements;
 		private float[] _shadowMass;
@@ -95,8 +96,8 @@ namespace ONI_Together.Networking.Components
 			if (inst == null) return;
 			inst._initialized = false;
 			inst._sandboxInitialized = false;
-			inst._lastSyncTime = 0f;
-			inst._lastGasSyncTime = 0f;
+			inst._lastSyncTime = 0.0;
+			inst._lastGasSyncTime = 0.0;
 			inst._bgScanIndex = 0;
 			inst._shadowElements = null;
 			inst._shadowMass = null;
@@ -325,26 +326,27 @@ namespace ONI_Together.Networking.Components
 
 			// Update game info even when no clients connected (for lobby browser)
 			// This runs every 5 seconds regardless of client count
-			if (Time.unscaledTime - _lastGameInfoTime > GAME_INFO_INTERVAL)
+			double now = MonotonicClock.Seconds;
+			if (now - _lastGameInfoTime > GAME_INFO_INTERVAL)
 			{
-				_lastGameInfoTime = Time.unscaledTime;
+				_lastGameInfoTime = now;
 				SteamLobby.UpdateGameInfo();
 				ExternalLobbyMetadata.UpdateGameInfo();
 			}
 
-			// Skip other syncs if no clients connected
-			if (MultiplayerSession.ConnectedPlayers.Count == 0)
+			// Skip other syncs if no remote clients connected
+			if (!MultiplayerSession.HasRemotePlayers)
 				return;
 
 			// Grace period after world load
 			if (!_initialized)
 			{
-				_initializationTime = Time.unscaledTime;
+				_initializationTime = now;
 				_initialized = true;
 				return;
 			}
 
-			if (Time.unscaledTime - _initializationTime < INITIAL_DELAY)
+			if (now - _initializationTime < INITIAL_DELAY)
 				return;
 
 			try
@@ -364,18 +366,18 @@ namespace ONI_Together.Networking.Components
 					// Adaptive gas sync based on FPS and client count
 					_effectiveGasInterval = GAS_SYNC_INTERVAL * GetSyncMultiplier();
 
-					if (Time.unscaledTime - _lastGasSyncTime > _effectiveGasInterval)
+					if (now - _lastGasSyncTime > _effectiveGasInterval)
 					{
-						_lastGasSyncTime = Time.unscaledTime;
+						_lastGasSyncTime = now;
 						SyncGasLiquid();
 					}
 				}
 
 				// Staggered syncs - one per second (each runs every 4s but distributed)
 				// NOTE: Priorities and Disinfect removed - already synced via event-driven patches
-				if (Time.unscaledTime - _lastSyncTime > STAGGERED_SYNC_INTERVAL)
+				if (now - _lastSyncTime > STAGGERED_SYNC_INTERVAL)
 				{
-					_lastSyncTime = Time.unscaledTime;
+					_lastSyncTime = now;
 					switch (_syncCycleIndex++ % 4)
 					{
 						case 0: SyncDigging(); break;
@@ -933,7 +935,7 @@ namespace ONI_Together.Networking.Components
 			else if (fps < 45f) multiplier *= 1.5f;
 
 			// Client count factor
-			int clients = MultiplayerSession.ConnectedPlayers.Count;
+			int clients = MultiplayerSession.RemotePlayerCount;
 			if (clients > 4) multiplier *= 2f;
 			else if (clients > 2) multiplier *= 1.5f;
 

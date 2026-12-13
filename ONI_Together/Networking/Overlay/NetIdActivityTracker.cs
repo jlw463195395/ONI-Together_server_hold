@@ -1,4 +1,5 @@
 using Shared.Profiling;
+using Shared.Time;
 using System;
 using System.Collections.Generic;
 using System.Linq.Expressions;
@@ -12,7 +13,7 @@ namespace ONI_Together.Networking.Overlay
 		public struct ActivityData
 		{
 			public float bytesPerSecond;
-			public float lastActivityTime;
+			public double lastActivityTime;
 			public int totalBytes;
 		}
 
@@ -24,10 +25,10 @@ namespace ONI_Together.Networking.Overlay
 		private static readonly Dictionary<Type, Func<object, int>> _netIdGetterCache = new Dictionary<Type, Func<object, int>>();
 
 		private const float DECAY_ALPHA = 0.9f;
-		private const float ACTIVITY_TIMEOUT = 5f;
-		private const float PRUNE_TIMEOUT = 30f;
-		private const float DECAY_INTERVAL = 1f;
-		private float _lastDecayTime;
+		private const double ACTIVITY_TIMEOUT = 5.0;
+		private const double PRUNE_TIMEOUT = 30.0;
+		private const double DECAY_INTERVAL = 1.0;
+		private double _lastDecayTime;
 
 		private void Awake()
 		{
@@ -38,7 +39,7 @@ namespace ONI_Together.Networking.Overlay
 		{
 			using var _ = Profiler.Scope();
 
-			float now = Time.unscaledTime;
+			double now = MonotonicClock.Seconds;
 			if (now - _lastDecayTime < DECAY_INTERVAL)
 				return;
 			_lastDecayTime = now;
@@ -50,7 +51,7 @@ namespace ONI_Together.Networking.Overlay
 			_pruneScratch.Clear();
 			foreach (var kvp in _activities)
 			{
-				float elapsed = now - kvp.Value.lastActivityTime;
+				double elapsed = now - kvp.Value.lastActivityTime;
 				if (elapsed > PRUNE_TIMEOUT && kvp.Value.bytesPerSecond <= 0.01f)
 				{
 					_pruneScratch.Add(kvp.Key);
@@ -58,7 +59,7 @@ namespace ONI_Together.Networking.Overlay
 				else if (elapsed > ACTIVITY_TIMEOUT && kvp.Value.bytesPerSecond > 0.01f)
 				{
 					var updated = kvp.Value;
-					updated.bytesPerSecond *= Mathf.Pow(DECAY_ALPHA, elapsed);
+					updated.bytesPerSecond *= Mathf.Pow(DECAY_ALPHA, (float)elapsed);
 					if (updated.bytesPerSecond < 0.01f)
 						updated.bytesPerSecond = 0f;
 					_decayScratch.Add(new KeyValuePair<int, ActivityData>(kvp.Key, updated));
@@ -100,11 +101,11 @@ namespace ONI_Together.Networking.Overlay
 		{
 			using var _ = Profiler.Scope();
 
-			float now = Time.unscaledTime;
+			double now = MonotonicClock.Seconds;
 			if (_activities.TryGetValue(netId, out var data))
 			{
-				float dt = Mathf.Max(now - data.lastActivityTime, 0.016f);
-				float instantBps = bytes / dt;
+				double dt = Math.Max(now - data.lastActivityTime, 0.016);
+				float instantBps = (float)(bytes / dt);
 				data.bytesPerSecond = DECAY_ALPHA * data.bytesPerSecond + (1f - DECAY_ALPHA) * instantBps;
 				data.lastActivityTime = now;
 				data.totalBytes += bytes;
@@ -128,11 +129,11 @@ namespace ONI_Together.Networking.Overlay
 			return 0f;
 		}
 
-		public float GetLastActivityTime(int netId)
+		public double GetLastActivityTime(int netId)
 		{
 			if (_activities.TryGetValue(netId, out var data))
 				return data.lastActivityTime;
-			return 0f;
+			return 0.0;
 		}
 
 		public int GetTotalBytes(int netId)
@@ -209,7 +210,7 @@ namespace ONI_Together.Networking.Overlay
 			get
 			{
 				int count = 0;
-				float now = Time.unscaledTime;
+				double now = MonotonicClock.Seconds;
 				foreach (var kvp in _activities)
 				{
 					if (now - kvp.Value.lastActivityTime < ACTIVITY_TIMEOUT)

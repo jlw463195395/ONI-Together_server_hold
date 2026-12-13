@@ -53,10 +53,52 @@ namespace ONI_Together.Networking
 		//[Obsolete] 
 		[API_Method] private static bool InSession = false;
 		
-		public static bool SessionHasPlayers => InActiveSession && ConnectedPlayers.Count > 1;
+		public static bool IsDedicatedServer =>
+			IsHost && (
+				ONI_Together.ServerMode.MoonoDedicatedBridge.IsDedicatedEngine
+				|| ONI_Together.SharedUniverse.SharedUniverseSettings.IsDedicatedServer
+				|| string.Equals(Environment.GetEnvironmentVariable("ONI_TOGETHER_DEDICATED"), "1", StringComparison.Ordinal)
+			);
+
+		/// <summary>HOST: number of connected remote players (excludes internal HostUserID routing entry).</summary>
+		public static int RemotePlayerCount
+		{
+			get
+			{
+				int count = 0;
+				ulong hostId = HostUserID;
+				foreach (var kv in ConnectedPlayers)
+				{
+					if (kv.Key != hostId)
+						count++;
+				}
+				return count;
+			}
+		}
+
+		/// <summary>HOST: true when at least one remote client (Key != HostUserID) is connected.</summary>
+		public static bool HasRemotePlayers
+		{
+			get
+			{
+				ulong hostId = HostUserID;
+				foreach (var kv in ConnectedPlayers)
+				{
+					if (kv.Key != hostId)
+						return true;
+				}
+				return false;
+			}
+		}
+
+		public static bool SessionHasPlayers => InActiveSession && (IsHost ? HasRemotePlayers : ConnectedPlayers.Count > 1);
 		public static bool NotInSession => !InActiveSession;
 
-		public static int PlayerCount => IsHost ? ConnectedPlayers.Count : ConnectedPlayers.Count + 1;
+		public static int PlayerCount => Shared.Networking.SessionPlayerCounter.VisiblePlayerCount(
+			ConnectedPlayers.Count,
+			RemotePlayerCount,
+			IsHost,
+			IsDedicatedServer);
 
 		[API_Method]
 		public static bool IsHost { get; set; } //HostUserID == LocalUserID;

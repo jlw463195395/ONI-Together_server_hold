@@ -96,6 +96,9 @@ namespace ONI_Together.Networking.Packets.World
 
 			try
 			{
+				// Release any abandoned TCP pending buffer immediately when client falls back to UDP.
+				GetTcpTransferServer()?.CancelTransfer(requester);
+
 				string name = SaveHelper.WorldName;
 				byte[] data = SaveHelper.GetWorldSave(requester);
 				string fileName = name + ".sav";

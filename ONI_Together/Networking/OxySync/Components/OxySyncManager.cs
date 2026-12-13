@@ -6,10 +6,14 @@ using ONI_Together.DebugTools;
 using ONI_Together.Misc;
 using ONI_Together.Networking.Components;
 using ONI_Together.Networking.OxySync.Packets;
+using ONI_Together.Networking.Synchronization;
+using ONI_Together.SharedUniverse;
 using Shared.Helpers;
 using Shared.OxySync;
 using Shared.OxySync.Attributes;
 using Shared.Profiling;
+using Shared.Sync;
+using Shared.Time;
 using UnityEngine;
 
 namespace ONI_Together.Networking.OxySync.Components
@@ -18,8 +22,8 @@ namespace ONI_Together.Networking.OxySync.Components
     {
         public static OxySyncManager? Instance { get; private set; }
 
-        private const int WheelSize = 256;
-        private const int WheelMask = WheelSize - 1;
+        private const int WheelSize = OxySyncWheelMath.WheelSize;
+        private const int WheelMask = OxySyncWheelMath.WheelMask;
 
         private readonly List<ISyncBehaviour> _behaviours = new();
         private readonly Dictionary<ISyncBehaviour, int> _allIndex = new();
@@ -39,12 +43,13 @@ namespace ONI_Together.Networking.OxySync.Components
 
         private static readonly Dictionary<Type, bool> _fixedGroupAttrCache = new();
         private static readonly double StopwatchTicksToMs = 1000.0 / Stopwatch.Frequency;
-        private float _tickAccumulator;
-        private float _clientWorldMoveTimer;
+        private double _tickAccumulator;
+        private double _nextClientWorldMoveTime;
         private int _wheelSlot;
         private int _spawnStagger;
-        private const double NON_TRANSFORM_BUDGET_MS = 2.5;
-        private const float CLIENT_WORLD_MOVE_INTERVAL = 2.0f;
+        private const double NON_TRANSFORM_BUDGET_MS_LISTEN = 2.5;
+        private const double NON_TRANSFORM_BUDGET_MS_DEDICATED = 5.0;
+        private const double CLIENT_WORLD_MOVE_INTERVAL = 2.0;
 
         private static List<ISyncBehaviour>[] CreateWheel()
         {
@@ -265,6 +270,7 @@ namespace ONI_Together.Networking.OxySync.Components
             };
 
             NetworkBehaviour.LocalUserIdQuery = () => MultiplayerSession.LocalUserID;
+            NetworkTransform.GetCurrentRttMs = () => NetworkConfig.CurrentRttMs;
 
             NetworkBehaviour.SendTargetRpcToPlayer = (targetPlayer, netId, behaviourId, methodHash, args, sendType) =>
             {
@@ -379,12 +385,8 @@ namespace ONI_Together.Networking.OxySync.Components
 
         private void ScheduleInWheel(ISyncBehaviour behaviour, bool staggerInitial)
         {
-            float tick = GameServer.TickInterval;
-            int ticksAhead = tick > 0f ? Mathf.RoundToInt(behaviour.SyncInterval / tick) : 1;
-            if (ticksAhead < 1) ticksAhead = 1;
-            if (ticksAhead > WheelMask) ticksAhead = WheelMask;
-            int offset = staggerInitial ? ((_spawnStagger++ % ticksAhead) + 1) : ticksAhead;
-            int targetSlot = (_wheelSlot + offset) & WheelMask;
+            int ticksAhead = OxySyncWheelMath.ComputeTicksAhead(behaviour.SyncInterval, GameServer.TickInterval);
+            int targetSlot = OxySyncWheelMath.ComputeTargetSlot(_wheelSlot, ticksAhead, staggerInitial, _spawnStagger++);
             var list = _wheel[targetSlot];
             _wheelPos[behaviour] = (targetSlot, list.Count);
             list.Add(behaviour);
@@ -447,10 +449,10 @@ namespace ONI_Together.Networking.OxySync.Components
             {
                 if (MultiplayerSession.InActiveSession)
                 {
-                    _clientWorldMoveTimer += Time.unscaledDeltaTime;
-                    if (_clientWorldMoveTimer >= CLIENT_WORLD_MOVE_INTERVAL)
+                    double clientNow = MonotonicClock.Seconds;
+                    if (clientNow >= _nextClientWorldMoveTime)
                     {
-                        _clientWorldMoveTimer = 0f;
+                        _nextClientWorldMoveTime = clientNow + CLIENT_WORLD_MOVE_INTERVAL;
                         StatusItemsSyncer.CheckDuplicantWorldMoves();
                     }
                 }
@@ -459,7 +461,9 @@ namespace ONI_Together.Networking.OxySync.Components
             if (_behaviours.Count == 0) return;
 
             _tickAccumulator += Time.unscaledDeltaTime;
-            _tickAccumulator = Mathf.Min(_tickAccumulator, GameServer.TickInterval * GameServer.MaxMissedTicks);
+            double maxAccum = GameServer.TickInterval * (double)GameServer.MaxMissedTicks;
+            if (_tickAccumulator > maxAccum)
+                _tickAccumulator = maxAccum;
             if (_tickAccumulator < GameServer.TickInterval)
                 return;
             _tickAccumulator -= GameServer.TickInterval;
@@ -467,8 +471,11 @@ namespace ONI_Together.Networking.OxySync.Components
 
             long startTicks = Stopwatch.GetTimestamp();
             int totalChanges = 0;
-            float now = Time.unscaledTime;
+            double now = MonotonicClock.Seconds;
             long tickTimestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            double nonTransformBudgetMs = MultiplayerSession.IsDedicatedServer
+                ? NON_TRANSFORM_BUDGET_MS_DEDICATED
+                : NON_TRANSFORM_BUDGET_MS_LISTEN;
 
             // Pass 1: Process only NetworkTransform behaviours directly (O(dupes+critters), not O(all buildings/plants)).
             for (int i = _transformBehaviours.Count - 1; i >= 0; i--)
@@ -480,10 +487,10 @@ namespace ONI_Together.Networking.OxySync.Components
                     continue;
                 }
 
-                totalChanges += ProcessBehaviourTick(behaviour, now, tickTimestamp);
+                totalChanges += ProcessBehaviourTick(behaviour, now, tickTimestamp, isTransform: true);
             }
 
-            // Pass 2: Process only due non-transform behaviours via 256-slot time wheel under per-tick budget.
+            // Pass 2: Process only due non-transform behaviours via 1024-slot time wheel under per-tick budget.
             _wheelSlot = (_wheelSlot + 1) & WheelMask;
             var slotList = _wheel[_wheelSlot];
             int visited = 0;
@@ -501,12 +508,12 @@ namespace ONI_Together.Networking.OxySync.Components
                 }
 
                 visited++;
-                totalChanges += ProcessBehaviourTick(behaviour, now, tickTimestamp);
+                totalChanges += ProcessBehaviourTick(behaviour, now, tickTimestamp, isTransform: false);
 
                 if (_allIndex.ContainsKey(behaviour))
                     ScheduleInWheel(behaviour, staggerInitial: false);
 
-                if ((visited & 63) == 0 && (Stopwatch.GetTimestamp() - startTicks) * StopwatchTicksToMs >= NON_TRANSFORM_BUDGET_MS)
+                if ((visited & 63) == 0 && (Stopwatch.GetTimestamp() - startTicks) * StopwatchTicksToMs >= nonTransformBudgetMs)
                 {
                     int nextSlot = (_wheelSlot + 1) & WheelMask;
                     var nextList = _wheel[nextSlot];
@@ -564,9 +571,66 @@ namespace ONI_Together.Networking.OxySync.Components
             _changedByGroup.Clear();
         }
 
-        private int ProcessBehaviourTick(ISyncBehaviour behaviour, float now, long tickTimestamp)
+        private static double ResolveTransformSyncInterval(ISyncBehaviour behaviour, int resolvedWorldId)
         {
-            if (!Shared.Sync.SyncCadence.IsDue(now - behaviour.LastSyncTime, behaviour.SyncInterval, GameServer.TickInterval))
+            var category = EntitySyncCategory.Other;
+            if (behaviour is NativeSyncBehaviour native && native.Native is OxySyncEntityPositionHandler posHandler)
+                category = posHandler.SyncCategory;
+
+            EntityVisibilityTier tier = EntityVisibilityTier.ActiveViewport;
+            var ws = WorldStateSyncer.Instance;
+            if (ws != null && ws.ClientViewports.Count > 0 && behaviour.GameObject != null)
+            {
+                int cell = Grid.PosToCell(behaviour.GameObject.transform.position);
+                if (Grid.IsValidCell(cell) && ws.IsCellVisibleToAnyClientViewport(cell, 2))
+                {
+                    tier = EntityVisibilityTier.ActiveViewport;
+                }
+                else if (resolvedWorldId < 0 || WorldViewRegistry.IsWorldViewedByAnyClient(resolvedWorldId))
+                {
+                    tier = EntityVisibilityTier.SameWorldOffViewport;
+                }
+                else
+                {
+                    tier = EntityVisibilityTier.OtherActiveWorld;
+                }
+            }
+
+            bool highTick64 = MultiplayerSession.IsDedicatedServer || GameServer.EffectiveTps >= 64;
+            return EntitySyncRatePolicy.ComputeTransformInterval(category, tier, behaviour.SyncInterval, highTick64);
+        }
+
+        private int ProcessBehaviourTick(ISyncBehaviour behaviour, double now, long tickTimestamp, bool isTransform)
+        {
+            int resolvedWorldId = -1;
+            bool worldFrozen = false;
+            if (WorldTimelineService.HasAnyPausedWorld)
+            {
+                resolvedWorldId = WorldTimelineService.TryResolveGameObjectWorldId(behaviour.GameObject);
+                worldFrozen = resolvedWorldId >= 0 && WorldTimelineService.IsWorldPaused(resolvedWorldId);
+                if (worldFrozen)
+                {
+                    // Skip periodic transform and wheel sync for entities on frozen planets,
+                    // while ALWAYS flushing manualDirty != 0 non-transform edits (e.g. user side-screen changes).
+                    if (isTransform || behaviour.SyncVarDirtyBits == 0)
+                        return 0;
+                }
+            }
+
+            double effectiveInterval;
+            if (isTransform)
+            {
+                if (resolvedWorldId < 0)
+                    resolvedWorldId = behaviour.GetMyWorldId();
+                effectiveInterval = ResolveTransformSyncInterval(behaviour, resolvedWorldId);
+            }
+            else
+            {
+                effectiveInterval = behaviour.SyncInterval;
+            }
+
+            bool forceManualFlush = worldFrozen && !isTransform && behaviour.SyncVarDirtyBits != 0;
+            if (!forceManualFlush && !SyncCadence.IsDue(now - behaviour.LastSyncTime, effectiveInterval, GameServer.TickInterval))
                 return 0;
 
             behaviour.LastSyncTime = now;

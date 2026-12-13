@@ -4,23 +4,24 @@ using ONI_Together.Networking.Packets.World;
 using ONI_Together.Networking.Synchronization;
 using Shared.Profiling;
 using Shared.Sync;
+using Shared.Time;
 using System.Collections.Generic;
 using UnityEngine;
 
 [HarmonyPatch(typeof(Workable), nameof(Workable.WorkTick))]
 public static class WorkProgressPatch
 {
-	private static readonly Dictionary<int, float> nextSendTime = new Dictionary<int, float>();
+	private static readonly Dictionary<int, double> nextSendTime = new Dictionary<int, double>();
 	private static readonly List<int> pruneScratch = new List<int>();
-	private static float nextPruneTime;
-	private const float SEND_INTERVAL = 0.5f;
-	private const float PRUNE_INTERVAL = 60f;
+	private static double nextPruneTime;
+	private const double SEND_INTERVAL = 0.5;
+	private const double PRUNE_INTERVAL = 60.0;
 
 	public static void Postfix(Workable __instance)
 	{
 		using var _ = Profiler.Scope();
 
-		if (!MultiplayerSession.IsHost || !MultiplayerSession.InActiveSession || MultiplayerSession.ConnectedPlayers.Count == 0)
+		if (!MultiplayerSession.IsHost || !MultiplayerSession.InActiveSession || !MultiplayerSession.HasRemotePlayers)
 			return;
 
 		if (__instance.IsNullOrDestroyed())
@@ -28,13 +29,13 @@ public static class WorkProgressPatch
 
 		// Fast O(1) throttle check by instance ID before any component lookup, progress calc, or type string work.
 		int instanceId = __instance.GetInstanceID();
-		float now = Time.unscaledTime;
-		if (nextSendTime.TryGetValue(instanceId, out float next) && now < next)
+		double now = MonotonicClock.Seconds;
+		if (nextSendTime.TryGetValue(instanceId, out double next) && now < next)
 			return;
 
 		if (ShouldSkip(__instance))
 		{
-			nextSendTime[instanceId] = now + 5f;
+			nextSendTime[instanceId] = now + 5.0;
 			return;
 		}
 
@@ -76,12 +77,12 @@ public static class WorkProgressPatch
 		}
 	}
 
-	private static void PruneStale(float now)
+	private static void PruneStale(double now)
 	{
 		if (nextSendTime.Count < 128)
 			return;
 		pruneScratch.Clear();
-		float cutoff = now - 15f;
+		double cutoff = now - 15.0;
 		foreach (var kv in nextSendTime)
 			if (kv.Value < cutoff)
 				pruneScratch.Add(kv.Key);
@@ -95,7 +96,7 @@ public static class WorkProgressPatch
 		using var _ = Profiler.Scope();
 
 		nextSendTime.Clear();
-		nextPruneTime = 0f;
+		nextPruneTime = 0.0;
 	}
 
 	private static bool ShouldSkip(Workable workable)

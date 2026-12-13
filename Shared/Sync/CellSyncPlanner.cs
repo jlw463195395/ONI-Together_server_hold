@@ -120,6 +120,8 @@ namespace Shared.Sync
 
         public int PrimaryWorld(int chunk) => _worldA[chunk];
 
+        public int SecondaryWorld(int chunk) => _worldB[chunk];
+
         /// <summary>Cell rectangle [x0, x1) x [y0, y1) of a chunk, clipped to the grid.</summary>
         public void CellRect(int chunk, out int x0, out int y0, out int x1, out int y1)
         {

@@ -1,31 +1,26 @@
 ﻿using ONI_Together.DebugTools;
-using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
+using Shared.Time;
 using UnityEngine;
 
 namespace ONI_Together.Networking.Components
 {
 	internal class BulkPacketMonitor : MonoBehaviour
 	{
-		// Poll often enough for 100ms bulk packets while leaving pacing to PacketSender.
-		private float updateIntervalSeconds = 0.1f;
-		private float updateTimer;
+		// 64 Hz polling (every frame at 60-64 FPS) so bulk packets leave with minimal added latency;
+		// PacketSender's PacketUpdateRunner handles per-packet-type pacing.
+		private const double UpdateIntervalSeconds = 0.0156;
+		private double _nextDispatchTime;
 
 		public void LateUpdate()
 		{
 			if (!MultiplayerSession.InActiveSession)
 				return;
 
-			updateTimer += Time.unscaledDeltaTime;
-
-			if (updateTimer < updateIntervalSeconds)
-			{
+			double now = MonotonicClock.Seconds;
+			if (now < _nextDispatchTime)
 				return;
-			}
-			updateTimer -= updateIntervalSeconds;
+
+			_nextDispatchTime = now + UpdateIntervalSeconds;
 			PacketSender.DispatchPendingBulkPackets();
 		}
 	}

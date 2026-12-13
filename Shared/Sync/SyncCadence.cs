@@ -17,4 +17,31 @@ namespace Shared.Sync
             return sinceLastSend >= interval - slack;
         }
     }
+
+    /// <summary>
+    /// Pure 1024-slot timing wheel math for <c>OxySyncManager</c>, supporting 64 Hz (16 s horizon)
+    /// and 120 Hz (8.5 s horizon) without prematurely clamping or wrapping multi-second sync intervals.
+    /// </summary>
+    public static class OxySyncWheelMath
+    {
+        public const int WheelSize = 1024;
+        public const int WheelMask = WheelSize - 1;
+
+        public static int ComputeTicksAhead(float syncIntervalSeconds, float tickIntervalSeconds)
+        {
+            int ticksAhead = tickIntervalSeconds > 0f
+                ? (int)Math.Round(syncIntervalSeconds / tickIntervalSeconds, MidpointRounding.AwayFromZero)
+                : 1;
+            if (ticksAhead < 1) ticksAhead = 1;
+            if (ticksAhead > WheelMask) ticksAhead = WheelMask;
+            return ticksAhead;
+        }
+
+        public static int ComputeTargetSlot(int currentSlot, int ticksAhead, bool staggerInitial, int staggerIndex)
+        {
+            int clampedAhead = ticksAhead < 1 ? 1 : (ticksAhead > WheelMask ? WheelMask : ticksAhead);
+            int offset = staggerInitial ? (((staggerIndex & int.MaxValue) % clampedAhead) + 1) : clampedAhead;
+            return (currentSlot + offset) & WheelMask;
+        }
+    }
 }

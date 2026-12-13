@@ -225,7 +225,8 @@ namespace ONI_Together.DebugTools
                 ["time"] = GameClock.Instance != null ? Math.Round(GameClock.Instance.GetTime(), 1) : 0,
                 ["speed"] = SpeedControlScreen.Instance?.GetSpeed(),
                 ["paused"] = SpeedControlScreen.Instance?.IsPaused,
-                ["players"] = MultiplayerSession.ConnectedPlayers.Count,
+                ["players"] = MultiplayerSession.PlayerCount,
+                ["remotePlayers"] = MultiplayerSession.RemotePlayerCount,
                 ["activeWorld"] = ClusterManager.Instance?.activeWorldId,
             };
             lock (Gate)

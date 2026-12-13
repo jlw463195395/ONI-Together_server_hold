@@ -48,6 +48,25 @@ namespace ONI_Together.Networking
         public static TransportClient TransportClient { get; set; } = new LiteNetLibClient();
         public static TransportPacketSender TransportPacketSender { get; set; } = new LiteNetLibPacketSender();
 
+        private static int _currentRttMs;
+
+        /// <summary>Live client RTT in milliseconds (updated by LiteNetLibClient or queried from active client transport).</summary>
+        public static int CurrentRttMs
+        {
+            get
+            {
+                if (_currentRttMs > 0)
+                    return _currentRttMs;
+                if (MultiplayerSession.IsClient && TransportClient != null && TransportClient.IsConnected)
+                {
+                    int ping = TransportClient.GetPing();
+                    return ping > 0 ? ping : 0;
+                }
+                return 0;
+            }
+            internal set => _currentRttMs = value > 0 ? value : 0;
+        }
+
         public static bool IsCustomConfig => transport == NetworkTransport.CUSTOM;
 
         public static bool IsDirectConfig
