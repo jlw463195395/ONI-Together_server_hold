@@ -32,6 +32,7 @@ namespace ONI_Together.Networking.Packets.World
 		private static string _activeSnapshotPrimaryPlayerKey = string.Empty;
 		private static JoinReplayManager.Session _activeSnapshotReplayTemplate;
 		private static readonly List<ulong> _coalescedRequesters = new List<ulong>();
+		private static readonly List<ulong> _pendingStandardPauseRequesters = new List<ulong>();
 
 		public static bool IsSnapshotInProgress => _snapshotInProgress;
 
@@ -46,6 +47,7 @@ namespace ONI_Together.Networking.Packets.World
 			_activeSnapshotPrimaryPlayerKey = string.Empty;
 			_activeSnapshotReplayTemplate = null;
 			_coalescedRequesters.Clear();
+			_pendingStandardPauseRequesters.Clear();
 		}
 
 		public void Serialize(BinaryWriter writer)
@@ -93,6 +95,16 @@ namespace ONI_Together.Networking.Packets.World
 			// Coalesce concurrent join requests arriving while an async snapshot capture/compression is already in flight.
 			if (_snapshotInProgress)
 			{
+				// P1-9: Never coalesce a forceStandardPause fallback request onto an active hot-join snapshot!
+				// Queue it so it runs cleanly with full standard-pause barrier right after the active batch completes.
+				if (forceStandardPause && _activeSnapshotUsesHotJoin)
+				{
+					if (!_pendingStandardPauseRequesters.Contains(requester))
+						_pendingStandardPauseRequesters.Add(requester);
+					DebugConsole.Log($"[SaveFileRequest] Deferred forceStandardPause request from {requester} until active hot-join snapshot completes (queued={_pendingStandardPauseRequesters.Count}).");
+					return;
+				}
+
 				if (!_coalescedRequesters.Contains(requester))
 					_coalescedRequesters.Add(requester);
 				if (_activeSnapshotUsesHotJoin && _activeSnapshotReplayTemplate != null)
@@ -230,6 +242,32 @@ namespace ONI_Together.Networking.Packets.World
 
 			if (delivered == 0 && heldJoining)
 				ReleaseFailedJoinLock("no connected joiner received snapshot");
+
+			DrainPendingStandardPauseRequests();
+		}
+
+		private static void DrainPendingStandardPauseRequests()
+		{
+			if (_snapshotInProgress || _pendingStandardPauseRequesters.Count == 0 || !MultiplayerSession.IsHost)
+				return;
+
+			while (_pendingStandardPauseRequesters.Count > 0)
+			{
+				ulong nextRequester = _pendingStandardPauseRequesters[0];
+				_pendingStandardPauseRequesters.RemoveAt(0);
+				if (!MultiplayerSession.ConnectedPlayers.ContainsKey(nextRequester))
+					continue;
+				SendSaveFile(nextRequester, forceStandardPause: true);
+				// Any remaining entries in _pendingStandardPauseRequesters will coalesce into this standard-pause batch.
+				while (_snapshotInProgress && _pendingStandardPauseRequesters.Count > 0)
+				{
+					ulong coalesced = _pendingStandardPauseRequesters[0];
+					_pendingStandardPauseRequesters.RemoveAt(0);
+					if (MultiplayerSession.ConnectedPlayers.ContainsKey(coalesced))
+						SendSaveFile(coalesced, forceStandardPause: true);
+				}
+				break;
+			}
 		}
 
 		private static void FailSnapshotDelivery(int generation, Exception ex)
@@ -257,6 +295,8 @@ namespace ONI_Together.Networking.Packets.World
 			}
 			if (heldJoining)
 				ReleaseFailedJoinLock(ex?.Message ?? "snapshot failed");
+
+			DrainPendingStandardPauseRequests();
 		}
 
 		private static void ReleaseFailedJoinLock(string reason)
@@ -299,9 +339,37 @@ namespace ONI_Together.Networking.Packets.World
 				if (tcpServer == null || !tcpServer.TryTakePendingTransfer(requester, out fileName, out data))
 				{
 					tcpServer?.CancelTransfer(requester);
-					string name = SaveHelper.WorldName;
-					data = SaveHelper.GetWorldSave(requester);
-					fileName = name + ".sav";
+
+					// P1-9: Cached TCP snapshot expired/missing -> re-capturing a fresh save means any older
+					// JoinReplaySession for this client is from an earlier world tick! Re-anchor or cancel it
+					// cleanly BEFORE taking the fresh save so replay never duplicates/corrupts world state.
+					PlayerIdentityService.TryGetPlayerKey(requester, out string playerKey);
+					string playerName = MultiplayerSession.ConnectedPlayers.TryGetValue(requester, out var p)
+						? (p?.PlayerName ?? string.Empty)
+						: string.Empty;
+					bool hadHotJoin = JoinReplayManager.IsHotJoinActiveFor(requester, playerName);
+					if (hadHotJoin)
+					{
+						MultiplayerPauseHold.Acquire(PauseHoldReason.SnapshotCapture, $"udp fallback re-snapshot for {requester}");
+						try
+						{
+							JoinReplayManager.BeginSession(requester, playerKey, playerName);
+							string name = SaveHelper.WorldName;
+							data = SaveHelper.GetWorldSave(requester);
+							fileName = name + ".sav";
+						}
+						finally
+						{
+							MultiplayerPauseHold.Release(PauseHoldReason.SnapshotCapture, $"udp fallback re-snapshot finished for {requester}");
+						}
+					}
+					else
+					{
+						JoinReplayManager.CancelSession(requester, playerKey, playerName);
+						string name = SaveHelper.WorldName;
+						data = SaveHelper.GetWorldSave(requester);
+						fileName = name + ".sav";
+					}
 				}
 
 				DebugConsole.Log($"[SaveFileRequest] Starting UDP fallback transfer for '{fileName}' to {requester}");

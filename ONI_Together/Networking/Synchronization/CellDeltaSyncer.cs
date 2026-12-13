@@ -86,7 +86,7 @@ namespace ONI_Together.Networking.Synchronization
             public double CapturedAt;
         }
 
-        private const int MaxTransferBaselines = 4;
+        private const int MaxTransferBaselines = 16;
         private static readonly List<TransferBaseline> Baselines = new List<TransferBaseline>(MaxTransferBaselines);
         private static long _errors;
         private static string _lastError = "";

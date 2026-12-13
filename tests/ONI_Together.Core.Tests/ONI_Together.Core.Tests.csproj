@@ -13,6 +13,8 @@
     <Compile Include="../../Shared/Networking/RecentPlacementTracker.cs" Link="Production/RecentPlacementTracker.cs" />
     <Compile Include="../../Shared/Networking/HostAddressDetector.cs" Link="Production/HostAddressDetector.cs" />
     <Compile Include="../../Shared/Networking/EndpointListParser.cs" Link="Production/EndpointListParser.cs" />
+    <Compile Include="../../Shared/Networking/ReceiveContext.cs" Link="Production/ReceiveContext.cs" />
+    <Compile Include="../../Shared/Networking/TcpTransferPacer.cs" Link="Production/TcpTransferPacer.cs" />
     <Compile Include="../../Shared/Networking/SessionPlayerCounter.cs" Link="Production/SessionPlayerCounter.cs" />
     <Compile Include="../../Shared/Time/MonotonicClock.cs" Link="Production/MonotonicClock.cs" />
     <Compile Include="../../ONI_Together/ServerMode/MoonoDedicatedBridge.cs" Link="Production/MoonoDedicatedBridge.cs" />
@@ -23,11 +25,14 @@
     <Compile Include="../../Shared/ServerMode/SpeedGovernanceModel.cs" Link="Production/SpeedGovernanceModel.cs" />
     <Compile Include="../../Shared/ServerMode/JoinReplayBuffer.cs" Link="Production/JoinReplayBuffer.cs" />
     <Compile Include="../../Shared/ServerMode/DedicatedCommandParser.cs" Link="Production/DedicatedCommandParser.cs" />
+    <Compile Include="../../Shared/ServerMode/WorkshopModSyncRules.cs" Link="Production/WorkshopModSyncRules.cs" />
     <Compile Include="../../Shared/Diagnostics/EntityRecord.cs" Link="Production/EntityRecord.cs" />
     <Compile Include="../../Shared/Diagnostics/EntityDiff.cs" Link="Production/EntityDiff.cs" />
     <Compile Include="../../Shared/Diagnostics/EntityOrigin.cs" Link="Production/EntityOrigin.cs" />
     <Compile Include="../../Shared/Sync/CellGatedQueue.cs" Link="Production/CellGatedQueue.cs" />
     <Compile Include="../../Shared/Sync/EntityDigest.cs" Link="Production/EntityDigest.cs" />
+    <Compile Include="../../Shared/Sync/EntityReconcileKey.cs" Link="Production/EntityReconcileKey.cs" />
+    <Compile Include="../../Shared/Sync/CellSyncSanitizer.cs" Link="Production/CellSyncSanitizer.cs" />
     <Compile Include="../../Shared/Sync/PlantBranchSlots.cs" Link="Production/PlantBranchSlots.cs" />
     <Compile Include="../../Shared/Sync/TrafficCounters.cs" Link="Production/TrafficCounters.cs" />
     <Compile Include="../../Shared/Sync/CellDigest.cs" Link="Production/CellDigest.cs" />

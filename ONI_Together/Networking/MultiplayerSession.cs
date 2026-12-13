@@ -102,6 +102,23 @@ namespace ONI_Together.Networking
 		[API_Method]
 		public static bool IsClient => InActiveSession && !IsHost;
 
+		/// <summary>
+		/// P0-6: True throughout the entire client lifecycle — including <c>SaveLoader.Load</c>,
+		/// <c>Game.OnSpawn</c>, and the async UDP/Steam reconnect window before <c>ClientState.InGame</c> —
+		/// so client Sim guards and snapshot hooks are never bypassed during save load or reconnect.
+		/// Never true for hosts or singleplayer loads.
+		/// </summary>
+		public static bool IsClientOrLoadingMultiplayer =>
+			!IsHost && (
+				IsClient
+				|| SaveHelper.IsLoadingMultiplayerSave
+				|| GameClient.HasCachedConnection()
+				|| GameClient.State == ClientState.LoadingWorld
+				|| GameClient.State == ClientState.Connecting
+				|| GameClient.State == ClientState.Connected
+				|| GameClient.IsWaitingForHostReload
+			);
+
 		public static bool IsHostInSession => IsHost && InActiveSession;
 
 		public static readonly Dictionary<ulong, PlayerCursor> PlayerCursors = new Dictionary<ulong, PlayerCursor>();
@@ -146,6 +163,7 @@ namespace ONI_Together.Networking
 			SaveFileTransferManager.Clear();
 			ONI_Together.Networking.Packets.World.SaveFileRequestPacket.ResetOnSessionClear();
 			ONI_Together.ServerMode.JoinReplayManager.ClearAll();
+			ONI_Together.ServerMode.DedicatedCommandHandler.ClearPendingKicks();
 			ONI_Together.Networking.OxySync.Components.GameSpeedSyncer.ResetGovernance();
 			GameServerHardSync.Reset();
 			ONI_Together.Networking.Packets.World.SyncProgressPacket.Clear();

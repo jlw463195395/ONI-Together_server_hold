@@ -12,7 +12,7 @@ namespace ONI_Together.Patches.World
 	/// </summary>
 	internal static class ClientSimGuardPatches
 	{
-		private static bool IsClientInSession() => MultiplayerSession.InActiveSession && MultiplayerSession.IsClient;
+		private static bool IsClientInSession() => MultiplayerSession.IsClientOrLoadingMultiplayer;
 
 		// --- State-machine Update callbacks that mutate world cells/storages even when synced ---
 
@@ -409,6 +409,75 @@ namespace ONI_Together.Patches.World
 		internal static class LogicBroadcastReceiver_SyncWithBroadcast_ClientPatch
 		{
 			private static bool Prefix() => !IsClientInSession();
+		}
+	}
+
+	/// <summary>
+	/// P0-6: Post-connect defensive sweep invoked when <see cref="GameClient"/> transitions to <c>InGame</c>.
+	/// Zeroes out any C++ Sim consumer/emitter handles (including Geysers) and disables local Auto-Sweeper
+	/// fetch drivers that could have registered prior to or during reconnect.
+	/// </summary>
+	internal static class ClientSimGuardSweep
+	{
+		internal static void ApplyOnClientInGame()
+		{
+			if (MultiplayerSession.IsHost || !MultiplayerSession.IsClient)
+				return;
+
+			int consumers = 0;
+			int emitters = 0;
+			int buildingEmitters = 0;
+			int arms = 0;
+
+			try
+			{
+				foreach (var ec in UnityEngine.Object.FindObjectsByType<ElementConsumer>(FindObjectsSortMode.None))
+				{
+					if (ec == null || !Sim.IsValidHandle(ec.simHandle))
+						continue;
+					int sampleCell = Grid.PosToCell(ec.transform.GetPosition() + ec.sampleCellOffset);
+					SimMessages.SetElementConsumerData(ec.simHandle, sampleCell, 0f);
+					consumers++;
+				}
+
+				foreach (var em in UnityEngine.Object.FindObjectsByType<ElementEmitter>(FindObjectsSortMode.None))
+				{
+					if (em == null || !Sim.IsValidHandle(em.simHandle))
+						continue;
+					int cell = Grid.OffsetCell(
+						Grid.PosToCell(em.transform.GetPosition()),
+						(int)em.outputElement.outputElementOffset.x,
+						(int)em.outputElement.outputElementOffset.y);
+					SimMessages.ModifyElementEmitter(em.simHandle, cell, em.emitRange, SimHashes.Vacuum, 0f, 0f, 0f, 0f, byte.MaxValue, 0);
+					emitters++;
+				}
+
+				foreach (var bem in UnityEngine.Object.FindObjectsByType<BuildingElementEmitter>(FindObjectsSortMode.None))
+				{
+					if (bem == null || !Sim.IsValidHandle(bem.simHandle))
+						continue;
+					SimMessages.ModifyElementEmitter(bem.simHandle, 0, 0, SimHashes.Vacuum, 0f, 0f, 0f, 0f, byte.MaxValue, 0);
+					buildingEmitters++;
+				}
+
+				foreach (var arm in UnityEngine.Object.FindObjectsByType<SolidTransferArm>(FindObjectsSortMode.None))
+				{
+					if (arm == null)
+						continue;
+					if (arm.TryGetComponent<ChoreDriver>(out var driver) && driver != null)
+						driver.enabled = false;
+					if (arm.TryGetComponent<ChoreConsumer>(out var consumer) && consumer != null)
+						consumer.enabled = false;
+					arms++;
+				}
+
+				ONI_Together.DebugTools.DebugConsole.Log(
+					$"[ClientSimGuardSweep] Applied on client InGame: consumers={consumers}, emitters(incl.geysers)={emitters}, buildingEmitters={buildingEmitters}, transferArms={arms}");
+			}
+			catch (Exception ex)
+			{
+				ONI_Together.DebugTools.DebugConsole.LogWarning($"[ClientSimGuardSweep] Sweep error: {ex.Message}");
+			}
 		}
 	}
 }

@@ -128,13 +128,13 @@ namespace ONI_Together.UI
 		{
 			InitScreen();
 			//bool show = ((Boxed<bool>)data).value;
-			Instance.Show(MultiplayerSession.InActiveSession);
+			Instance?.Show(MultiplayerSession.InActiveSession);
 		}
 
 		static void ShowOnNewSession(object _)
 		{
 			InitScreen();
-			Instance.Show(MultiplayerSession.InActiveSession);
+			Instance?.Show(MultiplayerSession.InActiveSession);
 		}
 		static void HideOnDisconnect(object _)
 		{
@@ -460,6 +460,11 @@ namespace ONI_Together.UI
 
 			if (MsgInput.isEditing)
 			{
+				if (KInputManagerPatch.IsImeCompositionRecent())
+				{
+					e.Consumed = true;
+					return;
+				}
 				if (e.TryConsume(Action.Escape))
 					MsgInput.ExternalStopEditing();
 				else
@@ -473,6 +478,7 @@ namespace ONI_Together.UI
 			// Do not hijack Enter/Escape while the player is typing in another rename/input box
 			// (EditableTitleBar, schedule title, search filter, IME confirmation, etc.).
 			bool externalInputActive = Utils.IsAnyTextInputFocused(gameObject)
+				|| KInputManagerPatch.IsImeCompositionRecent()
 				|| (CameraController.Instance != null && CameraController.Instance.DisableUserCameraControl)
 				|| (Time.unscaledTime - _lastExternalInputTime) < ExternalInputSubmitCooldownSec;
 			if (externalInputActive)
@@ -483,7 +489,7 @@ namespace ONI_Together.UI
 				MsgInput.ExternalStartEditing();
 			}
 		}
-		public static bool ChatActive => Instance.gameObject.activeSelf;
+		public static bool ChatActive => Instance != null && Instance.gameObject != null && Instance.gameObject.activeSelf;
 
 		internal static void AddLinkToChatInput(string linkText)
 		{

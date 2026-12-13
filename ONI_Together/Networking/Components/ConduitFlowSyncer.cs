@@ -123,13 +123,15 @@ namespace ONI_Together.Networking.Components
 			}
 		}
 
-		/// <summary>Hot-join / targeted resync helper: clears this client's conduit shadow and forces immediate next-tick push.</summary>
+		/// <summary>Hot-join / targeted resync / first-join helper: clears this client's conduit shadow and forces immediate next-tick push.</summary>
 		public static void ForceRefreshForPlayer(ulong playerId)
 		{
 			var inst = Instance;
 			if (inst == null || !MultiplayerSession.IsHost)
 				return;
 			inst._clientShadows.Remove(playerId);
+			inst._initialized = true;
+			inst._initializationTime = MonotonicClock.Seconds - INITIAL_DELAY;
 			inst._lastSyncTime = 0.0;
 		}
 
@@ -227,16 +229,16 @@ namespace ONI_Together.Networking.Components
 			if (!MultiplayerSession.InActiveSession || !MultiplayerSession.IsHost)
 				return;
 
-			if (!MultiplayerSession.HasRemotePlayers)
-				return;
-
 			double now = MonotonicClock.Seconds;
+			// P1-8: Anchor post-load grace period at host world start, not when the first player connects.
 			if (!_initialized)
 			{
 				_initializationTime = now;
 				_initialized = true;
-				return;
 			}
+
+			if (!MultiplayerSession.HasRemotePlayers)
+				return;
 
 			if (now - _initializationTime < INITIAL_DELAY)
 				return;

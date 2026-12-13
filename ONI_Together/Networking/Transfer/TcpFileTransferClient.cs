@@ -17,6 +17,8 @@ namespace ONI_Together.Networking.Transfer
 		private const int MaxFileBytes = 256 * 1024 * 1024;
 		/// <summary>Fast connect timeout (3.0s) so NAT/firewall-blocked TCP ports fall back to UDP immediately.</summary>
 		public const int ConnectTimeoutMs = 3000;
+		/// <summary>Tight header read timeout (5.0s) so mismatched/silent services on the port fail fast to UDP fallback.</summary>
+		public const int HeaderReadTimeoutMs = 5000;
 
 		public static void Download(string hostIp, int tcpPort, ulong clientId, string token, System.Action<string, byte[]> onComplete, System.Action<string> onError)
 		{
@@ -55,8 +57,8 @@ namespace ONI_Together.Networking.Transfer
 					client.EndConnect(ar);
 
 					NetworkStream stream = client.GetStream();
-					stream.ReadTimeout = timeoutSeconds * 1000;
-					stream.WriteTimeout = timeoutSeconds * 1000;
+					stream.ReadTimeout = HeaderReadTimeoutMs;
+					stream.WriteTimeout = HeaderReadTimeoutMs;
 
 					byte[] idBytes = BitConverter.GetBytes(clientId);
 					stream.Write(idBytes, 0, 8);
@@ -77,6 +79,10 @@ namespace ONI_Together.Networking.Transfer
 					int fileSize = BitConverter.ToInt32(fileSizeBuf, 0);
 					if (fileSize <= 0 || fileSize > MaxFileBytes)
 						throw new IOException($"Invalid TCP transfer file size: {fileSize}");
+
+					// Valid header received — raise read timeout for full (possibly paced) save payload transfer.
+					stream.ReadTimeout = timeoutSeconds * 1000;
+					stream.WriteTimeout = timeoutSeconds * 1000;
 
 					DebugConsole.Log($"[TcpFileTransfer] Downloading '{fileName}' ({fileSize} bytes)");
 

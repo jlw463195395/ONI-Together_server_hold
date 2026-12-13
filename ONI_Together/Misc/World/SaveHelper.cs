@@ -247,8 +247,9 @@ public static class SaveHelper
 		var mng = Global.Instance.modManager;
 		foreach (var mod in Global.Instance.modManager.mods)
 		{
-			if (mod.label.distribution_platform != KMod.Label.DistributionPlatform.Steam
-			|| !ulong.TryParse(mod.label.id, out var localId))
+			bool isSteamOrLocal = mod.label.distribution_platform == KMod.Label.DistributionPlatform.Steam
+				|| mod.label.distribution_platform == KMod.Label.DistributionPlatform.Local;
+			if (!Shared.ServerMode.WorkshopModSyncRules.TryExtractWorkshopId(isSteamOrLocal, mod.label.id, out var localId))
 				continue;
 			if (notDisabled.Contains(localId))
 				mod.SetEnabledForActiveDlc(false);
@@ -294,40 +295,38 @@ public static class SaveHelper
 	{
 		using var _ = Profiler.Scope();
 
-		//response = null;
-		//return true;
 		sb.Clear();
 
-		HashSet<ulong> modsToBeActive = steamMods.ToHashSet();
-		HashSet<ulong> currentlyActiveSteamMods = [];
-		toEnable = [];
-		toDisable = [];
-		int diffCount = 0;
-
-
-		foreach (var mod in Global.Instance.modManager.mods)
+		var mods = Global.Instance.modManager.mods;
+		var localSnapshots = new List<Shared.ServerMode.ModEntrySnapshot>(mods.Count);
+		var titlesById = new Dictionary<ulong, string>();
+		foreach (var mod in mods)
 		{
-			if (mod.label.distribution_platform != KMod.Label.DistributionPlatform.Steam
-			|| !ulong.TryParse(mod.label.id, out var localId))
-				continue;
-
-			bool isCurrentlyActive = mod.IsEnabledForActiveDlc();
-			if (modsToBeActive.Contains(localId) != isCurrentlyActive)
-			{
-				diffCount++;
-				DebugConsole.Log("mod " + mod.title + " is different from host, it should be: " + (isCurrentlyActive ? "disabled" : "enabled"));
-
-				if (isCurrentlyActive)
-					toDisable.Add(localId);
-				else
-					toEnable.Add(localId);
-			}
-			modsToBeActive.Remove(localId);
+			bool isSteamOrLocal = mod.label.distribution_platform == KMod.Label.DistributionPlatform.Steam
+				|| mod.label.distribution_platform == KMod.Label.DistributionPlatform.Local;
+			localSnapshots.Add(new Shared.ServerMode.ModEntrySnapshot(isSteamOrLocal, mod.label.id, mod.IsEnabledForActiveDlc()));
+			if (Shared.ServerMode.WorkshopModSyncRules.TryExtractWorkshopId(isSteamOrLocal, mod.label.id, out var localId) && !titlesById.ContainsKey(localId))
+				titlesById[localId] = mod.title;
 		}
-		missingMods = [.. modsToBeActive];
 
+		bool synced = Shared.ServerMode.WorkshopModSyncRules.EvaluateModListSync(
+			steamMods,
+			localSnapshots,
+			out toEnable,
+			out toDisable,
+			out missingMods);
 
-		return diffCount == 0;
+		if (!synced)
+		{
+			foreach (ulong id in toEnable)
+				DebugConsole.Log($"mod {(titlesById.TryGetValue(id, out var t) ? t : id.ToString())} is different from host, it should be: enabled");
+			foreach (ulong id in toDisable)
+				DebugConsole.Log($"mod {(titlesById.TryGetValue(id, out var t) ? t : id.ToString())} is different from host, it should be: disabled");
+			foreach (ulong id in missingMods)
+				DebugConsole.Log($"mod {id} is missing locally compared to host");
+		}
+
+		return synced;
 	}
 
 

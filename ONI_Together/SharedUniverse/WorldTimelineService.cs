@@ -61,6 +61,10 @@ namespace ONI_Together.SharedUniverse
 
 		public static bool IsPerWorldPauseActive => _featureActive && MultiplayerSession.InActiveSession;
 
+		public static bool IsManualGlobalPauseByOp => _manualGlobalPauseByOp;
+
+		public static int ClaimedHomeCount => SharedUniverseState.Instance?.Model.Claims.GetClaims().Count ?? 0;
+
 		public static bool IsHotReloadTransition => _isHotReloadTransition;
 
 		public static int CurrentTargetFrameRate => _currentTargetFrameRate;
@@ -927,6 +931,12 @@ namespace ONI_Together.SharedUniverse
 				return false;
 			}
 
+			// P0-3 (a): In a 0-claimed-home universe (before any player has claimed a planet), allow Space to pass
+			// through to GameSpeedSyncer so players on a dedicated server are not deadlocked by per-world pause
+			// (listen servers and OP-paused dedicated servers still enforce global pause authority in CmdSetSpeed).
+			if (ClaimedHomeCount == 0)
+				return false;
+
 			// If the entire server is currently globally paused (e.g. startup/load or manual global pause)
 			// and NOT auto-paused solely because all worlds are paused, let Host unpause global first;
 			// clients see a toast instead of accidentally unpausing a Host manual global pause.
@@ -1298,7 +1308,7 @@ namespace ONI_Together.SharedUniverse
 				}
 				finally { SpeedControlScreen_SendSpeedPacketPatch.IsSyncing = false; }
 				ApplyDedicatedFrameRate(DedicatedServerConfig.Current.ActiveFrameRate, wakeSleep: true);
-				GameSpeedSyncer.ReevaluateDedicatedSpeed();
+				GameSpeedSyncer.ReevaluateDedicatedSpeed(forceBroadcast: true);
 			}
 		}
 
@@ -1444,7 +1454,7 @@ namespace ONI_Together.SharedUniverse
 
 				ApplyDedicatedFrameRate(decision.TargetFrameRate, decision.ShouldWakeFrameSleep);
 				if (dedicated)
-					GameSpeedSyncer.ReevaluateDedicatedSpeed();
+					GameSpeedSyncer.ReevaluateDedicatedSpeed(forceBroadcast: true);
 				else
 					GameSpeedSyncer.Instance?.RequestSetSpeed(speed.GetSpeed());
 

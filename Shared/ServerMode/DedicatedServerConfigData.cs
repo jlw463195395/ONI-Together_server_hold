@@ -29,6 +29,7 @@ namespace Shared.ServerMode
         public const int DefaultBackupIntervalMinutes = 30;
         public const int DefaultBackupKeepCount = 24;
         public const int DefaultBandwidthCapBytesPerSecTotal = 500 * 1024;
+        public const int DefaultTcpTransferMaxBytesPerSecond = 384 * 1024;
         public const int DefaultLoadingClientTimeoutSeconds = 75;
 
         public string SavePath { get; set; } = string.Empty;
@@ -50,6 +51,7 @@ namespace Shared.ServerMode
         public int BackupIntervalMinutes { get; set; } = DefaultBackupIntervalMinutes;
         public int BackupKeepCount { get; set; } = DefaultBackupKeepCount;
         public int BandwidthCapBytesPerSecTotal { get; set; } = DefaultBandwidthCapBytesPerSecTotal;
+        public int TcpTransferMaxBytesPerSecond { get; set; } = DefaultTcpTransferMaxBytesPerSecond;
         public int LoadingClientTimeoutSeconds { get; set; } = DefaultLoadingClientTimeoutSeconds;
         public string ExternalAddress { get; set; } = string.Empty;
         public bool EnableHeadlessPatches { get; set; } = true;
@@ -133,6 +135,14 @@ namespace Shared.ServerMode
                 BandwidthCapBytesPerSecTotal = 32 * 1024;
             else if (BandwidthCapBytesPerSecTotal > 16 * 1024 * 1024)
                 BandwidthCapBytesPerSecTotal = 16 * 1024 * 1024;
+
+            // 0 means unlimited (for LAN when explicitly configured); negative falls back to default 384 KiB/s.
+            if (TcpTransferMaxBytesPerSecond < 0)
+                TcpTransferMaxBytesPerSecond = DefaultTcpTransferMaxBytesPerSecond;
+            else if (TcpTransferMaxBytesPerSecond > 0 && TcpTransferMaxBytesPerSecond < 32 * 1024)
+                TcpTransferMaxBytesPerSecond = 32 * 1024;
+            else if (TcpTransferMaxBytesPerSecond > 64 * 1024 * 1024)
+                TcpTransferMaxBytesPerSecond = 64 * 1024 * 1024;
 
             if (LoadingClientTimeoutSeconds < 15)
                 LoadingClientTimeoutSeconds = 15;

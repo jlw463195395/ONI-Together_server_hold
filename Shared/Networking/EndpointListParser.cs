@@ -251,5 +251,30 @@ namespace Shared.Networking
 
             return true;
         }
+
+        /// <summary>
+        /// P1-11: Preserves the full configured multi-endpoint spec (LAN + Tailscale + Public IP) across
+        /// scene reloads and reconnects instead of letting a single winning IP overwrite it.
+        /// </summary>
+        public static void ResolveReconnectTarget(
+            string? configuredEndpointSpec,
+            int configuredDefaultPort,
+            string? fallbackHost,
+            int fallbackPort,
+            out string endpointSpec,
+            out int defaultPort)
+        {
+            if (!string.IsNullOrWhiteSpace(configuredEndpointSpec))
+            {
+                endpointSpec = configuredEndpointSpec!.Trim();
+                defaultPort = configuredDefaultPort > 0 && configuredDefaultPort <= ushort.MaxValue
+                    ? configuredDefaultPort
+                    : (fallbackPort > 0 && fallbackPort <= ushort.MaxValue ? fallbackPort : DefaultPort);
+                return;
+            }
+
+            endpointSpec = fallbackHost?.Trim() ?? string.Empty;
+            defaultPort = fallbackPort > 0 && fallbackPort <= ushort.MaxValue ? fallbackPort : DefaultPort;
+        }
     }
 }

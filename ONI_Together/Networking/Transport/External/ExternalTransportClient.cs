@@ -266,6 +266,10 @@ namespace ONI_Together.Networking.Transport.External
                     DebugConsole.LogError(
                         $"[Transport-API] '{_provider.Id}' failed to dispatch packet from {senderId}: {ex}");
                 }
+                finally
+                {
+                    ONI_Together.DebugTools.NetStats.ClearReceiveContext();
+                }
             }
         }
 

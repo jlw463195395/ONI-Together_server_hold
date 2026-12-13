@@ -57,8 +57,10 @@ internal static class DedicatedServerCoreTests
         model.MarkPlayerReconnected(new[] { 0 });
         AssertTrue(DedicatedTimelinePolicy.IsAllFrozen(model, discovered, claimedHomes, null, hasFlyingRocketInterior: false, isDedicatedServer: true, onlineRemotePlayerCount: 1));
 
-        // Flying rocket interior keeps dedicated server awake even when all claimed homes are paused!
-        AssertFalse(DedicatedTimelinePolicy.IsAllFrozen(model, discovered, claimedHomes, null, hasFlyingRocketInterior: true, isDedicatedServer: true, onlineRemotePlayerCount: 0));
+        // P1-1: Empty 0-player dedicated server MUST sleep even with a flying rocket interior;
+        // once >= 1 player is online, the flying rocket keeps the server awake even when all claimed homes are paused!
+        AssertTrue(DedicatedTimelinePolicy.IsAllFrozen(model, discovered, claimedHomes, null, hasFlyingRocketInterior: true, isDedicatedServer: true, onlineRemotePlayerCount: 0));
+        AssertFalse(DedicatedTimelinePolicy.IsAllFrozen(model, discovered, claimedHomes, null, hasFlyingRocketInterior: true, isDedicatedServer: true, onlineRemotePlayerCount: 1));
 
         // Player 1 presses Space on home 0 -> unfreezes w0 -> server wakes up (and unclaimed shared worlds run too!)
         AssertTrue(model.ResumeWorld(0, WorldPauseReason.Player | WorldPauseReason.Offline | WorldPauseReason.Host, 120.0, out _));

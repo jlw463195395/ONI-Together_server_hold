@@ -149,14 +149,14 @@ namespace ONI_Together.Networking.Packets.Tools.Build
 
             var rocketSite = ONI_Together.Rockets.RocketAssemblySync.SiteOf(existing); // deleted below, but alive this frame
 
-            bool deferUntilOldUtilityDestroyed = false;
-            BuildingComplete replacedUtilityComplete = null;
+            BuildingComplete existingComplete = null;
+            bool shouldUseDeferredReplacement = false;
 
             if (existing != null)
             {
                 // If the exact completed building (same prefab, orientation, primary material, and facade) is already present,
                 // just ensure utility connections match without destroying and recreating it.
-                if (existing.TryGetComponent<BuildingComplete>(out var existingComplete) &&
+                if (existing.TryGetComponent<BuildingComplete>(out existingComplete) &&
                     existing.TryGetComponent<KPrefabID>(out var existingKpid) &&
                     existingKpid.PrefabTag.Name == PrefabID &&
                     existingComplete.Orientation == Orientation)
@@ -190,23 +190,16 @@ namespace ONI_Together.Networking.Packets.Tools.Build
                 // SeaLettuce under a ladder), and deleting it left the site next to the finished ladder.
                 if (existing.GetComponent<Building>() != null)
                 {
-                    // When replacing an existing completed wire/conduit (e.g. Wire -> HighWattageWire),
-                    // DeleteObject() cleans up the utility network entry on destroy. Mirror ONI's
-                    // Constructable.OnCompleteWork by deferring def.Build until BuildingComplete's
-                    // destroy event (-21016276) so UtilityNetworkManager never logs a stomp warning.
-                    if (existingComplete != null && existing.GetComponent<IHaveUtilityNetworkMgr>() != null)
+                    if (existingComplete != null &&
+                        (existing.GetComponent<SimCellOccupier>() != null || existing.GetComponent<IHaveUtilityNetworkMgr>() != null))
                     {
-                        if (existing.TryGetComponent<Conduit>(out var oldConduit))
-                            oldConduit.GetFlowManager()?.MarkForReplacement(Cell);
-                        if (existing.TryGetComponent<KAnimGraphTileVisualizer>(out var oldVis))
-                            oldVis.skipCleanup = true;
-                        replacedUtilityComplete = existingComplete;
-                        deferUntilOldUtilityDestroyed = true;
+                        shouldUseDeferredReplacement = true;
                     }
                     else
                     {
                         existing.DeleteObject();
-                        Grid.Objects[Cell, layerIndex] = null;
+                        if (Grid.Objects[Cell, layerIndex] == existing)
+                            Grid.Objects[Cell, layerIndex] = null;
                     }
                 }
                 else existing = null;
@@ -221,24 +214,98 @@ namespace ONI_Together.Networking.Packets.Tools.Build
                 : def.Temperature;
             string safeFacade = string.IsNullOrEmpty(FacadeID) ? "DEFAULT_FACADE" : FacadeID;
 
-            if (deferUntilOldUtilityDestroyed && replacedUtilityComplete != null)
+            if (shouldUseDeferredReplacement && existing != null && existingComplete != null)
             {
                 int targetCell = Cell;
                 Orientation targetOrientation = Orientation;
                 UtilityConnections targetFlags = UtilityConnectionFlags;
                 string targetPrefabId = PrefabID;
-                replacedUtilityComplete.Subscribe(-21016276, _ =>
+                if (TryReplaceExistingBuilding(existing, existingComplete, def, targetCell, layerIndex, () =>
                 {
                     if (!ONI_Together.Misc.Utils.IsInGame() || !Grid.IsValidCell(targetCell))
                         return;
                     BuildFinalizedObject(def, targetCell, targetOrientation, tags, safeTemp, safeFacade, rocketSite, targetFlags, targetPrefabId);
-                });
-                replacedUtilityComplete.gameObject.DeleteObject();
-                Grid.Objects[Cell, layerIndex] = null;
-                return;
+                }))
+                {
+                    return;
+                }
             }
 
             BuildFinalizedObject(def, Cell, Orientation, tags, safeTemp, safeFacade, rocketSite, UtilityConnectionFlags, PrefabID);
+        }
+
+        /// <summary>
+        /// Mirrors ONI's <c>Constructable.OnCompleteWork</c> replacement lifecycle for completed buildings with a
+        /// <see cref="SimCellOccupier"/> (solid/mesh/airflow tiles, doors, joint plates) or <see cref="IHaveUtilityNetworkMgr"/>
+        /// (wires, conduits, logic wires):
+        /// 1) Fires replacement event <c>1606648047</c> so <see cref="BuildingComplete.replacingTileLayer"/> is set and
+        ///    <c>OnCleanUp</c> never clears <c>Grid.Foundation</c> or unmarks the newly built tile.
+        /// 2) Calls <see cref="SimCellOccupier.DestroySelf"/> (setting <c>callDestroy = false</c>) and defers
+        ///    <paramref name="buildAction"/> until the old tile's Sim Vacuum callback completes (preventing end-of-frame
+        ///    <c>OnCleanUp</c> from enqueuing Vacuum AFTER the new tile's <c>ReplaceAndDisplaceElement</c> and triggering
+        ///    <c>OnSolidElementChanged</c> self-destruction).
+        /// </summary>
+        internal static bool TryReplaceExistingBuilding(
+            GameObject existing,
+            BuildingComplete existingComplete,
+            BuildingDef newDef,
+            int cell,
+            int layerIndex,
+            System.Action buildAction)
+        {
+            if (existing == null || existingComplete == null || newDef == null || buildAction == null)
+                return false;
+
+            bool hasOccupier = existing.TryGetComponent<SimCellOccupier>(out var oldOcc) && oldOcc != null;
+            bool hasUtility = existing.GetComponent<IHaveUtilityNetworkMgr>() != null;
+            if (!hasOccupier && !hasUtility)
+                return false;
+
+            if (existing.TryGetComponent<Conduit>(out var oldConduit) && oldConduit != null)
+                oldConduit.GetFlowManager()?.MarkForReplacement(cell);
+
+            if (existing.TryGetComponent<KAnimGraphTileVisualizer>(out var oldVis) && oldVis != null)
+                oldVis.skipCleanup = true;
+
+            // Notify BuildingComplete.OnObjectReplaced (1606648047) BEFORE DestroySelf / DeleteObject so
+            // replacingTileLayer is set even when DestroySelf invokes its callback synchronously (e.g. MeshTile).
+            var replaceParams = new Constructable.ReplaceCallbackParameters
+            {
+                TileLayer = newDef.TileLayer,
+                Worker = null,
+            };
+            var boxed = Boxed<Constructable.ReplaceCallbackParameters>.Get(replaceParams);
+            try
+            {
+                existing.Trigger(1606648047, (object)boxed);
+            }
+            finally
+            {
+                Boxed<Constructable.ReplaceCallbackParameters>.Release(boxed);
+            }
+
+            if (Grid.IsValidCell(cell) && Grid.Objects[cell, layerIndex] == existing)
+                Grid.Objects[cell, layerIndex] = null;
+
+            bool invoked = false;
+            System.Action runOnce = () =>
+            {
+                if (invoked)
+                    return;
+                invoked = true;
+                buildAction();
+            };
+
+            if (hasOccupier)
+            {
+                oldOcc.DestroySelf(runOnce);
+                existing.DeleteObject();
+                return true;
+            }
+
+            existingComplete.Subscribe(-21016276, _ => runOnce());
+            existing.DeleteObject();
+            return true;
         }
 
         private void BuildFinalizedObject(

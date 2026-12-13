@@ -24,6 +24,8 @@ namespace ONI_Together.ServerMode
 		// The screen the hold's state belongs to; a new world brings a new screen and a fresh counter.
 		private static SpeedControlScreen _screen;
 		private static bool _stackedTransientPauseOnDedicated;
+		private static bool _wasRunningBeforeSnapshotCapture;
+		private static bool _snapshotSkippedExtraPause;
 
 		public static bool ResumeWhenAllReady => Configuration.Instance?.Host?.Server?.ResumeWhenAllReady ?? false;
 
@@ -67,6 +69,8 @@ namespace ONI_Together.ServerMode
 
 			Hold.Reset();
 			_stackedTransientPauseOnDedicated = false;
+			_wasRunningBeforeSnapshotCapture = false;
+			_snapshotSkippedExtraPause = false;
 			if (IsDedicatedPerWorldPauseActive)
 			{
 				// WorldTimelineService owns idle/all-frozen global pause on Dedicated Server + Per-World Pause;
@@ -85,6 +89,17 @@ namespace ONI_Together.ServerMode
 		{
 			if (!TryGetHostScreen(out var screen))
 				return;
+
+			bool acquiringSnapshotCapture = (reason & PauseHoldReason.SnapshotCapture) != PauseHoldReason.None
+				&& (Hold.Reasons & PauseHoldReason.SnapshotCapture) == PauseHoldReason.None;
+			if (acquiringSnapshotCapture)
+			{
+				_wasRunningBeforeSnapshotCapture = !screen.IsPaused
+					&& !Hold.OwnsPause
+					&& !ONI_Together.SharedUniverse.WorldTimelineService.AutoGlobalPauseFromAllWorlds
+					&& !ONI_Together.SharedUniverse.WorldTimelineService.IsManualGlobalPauseByOp;
+				_snapshotSkippedExtraPause = false;
+			}
 
 			if (IsDedicatedPerWorldPauseActive)
 			{
@@ -107,12 +122,31 @@ namespace ONI_Together.ServerMode
 				return;
 			}
 
+			if (reason == PauseHoldReason.SnapshotCapture && screen.IsPaused && !Hold.OwnsPause)
+			{
+				// Already paused (cold boot / player / OP pause): track hold without double-stacking pauseCount
+				// and never unpause on Release(SnapshotCapture).
+				Hold.Acquire(reason);
+				_snapshotSkippedExtraPause = true;
+				DebugConsole.Log($"[PauseHold] {why}: SnapshotCapture held while already paused (pauses={PauseCount(screen)}, reasons={DescribeReasons()})");
+				return;
+			}
+
 			Apply(screen, Hold.Acquire(reason), why);
 		}
 
 		/// <summary>Releases a previously acquired pause hold reason (e.g. aborted reload or hard sync).</summary>
 		public static void Release(PauseHoldReason reason, string why = "release")
 		{
+			bool releasingSnapshotCapture = (reason & PauseHoldReason.SnapshotCapture) != PauseHoldReason.None;
+			bool wasRunningBeforeSnapshot = _wasRunningBeforeSnapshotCapture;
+			bool skippedExtraSnapshotPause = _snapshotSkippedExtraPause;
+			if (releasingSnapshotCapture)
+			{
+				_wasRunningBeforeSnapshotCapture = false;
+				_snapshotSkippedExtraPause = false;
+			}
+
 			if (!TryGetHostScreen(out var screen))
 			{
 				Hold.Release(reason, false);
@@ -138,9 +172,22 @@ namespace ONI_Together.ServerMode
 				return;
 			}
 
-			// SnapshotCapture is a brief serialization barrier during live hot-join; always resume when cleared
-			// on classic (non-Per-World-Pause) dedicated servers even when ResumeWhenAllReady is false.
-			bool resume = ResumeWhenAllReady || reason == PauseHoldReason.SnapshotCapture;
+			if (releasingSnapshotCapture && skippedExtraSnapshotPause && reason == PauseHoldReason.SnapshotCapture)
+			{
+				Hold.Release(reason, false);
+				DebugConsole.Log($"[PauseHold] {why}: SnapshotCapture released without resuming already-paused server (pauses={PauseCount(screen)}, reasons={DescribeReasons()})");
+				return;
+			}
+
+			// P0-3 (b): Never force-unpause an already-paused or cold-booted server on Release(SnapshotCapture).
+			bool resumeSnapshot = releasingSnapshotCapture
+				&& DedicatedTimelinePolicy.ShouldResumeAfterSnapshotCapture(
+					wasRunningBeforeSnapshot,
+					isAllFrozen: ONI_Together.SharedUniverse.WorldTimelineService.AutoGlobalPauseFromAllWorlds,
+					isManualGlobalPauseByOp: ONI_Together.SharedUniverse.WorldTimelineService.IsManualGlobalPauseByOp);
+			bool resume = reason == PauseHoldReason.SnapshotCapture
+				? resumeSnapshot
+				: (ResumeWhenAllReady || resumeSnapshot);
 			Apply(screen, Hold.Release(reason, resume), why);
 		}
 
@@ -229,6 +276,8 @@ namespace ONI_Together.ServerMode
 
 			Hold.Reset();
 			_stackedTransientPauseOnDedicated = false;
+			_wasRunningBeforeSnapshotCapture = false;
+			_snapshotSkippedExtraPause = false;
 			_screen = null;
 		}
 
@@ -274,6 +323,8 @@ namespace ONI_Together.ServerMode
 			{
 				Hold.Reset();
 				_stackedTransientPauseOnDedicated = false;
+				_wasRunningBeforeSnapshotCapture = false;
+				_snapshotSkippedExtraPause = false;
 				_screen = screen;
 			}
 			return true;

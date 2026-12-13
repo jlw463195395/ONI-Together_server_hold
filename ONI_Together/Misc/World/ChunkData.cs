@@ -73,9 +73,6 @@ namespace ONI_Together.Misc.World
 				|| expectedLen > DiseaseCount.Length)
 				return;
 
-			// Minimum simulation temperature - cells with mass must have temperature above this
-			const float SIM_MIN_TEMPERATURE = 1f; // 1 Kelvin
-
 			for (int i = 0; i < Width; i++)
 				for (int j = 0; j < Height; j++)
 				{
@@ -84,21 +81,7 @@ namespace ONI_Together.Misc.World
 					int cell = Grid.XYToCell(x, y);
 					if (!Grid.IsValidCell(cell)) continue;
 
-					float temperature = Temperatures[idx];
 					float mass = Masses[idx];
-
-					// Validation: The sim requires that if mass > 0, temperature must be > SIM_MIN_TEMPERATURE
-					if (mass > 0f)
-					{
-						if (temperature <= SIM_MIN_TEMPERATURE || float.IsNaN(temperature) || float.IsInfinity(temperature))
-						{
-							temperature = 293.15f; // Default to room temperature
-						}
-					}
-					else
-					{
-						temperature = 0f;
-					}
 
 					// Skip invalid mass data
 					if (mass < 0f || float.IsNaN(mass) || float.IsInfinity(mass))
@@ -106,15 +89,56 @@ namespace ONI_Together.Misc.World
 						continue;
 					}
 
+					ushort elemIdx = Tiles[idx];
+					Element elem = elemIdx < ElementLoader.elements.Count ? ElementLoader.elements[elemIdx] : null;
+					bool isZeroTempAllowed = elem != null
+						&& (elem.id == SimHashes.Unobtanium || elem.id == SimHashes.Vacuum || elem.id == SimHashes.Void);
+					float defaultTemp = elem != null ? elem.defaultValues.temperature : Shared.Sync.CellSyncSanitizer.FallbackTemperatureK;
+					float temperature = Shared.Sync.CellSyncSanitizer.SanitizeTemperature(isZeroTempAllowed, mass, Temperatures[idx], defaultTemp);
+
+					// Protect constructed solid tiles / joint plates (SimCellOccupier.doReplaceElement) from element
+					// overwrites or Vacuum replacement during WorldDataPacket / InteriorCellResync, while still
+					// applying same-element temperature updates and restoring SolidImpermeable properties.
+					var tileObj = Grid.Objects[cell, (int)ObjectLayer.FoundationTile];
+					SimCellOccupier occupier = null;
+					if (tileObj != null) tileObj.TryGetComponent(out occupier);
+					if (occupier == null)
+					{
+						var bldgObj = Grid.Objects[cell, (int)ObjectLayer.Building];
+						if (bldgObj != null) bldgObj.TryGetComponent(out occupier);
+					}
+
+					bool elementDiffers = Grid.ElementIdx[cell] != elemIdx;
+					bool restoreTileProps = false;
+					if (occupier != null && occupier.doReplaceElement)
+					{
+						if (elementDiffers || mass <= 0f)
+							continue;
+						restoreTileProps = true;
+					}
+
+					bool isDoorCell = Grid.HasDoor[cell];
+
 					SimMessages.ModifyCell(
 							cell,
-							Tiles[idx],
+							elemIdx,
 							temperature,
 							mass,
 							DiseaseIdx[idx],
 							DiseaseCount[idx],
 							SimMessages.ReplaceType.Replace
 					);
+
+					if (restoreTileProps)
+					{
+						SimMessages.SetCellProperties(cell, (byte)occupier.GetSimCellProperties());
+						if (occupier.primaryElement != null && occupier.primaryElement.setTemperatureCallback == null && temperature > 0f)
+							occupier.primaryElement.Temperature = temperature;
+					}
+					else if (isDoorCell && elem != null && elem.IsSolid)
+					{
+						SimMessages.SetCellProperties(cell, 4); // SolidImpermeable: keep closed airlocks gas-tight
+					}
 				}
 		}
 	}

@@ -131,6 +131,14 @@ namespace ONI_Together.Networking.Packets.Architecture
 			if (data == null || data.Length < 4)
 				return;
 
+			// P2-3: Drop any incoming packets from a peer awaiting delayed kick toast flush.
+			if (MultiplayerSession.IsHost
+				&& ONI_Together.ServerMode.DedicatedCommandHandler.HasPendingKicks
+				&& ONI_Together.ServerMode.DedicatedCommandHandler.IsPeerPendingKick(NetStats.CurrentRxPeer))
+			{
+				return;
+			}
+
 			NetStats.RecordReceived(data);
 
 			bool ready = _readyToProcess;

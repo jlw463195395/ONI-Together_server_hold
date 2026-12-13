@@ -149,8 +149,26 @@ namespace ONI_Together.Patches.World.SideScreen
 			var receptacleIdentity = __instance.gameObject.AddOrGet<NetworkIdentity>();
 			receptacleIdentity.RegisterIdentity();
 
-			if (MultiplayerSession.IsClient && ReceptacleOccupantPacket.IsSupportedReceptacle(__instance))
-				ReceptacleOccupantPacket.RequestAllWhenInGame();
+			if (!MultiplayerSession.IsHost && ReceptacleOccupantPacket.IsSupportedReceptacle(__instance))
+			{
+				// P1-3: Mirror ClientReceiver_Operational — during save load and WAN reconnect (30-150ms RTT),
+				// MultiplayerSession.IsClient is still false, so subscribe unconditionally and gate inside
+				// the GameClient_OnConnectedInGame callback.
+				if (MultiplayerSession.IsClient && GameClient.State == Networking.States.ClientState.InGame)
+				{
+					PacketSender.SendToHost(new ReceptacleOccupantPacket
+					{
+						Action = ReceptacleOccupantAction.RequestSnapshot,
+						RequesterId = MultiplayerSession.LocalUserID,
+						ReceptacleNetId = receptacleIdentity.NetId,
+						Cell = Grid.PosToCell(__instance.gameObject),
+					});
+				}
+				else
+				{
+					ReceptacleOccupantPacket.RequestAllWhenInGame();
+				}
+			}
 		}
 	}
 

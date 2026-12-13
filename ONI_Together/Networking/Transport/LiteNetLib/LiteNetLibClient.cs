@@ -55,6 +55,10 @@ namespace ONI_Together.Networking.Transport.Lan
         public static string ConnectedRemoteHost { get; private set; }
         /// <summary>Exact remote UDP port connected to (used for NAT-safe TCP save transfer on port + 1).</summary>
         public static int ConnectedUdpPort { get; private set; }
+        /// <summary>P1-11: Original configured endpoint list (e.g. LAN;Tailscale;PublicIP) preserved across reconnects.</summary>
+        public string ConfiguredEndpointSpec { get; private set; }
+        /// <summary>P1-11: Default port associated with <see cref="ConfiguredEndpointSpec"/>.</summary>
+        public int ConfiguredDefaultPort { get; private set; }
 
         public int CurrentRttMs { get; private set; }
 
@@ -177,6 +181,10 @@ namespace ONI_Together.Networking.Transport.Lan
             }
 
             int gen = ++_connectGeneration;
+            ConfiguredEndpointSpec = ip;
+            ConfiguredDefaultPort = port;
+            MultiplayerSession.ServerIp = ip;
+            MultiplayerSession.ServerPort = port;
             var endpoints = EndpointListParser.Parse(ip, port);
             if (endpoints.Count == 0)
             {
@@ -196,8 +204,6 @@ namespace ONI_Together.Networking.Transport.Lan
             }
             if (endpoints.Count > 1)
             {
-                MultiplayerSession.ServerIp = ip;
-                MultiplayerSession.ServerPort = port;
                 DebugConsole.Log($"[LiteNetLibClient] Racing {endpoints.Count} candidate endpoints for lowest RTT...");
                 CoroutineRunner.RunOne(RaceAndConnectEndpoints(endpoints, gen));
                 return;
@@ -213,8 +219,11 @@ namespace ONI_Together.Networking.Transport.Lan
 
             ConnectedRemoteHost = ip;
             ConnectedUdpPort = port;
-            MultiplayerSession.ServerIp = ip;
-            MultiplayerSession.ServerPort = port;
+            if (string.IsNullOrWhiteSpace(ConfiguredEndpointSpec))
+            {
+                MultiplayerSession.ServerIp = ip;
+                MultiplayerSession.ServerPort = port;
+            }
 
             _listener = new EventBasedNetListener();
             _listener.PeerConnectedEvent += OnConnectedToServer;
@@ -453,8 +462,6 @@ namespace ONI_Together.Networking.Transport.Lan
 
                 ConnectedRemoteHost = ep.Host;
                 ConnectedUdpPort = ep.Port;
-                MultiplayerSession.ServerIp = ep.Host;
-                MultiplayerSession.ServerPort = ep.Port;
 
                 _listener = new EventBasedNetListener();
                 bool attemptFailed = false;
@@ -707,9 +714,16 @@ namespace ONI_Together.Networking.Transport.Lan
 
         public override void ReconnectToSession()
         {
-            if (!string.IsNullOrEmpty(MultiplayerSession.ServerIp) && MultiplayerSession.ServerPort > 0)
+            EndpointListParser.ResolveReconnectTarget(
+                ConfiguredEndpointSpec,
+                ConfiguredDefaultPort,
+                MultiplayerSession.ServerIp,
+                MultiplayerSession.ServerPort,
+                out string spec,
+                out int port);
+            if (!string.IsNullOrEmpty(spec) && port > 0)
             {
-                ConnectToHost(MultiplayerSession.ServerIp, MultiplayerSession.ServerPort);
+                ConnectToHost(spec, port);
             }
         }
 
@@ -734,7 +748,7 @@ namespace ONI_Together.Networking.Transport.Lan
                 CurrentRttMs = 0;
                 NetworkConfig.CurrentRttMs = 0;
             }
-            OnMessageRecieved();
+            // OnMessageRecieved() is invoked by GameClient.Poll() immediately after TransportClient.Update().
             UpdateMetrics();
         }
 
@@ -760,6 +774,10 @@ namespace ONI_Together.Networking.Transport.Lan
                 catch (Exception ex)
                 {
                     DebugConsole.LogError("[LiteNetLibClient] Exception while handling packet from host: " + ex);
+                }
+                finally
+                {
+                    NetStats.ClearReceiveContext();
                 }
                 if (processed >= 16 && (System.Diagnostics.Stopwatch.GetTimestamp() - startTicks) >= maxTicks)
                     break;

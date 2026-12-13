@@ -70,7 +70,10 @@ namespace ONI_Together.Networking.Packets.World
 					hostIp = (addr.IsIPv4MappedToIPv6 ? addr.MapToIPv4() : addr).ToString();
 				}
 				else if (!string.IsNullOrWhiteSpace(MultiplayerSession.ServerIp))
-					hostIp = MultiplayerSession.ServerIp;
+				{
+					var parsed = Shared.Networking.EndpointListParser.Parse(MultiplayerSession.ServerIp, MultiplayerSession.ServerPort);
+					hostIp = parsed.Count > 0 ? parsed[0].Host : MultiplayerSession.ServerIp;
+				}
 
 				if (LiteNetLibClient.ConnectedUdpPort > 0 && LiteNetLibClient.ConnectedUdpPort < ushort.MaxValue)
 					targetTcpPort = LiteNetLibClient.ConnectedUdpPort + 1;

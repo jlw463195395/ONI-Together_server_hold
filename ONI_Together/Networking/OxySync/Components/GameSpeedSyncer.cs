@@ -58,7 +58,11 @@ namespace ONI_Together.Networking.OxySync.Components
                 ReevaluateDedicatedSpeed();
         }
 
-        public static SpeedGovernanceDecision ReevaluateDedicatedSpeed(ulong notifyRequesterPeerId = 0, int? requestedSpeed = null)
+        public static SpeedGovernanceDecision ReevaluateDedicatedSpeed(
+            ulong notifyRequesterPeerId = 0,
+            int? requestedSpeed = null,
+            bool forceBroadcast = false,
+            bool allowUnpauseGlobal = false)
         {
             var cfg = DedicatedServerConfig.Current;
             Governance.Policy = cfg.ResolvedSpeedPolicy;
@@ -77,11 +81,25 @@ namespace ONI_Together.Networking.OxySync.Components
             var screen = SpeedControlScreen.Instance;
             var inst = Instance;
             bool speedChanged = false;
+            if (screen != null && screen.IsPaused && allowUnpauseGlobal)
+            {
+                SpeedControlScreen_SendSpeedPacketPatch.IsSyncing = true;
+                try
+                {
+                    int guard = 0;
+                    while (screen.IsPaused && guard++ < DedicatedTimelinePolicy.MaxDrainUnpauseSteps)
+                        screen.Unpause(false);
+                }
+                finally { SpeedControlScreen_SendSpeedPacketPatch.IsSyncing = false; }
+                forceBroadcast = true;
+            }
+
             if (screen != null && !screen.IsPaused)
             {
                 int currentSpeed = screen.GetSpeed();
                 speedChanged = currentSpeed != decision.EffectiveSpeed;
-                if (speedChanged || notifyRequesterPeerId != 0)
+                bool stateWasPaused = inst != null && inst._currentState == SpeedState.Paused;
+                if (speedChanged || notifyRequesterPeerId != 0 || forceBroadcast || stateWasPaused)
                 {
                     if (inst != null)
                         inst.ApplyAndBroadcast((SpeedState)decision.EffectiveSpeed);
@@ -236,24 +254,14 @@ namespace ONI_Together.Networking.OxySync.Components
         {
             var reqState = (SpeedState)speed;
             ulong rxPeer = ONI_Together.DebugTools.NetStats.CurrentRxPeer;
-            if (ONI_Together.SharedUniverse.WorldTimelineService.IsPerWorldPauseActive
-                && SpeedControlScreen.Instance != null
-                && SpeedControlScreen.Instance.IsPaused
-                && !ONI_Together.SharedUniverse.WorldTimelineService.AutoGlobalPauseFromAllWorlds
-                && reqState != SpeedState.Paused
-                && rxPeer != 0
-                && rxPeer != MultiplayerSession.HostUserID)
-            {
-                ONI_Together.SharedUniverse.WorldTimelineService.SendToast(rxPeer, "当前为全服暂停状态，仅房主可恢复全服运行。");
-                CallClientRpc(nameof(RpcApplySpeed), (int)SpeedState.Paused);
-                return;
-            }
+            bool isRemoteClient = Shared.Networking.ReceiveContext.IsRemoteClientDispatch(MultiplayerSession.HostUserID);
 
-            if (MultiplayerSession.IsDedicatedServer && rxPeer != 0 && rxPeer != MultiplayerSession.HostUserID)
+            if (isRemoteClient && MultiplayerSession.IsDedicatedServer)
             {
+                bool perWorldWithClaims = WorldTimelineService.IsPerWorldPauseActive && WorldTimelineService.ClaimedHomeCount > 0;
                 if (reqState == SpeedState.Paused)
                 {
-                    if (WorldTimelineService.IsPerWorldPauseActive)
+                    if (perWorldWithClaims)
                     {
                         WorldTimelineService.SendToast(rxPeer, "专服分星暂停模式下，请按空格暂停你自己的星球。");
                         int cur = SpeedControlScreen.Instance != null && SpeedControlScreen.Instance.IsPaused
@@ -262,24 +270,84 @@ namespace ONI_Together.Networking.OxySync.Components
                         CallClientRpc(nameof(RpcApplySpeed), cur);
                         return;
                     }
+
+                    // Classic or 0-claimed-home dedicated server: connected clients may pause globally.
+                    ApplyAndBroadcast(SpeedState.Paused);
+                    WorldTimelineService.PollDedicatedIdleCheck();
+                    return;
+                }
+
+                // Remote client requesting unpause or speed change on dedicated server.
+                if (SpeedControlScreen.Instance != null && SpeedControlScreen.Instance.IsPaused)
+                {
+                    if (WorldTimelineService.IsManualGlobalPauseByOp)
+                    {
+                        WorldTimelineService.SendToast(rxPeer, "当前为管理员全服暂停状态，仅管理员可恢复全服运行。");
+                        CallClientRpc(nameof(RpcApplySpeed), (int)SpeedState.Paused);
+                        return;
+                    }
+
+                    if (perWorldWithClaims && !WorldTimelineService.AutoGlobalPauseFromAllWorlds)
+                    {
+                        WorldTimelineService.SendToast(rxPeer, "当前为全服暂停状态，仅房主可恢复全服运行。");
+                        CallClientRpc(nameof(RpcApplySpeed), (int)SpeedState.Paused);
+                        return;
+                    }
+
+                    if (MultiplayerPauseHold.HasTransientOperationalHold)
+                    {
+                        CallClientRpc(nameof(RpcApplySpeed), (int)SpeedState.Paused);
+                        return;
+                    }
+                }
+
+                bool canUnpauseGlobal = DedicatedTimelinePolicy.CanRemoteClientUnpauseGlobal(
+                    isDedicatedServer: true,
+                    isPerWorldPauseActive: WorldTimelineService.IsPerWorldPauseActive,
+                    claimedHomeCount: WorldTimelineService.ClaimedHomeCount,
+                    isManualGlobalPauseByOp: WorldTimelineService.IsManualGlobalPauseByOp,
+                    hasTransientOperationalHold: MultiplayerPauseHold.HasTransientOperationalHold);
+
+                int clamped = SpeedGovernanceModel.ClampSpeed((int)reqState);
+                if (PlayerIdentityService.TryGetPlayerKey(rxPeer, out string playerKey) && !string.IsNullOrEmpty(playerKey))
+                {
+                    Governance.SetPlayerDesiredSpeed(playerKey, clamped);
+                    ReevaluateDedicatedSpeed(
+                        notifyRequesterPeerId: rxPeer,
+                        requestedSpeed: clamped,
+                        forceBroadcast: canUnpauseGlobal,
+                        allowUnpauseGlobal: canUnpauseGlobal);
+                    WorldTimelineService.PollDedicatedIdleCheck();
+                }
+                else if (canUnpauseGlobal && SpeedControlScreen.Instance != null && SpeedControlScreen.Instance.IsPaused)
+                {
+                    ReevaluateDedicatedSpeed(
+                        notifyRequesterPeerId: rxPeer,
+                        requestedSpeed: clamped,
+                        forceBroadcast: true,
+                        allowUnpauseGlobal: true);
+                    WorldTimelineService.PollDedicatedIdleCheck();
                 }
                 else
                 {
-                    if (PlayerIdentityService.TryGetPlayerKey(rxPeer, out string playerKey) && !string.IsNullOrEmpty(playerKey))
-                    {
-                        int clamped = SpeedGovernanceModel.ClampSpeed((int)reqState);
-                        Governance.SetPlayerDesiredSpeed(playerKey, clamped);
-                        ReevaluateDedicatedSpeed(notifyRequesterPeerId: rxPeer, requestedSpeed: clamped);
-                    }
-                    else
-                    {
-                        int cur = SpeedControlScreen.Instance != null && SpeedControlScreen.Instance.IsPaused
-                            ? (int)SpeedState.Paused
-                            : (SpeedControlScreen.Instance != null ? SpeedControlScreen.Instance.GetSpeed() : 0);
-                        CallClientRpc(nameof(RpcApplySpeed), cur);
-                    }
-                    return;
+                    int cur = SpeedControlScreen.Instance != null && SpeedControlScreen.Instance.IsPaused
+                        ? (int)SpeedState.Paused
+                        : (SpeedControlScreen.Instance != null ? SpeedControlScreen.Instance.GetSpeed() : 0);
+                    CallClientRpc(nameof(RpcApplySpeed), cur);
                 }
+                return;
+            }
+
+            if (ONI_Together.SharedUniverse.WorldTimelineService.IsPerWorldPauseActive
+                && SpeedControlScreen.Instance != null
+                && SpeedControlScreen.Instance.IsPaused
+                && !ONI_Together.SharedUniverse.WorldTimelineService.AutoGlobalPauseFromAllWorlds
+                && reqState != SpeedState.Paused
+                && isRemoteClient)
+            {
+                ONI_Together.SharedUniverse.WorldTimelineService.SendToast(rxPeer, "当前为全服暂停状态，仅房主可恢复全服运行。");
+                CallClientRpc(nameof(RpcApplySpeed), (int)SpeedState.Paused);
+                return;
             }
 
             ApplyAndBroadcast(reqState);

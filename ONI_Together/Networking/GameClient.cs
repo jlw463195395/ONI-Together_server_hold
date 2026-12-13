@@ -377,6 +377,9 @@ namespace ONI_Together.Networking
 				// We're in game already. Consider this a reconnection
 				SetState(ClientState.InGame);
 
+				// P0-6: Sweep any C++ Sim consumers/emitters/geysers/sweepers that could have registered pre-connect.
+				ONI_Together.Patches.World.ClientSimGuardSweep.ApplyOnClientInGame();
+
 				// CRÍTICO: Habilitar processamento de pacotes
 				PacketHandler.readyToProcess = true;
 				DebugConsole.Log("[GameClient] PacketHandler.readyToProcess = true");
@@ -607,9 +610,24 @@ namespace ONI_Together.Networking
             }
 			else if(NetworkConfig.IsLanConfig())
 			{
+				string configuredSpec = null;
+				int configuredPort = MultiplayerSession.ServerPort;
+				if (NetworkConfig.TransportClient is ONI_Together.Networking.Transport.Lan.LiteNetLibClient lanClient)
+				{
+					configuredSpec = lanClient.ConfiguredEndpointSpec;
+					if (lanClient.ConfiguredDefaultPort > 0)
+						configuredPort = lanClient.ConfiguredDefaultPort;
+				}
+				Shared.Networking.EndpointListParser.ResolveReconnectTarget(
+					configuredSpec,
+					configuredPort,
+					MultiplayerSession.ServerIp,
+					MultiplayerSession.ServerPort,
+					out string cachedIp,
+					out int cachedPort);
 				_cachedConnectionInfo = new CachedConnectionInfo(
-                    MultiplayerSession.ServerIp,
-                    MultiplayerSession.ServerPort
+                    cachedIp,
+                    cachedPort
                 );
             }
 			else if (NetworkConfig.IsCustomConfig)
@@ -624,6 +642,8 @@ namespace ONI_Together.Networking
 
 			if (_cachedConnectionInfo.HasValue)
 			{
+				// Keep IsClientOrLoadingMultiplayer uninterrupted while clearing _cachedConnectionInfo.
+				SetState(ClientState.Connecting);
 				if(NetworkConfig.IsSteamConfig())
 				{
                     DebugConsole.Log($"[GameClient] Reconnecting to cached server: {_cachedConnectionInfo.Value.HostSteamID}");

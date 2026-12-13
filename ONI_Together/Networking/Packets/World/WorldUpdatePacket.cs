@@ -127,8 +127,6 @@ namespace ONI_Together.Networking.Packets.World
 
 			if (MultiplayerSession.IsHost) return;
 
-			// Minimum simulation temperature - cells with mass must have temperature above this
-			const float SIM_MIN_TEMPERATURE = 1f; // 1 Kelvin
 			float now = UnityEngine.Time.unscaledTime;
 			float stamp = now > 0f ? now : 0.001f;
 
@@ -137,31 +135,19 @@ namespace ONI_Together.Networking.Packets.World
 				// Skip invalid cells
 				if (!Grid.IsValidCell(u.Cell)) continue;
 
-				float temperature = u.Temperature;
 				float mass = u.Mass;
-
-				// Validation: The sim requires that if mass > 0, temperature must be > SIM_MIN_TEMPERATURE
-				// If we have invalid data, we need to fix it or skip the update
-				if (mass > 0f)
-				{
-					// Ensure temperature is valid for non-vacuum cells
-					if (temperature <= SIM_MIN_TEMPERATURE || float.IsNaN(temperature) || float.IsInfinity(temperature))
-					{
-						// Use a safe default temperature (room temperature ~293K / 20C)
-						temperature = 293.15f;
-					}
-				}
-				else
-				{
-					// For vacuum cells (mass == 0), temperature doesn't matter but set to 0 for consistency
-					temperature = 0f;
-				}
 
 				// Skip if mass is negative (corrupt data)
 				if (mass < 0f || float.IsNaN(mass) || float.IsInfinity(mass))
 				{
 					continue;
 				}
+
+				Element elem = u.ElementIdx < ElementLoader.elements.Count ? ElementLoader.elements[u.ElementIdx] : null;
+				bool isZeroTempAllowed = elem != null
+					&& (elem.id == SimHashes.Unobtanium || elem.id == SimHashes.Vacuum || elem.id == SimHashes.Void);
+				float defaultTemp = elem != null ? elem.defaultValues.temperature : Shared.Sync.CellSyncSanitizer.FallbackTemperatureK;
+				float temperature = Shared.Sync.CellSyncSanitizer.SanitizeTemperature(isZeroTempAllowed, mass, u.Temperature, defaultTemp);
 
 				// Unreliable mass/temperature packets must never overwrite a cell that just received
 				// a newer reliable element change (prevents out-of-order UDP mass deltas from erasing

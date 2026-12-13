@@ -50,6 +50,7 @@ namespace ONI_Together
             new POptions().RegisterOptions(this, typeof(Configuration));
             ONI_Together.ServerMode.DedicatedHeadlessPatches.Install(harmony);
             ONI_Together.ServerMode.DedicatedModalGuardPatches.Install(harmony);
+            ONI_Together.ServerMode.DedicatedModGuardPatches.Install(harmony);
             base.OnLoad(harmony);
 
             ModAssets.LoadAssetBundles();
@@ -269,8 +270,16 @@ namespace ONI_Together
 #if DEBUG
             UnitTestRegistry.DiscoverTests();
 #endif
-			// For now default to the steam transport
-			NetworkConfig.UpdateTransport(NetworkConfig.NetworkTransport.STEAMWORKS);
+			// P3-4: Respect an already-configured LAN, Dedicated, or Custom transport instead of
+			// unconditionally overwriting back to STEAMWORKS after LoadNetworkRelay().
+			if (ONI_Together.ServerMode.DedicatedServerConfig.IsDedicatedProcess)
+			{
+				NetworkConfig.UpdateTransport(NetworkConfig.NetworkTransport.LITENETLIB);
+			}
+			else if (!NetworkConfig.IsLanConfig() && !NetworkConfig.IsCustomConfig)
+			{
+				NetworkConfig.UpdateTransport(NetworkConfig.NetworkTransport.STEAMWORKS);
+			}
 
             MainThreadId = Thread.CurrentThread.ManagedThreadId;
             MainThread = SynchronizationContext.Current;

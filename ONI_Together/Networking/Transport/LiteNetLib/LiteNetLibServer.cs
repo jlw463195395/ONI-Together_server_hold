@@ -430,16 +430,22 @@ namespace ONI_Together.Networking.Transport.Lan
             if (peer == null)
                 return;
 
-            if (!_clientIdByPeerId.TryGetValue(peer.Id, out ulong clientId))
+            ulong clientId = (ulong)peer.Id + 2;
+            if (_peersByClientId.TryGetValue(clientId, out var prevPeer) && !ReferenceEquals(prevPeer, peer))
             {
-                clientId = (ulong)peer.Id + 2;
-                _peersByClientId[clientId] = peer;
-                _clientIdByPeerId[peer.Id] = clientId;
+                // P1-12: Peer ID reused before previous peer's disconnect finished draining: clean up ONLY the stale peer.
+                DebugConsole.LogWarning($"[LiteNetLibServer] Peer ID {peer.Id} (clientId={clientId}) reused before previous peer cleaned up; evicting stale peer.");
+                PacketSender.ForgetConnection(prevPeer);
+                _tcpTransfer?.CancelTransfer(clientId);
+                if (MultiplayerSession.ConnectedPlayers.TryGetValue(clientId, out var stalePlayer))
+                {
+                    stalePlayer.Connection = null;
+                    MultiplayerSession.RemoveConnectedPlayer(clientId);
+                }
             }
-            else
-            {
-                _peersByClientId[clientId] = peer;
-            }
+
+            _peersByClientId[clientId] = peer;
+            _clientIdByPeerId[peer.Id] = clientId;
 
             if (!MultiplayerSession.ConnectedPlayers.TryGetValue(clientId, out var player))
             {
@@ -484,35 +490,47 @@ namespace ONI_Together.Networking.Transport.Lan
             if (peer == null)
                 return;
 
-            if (_clientIdByPeerId.TryGetValue(peer.Id, out ulong clientId))
+            if (!_clientIdByPeerId.TryGetValue(peer.Id, out ulong clientId))
             {
-                _peersByClientId.Remove(clientId);
-                _clientIdByPeerId.Remove(peer.Id);
-                ClientList.Remove(clientId);
-                _tcpTransfer?.CancelTransfer(clientId);
                 PacketSender.ForgetConnection(peer);
-
-                string disconnectedName = null;
-                ONI_Together.SharedUniverse.PlayerIdentityService.TryGetPlayerKey(clientId, out string disconnectedKey);
-                bool wasLoading = false;
-                if (MultiplayerSession.ConnectedPlayers.TryGetValue(clientId, out var player))
-                {
-                    disconnectedName = player.PlayerName;
-                    wasLoading = IsClientPendingLoad(clientId, player);
-                    player.Connection = null;
-                    MultiplayerSession.RemoveConnectedPlayer(clientId);
-                    DebugConsole.Log($"[LiteNetLibServer] Player {clientId} ({disconnectedName}) disconnected. Reason: {disconnectInfo.Reason} loading={wasLoading}");
-                }
-
-                if (!wasLoading && clientId != MultiplayerSession.HostUserID && !ONI_Together.ServerMode.QuickCheckpointService.IsReloading)
-                {
-                    JoinReplayManager.CancelSession(clientId, disconnectedKey, disconnectedName);
-                    Utils.PauseSimOnPlayerLeft(disconnectedName, disconnectedKey);
-                }
-
-                ReadyManager.RefreshReadyState();
-                MultiplayerSession.RefreshAllPlayerCursors();
+                return;
             }
+
+            // P1-12: Verify exact NetPeer instance so a kicked/stale peer's delayed disconnect event
+            // can NEVER tear down a newly connected client that reused the same LiteNetLib peer.Id.
+            if (!_peersByClientId.TryGetValue(clientId, out var activePeer) || !ReferenceEquals(activePeer, peer))
+            {
+                PacketSender.ForgetConnection(peer);
+                DebugConsole.Log($"[LiteNetLibServer] Ignored stale PeerDisconnected for reused peerId={peer.Id} (clientId={clientId}).");
+                return;
+            }
+
+            _peersByClientId.Remove(clientId);
+            _clientIdByPeerId.Remove(peer.Id);
+            ClientList.Remove(clientId);
+            _tcpTransfer?.CancelTransfer(clientId);
+            PacketSender.ForgetConnection(peer);
+
+            string disconnectedName = null;
+            ONI_Together.SharedUniverse.PlayerIdentityService.TryGetPlayerKey(clientId, out string disconnectedKey);
+            bool wasLoading = false;
+            if (MultiplayerSession.ConnectedPlayers.TryGetValue(clientId, out var player))
+            {
+                disconnectedName = player.PlayerName;
+                wasLoading = IsClientPendingLoad(clientId, player);
+                player.Connection = null;
+                MultiplayerSession.RemoveConnectedPlayer(clientId);
+                DebugConsole.Log($"[LiteNetLibServer] Player {clientId} ({disconnectedName}) disconnected. Reason: {disconnectInfo.Reason} loading={wasLoading}");
+            }
+
+            if (!wasLoading && clientId != MultiplayerSession.HostUserID && !ONI_Together.ServerMode.QuickCheckpointService.IsReloading)
+            {
+                JoinReplayManager.CancelSession(clientId, disconnectedKey, disconnectedName);
+                Utils.PauseSimOnPlayerLeft(disconnectedName, disconnectedKey);
+            }
+
+            ReadyManager.RefreshReadyState();
+            MultiplayerSession.RefreshAllPlayerCursors();
         }
 
         // Runs on LiteNetLib's receive thread (UnsyncedEvents = true).
@@ -526,6 +544,7 @@ namespace ONI_Together.Networking.Transport.Lan
             _serverEvents.Enqueue(new ServerNetEvent
             {
                 Kind = ServerNetEventKind.DataReceived,
+                Peer = peer,
                 PeerId = peer.Id,
                 Data = rawData,
                 Reliable = reliable,
@@ -553,8 +572,12 @@ namespace ONI_Together.Networking.Transport.Lan
                         HandlePeerConnectedMainThread(ev.Peer);
                         break;
                     case ServerNetEventKind.DataReceived:
-                        if (_clientIdByPeerId.TryGetValue(ev.PeerId, out ulong clientId))
+                        if (_clientIdByPeerId.TryGetValue(ev.PeerId, out ulong clientId)
+                            && _peersByClientId.TryGetValue(clientId, out var currentPeer)
+                            && (ev.Peer == null || ReferenceEquals(currentPeer, ev.Peer)))
+                        {
                             _incomingPackets.Enqueue((clientId, ev.Data, ev.Reliable));
+                        }
                         break;
                     case ServerNetEventKind.PeerDisconnected:
                         HandlePeerDisconnectedMainThread(ev.Peer, ev.DisconnectInfo);
@@ -624,7 +647,7 @@ namespace ONI_Together.Networking.Transport.Lan
             Volatile.Write(ref _cachedMaxRemotePeers, MultiplayerSession.IsDedicatedServer ? maxPlayers : Math.Max(1, maxPlayers - 1));
 
             DrainServerEventsMainThread();
-            OnMessageRecieved();
+            // OnMessageRecieved() is invoked by GameServer.Update() immediately after TransportServer.Update().
             UpdateMetrics();
         }
 
@@ -650,6 +673,10 @@ namespace ONI_Together.Networking.Transport.Lan
                 catch (Exception ex)
                 {
                     DebugConsole.LogError("[LiteNetLibServer] Exception while handling packet from " + packet.clientId + ": " + ex);
+                }
+                finally
+                {
+                    NetStats.ClearReceiveContext();
                 }
                 if (processed >= 16 && (System.Diagnostics.Stopwatch.GetTimestamp() - startTicks) >= maxTicks)
                     break;

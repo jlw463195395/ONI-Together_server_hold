@@ -275,8 +275,9 @@ namespace ONI_Together.Misc
 			var legacy = selected.GetComponentInParent<UnityEngine.UI.InputField>();
 			if (legacy != null && legacy.isFocused)
 				return true;
-			// Active IME composition while a text input object is selected (e.g. Chinese Pinyin before picking candidate).
-			if ((tmp != null || legacy != null) && !string.IsNullOrEmpty(UnityEngine.Input.compositionString))
+			// Active or just-committed IME composition while a text input object is selected
+			// (covers the 1-frame Chinese Pinyin commit window so hotkeys cannot leak).
+			if ((tmp != null || legacy != null) && KInputManagerPatch.IsImeCompositionRecent())
 				return true;
 			return false;
 		}

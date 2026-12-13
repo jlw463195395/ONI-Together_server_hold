@@ -112,7 +112,10 @@ public class OxySyncChat : NetworkBehaviour
     {
         if (string.IsNullOrEmpty(message)) return;
 
-        ulong authoritativePeer = NetStats.CurrentRxPeer != 0 ? NetStats.CurrentRxPeer : playerId;
+        ulong authoritativePeer = Shared.Networking.ReceiveContext.ResolveAuthoritativePeer(
+            playerId,
+            MultiplayerSession.HostUserID,
+            MultiplayerSession.IsHost);
         if (ONI_Together.ServerMode.DedicatedCommandHandler.TryHandleHostChatCommand(authoritativePeer, playerName, message))
             return;
 

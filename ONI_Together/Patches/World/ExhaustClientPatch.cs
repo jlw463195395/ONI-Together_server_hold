@@ -19,7 +19,7 @@ namespace ONI_Together.Patches.World
 		{
 			using var _ = Profiler.Scope();
 
-			if (!MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient)
+			if (!MultiplayerSession.IsClientOrLoadingMultiplayer)
 				return true;
 
 			if (__instance == null || __instance.consumer == null || __instance.storage == null)
@@ -79,7 +79,7 @@ namespace ONI_Together.Patches.World
 		{
 			using var _ = Profiler.Scope();
 
-			if (!MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient)
+			if (!MultiplayerSession.IsClientOrLoadingMultiplayer)
 				return true;
 			if (__instance == null || !Sim.IsValidHandle(__instance.simHandle))
 				return false;
@@ -100,7 +100,7 @@ namespace ONI_Together.Patches.World
 	{
 		private static bool Prefix(ConduitDispenser __instance)
 		{
-			if (!MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient)
+			if (!MultiplayerSession.IsClientOrLoadingMultiplayer)
 				return true;
 
 			if (__instance != null)
@@ -126,7 +126,7 @@ namespace ONI_Together.Patches.World
 	{
 		private static bool Prefix(ConduitConsumer __instance, ConduitFlow conduit_mgr)
 		{
-			if (!MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient)
+			if (!MultiplayerSession.IsClientOrLoadingMultiplayer)
 				return true;
 			if (__instance != null && __instance.GetComponent<Exhaust>() != null)
 				return true;

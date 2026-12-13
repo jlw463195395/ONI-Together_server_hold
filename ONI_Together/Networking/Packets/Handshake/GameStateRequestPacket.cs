@@ -186,13 +186,14 @@ namespace ONI_Together.Networking.Packets.Handshake
 			packet.ActiveModIds.Clear();
 
 			KMod.Manager modManager = Global.Instance.modManager;
+			var snapshots = new List<Shared.ServerMode.ModEntrySnapshot>(modManager.mods.Count);
 			foreach (var mod in modManager.mods)
 			{
-				if (mod.IsEnabledForActiveDlc() && mod.label.distribution_platform == KMod.Label.DistributionPlatform.Steam && ulong.TryParse(mod.label.id, out var steamId))
-				{
-					packet.ActiveModIds.Add(steamId);
-				}
+				bool isSteamOrLocal = mod.label.distribution_platform == KMod.Label.DistributionPlatform.Steam
+					|| mod.label.distribution_platform == KMod.Label.DistributionPlatform.Local;
+				snapshots.Add(new Shared.ServerMode.ModEntrySnapshot(isSteamOrLocal, mod.label.id, mod.IsEnabledForActiveDlc()));
 			}
+			packet.ActiveModIds.AddRange(Shared.ServerMode.WorkshopModSyncRules.CollectActiveWorkshopIds(snapshots));
 			return packet;
 		}
 

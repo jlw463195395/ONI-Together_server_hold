@@ -2,7 +2,7 @@
 .SYNOPSIS
     Safely migrates a colony save + Quick SL checkpoints into a dedicated server --run-home directory.
 .DESCRIPTION
-    Copies <colony>.sav (plus optional .png) and oni_together_checkpoints/ into <ServerDir>/save_files/<colony>/
+    Copies <colony>.sav (plus optional .png) and oni_together_checkpoints/ into <ServerDir>/Documents/Klei/OxygenNotIncluded/save_files/<colony>/
     WITHOUT copying player_key.txt (so the dedicated server never inherits a personal player identity).
     Inspects both the .sav payload (decompressed) and checkpoint sidecars for legacy 'steam:' player keys and
     warns the operator if any exist.

@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -15,6 +16,7 @@ using ONI_Together.SharedUniverse;
 using Shared.ServerMode;
 using Shared.SharedUniverse;
 using Shared.Time;
+using UnityEngine;
 
 namespace ONI_Together.ServerMode
 {
@@ -30,6 +32,13 @@ namespace ONI_Together.ServerMode
         private static double _nextControlPollAt;
         private static bool _controlChannelInitialized;
         private static System.DateTime _processStartUtc;
+        private static readonly HashSet<ulong> PendingKickPeers = new HashSet<ulong>();
+
+        public static bool HasPendingKicks => PendingKickPeers.Count > 0;
+
+        public static bool IsPeerPendingKick(ulong peerId) => peerId != 0 && PendingKickPeers.Contains(peerId);
+
+        public static void ClearPendingKicks() => PendingKickPeers.Clear();
 
         /// <summary>
         /// Called from <see cref="OxySyncChat.CmdSendMessage"/> on the host.
@@ -376,20 +385,55 @@ namespace ONI_Together.ServerMode
             if (!TryFindRemotePlayer(parsed.TargetQuery, out ulong targetId, out string targetName))
                 return $"未找到在线玩家 '{parsed.TargetQuery}'。";
 
+            if (PendingKickPeers.Contains(targetId))
+                return $"玩家 {targetName} (conn={targetId}) 正在移出中。";
+
             PlayerIdentityService.TryGetPlayerKey(targetId, out string kickedKey);
             JoinReplayManager.CancelSession(targetId, kickedKey, targetName);
             WorldTimelineService.SendToast(targetId, $"你已被管理员 {actor} 移出服务器。");
-            NetworkConfig.TransportServer?.KickClient(targetId);
 
-            // KickClient removes the peer from LiteNetLibServer's lookup before OnPeerDisconnected fires,
-            // so explicitly run offline planet freeze + ready/cursor cleanup here.
+            // P2-3: Block further inputs/commands from this peer immediately while deferring the
+            // actual transport Disconnect by ~150 ms so the kick toast flushes cleanly to the client.
+            PendingKickPeers.Add(targetId);
             WorldTimelineService.TryFreezeDisconnectedPlayer(kickedKey, targetName);
-            ReadyManager.RefreshReadyState();
-            MultiplayerSession.RefreshAllPlayerCursors();
+
+            try
+            {
+                CoroutineRunner.RunOne(DelayedKickCoroutine(targetId));
+            }
+            catch
+            {
+                PendingKickPeers.Remove(targetId);
+                NetworkConfig.TransportServer?.KickClient(targetId);
+                ReadyManager.RefreshReadyState();
+                MultiplayerSession.RefreshAllPlayerCursors();
+            }
 
             broadcastPublic = true;
             publicNotice = $"[Server] 玩家 {targetName} 已被管理员 {actor} 移出服务器。";
             return $"已踢出玩家 {targetName} (conn={targetId})。";
+        }
+
+        private static IEnumerator DelayedKickCoroutine(ulong targetId)
+        {
+            yield return new WaitForSecondsRealtime(0.15f);
+            PendingKickPeers.Remove(targetId);
+            try
+            {
+                NetworkConfig.TransportServer?.KickClient(targetId);
+            }
+            catch (Exception ex)
+            {
+                DebugConsole.LogWarning($"[DedicatedCmd] Delayed KickClient({targetId}) failed: {ex.Message}");
+            }
+
+            if (WorldTimelineState.Instance != null && WorldTimelineState.Instance.IsEnabled)
+                WorldTimelineService.SyncAutoGlobalPauseWhenAllWorldsFrozen(WorldTimelineState.Instance.Model);
+            else
+                WorldTimelineService.PollDedicatedIdleCheck();
+
+            ReadyManager.RefreshReadyState();
+            MultiplayerSession.RefreshAllPlayerCursors();
         }
 
         private static string HandleResync(ParsedDedicatedCommand parsed, string actor, out bool broadcastPublic, out string? publicNotice)

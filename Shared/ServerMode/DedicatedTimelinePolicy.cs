@@ -99,6 +99,13 @@ namespace Shared.ServerMode
         {
             if (model == null)
                 return false;
+
+            // P1-1 & P0-4: An empty 0-player dedicated server MUST always pause & sleep at IdleFrameRate (12 FPS),
+            // even when a rocket interior is in flight or immediately after QuickSL / Single-World Rollback!
+            // Once onlineRemotePlayerCount >= 1, flying rockets and unpaused claimed homes resume per A3.
+            if (isDedicatedServer && onlineRemotePlayerCount <= 0)
+                return true;
+
             if (hasFlyingRocketInterior)
                 return false;
 
@@ -214,6 +221,35 @@ namespace Shared.ServerMode
         public static bool HasTransientOperationalHold(PauseHoldReason reasons)
         {
             return (reasons & PauseHoldReason.TransientOperational) != PauseHoldReason.None;
+        }
+
+        /// <summary>
+        /// P0-3 (a): True when a connected remote client pressing Space/Unpause or changing speed on a
+        /// dedicated server is allowed to drain global pause (Classic saves OR 0-claimed-home Shared Universe,
+        /// unless explicitly OP-paused or held by a transient operational lock).
+        /// </summary>
+        public static bool CanRemoteClientUnpauseGlobal(
+            bool isDedicatedServer,
+            bool isPerWorldPauseActive,
+            int claimedHomeCount,
+            bool isManualGlobalPauseByOp,
+            bool hasTransientOperationalHold)
+        {
+            if (!isDedicatedServer || isManualGlobalPauseByOp || hasTransientOperationalHold)
+                return false;
+            return !isPerWorldPauseActive || claimedHomeCount <= 0;
+        }
+
+        /// <summary>
+        /// P0-3 (b): Releasing <see cref="PauseHoldReason.SnapshotCapture"/> may ONLY resume the simulation
+        /// if the simulation was genuinely running before capture started and is neither all-frozen nor OP-paused.
+        /// </summary>
+        public static bool ShouldResumeAfterSnapshotCapture(
+            bool wasRunningBeforeCapture,
+            bool isAllFrozen,
+            bool isManualGlobalPauseByOp)
+        {
+            return wasRunningBeforeCapture && !isAllFrozen && !isManualGlobalPauseByOp;
         }
     }
 }

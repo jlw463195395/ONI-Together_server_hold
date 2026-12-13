@@ -74,17 +74,31 @@ namespace ONI_Together.Networking.Synchronization
 			int built = 0, removed = 0, spawned = 0, moved = 0;
 			var removedNames = new List<string>();
 
-			var hostBuildings = new HashSet<(int, int, string)>(state.Buildings.Select(b => (b.Cell, b.ObjectLayer, b.PrefabId)));
-			var localBuildings = new HashSet<(int, int, string)>();
-			var extra = new List<GameObject>();
+			var hostBuildings = new HashSet<BuildingReconcileKey>(
+				state.Buildings.Select(b => new BuildingReconcileKey(b.Cell, b.ObjectLayer, b.PrefabId, b.Orientation)));
+			var localBuildings = new HashSet<BuildingReconcileKey>();
+			var extraBuildings = new List<(GameObject Go, int Cell, int ObjectLayer)>();
+			var extraItems = new List<GameObject>();
 			foreach (var building in global::Components.BuildingCompletes.Items)
 			{
 				if (!Counts(building)) continue;
 				int cell = Grid.PosToCell(building);
 				if (EntityDigest.ChunkOf(cell, width) != state.Chunk) continue;
-				var key = (cell, (int)building.Def.ObjectLayer, building.Def.PrefabID);
+				int layer = (int)building.Def.ObjectLayer;
+				var key = new BuildingReconcileKey(cell, layer, building.Def.PrefabID, OrientationOf(building));
 				localBuildings.Add(key);
-				if (!hostBuildings.Contains(key)) extra.Add(building.gameObject);
+				if (!hostBuildings.Contains(key)) extraBuildings.Add((building.gameObject, cell, layer));
+			}
+
+			// Slots where a replacement building is about to be built via BuildCompletePacket:
+			// hand over the existing Grid.Objects entry to BuildCompletePacket.TryReplaceExistingBuilding
+			// so solid tiles (SimCellOccupier) and utilities replace cleanly without Vacuum self-destruction.
+			var replacementSlots = new HashSet<(int Cell, int ObjectLayer)>();
+			foreach (var b in state.Buildings)
+			{
+				var key = new BuildingReconcileKey(b.Cell, b.ObjectLayer, b.PrefabId, b.Orientation);
+				if (!localBuildings.Contains(key))
+					replacementSlots.Add((b.Cell, b.ObjectLayer));
 			}
 
 			var hostItems = new HashSet<int>(state.Items.Select(i => i.NetId));
@@ -92,9 +106,29 @@ namespace ONI_Together.Networking.Synchronization
 			{
 				if (!Counts(item, out var identity)) continue;
 				if (EntityDigest.ChunkOf(Grid.PosToCell(item), width) != state.Chunk) continue;
-				if (!hostItems.Contains(identity.NetId)) extra.Add(item.gameObject);
+				if (!hostItems.Contains(identity.NetId)) extraItems.Add(item.gameObject);
 			}
-			foreach (var go in extra)
+
+			foreach (var entry in extraBuildings)
+			{
+				var go = entry.Go;
+				if (go == null) continue;
+				if (replacementSlots.Contains((entry.Cell, entry.ObjectLayer))
+					&& Grid.IsValidCell(entry.Cell)
+					&& Grid.Objects[entry.Cell, entry.ObjectLayer] == go
+					&& (go.GetComponent<SimCellOccupier>() != null || go.GetComponent<IHaveUtilityNetworkMgr>() != null))
+				{
+					// Leave for BuildCompletePacket's safe replacement path below.
+					removedNames.Add(EntityDump.PrefabOf(go));
+					removed++;
+					continue;
+				}
+				removedNames.Add(EntityDump.PrefabOf(go));
+				go.DeleteObject();
+				removed++;
+			}
+
+			foreach (var go in extraItems)
 			{
 				removedNames.Add(EntityDump.PrefabOf(go));
 				go.DeleteObject();
@@ -103,7 +137,7 @@ namespace ONI_Together.Networking.Synchronization
 
 			foreach (var b in state.Buildings)
 			{
-				if (localBuildings.Contains((b.Cell, b.ObjectLayer, b.PrefabId))) continue;
+				if (localBuildings.Contains(new BuildingReconcileKey(b.Cell, b.ObjectLayer, b.PrefabId, b.Orientation))) continue;
 				new BuildCompletePacket
 				{
 					Cell = b.Cell, PrefabID = b.PrefabId, Orientation = (Orientation)b.Orientation,

@@ -235,6 +235,7 @@ namespace ONI_Together.Networking.Transport.Steam
                     }
                     finally
                     {
+                        NetStats.ClearReceiveContext();
                         SteamNetworkingMessage_t.Release(msgPtr);
                     }
                 }

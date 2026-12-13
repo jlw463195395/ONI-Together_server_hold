@@ -104,6 +104,20 @@ namespace ONI_Together.Networking.Components
 			inst._clientViewports.Clear();
 		}
 
+		/// <summary>P1-8: Starts cell sync immediately when a remote player becomes Ready.</summary>
+		public static void NotifyPlayerReady(ulong playerId)
+		{
+			var inst = Instance;
+			if (inst == null || !MultiplayerSession.IsHost)
+				return;
+			double now = MonotonicClock.Seconds;
+			inst._initialized = true;
+			inst._initializationTime = now - INITIAL_DELAY;
+			inst._lastGasSyncTime = 0.0;
+			if (ONI_Together.Networking.Synchronization.CellDeltaSyncer.Enabled)
+				ONI_Together.Networking.Synchronization.CellDeltaSyncer.ForceViewportCatchUpForPlayer(playerId);
+		}
+
 		public void ForgetPlayer(ulong userId)
 		{
 			_clientViewports.Remove(userId);
@@ -334,17 +348,17 @@ namespace ONI_Together.Networking.Components
 				ExternalLobbyMetadata.UpdateGameInfo();
 			}
 
-			// Skip other syncs if no remote clients connected
-			if (!MultiplayerSession.HasRemotePlayers)
-				return;
-
-			// Grace period after world load
+			// Grace period after world load — anchor at host world start (not when the first player joins!)
+			// so a server already running for >5s never blacks out cell sync for the first joining player.
 			if (!_initialized)
 			{
 				_initializationTime = now;
 				_initialized = true;
-				return;
 			}
+
+			// Skip other syncs if no remote clients connected
+			if (!MultiplayerSession.HasRemotePlayers)
+				return;
 
 			if (now - _initializationTime < INITIAL_DELAY)
 				return;

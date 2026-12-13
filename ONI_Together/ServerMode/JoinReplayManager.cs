@@ -411,6 +411,9 @@ namespace ONI_Together.ServerMode
                 || packet is HardSyncCompletePacket
                 || packet is HostReloadingPacket
                 || packet is WorldTimelineNoticePacket
+                || packet is WorldTimelineStatePacket
+                || packet is WorldCyclePacket
+                || packet is ResourceCountPacket
                 || packet is DiagnosticPacket
                 || packet is EntityDigestPacket
                 || packet is StorageDigestPacket

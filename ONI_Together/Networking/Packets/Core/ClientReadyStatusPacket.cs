@@ -175,9 +175,17 @@ namespace ONI_Together.Networking.Packets.Core
 				ONI_Together.Networking.Packets.World.CritterScaleAndSicknessSyncManager.SendJoinSnapshot(SenderId);
 				ONI_Together.Networking.Packets.World.CosmeticsAndUserMenuSyncManager.SendJoinSnapshot(SenderId);
 
+				// P1-8: Immediately arm cell & conduit sync when a player reaches Ready so the first
+				// joining player never experiences a 5-second initial sync blackout.
+				ONI_Together.Networking.Components.WorldStateSyncer.NotifyPlayerReady(SenderId);
+				ONI_Together.Networking.Components.ConduitFlowSyncer.ForceRefreshForPlayer(SenderId);
+
 				if (hotJoinReplayed)
 				{
-					PacketSender.SendToPlayer(SenderId, new AllClientsReadyPacket(), PacketSendMode.ReliableImmediatePriority);
+					// P1-6: Send AllClientsReadyPacket on Reliable Ordered Channel 0 (NOT Priority Channel 1)
+					// right after the Channel 0 replay burst & join snapshots so causal FIFO arrival is guaranteed.
+					byte[] readyBytes = PacketSender.SerializePacketForSending(new AllClientsReadyPacket());
+					PacketSender.SendRawReplayBytesToPlayer(SenderId, readyBytes, PacketSendMode.Reliable);
 				}
 			}
 

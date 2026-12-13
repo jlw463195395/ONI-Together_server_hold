@@ -1,11 +1,14 @@
 using System;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using System.Threading;
 using ONI_Together.DebugTools;
+using ONI_Together.ServerMode;
+using Shared.Networking;
 using Shared.Profiling;
 
 namespace ONI_Together.Networking.Transfer
@@ -49,15 +52,54 @@ namespace ONI_Together.Networking.Transfer
 			Stop();
 
 			Port = port;
+			// P1-10: Verify IPv4 port availability with ExclusiveAddressUse BEFORE binding DualMode [::]:port.
+			// Without this, Windows DualMode TcpListener.Create() (ExclusiveAddressUse=false) succeeds even when
+			// another process already owns IPv4 0.0.0.0:port, silently blackholing IPv4 downloads until timeout!
 			try
 			{
-				_listener = TcpListener.Create(port);
-				_listener.Start();
+				using (var ipv4Probe = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp))
+				{
+					ipv4Probe.ExclusiveAddressUse = true;
+					ipv4Probe.Bind(new IPEndPoint(IPAddress.Any, port));
+				}
+			}
+			catch (SocketException ex) when (ex.SocketErrorCode == SocketError.AddressAlreadyInUse || ex.SocketErrorCode == SocketError.AccessDenied)
+			{
+				Port = 0;
+				throw;
 			}
 			catch
 			{
-				_listener = new TcpListener(IPAddress.Any, port);
-				_listener.Start();
+				// Ignore non-conflict probe issues (e.g. IPv6-only host without IPv4 stack).
+			}
+
+			try
+			{
+				var dual = new TcpListener(IPAddress.IPv6Any, port);
+				dual.Server.DualMode = true;
+				dual.Server.ExclusiveAddressUse = true;
+				dual.Start();
+				_listener = dual;
+			}
+			catch (SocketException ex) when (ex.SocketErrorCode == SocketError.AddressAlreadyInUse || ex.SocketErrorCode == SocketError.AccessDenied)
+			{
+				Port = 0;
+				throw;
+			}
+			catch
+			{
+				var v4 = new TcpListener(IPAddress.Any, port);
+				v4.Server.ExclusiveAddressUse = true;
+				try
+				{
+					v4.Start();
+				}
+				catch
+				{
+					Port = 0;
+					throw;
+				}
+				_listener = v4;
 			}
 			_running = true;
 
@@ -211,10 +253,31 @@ namespace ONI_Together.Networking.Transfer
 					stream.Write(fileNameLenBytes, 0, 4);
 					stream.Write(fileNameBytes, 0, fileNameBytes.Length);
 					stream.Write(fileSizeBytes, 0, 4);
-					stream.Write(transfer.Data, 0, transfer.Data.Length);
+
+					// P2-2: Pace chunk writes on dedicated servers so 3-5 MB hot-join save downloads
+					// never saturate a home uplink or spike online players' RTT (0 = unlimited for LAN).
+					int maxBytesPerSec = MultiplayerSession.IsDedicatedServer
+						? DedicatedServerConfig.Current.TcpTransferMaxBytesPerSecond
+						: 0;
+					int totalBytes = transfer.Data.Length;
+					int offset = 0;
+					var sw = maxBytesPerSec > 0 ? Stopwatch.StartNew() : null;
+					while (offset < totalBytes && _running)
+					{
+						int chunk = TcpTransferPacer.ComputeChunkSize(maxBytesPerSec, totalBytes - offset);
+						stream.Write(transfer.Data, offset, chunk);
+						offset += chunk;
+
+						if (sw != null && offset < totalBytes)
+						{
+							int sleepMs = TcpTransferPacer.ComputeSleepMilliseconds(offset, sw.Elapsed.TotalSeconds, maxBytesPerSec);
+							if (sleepMs > 0)
+								Thread.Sleep(sleepMs);
+						}
+					}
 					stream.Flush();
 
-					DebugConsole.Log($"[TcpFileTransfer] Sent '{transfer.FileName}' ({transfer.Data.Length} bytes) to client {clientId}");
+					DebugConsole.Log($"[TcpFileTransfer] Sent '{transfer.FileName}' ({offset}/{totalBytes} bytes, cap={(maxBytesPerSec > 0 ? $"{maxBytesPerSec / 1024}KiB/s" : "unlimited")}) to client {clientId}");
 				}
 			}
 			catch (Exception ex)

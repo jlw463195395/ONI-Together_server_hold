@@ -354,22 +354,28 @@ namespace ONI_Together.ServerMode
                     return;
 
                 string? candidate = null;
-                string savePrefix = TryGetSavePrefix();
-                if (!string.IsNullOrWhiteSpace(savePrefix))
+                // P2-4: Match LoadOrCreate / GetConfigDirectory precedence:
+                // explicit run-home (MoonoDedicatedBridge.RunHomeDirectory -> ONI_DEDICATED_RUN_HOME -> --run-home) FIRST,
+                // then SaveLoader.GetSavePrefix().
+                string? explicitRunHome = TryGetExplicitRunHome();
+                if (!string.IsNullOrWhiteSpace(explicitRunHome))
                 {
-                    string p = Path.Combine(TrimTrailingSeparators(savePrefix), FileName);
-                    if (File.Exists(p))
-                        candidate = p;
+                    string pRoot = Path.Combine(explicitRunHome!, FileName);
+                    string pSave = Path.Combine(explicitRunHome!, "save_files", FileName);
+                    if (File.Exists(pRoot))
+                        candidate = pRoot;
+                    else if (File.Exists(pSave))
+                        candidate = pSave;
                 }
-                if (candidate == null && !string.IsNullOrWhiteSpace(CachedRunHomeArg))
+                if (candidate == null)
                 {
-                    string runHome = GetRunHomeDirectory();
-                    string p1 = Path.Combine(runHome, "save_files", FileName);
-                    string p2 = Path.Combine(runHome, FileName);
-                    if (File.Exists(p1))
-                        candidate = p1;
-                    else if (File.Exists(p2))
-                        candidate = p2;
+                    string savePrefix = TryGetSavePrefix();
+                    if (!string.IsNullOrWhiteSpace(savePrefix))
+                    {
+                        string p = Path.Combine(TrimTrailingSeparators(savePrefix), FileName);
+                        if (File.Exists(p))
+                            candidate = p;
+                    }
                 }
                 if (candidate == null)
                     return;

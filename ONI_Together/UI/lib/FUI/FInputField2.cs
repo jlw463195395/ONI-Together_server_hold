@@ -183,6 +183,14 @@ namespace UI.lib.UIcmp //Source: Aki
 				return;
 			}
 
+			// P2-1: During active or just-committed IME composition, swallow Return/Escape so
+			// confirming/canceling an IME candidate never prematurely submits or exits editing.
+			if (KInputManagerPatch.IsImeCompositionRecent())
+			{
+				e.Consumed = true;
+				return;
+			}
+
 			if (e.TryConsume(Action.Escape))
 			{
 				inputField.DeactivateInputField();

@@ -34,8 +34,6 @@ namespace ONI_Together.DebugTools
         private static int _peerCacheCount = -1;
         private static int _chunkedId, _bulkId;
         private static bool _idsResolved;
-        private static ulong _rxPeer;
-        private static TrafficChannel _rxChannel = TrafficChannel.Unknown;
         private static long _errors;
         private static long _serverTicks;
 
@@ -62,20 +60,24 @@ namespace ONI_Together.DebugTools
         private static double Now => Clock.Elapsed.TotalSeconds;
 
         /// <summary>Peer id of the packet currently being dispatched on the main thread.</summary>
-        public static ulong CurrentRxPeer => _rxPeer;
+        public static ulong CurrentRxPeer => Shared.Networking.ReceiveContext.CurrentRxPeer;
 
         /// <summary>Transports, right before PacketHandler.HandleIncoming: who sent the next packet and how.</summary>
         public static void SetReceiveContext(ulong peer, bool reliable)
         {
-            _rxPeer = peer;
-            _rxChannel = reliable ? TrafficChannel.Reliable : TrafficChannel.Unreliable;
+            Shared.Networking.ReceiveContext.Set(peer, reliable);
         }
 
         /// <summary>A transport that does not report the channel (external transports).</summary>
         public static void SetReceiveContext(ulong peer)
         {
-            _rxPeer = peer;
-            _rxChannel = TrafficChannel.Unknown;
+            Shared.Networking.ReceiveContext.Set(peer, TrafficChannel.Unknown);
+        }
+
+        /// <summary>Transports, in a finally block right after PacketHandler.HandleIncoming: clears receive context.</summary>
+        public static void ClearReceiveContext()
+        {
+            Shared.Networking.ReceiveContext.Clear();
         }
 
         /// <summary>PacketHandler.HandleIncoming: one received payload (packet id first).</summary>
@@ -94,7 +96,10 @@ namespace ONI_Together.DebugTools
                         return;
                     }
                     int inner = id == _bulkId && data.Length >= 8 ? BitConverter.ToInt32(data, 4) : 0;
-                    Counters.Record(id, inner, TrafficDirection.Received, _rxChannel, _rxPeer, data.Length);
+                    Counters.Record(id, inner, TrafficDirection.Received,
+                        Shared.Networking.ReceiveContext.CurrentRxChannel,
+                        Shared.Networking.ReceiveContext.CurrentRxPeer,
+                        data.Length);
                 }
             }
             catch
