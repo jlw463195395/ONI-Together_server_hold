@@ -50,7 +50,11 @@ namespace ONI_Together.Networking.Packets.World
             if (MultiplayerSession.IsHost)
                 return;
 
-            if (!NetworkIdentityRegistry.TryGetComponent<Pickupable>(NetId, out var pickupable))
+            // Exists() first: an item that is not here is no failed lookup for this packet. A client destroys what a
+            // duplicant carries (it shows a carry visual), and this packet is bulked (250 ms) while StorageItemPacket
+            // goes out at once, so the host keeps naming items this side has already let go (832 of the client's
+            // 8,743 registry "lookup failures" on 2026-12-15, e.g. 14 for one Carbon stack a duplicant was carrying).
+            if (!NetworkIdentityRegistry.Exists(NetId) || !NetworkIdentityRegistry.TryGetComponent<Pickupable>(NetId, out var pickupable))
                 return; // skip
 
             // Never destroy living critters (e.g. wrangled critters) on pickup.
