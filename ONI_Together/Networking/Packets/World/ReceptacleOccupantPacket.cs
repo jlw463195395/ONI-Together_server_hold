@@ -701,6 +701,7 @@ namespace ONI_Together.Networking.Packets.World
 				{
 					spawned.AddOrGet<OxySyncEntityPositionHandler>();
 					spawned.AddOrGet<AnimStateSyncer>();
+					spawned.AddOrGet<ONI_Together.Networking.OxySync.Components.VitalStatsSyncer>();
 					spawned.AddOrGet<CreatureMultiplayerInitializer>();
 				}
 				return spawned;

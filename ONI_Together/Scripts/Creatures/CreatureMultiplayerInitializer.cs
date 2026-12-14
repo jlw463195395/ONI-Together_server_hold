@@ -68,6 +68,7 @@ namespace ONI_Together.Scripts.Creatures
 				identity.RegisterIdentity();
 
 			go.AddOrGet<StatusItemsSyncer>();
+			go.AddOrGet<VitalStatsSyncer>();
 
 			if (MultiplayerSession.IsHostInSession && Game.Instance != null && Game.Instance.isSpawned && !GameServerHardSync.IsHardSyncInProgress && !SpawnPrefabPacket.ProcessingIncoming)
 			{
@@ -98,6 +99,7 @@ namespace ONI_Together.Scripts.Creatures
 
 			var statusReceiver = go.AddOrGet<ClientReceiver_StatusItems>();
 			statusReceiver.recieverType = ClientReceiver_StatusItems.StatusRecieverType.CREATURE;
+			go.AddOrGet<VitalStatsSyncer>();
 		}
 	}
 }

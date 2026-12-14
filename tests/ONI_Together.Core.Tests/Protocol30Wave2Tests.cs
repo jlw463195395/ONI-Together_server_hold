@@ -17,6 +17,7 @@ static class Protocol30Wave2Tests
         ("P30-W2: OperationalStateModel computes exact event diffs without steady-state storms", OperationalDiffEdgeDetection),
         ("P30-W2: OperationalStateModel only writes PoweredFlag when building has EnergyConsumer/flag", OperationalPoweredFlagGuard),
         ("P30-W2: CritterVisibilityRules restores hidden activeSelf=true critters, suppresses hidden-in-storage host sync, and preserves critter carry NetId", CritterVisibilityAndCarryRules),
+        ("P30-W2: CritterVisibilityRules quantizes critter vitals while preserving Wildness>0 tame boundary and timed critter effects", CritterVitalsAndEffectRules),
     };
 
     private static void WiltMaskRoundTripAndSubset()
@@ -211,5 +212,23 @@ static class Protocol30Wave2Tests
             throw new Exception("Non-critter item emptying dupe storage must send NetId=0 to clear carry proxy");
         if (CritterVisibilityRules.ResolveDupeRemovedCarryNetId(isLivingCritter: false, itemNetId: 12345, remainingItemCount: 1) != 12345)
             throw new Exception("Non-critter item with remaining carried items must keep its itemNetId");
+    }
+
+    private static void CritterVitalsAndEffectRules()
+    {
+        if (CritterVisibilityRules.QuantizeCritterAmount("Wildness", 0f) != 0f)
+            throw new Exception("Wildness 0 must stay exact 0 (Tame)");
+        if (CritterVisibilityRules.QuantizeCritterAmount("Wildness", 0.1f) <= 0f)
+            throw new Exception("Positive Wildness 0.1 must stay > 0 so WildnessMonitor does not prematurely flip to Tame");
+        if (CritterVisibilityRules.IsWildFromAmount(0f))
+            throw new Exception("Wildness 0 must be Tame");
+        if (!CritterVisibilityRules.IsWildFromAmount(0.5f))
+            throw new Exception("Wildness 0.5 must be Wild");
+        if (CritterVisibilityRules.QuantizeCritterAmount("Calories", 6543210f) != 6540000f)
+            throw new Exception("Calories should quantize to 10kcal buckets");
+        if (!CritterVisibilityRules.ShouldSyncCritterEffect(isCritter: true, isRegisteredInDb: true, duration: 600f))
+            throw new Exception("Timed critter effect (e.g. Ranched) must sync");
+        if (CritterVisibilityRules.ShouldSyncCritterEffect(isCritter: true, isRegisteredInDb: true, duration: 0f))
+            throw new Exception("Untimed critter effect (e.g. Overcrowded/Wild) must not be force-synced via ToggleEffectPacket");
     }
 }

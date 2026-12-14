@@ -28,6 +28,8 @@ namespace ONI_Together.Networking.OxySync.Components
         [MyCmpReq]
         private PrimaryElement _element;
         private Amounts _amounts;
+        private bool _isMinion;
+        private float _syncInterval = 1f;
 
         private float _syncTimer;
 
@@ -38,6 +40,12 @@ namespace ONI_Together.Networking.OxySync.Components
         {
             base.OnSpawn();
             _amounts = gameObject.GetAmounts();
+            _isMinion = TryGetComponent<MinionIdentity>(out _) || gameObject.HasTag(GameTags.BaseMinion);
+            _syncInterval = _isMinion ? 1f : 4f;
+            // Stagger critter initial sync into [0.25s..0.85s] so newly hatched/matured critters snap
+            // to host Wildness/Calories within 1s without thundering-herd spikes across 100+ critters.
+            if (!_isMinion)
+                _syncTimer = _syncInterval - 0.25f - (Math.Abs(GetInstanceID()) % 60) * 0.01f;
             InterestGroup = -1;
         }
 
@@ -46,8 +54,15 @@ namespace ONI_Together.Networking.OxySync.Components
             if (!MultiplayerSession.IsHostInSession || !MultiplayerSession.SessionHasPlayers)
                 return;
 
+            if (!_isMinion
+                && ONI_Together.SharedUniverse.WorldTimelineService.HasAnyPausedWorld
+                && ONI_Together.SharedUniverse.WorldTimelineService.IsGameObjectPaused(gameObject))
+            {
+                return;
+            }
+
             _syncTimer += Time.unscaledDeltaTime;
-            if (_syncTimer < 1f) return;
+            if (_syncTimer < _syncInterval) return;
             _syncTimer = 0f;
 
             using var _ = Profiler.Scope();
@@ -108,8 +123,12 @@ namespace ONI_Together.Networking.OxySync.Components
             for (int i = 0; i < amounts.Count; i++)
             {
                 var amountInstance = amounts[i];
-                writer.Write(amountInstance.amount.Id);
-                writer.Write(amountInstance.value);
+                string id = amountInstance.amount.Id;
+                float val = _isMinion
+                    ? amountInstance.value
+                    : Shared.Sync.CritterVisibilityRules.QuantizeCritterAmount(id, amountInstance.value);
+                writer.Write(id);
+                writer.Write(val);
             }
             writer.Flush();
 
@@ -157,8 +176,13 @@ namespace ONI_Together.Networking.OxySync.Components
                 string key = reader.ReadString();
                 float value = reader.ReadSingle();
                 amounts.SetValue(key, value);
-                if (MultiplayerSession.IsClient && key == "BionicOxygenTank")
-                    SyncBionicOxygenTankStorage(identity, value);
+                if (MultiplayerSession.IsClient)
+                {
+                    if (key == "BionicOxygenTank")
+                        SyncBionicOxygenTankStorage(identity, value);
+                    else if (key == "Wildness")
+                        SyncCritterWildnessMonitor(identity, value);
+                }
             }
 
             if (identity.TryGetComponent<PrimaryElement>(out var element))
@@ -178,6 +202,18 @@ namespace ONI_Together.Networking.OxySync.Components
                 }
             }
         }
+        private static void SyncCritterWildnessMonitor(NetworkIdentity identity, float wildnessValue)
+        {
+            var smi = identity.GetSMI<WildnessMonitor.Instance>();
+            if (smi == null || smi.sm == null)
+                return;
+
+            bool shouldBeWild = Shared.Sync.CritterVisibilityRules.IsWildFromAmount(wildnessValue);
+            var targetState = shouldBeWild ? smi.sm.wild : smi.sm.tame;
+            if (targetState != null && !smi.IsInsideState(targetState))
+                smi.GoTo(targetState);
+        }
+
         private static void SyncBionicOxygenTankStorage(NetworkIdentity identity, float targetMass)
         {
             var smi = identity.GetSMI<BionicOxygenTankMonitor.Instance>();

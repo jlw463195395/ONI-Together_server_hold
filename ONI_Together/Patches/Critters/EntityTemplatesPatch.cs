@@ -38,6 +38,7 @@ namespace ONI_Together.Patches.Critters
 					__result.AddOrGet<NetworkIdentity>();
 					__result.AddOrGet<OxySyncEntityPositionHandler>();
 					__result.AddOrGet<AnimStateSyncer>();
+					__result.AddOrGet<ONI_Together.Networking.OxySync.Components.VitalStatsSyncer>();
 					__result.AddOrGet<CreatureMultiplayerInitializer>();
 				}
 				catch (Exception ex)
@@ -66,6 +67,7 @@ namespace ONI_Together.Patches.Critters
 					prefab.AddOrGet<NetworkIdentity>();
 					prefab.AddOrGet<OxySyncEntityPositionHandler>();
 					prefab.AddOrGet<AnimStateSyncer>();
+					prefab.AddOrGet<ONI_Together.Networking.OxySync.Components.VitalStatsSyncer>();
 					prefab.AddOrGet<CreatureMultiplayerInitializer>();
 				}
 				catch (Exception ex)
@@ -94,6 +96,7 @@ namespace ONI_Together.Patches.Critters
 					__result.AddOrGet<NetworkIdentity>();
 					__result.AddOrGet<OxySyncEntityPositionHandler>();
 					__result.AddOrGet<AnimStateSyncer>();
+					__result.AddOrGet<ONI_Together.Networking.OxySync.Components.VitalStatsSyncer>();
 					__result.AddOrGet<CreatureMultiplayerInitializer>();
 				}
 				catch (Exception ex)

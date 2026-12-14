@@ -287,10 +287,16 @@ namespace ONI_Together.Networking.Packets.World
                 }
                 if (!isTransientSweeper && pickupable.TryGetComponent<KAnimControllerBase>(out var destAnim) && destAnim != null && !destAnim.enabled)
                     destAnim.enabled = true;
-                if (pickupable.storage != null)
+                if (pickupable.storage != null && pickupable.storage.items != null && pickupable.storage.items.Contains(pickupable.gameObject))
+                {
                     pickupable.storage.Transfer(pickupable.gameObject, storage, block_events: false, hide_popups: true);
+                }
                 else
+                {
+                    if (pickupable.storage != null)
+                        pickupable.Trigger((int)GameHashes.OnStore, null);
                     storage.Store(pickupable.gameObject, hide_popups: true, block_events: false, do_disease_transfer: DoDiseaseTransfer);
+                }
                 if (isTransientSweeper && pickupable.TryGetComponent<KAnimControllerBase>(out var armAnim) && armAnim != null)
                     armAnim.enabled = false;
                 ApplyPrimaryElementState(pickupable.gameObject, storage, triggerStorageChange: true);

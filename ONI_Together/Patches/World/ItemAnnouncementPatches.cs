@@ -63,7 +63,10 @@ namespace ONI_Together.Patches.World
 			{
 				if (ONI_Together.Networking.Synchronization.DeferredDrops.Replaying) return;
 				if (pickupable.storage.GetComponent<MinionIdentity>() != null) return;
-				pickupable.storage.Drop(go, do_disease_transfer: false);
+				if (pickupable.storage.items != null && pickupable.storage.items.Contains(go))
+					pickupable.storage.Drop(go, do_disease_transfer: false);
+				if (pickupable.storage != null)
+					pickupable.Trigger((int)GameHashes.OnStore, null);
 				if (pickupable.storage != null) return;
 			}
 			if (hasElementData && mass > 0f && go.TryGetComponent<PrimaryElement>(out var pe))

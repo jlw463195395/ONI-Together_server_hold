@@ -300,6 +300,7 @@ public class SpawnPrefabPacket : IPacket
                 {
                     go.AddOrGet<OxySyncEntityPositionHandler>();
                     go.AddOrGet<AnimStateSyncer>();
+                    go.AddOrGet<ONI_Together.Networking.OxySync.Components.VitalStatsSyncer>();
                     go.AddOrGet<CreatureMultiplayerInitializer>();
                 }
 

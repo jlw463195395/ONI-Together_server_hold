@@ -65,15 +65,22 @@ namespace ONI_Together.Patches.Duplicant
 
 				if (!MultiplayerSession.InActiveSession || !MultiplayerSession.IsHost)
 					return true;
-				if (newEffect == null || !__instance.HasTag(GameTags.BaseMinion))
+				if (newEffect == null)
 					return true;
-				if (__instance.TryGetComponent<MinionIdentity>(out var minion) && !minion.addToIdentityList)
+				bool isMinion = __instance.HasTag(GameTags.BaseMinion);
+				bool isCritter = !isMinion && (__instance.HasTag(GameTags.Creature) || __instance.GetComponent<CreatureBrain>() != null);
+				if (!isMinion && !isCritter)
+					return true;
+				if (isMinion && __instance.TryGetComponent<MinionIdentity>(out var minion) && !minion.addToIdentityList)
 					return true;
 				if (__instance.GetNetId() == 0)
 					return true;
 				// Dynamic per-instance effects (e.g. RecreationTimeMonitor's "RecTimeEffect") are not
 				// registered in Db.Get().effects and are simulated locally by clients; skip broadcasting.
-				if (string.IsNullOrEmpty(newEffect.Id) || Db.Get().effects.TryGet(newEffect.Id) == null)
+				bool registered = !string.IsNullOrEmpty(newEffect.Id) && Db.Get().effects.TryGet(newEffect.Id) != null;
+				if (!registered)
+					return true;
+				if (isCritter && !Shared.Sync.CritterVisibilityRules.ShouldSyncCritterEffect(isCritter, registered, newEffect.duration))
 					return true;
 
 				// Clients also run Effects.Add locally: several game state machines
@@ -132,10 +139,25 @@ namespace ONI_Together.Patches.Duplicant
 				if (effect_id == RecTimeEffectHash)
 					return true;
 
-				// Only duplicants (BaseMinion) are synced by EffectsPatch; never suppress client
-				// removal on critters/non-minions (otherwise Overcrowded/Confined freeze permanently).
-				if (!__instance.HasTag(GameTags.BaseMinion))
+				// Never suppress client removal on critters/non-minions (otherwise Overcrowded/Confined freeze permanently);
+				// on the host, still broadcast removal of synced timed critter effects (e.g. Ranched expiration).
+				bool isMinion = __instance.HasTag(GameTags.BaseMinion);
+				if (!isMinion)
+				{
+					if (MultiplayerSession.IsHost
+						&& (__instance.HasTag(GameTags.Creature) || __instance.GetComponent<CreatureBrain>() != null)
+						&& __instance.GetNetId() != 0)
+					{
+						var effectDef = Db.Get()?.effects?.TryGet(effect_id);
+						if (effectDef != null
+							&& Shared.Sync.CritterVisibilityRules.ShouldSyncCritterEffect(true, true, effectDef.duration)
+							&& __instance.HasEffect(effect_id))
+						{
+							PacketSender.SendToAllClients(new ToggleEffectPacket(__instance, effect_id));
+						}
+					}
 					return true;
+				}
 				if (__instance.TryGetComponent<MinionIdentity>(out var minion) && !minion.addToIdentityList)
 					return true;
 
