@@ -102,7 +102,10 @@
 | Core.Tests | `RESULT 523 passed, 0 failed`（基线 514，新增 9） |
 | Cecil 审计 `/tmp/oni-audit-text` | 协议 32；1223 个 `[HarmonyPatch]` 类 0 未解析；10461 个成员引用 0 未解析；`AUDIT_ERRORS=0` |
 
-DLL：`~/oni-build/mod-output-text/ONI_Together_dev/ONI_Together.dll`，SHA-256 和大小见最终汇报（以最后一次构建为准）。
+DLL（由 `4d936361` 构建，之后只改了文档）：`~/oni-build/mod-output-text/ONI_Together_dev/ONI_Together.dll`
+- SHA-256 `cd3192003f82d65ebbe2d957dba93f34af3123a6dd2b813c9965ae25b5abd8c9`
+- 大小 7819776 字节
+- Shared 已合并进这个 DLL，输出目录里只有它一个 DLL。
 
 ## 实机验证步骤（客机连专服，游戏保持运行、不暂停）
 
