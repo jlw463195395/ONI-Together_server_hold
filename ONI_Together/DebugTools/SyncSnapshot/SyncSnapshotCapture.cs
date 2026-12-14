@@ -66,6 +66,9 @@ namespace ONI_Together.DebugTools.SyncSnapshot
 		public int Objects, States, Storages, Minions, SyncVars, DetailChunks, Failures;
 		public string Text { get; private set; }
 
+		/// <summary>Host: each client's subscribed interest groups by player id, written as G records.</summary>
+		public readonly Dictionary<string, List<int>> Views = new Dictionary<string, List<int>>();
+
 		public SyncSnapshotCapture(Dictionary<string, object> header, List<CellDigestEntry> cells, IList<int> detailChunks)
 		{
 			_header = header;
@@ -112,7 +115,11 @@ namespace ONI_Together.DebugTools.SyncSnapshot
 			_header["protocol"] = ProtocolCompatibility.CurrentProtocolVersion;
 			_header["activeWorld"] = ClusterManager.Instance != null ? ClusterManager.Instance.activeWorldId : -1;
 			_header["utc"] = System.DateTime.UtcNow.ToString("o", Inv);
+			if (MultiplayerSession.IsHost)
+				_header["storageStepMarks"] = Networking.Synchronization.StorageReconciler.StepMarks;
 			foreach (var kv in _header) SyncSnapshotFormat.Header(_sb, kv.Key, kv.Value);
+			foreach (var view in Views)
+				SyncSnapshotFormat.View(_sb, view.Key, view.Value.OrderBy(g => g));
 		}
 
 		private void WriteObjects()

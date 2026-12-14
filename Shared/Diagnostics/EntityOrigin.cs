@@ -13,8 +13,12 @@ namespace Shared.Diagnostics
         private readonly Dictionary<int, List<JournalEvent>> _dispatchedByFrame = new Dictionary<int, List<JournalEvent>>();
         private readonly Dictionary<int, JournalEvent> _destroyRequestByInstance = new Dictionary<int, JournalEvent>();
 
+        /// <summary>No journal was given (a sync snapshot carries none): origins cannot be traced.</summary>
+        public bool IsEmpty { get; }
+
         public JournalIndex(IReadOnlyList<JournalEvent>? events)
         {
+            IsEmpty = events == null || events.Count == 0;
             if (events == null) return;
             foreach (var e in events)
             {
@@ -69,9 +73,25 @@ namespace Shared.Diagnostics
 
         public static void Explain(EntityDiffReport report, JournalIndex host, JournalIndex client)
         {
+            bool traced = !host.IsEmpty || !client.IsEmpty;
             foreach (var e in report.Entries)
             {
                 if (e.Origin.Length > 0) continue;
+                if (e.Helper && (e.Kind == EntityDiffKind.HostOnly || e.Kind == EntityDiffKind.ClientOnly))
+                {
+                    e.Origin = "invisible chore helper on the " + (e.Kind == EntityDiffKind.ClientOnly ? "client" : "host") + " only (chore monitors make them locally)";
+                    continue;
+                }
+                if (e.Empty && (e.Kind == EntityDiffKind.HostOnly || e.Kind == EntityDiffKind.ClientOnly))
+                {
+                    e.Origin = "empty stored chunk (kept for reuse, not reconciled)";
+                    continue;
+                }
+                if (!traced && (e.Kind == EntityDiffKind.HostOnly || e.Kind == EntityDiffKind.ClientOnly) && !e.InFlight)
+                {
+                    e.Origin = "no journal to trace (snapshot)";
+                    continue;
+                }
                 switch (e.Kind)
                 {
                     case EntityDiffKind.HostOnly: e.Origin = MissingOnClient(e.Host!, host, client); break;
@@ -192,13 +212,16 @@ namespace Shared.Diagnostics
             };
             lines.AddRange(FormatStorages(report, 25));
             var relevant = report.Entries.Where(e => e.Kind != EntityDiffKind.Moved && e.Kind != EntityDiffKind.MassMismatch).ToList();
-            foreach (var group in relevant.GroupBy(e => e.Prefab).OrderByDescending(g => g.Count()).ThenBy(g => g.Key, System.StringComparer.Ordinal))
+            // Real divergences first; chore helpers, empty chunks, carried and stored items after them.
+            static int Noise(EntityDiffEntry e) => e.Helper || e.Empty ? 2 : e.InFlight || e.Internal ? 1 : 0;
+            foreach (var group in relevant.GroupBy(e => e.Prefab)
+                .OrderBy(g => g.Min(Noise)).ThenByDescending(g => g.Count()).ThenBy(g => g.Key, System.StringComparer.Ordinal))
             {
                 string kinds = string.Join(" ", group.GroupBy(e => e.Kind).Select(k => k.Key + "=" + k.Count()));
                 string origins = string.Join("; ", group.GroupBy(e => e.Origin).OrderByDescending(o => o.Count()).Take(3).Select(o => o.Count() + "x " + o.Key));
                 lines.Add("  PREFAB " + group.Key + " " + kinds + " :: " + origins);
             }
-            foreach (var e in relevant.Where(e => EntityDiffReport.IsDivergence(e.Kind)).Take(maxDetail))
+            foreach (var e in relevant.Where(e => EntityDiffReport.IsDivergence(e.Kind)).OrderBy(Noise).Take(maxDetail))
             {
                 var r = e.Host ?? e.Client!;
                 lines.Add(string.Format(CultureInfo.InvariantCulture, "  DETAIL {0} {1} id={2} cell={3} kind={4} m={5:0.###} holder={6} :: {7}",
