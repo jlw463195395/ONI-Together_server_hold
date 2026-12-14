@@ -18,11 +18,13 @@ namespace ONI_Together.Networking.Packets.World
 		SapTreeStoredSap = 1,
 		UnderwaterVentDrillProgress = 2,
 		DataMinerEfficiency = 3,
+		TravelTubeEntranceCharge = 4,
 	}
 
 	/// <summary>
 	/// Host -> Client sync of non-storage building meters and DLC5 progress visuals:
-	/// MercuryLight warmup/lux, SapTree stored sap, UnderwaterVentDrill drill progress, and DataMiner efficiency meter.
+	/// MercuryLight warmup/lux, SapTree stored sap, UnderwaterVentDrill drill progress, DataMiner efficiency meter,
+	/// and TravelTubeEntrance stored charge / launch readiness.
 	/// </summary>
 	public class BuildingVisualStatePacket : IPacket
 	{
@@ -35,6 +37,13 @@ namespace ONI_Together.Networking.Packets.World
 		private static readonly FieldInfo SapTreeStoredSapField = AccessTools.Field(typeof(SapTree), "storedSap");
 		private static readonly FieldInfo DataMinerMeterField = AccessTools.Field(typeof(DataMiner), "meter");
 		private static readonly FieldInfo UnderwaterVentDrillProgressBarField = AccessTools.Field(typeof(UnderwaterVentDrill.Instance), "progressBar");
+		private static readonly FieldInfo TubeEntranceAvailableJoulesField = AccessTools.Field(typeof(TravelTubeEntrance), "availableJoules");
+		private static readonly FieldInfo TubeEntranceMeterField = AccessTools.Field(typeof(TravelTubeEntrance), "meter");
+		private static readonly FieldInfo TubeEntranceWaxMeterField = AccessTools.Field(typeof(TravelTubeEntrance), "waxMeter");
+		private static readonly FieldInfo TubeEntranceEnergyConsumerField = AccessTools.Field(typeof(TravelTubeEntrance), "energyConsumer");
+		private static readonly MethodInfo TubeEntranceUpdateChargeMethod = AccessTools.Method(typeof(TravelTubeEntrance), "UpdateCharge");
+		private static readonly MethodInfo TubeEntranceUpdateWaxChargeMethod = AccessTools.Method(typeof(TravelTubeEntrance), "UpdateWaxCharge");
+		private static readonly MethodInfo TubeEntranceUpdateConnectionStatusMethod = AccessTools.Method(typeof(TravelTubeEntrance), "UpdateConnectionStatus");
 
 		public void Serialize(BinaryWriter writer)
 		{
@@ -118,6 +127,23 @@ namespace ONI_Together.Networking.Packets.World
 						}
 						break;
 					}
+					case BuildingVisualStateKind.TravelTubeEntranceCharge:
+					{
+						if (go.TryGetComponent<TravelTubeEntrance>(out var entrance) && entrance != null)
+						{
+							float ratio = BuildingVisualDeltaPolicy.Clamp01(Value);
+							float cap = entrance.TotalCapacity > 0f ? entrance.TotalCapacity : 40000f;
+							TubeEntranceAvailableJoulesField?.SetValue(entrance, ratio * cap);
+							if (entrance.smi != null && TubeEntranceMeterField?.GetValue(entrance) != null)
+								TubeEntranceUpdateChargeMethod?.Invoke(entrance, null);
+							if (TubeEntranceEnergyConsumerField?.GetValue(entrance) is EnergyConsumerSelfSustaining consumer && consumer != null)
+								consumer.SetSustained(Flag || entrance.HasLaunchPower);
+							TubeEntranceUpdateConnectionStatusMethod?.Invoke(entrance, null);
+							if (TubeEntranceWaxMeterField?.GetValue(entrance) != null)
+								TubeEntranceUpdateWaxChargeMethod?.Invoke(entrance, null);
+						}
+						break;
+					}
 				}
 			}
 			catch (Exception ex)
@@ -159,6 +185,8 @@ namespace ONI_Together.Networking.Packets.World
 		private static readonly MethodInfo MaskStationRefreshMeters = AccessTools.Method(typeof(MaskStation), "RefreshMeters");
 		private static readonly FieldInfo SapTreeStoredSapField = AccessTools.Field(typeof(SapTree), "storedSap");
 		private static readonly FieldInfo DataMinerMeterField = AccessTools.Field(typeof(DataMiner), "meter");
+		private static readonly FieldInfo TubeEntranceWaxMeterField = AccessTools.Field(typeof(TravelTubeEntrance), "waxMeter");
+		private static readonly MethodInfo TubeEntranceUpdateWaxChargeMethod = AccessTools.Method(typeof(TravelTubeEntrance), "UpdateWaxCharge");
 		private static readonly Dictionary<int, float> ClientDataMinerMeters = new Dictionary<int, float>();
 
 		private struct TrackedVisual
@@ -337,6 +365,9 @@ namespace ONI_Together.Networking.Packets.World
 				var drill = go.GetSMI<UnderwaterVentDrill.Instance>();
 				if (drill != null)
 					drill.UpdateDiamondMeter();
+
+				if (go.TryGetComponent<TravelTubeEntrance>(out var tubeEntrance) && tubeEntrance != null && TubeEntranceWaxMeterField?.GetValue(tubeEntrance) != null)
+					TubeEntranceUpdateWaxChargeMethod?.Invoke(tubeEntrance, null);
 			}
 			catch (Exception ex)
 			{
@@ -393,10 +424,23 @@ namespace ONI_Together.Networking.Packets.World
 				if (!SampleVisual(entry, out float val, out bool flag))
 					continue;
 
-				float eps = entry.Kind == BuildingVisualStateKind.SapTreeStoredSap ? 0.5f : BuildingVisualDeltaPolicy.DefaultEpsilon;
-				bool changed = !entry.HasSent
-					|| entry.LastFlag != flag
-					|| BuildingVisualDeltaPolicy.ShouldSend(entry.HasSent, entry.LastValue, val, eps);
+				bool changed;
+				if (entry.Kind == BuildingVisualStateKind.TravelTubeEntranceCharge)
+				{
+					changed = UtilitySyncPolicy.ShouldSyncTubeEntranceCharge(
+						entry.HasSent,
+						entry.LastValue,
+						entry.LastFlag,
+						val,
+						flag);
+				}
+				else
+				{
+					float eps = entry.Kind == BuildingVisualStateKind.SapTreeStoredSap ? 0.5f : BuildingVisualDeltaPolicy.DefaultEpsilon;
+					changed = !entry.HasSent
+						|| entry.LastFlag != flag
+						|| BuildingVisualDeltaPolicy.ShouldSend(entry.HasSent, entry.LastValue, val, eps);
+				}
 
 				if (!changed)
 					continue;
@@ -550,6 +594,14 @@ namespace ONI_Together.Networking.Packets.World
 					value = BuildingVisualDeltaPolicy.Clamp01(dm.TemperatureScaleFactor);
 					return true;
 				}
+				case BuildingVisualStateKind.TravelTubeEntranceCharge:
+				{
+					if (!entry.Go.TryGetComponent<TravelTubeEntrance>(out var entrance) || entrance == null) return false;
+					float cap = entrance.TotalCapacity > 0f ? entrance.TotalCapacity : 40000f;
+					value = BuildingVisualDeltaPolicy.Clamp01(entrance.AvailableJoules / cap);
+					flag = entrance.HasLaunchPower;
+					return true;
+				}
 				default:
 					return false;
 			}
@@ -632,6 +684,126 @@ namespace ONI_Together.Networking.Packets.World
 				if (__instance != null)
 					BuildingMeterVisualSyncManager.RegisterMilkCritter(__instance);
 			}
+		}
+
+		private static readonly FieldInfo TubeEntranceTravelTubeField = AccessTools.Field(typeof(TravelTubeEntrance), "travelTube");
+		private static readonly MethodInfo TubeEntranceTubeChangedMethod = AccessTools.Method(typeof(TravelTubeEntrance), "TubeChanged", new[] { typeof(object) });
+		private static readonly MethodInfo TubeEntranceTubeConnectionsChangedMethod = AccessTools.Method(typeof(TravelTubeEntrance), "TubeConnectionsChanged", new[] { typeof(UtilityConnections) });
+		private static readonly FieldInfo GraphVisConnectionsField = AccessTools.Field(typeof(KAnimGraphTileVisualizer), "_connections");
+
+		[HarmonyPatch(typeof(TravelTubeEntrance), "OnSpawn")]
+		public static class TravelTubeEntrance_OnSpawn_SyncAndHealPatch
+		{
+			private static void Postfix(TravelTubeEntrance __instance)
+			{
+				if (__instance == null || __instance.gameObject == null)
+					return;
+
+				BuildingMeterVisualSyncManager.Register(__instance.gameObject, BuildingVisualStateKind.TravelTubeEntranceCharge);
+
+				int entranceCell = Grid.PosToCell(__instance.gameObject);
+				if (!Grid.IsValidCell(entranceCell))
+					return;
+				int cellAbove1 = Grid.CellAbove(entranceCell);
+				int cellAbove2 = Grid.IsValidCell(cellAbove1) ? Grid.CellAbove(cellAbove1) : Grid.InvalidCell;
+				if (!Grid.IsValidCell(cellAbove1) || !Grid.IsValidCell(cellAbove2))
+					return;
+
+				var tubeSys = Game.Instance?.travelTubeSystem;
+				if (tubeSys != null)
+				{
+					bool belowHasTube = Grid.Objects[cellAbove1, (int)ObjectLayer.TravelTubeTile] != null
+						|| Grid.Objects[cellAbove1, (int)ObjectLayer.ReplacementTravelTube] != null;
+					var physAbove2 = tubeSys.GetConnections(cellAbove2, is_physical_building: true);
+					var visAbove2 = tubeSys.GetConnections(cellAbove2, is_physical_building: false);
+					var visAbove1 = tubeSys.GetConnections(cellAbove1, is_physical_building: false);
+
+					if (UtilitySyncPolicy.ShouldClearPoisonedTubeDownEdge(
+						(int)physAbove2,
+						(int)visAbove2,
+						(int)visAbove1,
+						belowHasTube,
+						(int)UtilityConnections.Down,
+						(int)UtilityConnections.Up))
+					{
+						tubeSys.ClearCell(cellAbove1, is_physical_building: false);
+						var cleanPhys = physAbove2 & ~UtilityConnections.Down;
+						var cleanVis = visAbove2 & ~UtilityConnections.Down;
+						if (cleanPhys != physAbove2)
+							tubeSys.SetConnections(cleanPhys, cellAbove2, is_physical_building: true);
+						if (cleanVis != visAbove2)
+							tubeSys.SetConnections(cleanVis, cellAbove2, is_physical_building: false);
+
+						var tubeObj = Grid.Objects[cellAbove2, (int)ObjectLayer.TravelTubeTile];
+						if (tubeObj != null && tubeObj.TryGetComponent<KAnimGraphTileVisualizer>(out var vis) && vis != null)
+						{
+							if ((vis.Connections & UtilityConnections.Down) != 0)
+								vis.Connections &= ~UtilityConnections.Down;
+							vis.Refresh();
+						}
+						TileVisualizer.RefreshCell(cellAbove2, ObjectLayer.TravelTubeTile, ObjectLayer.ReplacementTravelTube);
+						DebugConsole.Log($"[TravelTubeEntrance] Healed poisoned Down connection on cell {cellAbove2} above entrance cell {entranceCell} (phys {physAbove2}->{cleanPhys}, vis {visAbove2}->{cleanVis}).");
+					}
+				}
+
+				// Vanilla TravelTubeEntrance.OnSpawn only listens for FUTURE tube changes via GameScenePartitioner;
+				// if a TravelTube already exists at (x, y+2) when the entrance spawns (build-order or save load),
+				// bind it immediately so TubeConnectionsChanged stays subscribed.
+				var existingBoundTube = TubeEntranceTravelTubeField?.GetValue(__instance) as TravelTube;
+				if (existingBoundTube == null)
+				{
+					GameObject existingTubeGo = Grid.Objects[cellAbove2, (int)ObjectLayer.TravelTubeTile];
+					if (existingTubeGo != null && existingTubeGo.GetComponent<TravelTube>() != null)
+					{
+						TubeEntranceTubeChangedMethod?.Invoke(__instance, new object[] { existingTubeGo });
+						if (tubeSys != null)
+							TubeEntranceTubeConnectionsChangedMethod?.Invoke(__instance, new object[] { tubeSys.GetConnections(cellAbove2, is_physical_building: true) });
+					}
+				}
+			}
+		}
+
+		// Reverse spawn-order companion to TravelTubeEntrance_OnSpawn_SyncAndHealPatch: if a TravelTube
+		// spawns AFTER the TravelTubeEntrance below it during save load, strip any serialized poisoned Down
+		// bit before KAnimGraphTileVisualizer.OnSpawn writes it into travelTubeSystem.
+		[HarmonyPatch(typeof(KAnimGraphTileVisualizer), "OnSpawn")]
+		public static class KAnimGraphTileVisualizer_OnSpawn_HealTubeAboveEntrancePatch
+		{
+			private static void Prefix(KAnimGraphTileVisualizer __instance)
+			{
+				if (__instance == null || __instance.connectionSource != KAnimGraphTileVisualizer.ConnectionSource.Tube)
+					return;
+				if ((__instance.Connections & UtilityConnections.Down) == 0)
+					return;
+				int cell = Grid.PosToCell(__instance.gameObject);
+				if (!Grid.IsValidCell(cell))
+					return;
+				int cellBelow = Grid.CellBelow(cell);
+				if (!Grid.IsValidCell(cellBelow))
+					return;
+				if (Grid.Objects[cellBelow, (int)ObjectLayer.TravelTubeTile] != null
+					|| Grid.Objects[cellBelow, (int)ObjectLayer.ReplacementTravelTube] != null)
+					return;
+				GameObject belowBuilding = Grid.Objects[cellBelow, (int)ObjectLayer.Building];
+				if (belowBuilding != null && belowBuilding.GetComponent<TravelTubeEntrance>() != null)
+				{
+					var cleaned = __instance.Connections & ~UtilityConnections.Down;
+					GraphVisConnectionsField?.SetValue(__instance, cleaned);
+					DebugConsole.Log($"[TravelTube] Stripped poisoned serialized Down connection on tube cell {cell} above TravelTubeEntrance before OnSpawn.");
+				}
+			}
+		}
+
+		[HarmonyPatch(typeof(TravelTubeEntrance), nameof(TravelTubeEntrance.Sim200ms), new[] { typeof(float) })]
+		public static class TravelTubeEntrance_Sim200ms_ClientGuard
+		{
+			private static bool Prefix() => !MultiplayerSession.IsClient;
+		}
+
+		[HarmonyPatch(typeof(TravelTubeEntrance), nameof(TravelTubeEntrance.ConsumeCharge), new[] { typeof(GameObject) })]
+		public static class TravelTubeEntrance_ConsumeCharge_ClientGuard
+		{
+			private static bool Prefix() => !MultiplayerSession.IsClient;
 		}
 	}
 }

@@ -8,6 +8,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using Shared.Profiling;
+using Shared.Sync;
 using UnityEngine;
 using static TUNING.BUILDINGS.UPGRADES;
 
@@ -104,6 +105,83 @@ namespace ONI_Together.Networking.Packets.Tools.Build
 			InstantBuild = reader.ReadBoolean();
 		}
 
+		/// <summary>
+		/// Authoritative check mirroring <c>BaseUtilityBuildTool.CheckValidPathPiece</c> and additionally
+		/// verifying place/build validity when <c>TileLayer</c> is currently empty, so <c>ApplyPathToConduitSystem</c>
+		/// never stamps orphan visual connections onto blocked cells (e.g. a TravelTube dragged into a TravelTubeEntrance).
+		/// </summary>
+		internal static bool IsValidUtilityPathCell(BuildingDef def, int cell)
+		{
+			if (def == null || !Grid.IsValidBuildingCell(cell))
+				return false;
+
+			bool notInTiles = def.BuildLocationRule == BuildLocationRule.NotInTiles;
+			bool hasFoundationTile = Grid.Objects[cell, (int)ObjectLayer.FoundationTile] != null;
+			bool hasDoor = Grid.HasDoor[cell];
+
+			GameObject obj = Grid.Objects[cell, (int)def.ObjectLayer];
+			bool hasBlockingObjectLayer = obj != null && obj.GetComponent<KAnimGraphTileVisualizer>() == null;
+
+			GameObject tileObj = def.TileLayer != ObjectLayer.NumLayers ? Grid.Objects[cell, (int)def.TileLayer] : null;
+			bool hasBlockingTileLayer = tileObj != null && tileObj.GetComponent<KAnimGraphTileVisualizer>() == null;
+			bool hasExistingUtilityOnTileLayer = tileObj != null && !hasBlockingTileLayer;
+
+			bool isPlaceAndBuildValid = true;
+			if (!hasExistingUtilityOnTileLayer && !hasBlockingObjectLayer && !hasBlockingTileLayer
+				&& !(notInTiles && (hasFoundationTile || hasDoor)))
+			{
+				Vector3 pos = Grid.CellToPosCBC(cell, Grid.SceneLayer.Building);
+				isPlaceAndBuildValid = def.IsValidBuildLocation(null, pos, Orientation.Neutral)
+					&& def.IsValidPlaceLocation(null, pos, Orientation.Neutral, out _);
+			}
+
+			return UtilitySyncPolicy.IsPathCellValid(
+				isValidBuildingCell: true,
+				notInTiles: notInTiles,
+				hasFoundationTile: hasFoundationTile,
+				hasDoor: hasDoor,
+				hasBlockingObjectLayer: hasBlockingObjectLayer,
+				hasBlockingTileLayer: hasBlockingTileLayer,
+				hasExistingUtilityOnTileLayer: hasExistingUtilityOnTileLayer,
+				isPlaceAndBuildValid: isPlaceAndBuildValid);
+		}
+
+		private static bool IsUtilityCellEmpty(BuildingDef def, int cell)
+		{
+			if (!Grid.IsValidCell(cell))
+				return false;
+			if (def.TileLayer != ObjectLayer.NumLayers && Grid.Objects[cell, (int)def.TileLayer] != null)
+				return false;
+			if (def.ReplacementLayer != ObjectLayer.NumLayers && Grid.Objects[cell, (int)def.ReplacementLayer] != null)
+				return false;
+			return true;
+		}
+
+		private static void RefreshCellAndCardinalNeighbors(BuildingDef def, int cell)
+		{
+			if (def.TileLayer == ObjectLayer.NumLayers)
+				return;
+
+			int[] cells =
+			{
+				cell,
+				Grid.CellLeft(cell),
+				Grid.CellRight(cell),
+				Grid.CellAbove(cell),
+				Grid.CellBelow(cell),
+			};
+			for (int i = 0; i < cells.Length; i++)
+			{
+				int c = cells[i];
+				if (!Grid.IsValidCell(c))
+					continue;
+				TileVisualizer.RefreshCell(c, def.TileLayer, def.ReplacementLayer);
+				GameObject go = Grid.Objects[c, (int)def.TileLayer];
+				if (go != null && go.TryGetComponent<KAnimGraphTileVisualizer>(out var vis) && vis != null)
+					vis.Refresh();
+			}
+		}
+
 		public void OnDispatched()
 		{
 			using var scope = Profiler.Scope();
@@ -176,22 +254,82 @@ namespace ONI_Together.Networking.Packets.Tools.Build
 			try
 			{
 				// BuildPath refuses cells outside the active world (see BuildPacket.QueueBuild).
-				using (ONI_Together.Commands.ToolScopes.ActiveWorldOf(path[0].cell))
+				int scopeCell = path[0].cell;
+				for (int i = 0; i < path.Count; i++)
+				{
+					if (Grid.IsValidCell(path[i].cell))
+					{
+						scopeCell = path[i].cell;
+						break;
+					}
+				}
+
+				using (ONI_Together.Commands.ToolScopes.ActiveWorldOf(scopeCell))
+				{
+					var conduitMgr = tool.conduitMgr;
+					bool[] wasEmpty = new bool[path.Count];
+					UtilityConnections[] preVisual = new UtilityConnections[path.Count];
+					bool hasAnyValid = false;
+
+					for (int i = 0; i < path.Count; i++)
+					{
+						var node = path[i];
+						if (node.valid && !IsValidUtilityPathCell(def, node.cell))
+						{
+							node.valid = false;
+							path[i] = node;
+						}
+						if (node.valid)
+							hasAnyValid = true;
+
+						wasEmpty[i] = IsUtilityCellEmpty(def, node.cell);
+						preVisual[i] = conduitMgr != null && Grid.IsValidCell(node.cell)
+							? conduitMgr.GetConnections(node.cell, is_physical_building: false)
+							: (UtilityConnections)0;
+					}
+
+					if (!hasAnyValid)
+						return;
+
 					tool.BuildPath();
+
+					// Post-BuildPath invariant: if any empty cell somehow received orphan visualGrid bits
+					// (e.g. TryPlace returned null due to a race), clear both the cell and its reciprocal neighbor bits.
+					if (conduitMgr != null)
+					{
+						for (int i = 0; i < path.Count; i++)
+						{
+							int c = path[i].cell;
+							if (!Grid.IsValidCell(c))
+								continue;
+							bool isStillEmpty = IsUtilityCellEmpty(def, c);
+							UtilityConnections postPhys = conduitMgr.GetConnections(c, is_physical_building: true);
+							UtilityConnections postVis = conduitMgr.GetConnections(c, is_physical_building: false);
+							if (UtilitySyncPolicy.ShouldClearOrphanVisualCell(wasEmpty[i], (int)preVisual[i], isStillEmpty, (int)postPhys, (int)postVis))
+							{
+								conduitMgr.ClearCell(c, is_physical_building: false);
+								RefreshCellAndCardinalNeighbors(def, c);
+								DebugConsole.Log($"[UtilityBuildPacket] Cleared orphan visualGrid bits {postVis} on empty cell {c} ({def.PrefabID}).");
+							}
+						}
+					}
+				}
 
 				foreach (BaseUtilityBuildTool.PathNode node in path)
 				{
-                    GameObject gameObject = Grid.Objects[node.cell, (int)def.TileLayer];
-                    if (gameObject == null)
-                        continue;
-                    if (gameObject.TryGetComponent<Prioritizable>(out var prioritizable))
-                        prioritizable?.SetMasterPriority(Priority);
-                    if (gameObject.TryGetComponent<KAnimGraphTileVisualizer>(out var vis))
-                    {
-                        vis.UpdateConnections(vis.Connections);
-                        vis.Refresh();
-                    }
-                }
+					if (!node.valid || !Grid.IsValidCell(node.cell))
+						continue;
+					GameObject gameObject = Grid.Objects[node.cell, (int)def.TileLayer];
+					if (gameObject == null)
+						continue;
+					if (gameObject.TryGetComponent<Prioritizable>(out var prioritizable))
+						prioritizable?.SetMasterPriority(Priority);
+					if (gameObject.TryGetComponent<KAnimGraphTileVisualizer>(out var vis))
+					{
+						vis.UpdateConnections(vis.Connections);
+						vis.Refresh();
+					}
+				}
 			}
 			finally
 			{

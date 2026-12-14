@@ -52,6 +52,8 @@ namespace ONI_Together.Patches.ToolPatches.Build
 				return;
 			if (__instance.path == null || __instance.def == null || __instance.path.Count == 0)
 				return;
+			if (!__instance.path.Any(node => node.valid))
+				return;
 			var def = __instance.def;
 			bool instantBuild = DebugHandler.InstantBuildMode || (Game.Instance.SandboxModeActive && SandboxToolParameterMenu.instance.settings.InstantBuild);
 			var packet = new UtilityBuildPacket(def.PrefabID, __instance.path, [.. __instance.selectedElements.Select(t => t.ToString())], __instance.facadeID, instantBuild);

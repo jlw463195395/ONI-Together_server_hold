@@ -166,7 +166,7 @@ namespace ONI_Together.Networking.Packets.Tools.Build
 				GameObject replExisting = Grid.Objects[Cell, replLayer];
 				if (replExisting != null && replExisting.TryGetComponent<Constructable>(out var replConstructable) && replConstructable != null)
 				{
-					replExisting.DeleteObject();
+					DeleteConstructionSite(replExisting);
 					Grid.Objects[Cell, replLayer] = null;
 				}
 			}
@@ -221,7 +221,7 @@ namespace ONI_Together.Networking.Packets.Tools.Build
                     }
                     else
                     {
-                        existing.DeleteObject();
+                        DeleteConstructionSite(existing);
                         if (Grid.Objects[Cell, layerIndex] == existing)
                             Grid.Objects[Cell, layerIndex] = null;
                     }
@@ -442,6 +442,20 @@ namespace ONI_Together.Networking.Packets.Tools.Build
                 DebugConsole.LogVerbose($"[BuildCompletePacket] Finalized {prefabId} at cell {cell}");
         }
 
+        /// <summary>
+        /// Mirrors vanilla <c>Constructable.FinishConstruction</c> by setting <c>skipCleanup = true</c>
+        /// on non-physical utility construction ghosts before deleting them, so <c>KAnimGraphTileVisualizer.OnCleanUp</c>
+        /// does not wipe neighbor visual connections right before the completed building spawns.
+        /// </summary>
+        private static void DeleteConstructionSite(GameObject site)
+        {
+            if (site == null)
+                return;
+            if (site.TryGetComponent<KAnimGraphTileVisualizer>(out var oldVis) && oldVis != null && !oldVis.isPhysicalBuilding)
+                oldVis.skipCleanup = true;
+            site.DeleteObject();
+        }
+
         /// <summary>The construction site of this building at this cell, when the layer lookup did not find it.</summary>
         private void RemoveShadowedConstructionSite(BuildingDef def)
         {
@@ -451,7 +465,7 @@ namespace ONI_Together.Networking.Packets.Tools.Build
                 if (site == null || site.IsReplacementTile || Grid.PosToCell(site) != Cell) continue;
                 var building = site.GetComponent<Building>();
                 if (building == null || building.Def != def) continue;
-                site.gameObject.DeleteObject();
+                DeleteConstructionSite(site.gameObject);
             }
         }
 

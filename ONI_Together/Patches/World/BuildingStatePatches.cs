@@ -113,12 +113,54 @@ namespace ONI_Together.Patches.World
 			}
 		}
 
+		private static int _cleaningUpConduitWorkable;
+		private static readonly System.Reflection.FieldInfo EmptyConduitChoreField = AccessTools.Field(typeof(EmptyConduitWorkable), "chore");
+		private static readonly System.Reflection.FieldInfo EmptyConduitElapsedField = AccessTools.Field(typeof(EmptyConduitWorkable), "elapsedTime");
+		private static readonly System.Reflection.FieldInfo EmptySolidConduitChoreField = AccessTools.Field(typeof(EmptySolidConduitWorkable), "chore");
+		private static readonly System.Reflection.FieldInfo EmptySolidConduitElapsedField = AccessTools.Field(typeof(EmptySolidConduitWorkable), "elapsedTime");
+
+		[HarmonyPatch(typeof(EmptyConduitWorkable), "OnCleanUp")]
+		public static class EmptyConduitWorkable_OnCleanUp_GuardPatch
+		{
+			public static void Prefix() => _cleaningUpConduitWorkable++;
+			public static void Finalizer()
+			{
+				if (_cleaningUpConduitWorkable > 0)
+					_cleaningUpConduitWorkable--;
+			}
+		}
+
+		[HarmonyPatch(typeof(EmptySolidConduitWorkable), "OnCleanUp")]
+		public static class EmptySolidConduitWorkable_OnCleanUp_GuardPatch
+		{
+			public static void Prefix() => _cleaningUpConduitWorkable++;
+			public static void Finalizer()
+			{
+				if (_cleaningUpConduitWorkable > 0)
+					_cleaningUpConduitWorkable--;
+			}
+		}
+
 		[HarmonyPatch(typeof(EmptyConduitWorkable), nameof(EmptyConduitWorkable.CancelEmptying))]
 		public static class EmptyConduitWorkable_CancelEmptying_Patch
 		{
-			public static void Postfix(EmptyConduitWorkable __instance)
+			public static void Prefix(EmptyConduitWorkable __instance, out bool __state)
+			{
+				if (__instance == null)
+				{
+					__state = false;
+					return;
+				}
+				bool hasChore = EmptyConduitChoreField?.GetValue(__instance) != null;
+				float elapsed = EmptyConduitElapsedField?.GetValue(__instance) is float f ? f : -1f;
+				__state = Shared.Sync.UtilitySyncPolicy.ShouldCancelConduitEmptyingSync(hasChore, elapsed, _cleaningUpConduitWorkable > 0);
+			}
+
+			public static void Postfix(EmptyConduitWorkable __instance, bool __state)
 			{
 				using var _ = Profiler.Scope();
+				if (!__state)
+					return;
 				EmptyConduitWorkable_MarkForEmptying_Patch.Send(__instance, false);
 			}
 		}
@@ -160,9 +202,23 @@ namespace ONI_Together.Patches.World
 		[HarmonyPatch(typeof(EmptySolidConduitWorkable), nameof(EmptySolidConduitWorkable.CancelEmptying))]
 		public static class EmptySolidConduitWorkable_CancelEmptying_Patch
 		{
-			public static void Postfix(EmptySolidConduitWorkable __instance)
+			public static void Prefix(EmptySolidConduitWorkable __instance, out bool __state)
+			{
+				if (__instance == null)
+				{
+					__state = false;
+					return;
+				}
+				bool hasChore = EmptySolidConduitChoreField?.GetValue(__instance) != null;
+				float elapsed = EmptySolidConduitElapsedField?.GetValue(__instance) is float f ? f : -1f;
+				__state = Shared.Sync.UtilitySyncPolicy.ShouldCancelConduitEmptyingSync(hasChore, elapsed, _cleaningUpConduitWorkable > 0);
+			}
+
+			public static void Postfix(EmptySolidConduitWorkable __instance, bool __state)
 			{
 				using var _ = Profiler.Scope();
+				if (!__state)
+					return;
 				EmptySolidConduitWorkable_MarkForEmptying_Patch.Send(__instance, false);
 			}
 		}

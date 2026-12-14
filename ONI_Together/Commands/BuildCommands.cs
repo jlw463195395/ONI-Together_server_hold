@@ -611,26 +611,45 @@ namespace ONI_Together.Commands
 			}
 
 			var obstacles = new HashSet<int>();
-			var cells = new List<int>(payload.Entries.Count);
-			foreach (var entry in payload.Entries)
+			var nodes = new List<BaseUtilityBuildTool.PathNode>(payload.Entries.Count);
+			bool hasAnyValidNode = false;
+			int scopeCell = payload.Entries[0].Cell;
+			for (int i = 0; i < payload.Entries.Count; i++)
 			{
-				if (!Grid.IsValidCell(entry.Cell))
-					continue;
-				if (context.IsObstacle(entry.Cell))
-					obstacles.Add(entry.Cell);
-				else
-					cells.Add(entry.Cell);
+				if (Grid.IsValidCell(payload.Entries[i].Cell))
+				{
+					scopeCell = payload.Entries[i].Cell;
+					break;
+				}
 			}
-			packet.PathChunks = EncodePath(cells);
 
 			context.Before = new byte[payload.Entries.Count][];
 			for (int i = 0; i < payload.Entries.Count; i++)
 				context.Before[i] = Grid.IsValidCell(payload.Entries[i].Cell) ? Core(def, payload.Entries[i].Cell) : new byte[] { 0 };
 			context.Custom = new PathApply { Def = def, Obstacles = obstacles };
 
-			if (packet.PathChunks.Length > 0)
+			using (ToolScopes.ActiveWorldOf(scopeCell))
 			{
-				using (ToolScopes.ActiveWorldOf(payload.Entries[0].Cell))
+				foreach (var entry in payload.Entries)
+				{
+					if (!Grid.IsValidCell(entry.Cell))
+						continue;
+					if (context.IsObstacle(entry.Cell))
+					{
+						obstacles.Add(entry.Cell);
+						continue;
+					}
+					bool valid = UtilityBuildPacket.IsValidUtilityPathCell(def, entry.Cell);
+					if (valid)
+						hasAnyValidNode = true;
+					nodes.Add(new BaseUtilityBuildTool.PathNode { cell = entry.Cell, valid = valid });
+				}
+
+				packet.PathChunks = hasAnyValidNode
+					? (BuildingUtils.EncodeUtilityPathWithValidity(nodes) ?? System.Array.Empty<ulong>())
+					: System.Array.Empty<ulong>();
+
+				if (packet.PathChunks.Length > 0)
 					packet.OnDispatched();
 			}
 		}
@@ -775,7 +794,10 @@ namespace ONI_Together.Commands
 					var go = Grid.Objects[item.Cell, (int)def.TileLayer];
 					if (go != null && go.TryGetComponent<KAnimGraphTileVisualizer>(out var vis))
 					{
-						vis.UpdateConnections((UtilityConnections)wantConn);
+						// Never write visualGrid bits (which include unbuilt ghost connections) into
+						// physicalGrid on a completed utility building; Refresh() updates its sprite cleanly.
+						if (!vis.isPhysicalBuilding)
+							vis.UpdateConnections((UtilityConnections)wantConn);
 						vis.Refresh();
 					}
 				}
