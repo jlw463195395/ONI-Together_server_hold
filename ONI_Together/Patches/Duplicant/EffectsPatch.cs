@@ -16,6 +16,7 @@ namespace ONI_Together.Patches.Duplicant
 	{
 		private static bool TogglingEffectFromPacket = false;
 		private static readonly HashedString RecTimeEffectHash = new HashedString("RecTimeEffect");
+		private static readonly HashedString MourningEffectHash = new HashedString("Mourning");
 
 		public static void ResetOnLevelLoad()
 		{
@@ -25,30 +26,69 @@ namespace ONI_Together.Patches.Duplicant
 		public static void AddEffect(Effects minionEffects, string effectId, bool shouldSave)
 		{
 			using var _ = Profiler.Scope();
+			if (minionEffects == null || string.IsNullOrEmpty(effectId))
+				return;
 
 			TogglingEffectFromPacket = true;
-
-			Effect newEffect = Db.Get().effects.TryGet(effectId);
-			if (newEffect != null)
+			try
 			{
-				minionEffects.Add(newEffect, shouldSave);
+				Effect newEffect = Db.Get().effects.TryGet(effectId);
+				if (newEffect != null)
+				{
+					minionEffects.Add(newEffect, shouldSave);
+				}
+				else if (!string.Equals(effectId, "RecTimeEffect", StringComparison.Ordinal))
+				{
+					DebugConsole.LogWarning("Could not find effect with id " + effectId);
+				}
 			}
-			else if (!string.Equals(effectId, "RecTimeEffect", StringComparison.Ordinal))
+			finally
 			{
-				DebugConsole.LogWarning("Could not find effect with id " + effectId);
+				TogglingEffectFromPacket = false;
 			}
-
-			TogglingEffectFromPacket = false;
 		}
-		public static void RemoveEffect(Effects minionEffects, HashedString effectId)
+
+		public static void RemoveEffect(Effects minionEffects, string effectId)
 		{
 			using var _ = Profiler.Scope();
+			if (minionEffects == null || string.IsNullOrEmpty(effectId))
+				return;
 
 			TogglingEffectFromPacket = true;
+			try
+			{
+				if (Shared.Sync.EffectSyncRules.TryParseRawHashToken(effectId, out int rawHash))
+				{
+					minionEffects.Remove(new HashedString(rawHash));
+				}
+				else
+				{
+					minionEffects.Remove(new HashedString(effectId));
+					if (minionEffects.HasEffect(effectId))
+						minionEffects.Remove(effectId);
+				}
+			}
+			finally
+			{
+				TogglingEffectFromPacket = false;
+			}
 
-			minionEffects.Remove(effectId);
+			if (MultiplayerSession.IsClient && minionEffects.HasTag(GameTags.BaseMinion))
+				ResetClientMonitorsAfterEffectRemoval(minionEffects);
+		}
 
-			TogglingEffectFromPacket = false;
+		private static void ResetClientMonitorsAfterEffectRemoval(Effects minionEffects)
+		{
+			if (!minionEffects.HasEffect(MourningEffectHash))
+			{
+				var mournSmi = minionEffects.GetSMI<MournMonitor.Instance>();
+				if (mournSmi != null && mournSmi.sm != null
+					&& Shared.Sync.EffectSyncRules.ShouldResetClientMournMonitor(
+						mournSmi.IsInsideState(mournSmi.sm.needsToMourn), hasMourningEffect: false))
+				{
+					mournSmi.GoTo(mournSmi.sm.idle);
+				}
+			}
 		}
 
 
@@ -117,12 +157,12 @@ namespace ONI_Together.Patches.Duplicant
 				lastAbsentRemove.Clear();
 			}
 
-			private static bool ShouldSendRemove(Effects effects, HashedString effectId)
+			private static bool ShouldSendRemove(Effects effects, int effectHash, bool hasActiveEffect)
 			{
-				if (effects.HasEffect(effectId))
+				if (hasActiveEffect)
 					return true;
 
-				var key = (effects.GetInstanceID(), effectId.HashValue);
+				var key = (effects.GetInstanceID(), effectHash);
 				float now = UnityEngine.Time.unscaledTime;
 				if (lastAbsentRemove.TryGetValue(key, out float last) && now - last < AbsentRemoveInterval)
 					return false;
@@ -131,13 +171,21 @@ namespace ONI_Together.Patches.Duplicant
 				return true;
 			}
 
-			public static bool Prefix(Effects __instance, HashedString effect_id)
+			internal static bool HandleRemovePrefix(Effects __instance, HashedString hashId, string explicitStringId)
 			{
 				using var _ = Profiler.Scope();
 
 				if (!MultiplayerSession.InActiveSession) return true;
-				if (effect_id == RecTimeEffectHash)
+				if (hashId == RecTimeEffectHash)
 					return true;
+
+				EffectInstance active = explicitStringId != null ? __instance.Get(explicitStringId) : __instance.Get(hashId);
+				Effect dbEffect = explicitStringId != null ? Db.Get()?.effects?.TryGet(explicitStringId) : Db.Get()?.effects?.TryGet(hashId);
+				Effect effectDef = active?.effect ?? dbEffect;
+				bool isRegistered = dbEffect != null && !string.IsNullOrEmpty(dbEffect.Id);
+				string wireId = Shared.Sync.EffectSyncRules.ResolveRemovalWireId(
+					active?.effect?.Id ?? dbEffect?.Id ?? explicitStringId,
+					hashId.HashValue);
 
 				// Never suppress client removal on critters/non-minions (otherwise Overcrowded/Confined freeze permanently);
 				// on the host, still broadcast removal of synced timed critter effects (e.g. Ranched expiration).
@@ -146,28 +194,45 @@ namespace ONI_Together.Patches.Duplicant
 				{
 					if (MultiplayerSession.IsHost
 						&& (__instance.HasTag(GameTags.Creature) || __instance.GetComponent<CreatureBrain>() != null)
-						&& __instance.GetNetId() != 0)
+						&& __instance.GetNetId() != 0
+						&& effectDef != null
+						&& active != null
+						&& Shared.Sync.CritterVisibilityRules.ShouldSyncCritterEffect(true, isRegistered, effectDef.duration))
 					{
-						var effectDef = Db.Get()?.effects?.TryGet(effect_id);
-						if (effectDef != null
-							&& Shared.Sync.CritterVisibilityRules.ShouldSyncCritterEffect(true, true, effectDef.duration)
-							&& __instance.HasEffect(effect_id))
-						{
-							PacketSender.SendToAllClients(new ToggleEffectPacket(__instance, effect_id));
-						}
+						PacketSender.SendToAllClients(new ToggleEffectPacket(__instance, wireId));
 					}
 					return true;
 				}
 				if (__instance.TryGetComponent<MinionIdentity>(out var minion) && !minion.addToIdentityList)
 					return true;
+				if (!isRegistered)
+					return true;
 
 				if (MultiplayerSession.IsClient && !TogglingEffectFromPacket)
 					return false;
 
-				if (MultiplayerSession.IsHost && __instance.GetNetId() != 0 && ShouldSendRemove(__instance, effect_id))
-					PacketSender.SendToAllClients(new ToggleEffectPacket(__instance, effect_id));
+				if (MultiplayerSession.IsHost && __instance.GetNetId() != 0 && ShouldSendRemove(__instance, hashId.HashValue, active != null))
+					PacketSender.SendToAllClients(new ToggleEffectPacket(__instance, wireId));
 
 				return true;
+			}
+
+			public static bool Prefix(Effects __instance, HashedString effect_id)
+			{
+				return HandleRemovePrefix(__instance, effect_id, null);
+			}
+		}
+
+		// Klei.AI.Effects.Remove(string) is a separate implementation that does NOT call Remove(HashedString)
+		// and is used by GameStateMachine.State.ToggleEffect(string) (e.g. BladderMonitor "FullBladder").
+		[HarmonyPatch(typeof(Effects), nameof(Effects.Remove), [typeof(string)])]
+		public class Effects_RemoveString_Patch
+		{
+			public static bool Prefix(Effects __instance, string effect_id)
+			{
+				if (string.IsNullOrEmpty(effect_id))
+					return true;
+				return Effects_Remove_Patch.HandleRemovePrefix(__instance, new HashedString(effect_id), effect_id);
 			}
 		}
 	}

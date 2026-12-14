@@ -26,13 +26,13 @@ namespace ONI_Together.Networking.Packets.DuplicantActions
 		public uint IntervalMs => 50;
 
 		public ToggleEffectPacket() { }
-		public ToggleEffectPacket(Effects instance, HashedString toRemove)
+		public ToggleEffectPacket(Effects instance, string effectIdToRemove)
 		{
 			using var _ = Profiler.Scope();
 
 			MinionNetId = instance.gameObject.AddOrGet<NetworkIdentity>().NetId;
 			IsAdding = false;
-			EffectId = toRemove.ToString();
+			EffectId = effectIdToRemove ?? string.Empty;
 		}
 		public ToggleEffectPacket(Effects instance, Effect toAdd, bool shouldSave)
 		{

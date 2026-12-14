@@ -182,6 +182,8 @@ namespace ONI_Together.Networking.OxySync.Components
                         SyncBionicOxygenTankStorage(identity, value);
                     else if (key == "Wildness")
                         SyncCritterWildnessMonitor(identity, value);
+                    else if (key == "Bladder")
+                        SyncMinionBladderMonitor(identity, value);
                 }
             }
 
@@ -202,6 +204,30 @@ namespace ONI_Together.Networking.OxySync.Components
                 }
             }
         }
+        private static void SyncMinionBladderMonitor(NetworkIdentity identity, float bladderValue)
+        {
+            var smi = identity.GetSMI<BladderMonitor.Instance>();
+            if (smi != null && smi.sm != null)
+            {
+                bool inUrgent = smi.IsInsideState(smi.sm.urgentwant);
+                bool inBreak = smi.IsInsideState(smi.sm.breakwant);
+                if (Shared.Sync.EffectSyncRules.ShouldResetClientBladderMonitor(
+                        inUrgent, inBreak, smi.NeedsToPee(), smi.WantsToPee()))
+                {
+                    smi.GoTo(smi.sm.satisfied);
+                }
+            }
+
+            if (identity.TryGetComponent<Effects>(out var effects) && effects != null)
+            {
+                if (Shared.Sync.EffectSyncRules.ShouldClearClientFullBladderEffect(
+                        bladderValue, effects.HasEffect("FullBladder")))
+                {
+                    ONI_Together.Patches.Duplicant.EffectsPatch.RemoveEffect(effects, "FullBladder");
+                }
+            }
+        }
+
         private static void SyncCritterWildnessMonitor(NetworkIdentity identity, float wildnessValue)
         {
             var smi = identity.GetSMI<WildnessMonitor.Instance>();

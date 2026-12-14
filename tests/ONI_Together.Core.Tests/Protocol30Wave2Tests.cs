@@ -18,6 +18,8 @@ static class Protocol30Wave2Tests
         ("P30-W2: OperationalStateModel only writes PoweredFlag when building has EnergyConsumer/flag", OperationalPoweredFlagGuard),
         ("P30-W2: CritterVisibilityRules restores hidden activeSelf=true critters, suppresses hidden-in-storage host sync, and preserves critter carry NetId", CritterVisibilityAndCarryRules),
         ("P30-W2: CritterVisibilityRules quantizes critter vitals while preserving Wildness>0 tame boundary and timed critter effects", CritterVitalsAndEffectRules),
+        ("P33: EffectSyncRules resolves real string Effect.Id for removal and parses fallback raw hex hash tokens", EffectRemovalWireIdAndLegacyHashFallback),
+        ("P33: EffectSyncRules resets trapped client BladderMonitor/MournMonitor states once host vitals/effects clear", ClientBladderAndMournMonitorResetRules),
     };
 
     private static void WiltMaskRoundTripAndSubset()
@@ -230,5 +232,51 @@ static class Protocol30Wave2Tests
             throw new Exception("Timed critter effect (e.g. Ranched) must sync");
         if (CritterVisibilityRules.ShouldSyncCritterEffect(isCritter: true, isRegisteredInDb: true, duration: 0f))
             throw new Exception("Untimed critter effect (e.g. Overcrowded/Wild) must not be force-synced via ToggleEffectPacket");
+    }
+
+    private static void EffectRemovalWireIdAndLegacyHashFallback()
+    {
+        int negHash = unchecked((int)0xD3B19A7F);
+        string resolved = EffectSyncRules.ResolveRemovalWireId("Mourning", negHash);
+        if (resolved != "Mourning")
+            throw new Exception($"Expected string Effect.Id 'Mourning', got '{resolved}'");
+
+        string fallback = EffectSyncRules.ResolveRemovalWireId(null, negHash);
+        if (fallback != "0xD3B19A7F")
+            throw new Exception($"Expected fallback hex token '0xD3B19A7F', got '{fallback}'");
+
+        if (!EffectSyncRules.TryParseRawHashToken(fallback, out int parsed) || parsed != negHash)
+            throw new Exception($"Fallback hex token failed round-trip: parsed={parsed}, expected={negHash}");
+
+        if (EffectSyncRules.TryParseRawHashToken("Mourning", out _))
+            throw new Exception("Normal effect id 'Mourning' must not parse as raw hex hash");
+        if (EffectSyncRules.TryParseRawHashToken("FullBladder", out _))
+            throw new Exception("Normal effect id 'FullBladder' must not parse as raw hex hash");
+        if (EffectSyncRules.TryParseRawHashToken("0xNotHex", out _))
+            throw new Exception("Invalid hex token must not parse");
+    }
+
+    private static void ClientBladderAndMournMonitorResetRules()
+    {
+        if (!EffectSyncRules.ShouldResetClientBladderMonitor(true, false, needsToPee: false, wantsToPee: false))
+            throw new Exception("Client trapped in urgentwant with Bladder<100 must reset to satisfied");
+        if (EffectSyncRules.ShouldResetClientBladderMonitor(true, false, needsToPee: true, wantsToPee: true))
+            throw new Exception("Client in urgentwant with Bladder>=100 must remain in urgentwant");
+        if (!EffectSyncRules.ShouldResetClientBladderMonitor(false, true, needsToPee: false, wantsToPee: false))
+            throw new Exception("Client trapped in breakwant with !WantsToPee must reset to satisfied");
+        if (EffectSyncRules.ShouldResetClientBladderMonitor(false, true, needsToPee: false, wantsToPee: true))
+            throw new Exception("Client in breakwant while still WantsToPee must remain in breakwant");
+
+        if (!EffectSyncRules.ShouldClearClientFullBladderEffect(45.4f, hasFullBladderEffect: true))
+            throw new Exception("Lingering FullBladder effect with Bladder<100 must be cleared");
+        if (EffectSyncRules.ShouldClearClientFullBladderEffect(100f, hasFullBladderEffect: true))
+            throw new Exception("FullBladder effect with Bladder==100 must not be cleared prematurely");
+        if (EffectSyncRules.ShouldClearClientFullBladderEffect(float.NaN, hasFullBladderEffect: true))
+            throw new Exception("NaN bladder value must not trigger effect removal");
+
+        if (!EffectSyncRules.ShouldResetClientMournMonitor(isInsideNeedsToMourn: true, hasMourningEffect: false))
+            throw new Exception("Client MournMonitor stuck in needsToMourn after Mourning expires must reset to idle");
+        if (EffectSyncRules.ShouldResetClientMournMonitor(isInsideNeedsToMourn: true, hasMourningEffect: true))
+            throw new Exception("Client MournMonitor while Mourning is active must remain in needsToMourn");
     }
 }
