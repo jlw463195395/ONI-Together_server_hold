@@ -217,16 +217,21 @@ namespace ONI_Together.Networking.Synchronization
 			using var _ = Shared.Profiling.Profiler.Scope();
 			int width = Grid.WidthInCells;
 			StepWatch.Begin();
+			double now = MonotonicClock.Seconds;
 			foreach (var storage in All)
 			{
 				if (storage == null || !Counts(storage, out int holder, out int index)) continue;
+				// Flow buffers refill and drain every tick; their chunk objects churn on clients anyway (open issue: the
+				// client's own pumps, vents and toilets), so they keep the walk's pace instead of marking every 20 s.
+				var go = storage.gameObject;
+				if (go.GetComponent<Pump>() != null || go.GetComponent<Vent>() != null || go.GetComponent<FlushToilet>() != null || go.GetComponent<Toilet>() != null) continue;
 				ulong signature = 0;
-				foreach (var go in storage.items)
+				foreach (var item in storage.items)
 				{
-					if (!CountsItem(go, out var identity, out var kpid, out var pe)) continue;
+					if (!CountsItem(item, out var identity, out var kpid, out var pe)) continue;
 					signature ^= StorageDigest.Item(holder, index, identity.NetId, kpid.PrefabTag.GetHashCode(), pe.Mass);
 				}
-				if (!StepWatch.Observe(storage, signature)) continue;
+				if (!StepWatch.Observe(storage, signature, now)) continue;
 				schedule.MarkUrgent(EntityDigest.ChunkOf(Grid.PosToCell(storage), width));
 				StepMarks++;
 			}

@@ -122,28 +122,37 @@ namespace Shared.Sync
             if (chunk >= 0 && chunk < _chunkCount) _urgent.Add(chunk);
         }
 
+        private void TakeUrgent(List<int> into, int upTo)
+        {
+            while (_urgent.Count > 0 && into.Count < upTo)
+            {
+                int chunk = _urgent.Min;
+                _urgent.Remove(chunk);
+                _changedAt.Remove(chunk);
+                if (!into.Contains(chunk)) into.Add(chunk);
+            }
+        }
+
         /// <summary>Fills <paramref name="into"/> with at most <paramref name="budget"/> distinct chunks.</summary>
         public void Next(int budget, double now, List<int> into)
         {
             into.Clear();
             _due.Clear();
             int changedBudget = budget - budget / 4; // a quarter always walks the whole map
-            while (_urgent.Count > 0 && into.Count < changedBudget)
-            {
-                int chunk = _urgent.Min;
-                _urgent.Remove(chunk);
-                _changedAt.Remove(chunk);
-                into.Add(chunk);
-            }
+            // Urgent chunks take at most half of it first, so settled changes (a new building) are not crowded out;
+            // whatever room the settled ones leave goes to the urgent rest.
+            TakeUrgent(into, Math.Max(1, changedBudget / 2));
             foreach (var entry in _changedAt)
                 if (now - entry.Value >= _settleSeconds) _due.Add(entry.Key);
             _due.Sort();
             foreach (int chunk in _due)
             {
                 if (into.Count >= changedBudget) break;
+                if (into.Contains(chunk)) continue;
                 into.Add(chunk);
                 _changedAt.Remove(chunk);
             }
+            TakeUrgent(into, changedBudget);
             int walked = 0;
             while (into.Count < budget && walked < _chunkCount)
             {

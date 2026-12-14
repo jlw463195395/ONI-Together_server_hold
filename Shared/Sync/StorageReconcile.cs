@@ -269,8 +269,15 @@ namespace Shared.Sync
     /// </summary>
     public sealed class StorageStepWatch<TKey>
     {
+        /// <summary>One storage marks its chunk at most this often; a change in between waits (it is not lost).</summary>
+        public const double DefaultMinIntervalSeconds = 20.0;
+
         private readonly Dictionary<TKey, ulong> _last = new Dictionary<TKey, ulong>();
+        private readonly Dictionary<TKey, double> _markedAt = new Dictionary<TKey, double>();
         private readonly HashSet<TKey> _seen = new HashSet<TKey>();
+        private readonly double _minInterval;
+
+        public StorageStepWatch(double minIntervalSeconds = DefaultMinIntervalSeconds) => _minInterval = Math.Max(0.0, minIntervalSeconds);
 
         public int Tracked => _last.Count;
         public long Changes { get; private set; }
@@ -280,14 +287,21 @@ namespace Shared.Sync
 
         /// <summary>
         /// A storage's current signature (XOR of its <see cref="StorageDigest.Item"/> entries). True when it differs
-        /// from the previous scan; a storage seen for the first time counts as unchanged (its chunk had a Store event).
+        /// from the last signature it was marked with and the storage has not marked within the minimum interval; a
+        /// storage seen for the first time counts as unchanged (its chunk had a Store event).
         /// </summary>
-        public bool Observe(TKey key, ulong signature)
+        public bool Observe(TKey key, ulong signature, double now)
         {
             _seen.Add(key);
-            bool known = _last.TryGetValue(key, out var previous);
+            if (!_last.TryGetValue(key, out var previous))
+            {
+                _last[key] = signature;
+                return false;
+            }
+            if (previous == signature) return false;
+            if (_markedAt.TryGetValue(key, out double at) && now - at < _minInterval) return false; // keeps the old signature
             _last[key] = signature;
-            if (!known || previous == signature) return false;
+            _markedAt[key] = now;
             Changes++;
             return true;
         }
@@ -299,12 +313,17 @@ namespace Shared.Sync
             var gone = new List<TKey>();
             foreach (var key in _last.Keys)
                 if (!_seen.Contains(key)) gone.Add(key);
-            foreach (var key in gone) _last.Remove(key);
+            foreach (var key in gone)
+            {
+                _last.Remove(key);
+                _markedAt.Remove(key);
+            }
         }
 
         public void Clear()
         {
             _last.Clear();
+            _markedAt.Clear();
             _seen.Clear();
         }
     }

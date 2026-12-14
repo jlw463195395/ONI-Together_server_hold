@@ -130,22 +130,29 @@ static class SnapshotC366Tests
 
     private static void StorageStepWatchFlags()
     {
-        var w = new StorageStepWatch<string>();
+        var w = new StorageStepWatch<string>(20);
         w.Begin();
-        Check.False(w.Observe("farm", Sig(1, (10, 20.008f))));
-        Check.False(w.Observe("pump", Sig(2, (11, 1f))));
+        Check.False(w.Observe("farm", Sig(1, (10, 20.008f)), 0));
+        Check.False(w.Observe("still", Sig(2, (11, 1f)), 0));
         w.End();
         w.Begin();
-        Check.False(w.Observe("farm", Sig(1, (10, 19.5f)))); // same step as 20.008: nothing to send
-        Check.True(w.Observe("pump", Sig(2, (11, 3f))));
+        Check.False(w.Observe("farm", Sig(1, (10, 19.5f)), 2)); // same step as 20.008: nothing to send
+        Check.True(w.Observe("still", Sig(2, (11, 3f)), 2));
         w.End();
         w.Begin();
-        Check.True(w.Observe("farm", Sig(1, (10, 16.554f)))); // the c366 farm: step 18 -> 17
-        w.End(); // the pump was not seen: forgotten
+        Check.True(w.Observe("farm", Sig(1, (10, 16.554f)), 4)); // the c366 farm: step 18 -> 17
+        Check.False(w.Observe("still", Sig(2, (11, 9f)), 4)); // changed again within 20 s: waits
+        w.End();
+        w.Begin();
+        Check.True(w.Observe("still", Sig(2, (11, 9f)), 22)); // not lost: marked once the interval is over
+        w.End();
+        w.Begin();
+        Check.False(w.Observe("farm", Sig(1, (10, 16.554f)), 24));
+        w.End(); // "still" was not seen: forgotten
         Check.Equal(1, w.Tracked);
         w.Begin();
-        Check.False(w.Observe("pump", Sig(2, (11, 9f)))); // seen again: new, not a change
-        Check.Equal(3L, w.Changes + 1);
+        Check.False(w.Observe("still", Sig(2, (11, 50f)), 26)); // seen again: new, not a change
+        Check.Equal(3L, w.Changes);
     }
 
     private static void DigestScheduleUrgent()
@@ -172,6 +179,10 @@ static class SnapshotC366Tests
         s.Next(8, 30, batch);
         Check.Equal(8, batch.Count);
         Check.True(batch.Take(6).SequenceEqual(new[] { 0, 1, 2, 3, 4, 5 }));
+        // Nor crowd out a settled change (a building finished in chunk 60): half of the changed budget first.
+        s.MarkChanged(60, 30);
+        s.Next(8, 40, batch);
+        Check.True(batch.Take(6).SequenceEqual(new[] { 6, 7, 8, 60, 9, 10 }));
     }
 
     // --- snapshot diagnostics ---
@@ -331,6 +342,8 @@ static class SnapshotC366Tests
         var report = EntityDiff.Compare(host, client);
         Check.Equal("invisible chore helper on the client only (chore monitors make them locally)", report.Entries.Single(e => e.Prefab == "SleepLocator").Origin);
         Check.Equal("no journal to trace (snapshot)", report.Entries.Single(e => e.Prefab == "Algae").Origin);
+        Check.True(report.Entries.Single(e => e.Prefab == "RepairableStorageProxy").Helper); // a repair chore's box, host only
+        Check.Equal(1, report.Divergent);
         var lines = EntityOrigin.Format(report, 10);
         int helper = lines.FindIndex(l => l.Contains("PREFAB SleepLocator"));
         int algae = lines.FindIndex(l => l.Contains("PREFAB Algae"));
