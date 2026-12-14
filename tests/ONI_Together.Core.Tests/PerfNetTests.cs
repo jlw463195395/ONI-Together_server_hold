@@ -4,7 +4,7 @@ using Shared.Perf;
 /// <summary>perf/net: pure logic behind the bandwidth / jitter work (Shared/Perf).</summary>
 static partial class PerfNetTests
 {
-    public static (string Name, System.Action Run)[] All => M1.Concat(M2).Concat(M3).ToArray();
+    public static (string Name, System.Action Run)[] All => M1.Concat(M2).Concat(M3).Concat(M4).ToArray();
 
     static readonly System.Collections.Generic.List<(string Name, System.Action Run)> M1 = new()
     {
@@ -244,5 +244,79 @@ static partial class PerfNetTests
         Check.Equal(AnimSyncSendRules.Action.Confirm, AnimSyncSendRules.Decide(false, false, true, false));
         Check.Equal(AnimSyncSendRules.Action.None, AnimSyncSendRules.Decide(false, false, false, false)); // no periodic resend
         Check.Equal(AnimSyncSendRules.Action.None, AnimSyncSendRules.Decide(true, true, true, true));     // PlayAnim-driven critter
+    }
+
+    static readonly System.Collections.Generic.List<(string Name, System.Action Run)> M4 = new()
+    {
+        ("perf m4: status blob v2 round-trips ids, data descriptors and optional text", StatusBlobRoundTrip),
+        ("perf m4: status blob v1 (formatted text) still decodes", StatusBlobLegacy),
+        ("perf m4: truncated status blob decodes to nothing", StatusBlobTruncated),
+        ("perf m4: v2 blob of a wire is a fraction of its v1 text blob and does not change with the load", StatusBlobSize),
+    };
+
+    static System.Collections.Generic.List<StatusBlobEntry> SampleEntries() => new()
+    {
+        new StatusBlobEntry { ItemId = "WireCircuitStatus", CategoryId = "", Kind = StatusDataKind.SelfComponent, TypeHash = -123456 },
+        new StatusBlobEntry { ItemId = "OreTemp", CategoryId = "Main", Kind = StatusDataKind.SelfObject },
+        new StatusBlobEntry { ItemId = "Static", CategoryId = "", Kind = StatusDataKind.Null },
+        new StatusBlobEntry { ItemId = "Chore", CategoryId = "Main", Kind = StatusDataKind.Opaque, Name = "Digging é", Tooltip = "tip" },
+    };
+
+    static void StatusBlobRoundTrip()
+    {
+        var entries = SampleEntries();
+        var blob = StatusBlobCodec.Encode(entries);
+        Check.Equal(true, StatusBlobCodec.IsV2(blob));
+        var back = StatusBlobCodec.Decode(blob);
+        Check.Equal(entries.Count, back.Count);
+        for (int i = 0; i < entries.Count; i++)
+        {
+            Check.Equal(entries[i].ItemId, back[i].ItemId);
+            Check.Equal(entries[i].CategoryId, back[i].CategoryId);
+            Check.Equal(entries[i].Kind, back[i].Kind);
+            Check.Equal(entries[i].Kind == StatusDataKind.SelfComponent ? entries[i].TypeHash : 0, back[i].TypeHash);
+            Check.Equal(entries[i].Name, back[i].Name);
+            Check.Equal(entries[i].Tooltip, back[i].Tooltip);
+            Check.Equal(entries[i].HasText, back[i].HasText);
+        }
+        Check.Equal(true, StatusBlobCodec.NeedsText(StatusDataKind.Opaque, false));
+        Check.Equal(false, StatusBlobCodec.NeedsText(StatusDataKind.SelfComponent, false));
+        Check.Equal(true, StatusBlobCodec.NeedsText(StatusDataKind.SelfObject, true));
+    }
+
+    static void StatusBlobLegacy()
+    {
+        var ms = new System.IO.MemoryStream();
+        var w = new System.IO.BinaryWriter(ms, System.Text.Encoding.UTF8);
+        w.Write((byte)2);
+        foreach (var s in new[] { "A", "cat", "Name A", "Tip A", "B", "", "Name B", "" }) w.Write(s);
+        w.Flush();
+        var back = StatusBlobCodec.Decode(ms.ToArray());
+        Check.Equal(2, back.Count);
+        Check.Equal("A", back[0].ItemId);
+        Check.Equal(StatusDataKind.Opaque, back[0].Kind);
+        Check.Equal("Name A", back[0].Name);
+        Check.Equal("Tip A", back[0].Tooltip);
+        Check.Equal("Name B", back[1].Name);
+        Check.Equal(0, StatusBlobCodec.Decode(new byte[] { 0 }).Count); // the empty blob
+    }
+
+    static void StatusBlobTruncated()
+    {
+        var blob = StatusBlobCodec.Encode(SampleEntries());
+        var cut = new byte[blob.Length - 3];
+        System.Array.Copy(blob, cut, cut.Length);
+        Check.Equal(0, StatusBlobCodec.Decode(cut).Count);
+    }
+
+    static void StatusBlobSize()
+    {
+        string Text(int watts) => $"Circuit load: <color=#FFFFFF>{watts} W</color> / 1000 W  This wire is part of a circuit with {watts / 10} consumers and 3 batteries; current draw {watts} W, potential {watts + 120} W";
+        var v2 = StatusBlobCodec.Encode(new[] { new StatusBlobEntry { ItemId = "WireCircuitStatus", CategoryId = "", Kind = StatusDataKind.SelfComponent, TypeHash = 42 },
+                                               new StatusBlobEntry { ItemId = "WireMaxWattageStatus", CategoryId = "", Kind = StatusDataKind.SelfComponent, TypeHash = 42 } });
+        var v1a = StatusBlobCodec.Encode(new[] { new StatusBlobEntry { ItemId = "WireCircuitStatus", CategoryId = "", Kind = StatusDataKind.Opaque, Name = Text(480), Tooltip = Text(480) } });
+        var v1b = StatusBlobCodec.Encode(new[] { new StatusBlobEntry { ItemId = "WireCircuitStatus", CategoryId = "", Kind = StatusDataKind.Opaque, Name = Text(520), Tooltip = Text(520) } });
+        Check.True(v2.Length * 5 < v1a.Length);
+        Check.Equal(false, System.Linq.Enumerable.SequenceEqual(v1a, v1b)); // text blobs change with the load, the v2 blob does not carry it
     }
 }

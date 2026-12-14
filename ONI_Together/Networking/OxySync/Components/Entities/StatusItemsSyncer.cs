@@ -37,6 +37,8 @@ namespace ONI_Together.Networking.OxySync.Components
             public string Tooltip;
             public string CategoryId;
             public bool NotifyEnabled;
+            public bool Live;
+            public object Data;
         }
 
         public StatusRecieverType recieverType = StatusRecieverType.MISC;
@@ -70,10 +72,10 @@ namespace ONI_Together.Networking.OxySync.Components
 
         private readonly Dictionary<string, SyncedSlot> _activeSlots = new Dictionary<string, SyncedSlot>();
         private readonly List<Guid> _staleLocalScratch = new List<Guid>(4);
-        private readonly Dictionary<string, StatusItemEntry> _desiredScratch = new Dictionary<string, StatusItemEntry>(8);
+        private readonly Dictionary<string, Shared.Perf.StatusBlobEntry> _desiredScratch = new Dictionary<string, Shared.Perf.StatusBlobEntry>(8);
         private readonly Dictionary<string, int> _dupCountsScratch = new Dictionary<string, int>(8);
         private readonly List<string> _removedKeysScratch = new List<string>(4);
-        private List<StatusItemEntry> _lastAppliedEntries;
+        private List<Shared.Perf.StatusBlobEntry> _lastAppliedEntries;
         private int _lastNotifyState = -1;
         private int _lastOwnershipVersion = -1;
         private int _lastWorldId = -1;
@@ -207,6 +209,56 @@ namespace ONI_Together.Networking.OxySync.Components
         [ThreadStatic]
         private static List<StatusItemGroup.Entry> _encodeEntries;
 
+        // perf/net M4 (G2): ids + data descriptors; formatted text only where the client cannot format the item
+        // itself (Shared.Perf.StatusBlobCodec). Items a client reported it cannot resolve get text from then on.
+        internal static readonly HashSet<string> TextRequiredIds = new HashSet<string>(StringComparer.Ordinal);
+        internal static int TextPolicyVersion;
+        private static readonly Dictionary<Type, int> TypeHashes = new Dictionary<Type, int>();
+        private static readonly Dictionary<int, Type> TypesByHash = new Dictionary<int, Type>();
+        private bool _lastHasText;
+
+        private static int TypeHashOf(Type t)
+        {
+            if (!TypeHashes.TryGetValue(t, out int h))
+            {
+                TypeHashes[t] = h = Shared.Helpers.DeterministicHash.Hash32(t.FullName ?? t.Name);
+                TypesByHash[h] = t;
+            }
+            return h;
+        }
+
+        /// <summary>Host: TestHarness / client request: send text for these item ids from now on.</summary>
+        internal static void RequireText(IEnumerable<string> itemIds)
+        {
+            bool added = false;
+            foreach (var id in itemIds)
+                if (!string.IsNullOrEmpty(id) && TextRequiredIds.Count < 512 && TextRequiredIds.Add(id))
+                    added = true;
+            if (added)
+                TextPolicyVersion++;
+        }
+
+        private Shared.Perf.StatusDataKind ClassifyData(object data, out int typeHash)
+        {
+            typeHash = 0;
+            if (data == null)
+                return Shared.Perf.StatusDataKind.Null;
+            if (data is UnityEngine.GameObject go)
+                return go != null && ReferenceEquals(go, gameObject) ? Shared.Perf.StatusDataKind.SelfObject : Shared.Perf.StatusDataKind.Opaque;
+            if (data is UnityEngine.Component c)
+            {
+                if (c == null || !ReferenceEquals(c.gameObject, gameObject))
+                    return Shared.Perf.StatusDataKind.Opaque;
+                var type = c.GetType();
+                // Two components of the type on one object: the client could pick the other one.
+                if (gameObject.GetComponents(type).Length != 1)
+                    return Shared.Perf.StatusDataKind.Opaque;
+                typeHash = TypeHashOf(type);
+                return Shared.Perf.StatusDataKind.SelfComponent;
+            }
+            return Shared.Perf.StatusDataKind.Opaque;
+        }
+
         private void TryUpdateStatusBlob(StatusItemGroup group)
         {
             var entries = _encodeEntries ??= new List<StatusItemGroup.Entry>(16);
@@ -227,13 +279,14 @@ namespace ONI_Together.Networking.OxySync.Components
             {
                 _lastSigCount = 0;
                 _lastSigHash = 0;
+                _lastHasText = false;
                 if (_statusBlob == null || _statusBlob.Length != 1 || _statusBlob[0] != 0)
                     _statusBlob = EmptyStatusBlob;
                 return;
             }
 
-            // Fast zero-alloc signature check: if item IDs, categories and data objects are unchanged,
-            // throttle expensive GetName()/GetTooltip() string formatting to TooltipRefreshInterval (2s).
+            // Fast zero-alloc signature check: item ids, categories and data objects. Unchanged and no entry with
+            // host text: nothing to do at all (the client formats the live text itself). Text entries refresh 2 s.
             int sig = entries.Count;
             unchecked
             {
@@ -244,10 +297,11 @@ namespace ONI_Together.Networking.OxySync.Components
                     sig = (sig * 397) ^ (e.category?.Id != null ? e.category.Id.GetHashCode() : 0);
                     sig = (sig * 397) ^ System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(e.data);
                 }
+                sig = (sig * 397) ^ TextPolicyVersion;
             }
             float now = UnityEngine.Time.unscaledTime;
             if (sig == _lastSigHash && entries.Count == _lastSigCount && _statusBlob != null
-                && (now - _lastFullEncodeTime) < TooltipRefreshInterval)
+                && (!_lastHasText || (now - _lastFullEncodeTime) < TooltipRefreshInterval))
             {
                 return;
             }
@@ -271,16 +325,25 @@ namespace ONI_Together.Networking.OxySync.Components
                 stream.SetLength(0);
             }
 
-            writer.Write((byte)entries.Count);
+            bool anyText = false;
+            Shared.Perf.StatusBlobCodec.WriteHeader(writer, entries.Count);
             for (int i = 0; i < entries.Count; i++)
             {
                 var entry = entries[i];
-                writer.Write(entry.item.Id ?? string.Empty);
-                writer.Write(entry.category?.Id ?? string.Empty);
-                writer.Write(entry.GetName() ?? string.Empty);
-                writer.Write(entry.item.GetTooltip(entry.data) ?? string.Empty);
+                string id = entry.item.Id ?? string.Empty;
+                var kind = ClassifyData(entry.data, out int typeHash);
+                bool text = Shared.Perf.StatusBlobCodec.NeedsText(kind, TextRequiredIds.Count > 0 && TextRequiredIds.Contains(id));
+                string name = null, tooltip = null;
+                if (text)
+                {
+                    anyText = true;
+                    name = entry.GetName() ?? string.Empty;
+                    tooltip = entry.item.GetTooltip(entry.data) ?? string.Empty;
+                }
+                Shared.Perf.StatusBlobCodec.WriteEntry(writer, id, entry.category?.Id ?? string.Empty, kind, typeHash, name, tooltip);
             }
             writer.Flush();
+            _lastHasText = anyText;
 
             int len = (int)stream.Length;
             byte[] buf = stream.GetBuffer();
@@ -315,39 +378,79 @@ namespace ONI_Together.Networking.OxySync.Components
 			if (_selectable == null || _selectable.IsNullOrDestroyed() || newValue == null)
                 return;
 
-            var decoded = Decode(newValue);
+            var decoded = Shared.Perf.StatusBlobCodec.Decode(newValue);
             _lastAppliedEntries = decoded;
             Apply(decoded);
         }
 
-        internal static List<StatusItemEntry> Decode(byte[] blob)
+        internal static List<Shared.Perf.StatusBlobEntry> Decode(byte[] blob) => Shared.Perf.StatusBlobCodec.Decode(blob);
+
+        // perf/net M4 (G2): status items the client's own entities registered (class statics such as
+        // Wire.WireCircuitStatus are in no Db set), so the host's id resolves to the same item and callbacks.
+        private static readonly Dictionary<string, StatusItem> LocalCatalog = new Dictionary<string, StatusItem>(StringComparer.Ordinal);
+        private static readonly HashSet<string> TextRequested = new HashSet<string>(StringComparer.Ordinal);
+
+        private static void RequestText(string itemId)
         {
-            var result = new List<StatusItemEntry>();
-            if (blob == null || blob.Length == 0)
-                return result;
+            if (string.IsNullOrEmpty(itemId) || !MultiplayerSession.InActiveSession || MultiplayerSession.IsHost)
+                return;
+            if (TextRequested.Count >= 512 || !TextRequested.Add(itemId))
+                return;
+            PacketSender.SendToHost(new ONI_Together.Networking.Packets.World.StatusTextRequestPacket { ItemIds = new[] { itemId } });
+        }
 
-            try
+        private bool TryResolveData(in Shared.Perf.StatusBlobEntry entry, out object data)
+        {
+            data = null;
+            switch (entry.Kind)
             {
-                using var stream = new MemoryStream(blob, false);
-                using var reader = new BinaryReader(stream, Encoding.UTF8, true);
-                int count = Math.Min((int)reader.ReadByte(), StatusItemsPacket.MaxEntries);
-                for (int i = 0; i < count; i++)
-                {
-                    result.Add(new StatusItemEntry
+                case Shared.Perf.StatusDataKind.Null:
+                    return true;
+                case Shared.Perf.StatusDataKind.SelfObject:
+                    data = gameObject;
+                    return true;
+                case Shared.Perf.StatusDataKind.SelfComponent:
+                    if (!TypesByHash.TryGetValue(entry.TypeHash, out var type))
                     {
-                        ItemId = reader.ReadString(),
-                        CategoryId = reader.ReadString(),
-                        DisplayName = reader.ReadString(),
-                        Tooltip = reader.ReadString(),
-                    });
-                }
+                        foreach (var c in gameObject.GetComponents<UnityEngine.Component>())
+                            if (c != null)
+                                TypeHashOf(c.GetType());
+                        TypesByHash.TryGetValue(entry.TypeHash, out type);
+                    }
+                    if (type == null)
+                        return false;
+                    var comp = gameObject.GetComponent(type);
+                    if (comp == null)
+                        return false;
+                    data = comp;
+                    return true;
+                default:
+                    return false;
             }
-            catch (EndOfStreamException)
-            {
-                result.Clear();
-            }
+        }
 
-            return result;
+        private static Func<string, object, string> Guard(Func<string, object, string> callback)
+        {
+            if (callback == null)
+                return null;
+            // A callback that throws on the client's state must not reach ONI's crash screen from the UI.
+            return (str, data) =>
+            {
+                try { return callback(str, data); }
+                catch (Exception) { return str; }
+            };
+        }
+
+        private static string SafeGetName(StatusItem item, object data)
+        {
+            try { return item.GetName(data); }
+            catch (Exception) { return item.Name; }
+        }
+
+        private static string SafeGetTooltip(StatusItem item, object data)
+        {
+            try { return item.GetTooltip(data); }
+            catch (Exception) { return item.tooltipText; }
         }
 
         internal void PruneStaleLocalStatusItems()
@@ -365,13 +468,18 @@ namespace ONI_Together.Networking.OxySync.Components
                 if (id == PrintablesStatusId)
                     continue;
                 if (string.IsNullOrEmpty(id) || !id.StartsWith(SyncedPrefix, StringComparison.Ordinal))
+                {
+                    // perf/net M4: remember the item the client's own entity registered (same instance the host uses).
+                    if (!string.IsNullOrEmpty(id) && LocalCatalog.Count < 4096 && !LocalCatalog.ContainsKey(id))
+                        LocalCatalog[id] = existing.item;
                     _staleLocalScratch.Add(existing.id);
+                }
             }
             for (int i = 0; i < _staleLocalScratch.Count; i++)
                 group.RemoveStatusItem(_staleLocalScratch[i], immediate: true);
         }
 
-        private void Apply(List<StatusItemEntry> entries)
+        private void Apply(List<Shared.Perf.StatusBlobEntry> entries)
         {
             using var _ = Profiler.Scope();
 
@@ -418,22 +526,31 @@ namespace ONI_Together.Networking.OxySync.Components
             }
 
             // 4. Add new items or update existing items in-place without tearing down DetailsScreen UI
-            // or re-firing notification sounds every 0.5s.
+            // or re-firing notification sounds every 0.5s. perf/net M4: an item whose StatusItem and data object
+            // the client resolves is "live": ONI formats its text from the client's own state on every refresh.
             foreach (var kv in _desiredScratch)
             {
                 string key = kv.Key;
                 var entry = kv.Value;
                 StatusItem original = ResolveOriginal(entry.ItemId);
+                object data = null;
+                bool live = original != null && entry.Kind != Shared.Perf.StatusDataKind.Opaque && TryResolveData(entry, out data);
+                if (!live && !entry.HasText)
+                {
+                    // Unknown item or data object here: the host sends text for it once asked; keep what is shown.
+                    RequestText(entry.ItemId);
+                    continue;
+                }
                 bool wantNotify = allowNotify && original != null && original.shouldNotify;
-                string displayName = entry.DisplayName ?? original?.Name ?? string.Empty;
-                string tooltip = entry.Tooltip ?? original?.tooltipText ?? string.Empty;
+                string displayName = live ? null : (entry.Name ?? original?.Name ?? string.Empty);
+                string tooltip = live ? null : (entry.Tooltip ?? original?.tooltipText ?? string.Empty);
                 string categoryId = entry.CategoryId ?? string.Empty;
 
                 if (_activeSlots.TryGetValue(key, out var slot) && slot.Item != null && group.HasStatusItem(slot.Item))
                 {
-                    if (slot.CategoryId == categoryId && slot.NotifyEnabled == wantNotify)
+                    if (slot.CategoryId == categoryId && slot.NotifyEnabled == wantNotify && slot.Live == live && ReferenceEquals(slot.Data, data))
                     {
-                        if (slot.DisplayName != displayName || slot.Tooltip != tooltip)
+                        if (!live && (slot.DisplayName != displayName || slot.Tooltip != tooltip))
                         {
                             slot.Item.Name = displayName;
                             slot.Item.tooltipText = tooltip;
@@ -449,11 +566,11 @@ namespace ONI_Together.Networking.OxySync.Components
                     _activeSlots.Remove(key);
                 }
 
-                var syncedItem = BuildSyncedItem(entry, original, wantNotify);
+                var syncedItem = BuildSyncedItem(entry, original, wantNotify, live, data);
                 if (syncedItem == null)
                     continue;
 
-                Guid guid = group.AddStatusItem(syncedItem, null, ResolveCategory(categoryId));
+                Guid guid = group.AddStatusItem(syncedItem, live ? data : null, ResolveCategory(categoryId));
                 if (guid != Guid.Empty)
                 {
                     _activeSlots[key] = new SyncedSlot
@@ -464,12 +581,14 @@ namespace ONI_Together.Networking.OxySync.Components
                         Tooltip = tooltip,
                         CategoryId = categoryId,
                         NotifyEnabled = wantNotify,
+                        Live = live,
+                        Data = data,
                     };
                 }
             }
         }
 
-        private StatusItem BuildSyncedItem(StatusItemEntry entry, StatusItem original, bool enableNotify)
+        private StatusItem BuildSyncedItem(Shared.Perf.StatusBlobEntry entry, StatusItem original, bool enableNotify, bool live, object data)
         {
             if (string.IsNullOrEmpty(entry.ItemId))
                 return null;
@@ -478,8 +597,8 @@ namespace ONI_Together.Networking.OxySync.Components
             {
                 var item = new StatusItem(
                     SyncedPrefix + entry.ItemId,
-                    entry.DisplayName ?? original.Name,
-                    entry.Tooltip ?? original.tooltipText,
+                    live ? original.Name : (entry.Name ?? original.Name),
+                    live ? original.tooltipText : (entry.Tooltip ?? original.tooltipText),
                     original.iconName,
                     original.iconType,
                     original.notificationType,
@@ -492,14 +611,24 @@ namespace ONI_Together.Networking.OxySync.Components
                 item.showInHoverCardOnly = original.showInHoverCardOnly;
                 item.soundPath = original.soundPath;
                 item.unique = original.unique;
+                if (live)
+                {
+                    // The name / tooltip above are the templates; the original's callbacks fill them in.
+                    item.resolveStringCallback = Guard(original.resolveStringCallback);
+                    item.resolveTooltipCallback = Guard(original.resolveTooltipCallback);
+                    item.resolveStringCallback_shouldStillCallIfDataIsNull = original.resolveStringCallback_shouldStillCallIfDataIsNull;
+                    item.resolveTooltipCallback_shouldStillCallIfDataIsNull = original.resolveTooltipCallback_shouldStillCallIfDataIsNull;
+                }
                 if (enableNotify)
                 {
+                    string name = live ? SafeGetName(item, data) : (entry.Name ?? original.Name);
+                    string tip = live ? SafeGetTooltip(item, data) : entry.Tooltip;
                     item.shouldNotify = true;
                     item.notificationText = !string.IsNullOrEmpty(original.notificationText)
                         ? original.notificationText
-                        : (entry.DisplayName ?? original.Name);
-                    item.notificationTooltipText = !string.IsNullOrEmpty(entry.Tooltip)
-                        ? entry.Tooltip
+                        : name;
+                    item.notificationTooltipText = !string.IsNullOrEmpty(tip)
+                        ? tip
                         : (original.notificationTooltipText ?? original.tooltipText);
                     item.notificationClickCallback = original.notificationClickCallback;
                 }
@@ -508,14 +637,14 @@ namespace ONI_Together.Networking.OxySync.Components
 
             var effect = Db.Get().effects.TryGet(entry.ItemId);
             if (effect != null)
-                return BuildFromEffect(entry, effect);
+                return BuildFromEffect(entry.ItemId, entry.Name, entry.Tooltip, effect);
 
             // Fallback for custom/modded or non-ResourceSet status items so host status lines are never silently dropped.
-            if (!string.IsNullOrEmpty(entry.DisplayName))
+            if (!string.IsNullOrEmpty(entry.Name))
             {
                 return new StatusItem(
                     SyncedPrefix + entry.ItemId,
-                    entry.DisplayName,
+                    entry.Name,
                     entry.Tooltip ?? string.Empty,
                     string.Empty,
                     StatusItem.IconType.Info,
@@ -565,7 +694,8 @@ namespace ONI_Together.Networking.OxySync.Components
                 ?? db.BuildingStatusItems?.TryGet(itemId)
                 ?? db.CreatureStatusItems?.TryGet(itemId)
                 ?? db.DuplicantStatusItems?.TryGet(itemId)
-                ?? db.RobotStatusItems?.TryGet(itemId);
+                ?? db.RobotStatusItems?.TryGet(itemId)
+                ?? (LocalCatalog.TryGetValue(itemId, out var local) ? local : null);
         }
 
         private static bool TryLookup(Dictionary<string, StatusItem> index, string itemId, out StatusItem item)
@@ -618,7 +748,7 @@ namespace ONI_Together.Networking.OxySync.Components
             return dict;
         }
 
-        private static StatusItem BuildFromEffect(StatusItemEntry entry, Effect effect)
+        private static StatusItem BuildFromEffect(string itemId, string name, string tooltip, Effect effect)
         {
             var iconType = effect.isBad ? StatusItem.IconType.Exclamation : StatusItem.IconType.Info;
             var notificationType = effect.isBad ? NotificationType.Bad : NotificationType.Neutral;
@@ -631,9 +761,9 @@ namespace ONI_Together.Networking.OxySync.Components
             }
 
             return new StatusItem(
-                "ONIT_Sync_" + entry.ItemId,
-                entry.DisplayName ?? effect.Name,
-                entry.Tooltip ?? effect.description,
+                "ONIT_Sync_" + itemId,
+                name ?? effect.Name,
+                tooltip ?? effect.description,
                 iconName,
                 iconType,
                 notificationType,
