@@ -36,6 +36,11 @@ namespace ONI_Together.Patches.OxySync
                 HostOnly(state.enterActions);
                 HostOnly(state.exitActions);
             }
+            // unoperational's enter unassigns the cot. On a client it runs when the host's assignment arrives
+            // (AssigneeChanged leaves operational) and when ClinicStateSyncer mirrors state 0, so the client dropped the
+            // host's patient at once (snapshot c366: host 操作, client none), and outside a packet it even sent that
+            // unassignment to the host. The host sends its own unassignments.
+            HostOnly(__instance.unoperational.enterActions);
         }
 
         private static void HostOnly(List<StateMachine.Action> actions)
