@@ -85,6 +85,9 @@ namespace ONI_Together.Networking.Packets.World
 			try
 			{
 				bool exists = go != null && !go.IsNullOrDestroyed();
+				// The NetId names something else here (a collision): move nothing.
+				if (exists && (go.GetComponent<Equippable>() == null || (prefabHash != 0 && go.PrefabID().GetHashCode() != prefabHash)))
+					return go;
 				var steps = SuitLocationPlanner.Plan(host, exists, exists ? Describe(go) : SuitLocation.Unknown);
 				if (steps == SuitFixSteps.None)
 				{
