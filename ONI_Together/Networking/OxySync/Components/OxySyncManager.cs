@@ -18,7 +18,7 @@ using UnityEngine;
 
 namespace ONI_Together.Networking.OxySync.Components
 {
-    public class OxySyncManager : MonoBehaviour
+    public partial class OxySyncManager : MonoBehaviour
     {
         public static OxySyncManager? Instance { get; private set; }
 
@@ -460,6 +460,7 @@ namespace ONI_Together.Networking.OxySync.Components
                 return;
             }
             if (_behaviours.Count == 0) return;
+            PumpFullState(); // perf/net M2: paced full state, every frame
 
             _tickAccumulator += Time.unscaledDeltaTime;
             double maxAccum = GameServer.TickInterval * (double)GameServer.MaxMissedTicks;
@@ -901,72 +902,8 @@ namespace ONI_Together.Networking.OxySync.Components
             if (!MultiplayerSession.ConnectedPlayers.TryGetValue(playerId, out var targetPlayer) || targetPlayer?.Connection == null)
                 return;
 
-            if (!Instance._behavioursByGroup.TryGetValue(groupId, out var behavioursInGroup))
-                return;
-
-            double nowSec = MonotonicClock.Seconds;
-            var reason = ONI_Together.DebugTools.SyncSendReason.FullState;
-            if (Instance._lastFullStateAt.TryGetValue((playerId, groupId), out double lastFull) && nowSec - lastFull < FullStateRepeatWindowSeconds)
-            {
-                reason = ONI_Together.DebugTools.SyncSendReason.FullStateRepeat;
-                ONI_Together.DebugTools.NetPerf.FullStateRepeats++;
-            }
-            Instance._lastFullStateAt[(playerId, groupId)] = nowSec;
-            ONI_Together.DebugTools.NetPerf.FullStateGroups++;
-
-            long timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            var updates = new List<(int Hash, Variant Value)>();
-            foreach (var behaviour in behavioursInGroup)
-            {
-                if (behaviour.IsDestroyed) continue;
-                if (ShouldSuppressHostPickupableSync(behaviour)) continue;
-
-                int netId = behaviour.NetId;
-                if (netId == 0) continue;
-                if (!Instance._behaviourLookup.IsIndexedAt(behaviour, netId))
-                    Instance.ReindexLookup(behaviour, netId);
-                int behaviourId = behaviour.BehaviourId;
-
-                behaviour.RefreshSyncVars();
-                int fieldCount = behaviour.SyncVarCount;
-                if (fieldCount == 0) continue;
-
-                updates.Clear();
-                var native = behaviour as NativeSyncBehaviour;
-                for (int i = 0; i < fieldCount; i++)
-                {
-                    var field = behaviour.GetSyncVar(i);
-                    int fieldGroup = field.InterestGroup;
-                    if (fieldGroup == -1) fieldGroup = behaviour.InterestGroup;
-                    if (fieldGroup != groupId) continue;
-
-                    var val = native != null ? native.ReadVariantAt(i) : VariantHelper.ObjectToVariant(field.GetValue());
-                    updates.Add((field.Hash, val));
-                }
-
-                if (updates.Count == 0) continue;
-                RecordSyncVarSends(behaviour, updates, 1, reason);
-
-                if (updates.Count == 1)
-                {
-                    var update = updates[0];
-                    PacketSender.SendToPlayer(playerId, new SyncVarPacket
-                    {
-                        NetId = netId,
-                        BehaviourId = behaviourId,
-                        FieldHash = update.Hash,
-                        Value = update.Value,
-                        Timestamp = timestamp,
-                    }, PacketSendMode.Reliable);
-                }
-                else
-                {
-                    PacketSender.SendToPlayer(playerId, new SyncVarBatchPacket(netId, behaviourId, updates)
-                    {
-                        Timestamp = timestamp,
-                    }, PacketSendMode.Reliable);
-                }
-            }
+            // perf/net M2: paced and packed (OxySyncManager.Perf.cs); values are read when they go out.
+            QueueFullStateForGroup(playerId, groupId, core: true);
         }
 
         /// <summary>

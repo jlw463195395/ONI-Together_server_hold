@@ -45,6 +45,7 @@ namespace ONI_Together.Networking.OxySync
 
         public static void ClearPlayer(ulong playerId)
         {
+            ONI_Together.Networking.OxySync.Components.OxySyncManager.ForgetPlayerInterest(playerId); // perf/net M2
             if (_playerGroups.TryGetValue(playerId, out var groups))
             {
                 foreach (int groupId in groups)
@@ -62,6 +63,7 @@ namespace ONI_Together.Networking.OxySync
 
         public static void Clear()
         {
+            ONI_Together.Networking.OxySync.Components.OxySyncManager.ClearAllInterest(); // perf/net M2
             _playerGroups.Clear();
             _groupMembers.Clear();
         }

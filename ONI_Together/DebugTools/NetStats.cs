@@ -298,6 +298,8 @@ namespace ONI_Together.DebugTools
             report["config"] = HighTickSettings.Describe();
             report["features"] = FeatureFlags.DescribeJson();
             report["netPerf"] = NetPerf.Describe();
+            if (MultiplayerSession.IsHost)
+                report["interest"] = ONI_Together.Networking.OxySync.Components.OxySyncManager.DescribeInterest();
             return report;
         }
 

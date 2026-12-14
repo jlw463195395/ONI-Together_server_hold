@@ -1,9 +1,10 @@
+using System.Linq;
 using Shared.Perf;
 
 /// <summary>perf/net: pure logic behind the bandwidth / jitter work (Shared/Perf).</summary>
 static partial class PerfNetTests
 {
-    public static (string Name, System.Action Run)[] All => M1.ToArray();
+    public static (string Name, System.Action Run)[] All => M1.Concat(M2).ToArray();
 
     static readonly System.Collections.Generic.List<(string Name, System.Action Run)> M1 = new()
     {
@@ -82,5 +83,101 @@ static partial class PerfNetTests
         {
             System.Threading.Thread.CurrentThread.CurrentCulture = saved;
         }
+    }
+
+    static readonly System.Collections.Generic.List<(string Name, System.Action Run)> M2 = new()
+    {
+        ("perf m2: subscribe viewport first, then margin, never twice", PlannerSubscribesOnce),
+        ("perf m2: a chunk that left the view is kept for the retention period", PlannerRetention),
+        ("perf m2: retained chunks beyond the cap are dropped oldest first", PlannerCap),
+        ("perf m2: bulk packer splits at the wire limit and keeps order", PackerSplits),
+        ("perf m2: bulk packer refuses an item larger than any message", PackerOversized),
+    };
+
+    static System.Collections.Generic.List<int> L(params int[] v) => new System.Collections.Generic.List<int>(v);
+
+    static void PlannerSubscribesOnce()
+    {
+        var p = new ChunkSubscriptionPlanner();
+        var sc = new System.Collections.Generic.List<int>(); var sm = new System.Collections.Generic.List<int>(); var un = new System.Collections.Generic.List<int>();
+        p.Plan(L(1, 2), L(1, 2, 3, 4), 0, sc, sm, un);
+        Check.Sequence(L(1, 2), sc);
+        Check.Sequence(L(3, 4), sm);
+        Check.Equal(0, un.Count);
+        // the camera moves one chunk: 3 becomes core (already subscribed through the margin), 5 is new margin
+        p.Plan(L(2, 3), L(1, 2, 3, 4, 5), 0.1, sc, sm, un);
+        Check.Equal(0, sc.Count);
+        Check.Sequence(L(5), sm);
+        Check.Equal(0, un.Count);
+        Check.Equal(5, p.Count);
+    }
+
+    static void PlannerRetention()
+    {
+        var p = new ChunkSubscriptionPlanner { RetentionSeconds = 15 };
+        var sc = new System.Collections.Generic.List<int>(); var sm = new System.Collections.Generic.List<int>(); var un = new System.Collections.Generic.List<int>();
+        p.Plan(L(1), L(1), 0, sc, sm, un);
+        p.Plan(L(9), L(9), 1, sc, sm, un);       // panned away: 1 retained
+        Check.Equal(0, un.Count);
+        Check.Equal(true, p.IsSubscribed(1));
+        p.Plan(L(1), L(1), 10, sc, sm, un);      // back within 15 s: no full state again
+        Check.Equal(0, sc.Count);
+        p.Plan(L(9), L(9), 24.9, sc, sm, un);    // 1 last wanted at 10
+        Check.Equal(0, un.Count);
+        p.Plan(L(9), L(9), 25, sc, sm, un);
+        Check.Sequence(L(1), un);
+        Check.Equal(false, p.IsSubscribed(1));
+        p.Plan(L(1), L(1), 26, sc, sm, un);      // expired: subscribed again with full state
+        Check.Sequence(L(1), sc);
+        p.Plan(L(2), L(2), 5, sc, sm, un);       // clock went back: keep, do not drop
+        Check.Equal(true, p.IsSubscribed(1));
+    }
+
+    static void PlannerCap()
+    {
+        var p = new ChunkSubscriptionPlanner { RetentionSeconds = 100, MaxRetained = 2 };
+        var sc = new System.Collections.Generic.List<int>(); var sm = new System.Collections.Generic.List<int>(); var un = new System.Collections.Generic.List<int>();
+        for (int i = 1; i <= 4; i++)
+            p.Plan(L(i), L(i), i, sc, sm, un);
+        // wanted 4; retained 1 (t1), 2 (t2), 3 (t3): cap 2 drops 1 (dropped on the 4th plan)
+        Check.Equal(false, p.IsSubscribed(1));
+        Check.Equal(true, p.IsSubscribed(2));
+        Check.Equal(true, p.IsSubscribed(3));
+        Check.Equal(true, p.IsSubscribed(4));
+        Check.Sequence(L(1), un);
+    }
+
+    static void PackerSplits()
+    {
+        var k = new BulkPacker(100);
+        var sent = new System.Collections.Generic.List<System.Collections.Generic.List<byte[]>>();
+        for (int i = 0; i < 10; i++)
+        {
+            var item = new byte[20 + i];
+            item[0] = (byte)i;
+            Check.Equal(true, k.Add(item, out var flushed));
+            if (flushed != null) sent.Add(flushed);
+        }
+        sent.Add(k.TakeCurrent());
+        int order = 0;
+        foreach (var msg in sent)
+        {
+            Check.True(BulkPacker.WireSize(msg.Select(b => b.Length)) <= 100);
+            foreach (var item in msg) Check.Equal((byte)order++, item[0]);
+        }
+        Check.Equal(10, order);
+        Check.True(sent.Count >= 3);
+        Check.Equal(true, k.IsEmpty);
+    }
+
+    static void PackerOversized()
+    {
+        var k = new BulkPacker(100);
+        Check.Equal(true, k.Add(new byte[10], out _));
+        Check.Equal(false, k.Add(new byte[100 - BulkPacker.OuterOverhead - BulkPacker.ItemOverhead + 1], out var flushed));
+        Check.Equal(true, flushed == null);
+        Check.Equal(1, k.Current.Count);
+        Check.Equal(true, k.Add(new byte[100 - BulkPacker.OuterOverhead - BulkPacker.ItemOverhead], out flushed));
+        Check.Equal(1, flushed.Count);
     }
 }
