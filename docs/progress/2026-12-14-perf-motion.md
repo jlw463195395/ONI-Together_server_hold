@@ -77,3 +77,22 @@
 - "上报视口时带相机速度前瞻"在 `CursorManager/PlayerCursorPacket`（属 perf/net），本分支不做；余量放宽已覆盖大部分平移场景。
 
 **共享文件**：`OxySyncManager.cs` 两行（第一轮变换的时间戳参数；分档视野判定改调 `MotionViewport`）。
+
+**验证**：8ka 门禁（HEAD 4a2dc386）268/14/7 无新告警，558/558，AUDIT_ERRORS=0，协议 33；DLL SHA-256 `b3e48f97…b284`，7,891,456 B。
+
+## M5 时钟（A-F8）
+
+**已完成**
+- `Shared/Time/ClientClockSlew.cs`（纯逻辑）：客机 `GameClock.AddTime` 前缀改为
+  - 按样本限速：最多跑到"最后样本 + min(距样本实时, StallAfter)×本地速度"，StallAfter = clamp(2×实测样本间隔, 0.35, 3) s——主机停（卡顿/暂停）客机钟就跟着停，这是跟随主机，不是纠正冻结；
+  - 连续调速：`dt' = dt × clamp(1 + 误差/2 s, 0.5, 1.5)`，死区 ±0.02 s；
+  - 只保留两种阶跃：落后 >5 s SnapForward（SetTime，只向前），领先 >30 s 回拨（主机回档/重连）。
+- `ClientClockSync`：样本时间按"到达 − RTT/2"折算；同一主机时间的第二路样本（SyncVar 与 WorldCyclePacket 重复）不移动锚点；回拨日志去掉 5 条上限，改为每分钟至多 1 行并带累计数；`Describe()` 增加 slewFrames / stallFrames / maxLead / stallAfter。
+- 旧的 `ClientClockCorrection.Decide` 与 `ClockHoldBudget` 保留（原测试仍覆盖），运行时不再使用。
+- `[MotionStats]` clock 段：`rew`（应为 0）、`snap`、`slew`（调速掉/补的游戏秒）、`stall`（跟随主机停的帧数）、`lead` 区间与 |lead| 均值。
+
+**关键决定**
+- 主机速率直接用客机本地 `Time.timeScale`（速度由 GameSpeedSyncer 同步）；主机实际比名义慢的部分（每帧 0.2 游戏秒截断）由每个新样本重新锚定吸收，0.2 游戏秒一个样本时误差 ≤ 几毫秒，不做速率估计。
+- 只影响 GameClock（时段、昼夜、周期事件）；模拟 dt、动画、插值时间轴（UTC/Stopwatch）不受影响。
+
+**验证（Core 模拟）**：3× 专服 + 2.05 s 主机卡顿：0 次阶跃，最大领先 ≤1.2 s（旧逻辑约 6 s 并回拨），4 s 内回到 <0.1 s；1× 监听主机 1 s 一个样本：预热后 0 次停钟；阶跃阈值、调速因子边界、双路重复样本各有测试。

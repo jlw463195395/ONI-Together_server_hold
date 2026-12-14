@@ -40,15 +40,16 @@ namespace ONI_Together.Patches.GamePatches
             GameServerHardSync.ResetCycleCounter();
         }
 
-		// Clients advance time locally and the host's samples correct it (ClientClockSync). A client that is ahead
-		// owes the host some seconds: its clock stands still for them (SetTime's own AddTime is never held back).
+		// Clients advance time locally and the host's samples steer it (ClientClockSync, perf/motion A-F8): the clock
+		// runs 0.5-1.5x to close an error and stands still only while the host itself sends nothing (SetTime's own
+		// AddTime is never adjusted).
 		[HarmonyPatch(nameof(GameClock.AddTime))]
 		[HarmonyPrefix]
-		public static bool AddTime_Prefix(ref float dt)
+		public static bool AddTime_Prefix(GameClock __instance, ref float dt)
 		{
 			if (allowAddTimeForSetTime || !MultiplayerSession.InActiveSession || MultiplayerSession.IsHost)
 				return true;
-			dt = ONI_Together.Networking.Synchronization.ClientClockSync.Spend(dt);
+			dt = ONI_Together.Networking.Synchronization.ClientClockSync.Spend(__instance, dt);
 			return dt > 0f;
 		}
 

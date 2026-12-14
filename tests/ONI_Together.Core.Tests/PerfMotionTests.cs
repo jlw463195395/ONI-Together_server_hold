@@ -20,6 +20,9 @@ static class PerfMotionTests
         ("smoothing: one stop sample per stop, not for a single still frame", StopSamples),
         ("smoothing: jitter P90 over a 2 s window ignores a short burst", JitterP90),
         ("viewport: full-rate margin is max(6 cells, 20% of the rect) per axis", ViewportMargin),
+        ("clock slew: a 2 s host stall at 3x never rewinds and the lead stays near 1 s", ClockSlewStall),
+        ("clock slew: a listen host's 1 s sample spacing does not stall the clock", ClockSlewListen),
+        ("clock slew: only far errors step, the factor stays within 0.5-1.5", ClockSlewSteps),
     };
 
     private static void StatsBuckets()
@@ -209,6 +212,76 @@ static class PerfMotionTests
         Check.False(ViewportRules.Contains(120, 104, 100, 50, 180, 95));
         Check.True(ViewportRules.Contains(120, 41, 100, 50, 180, 95));
         Check.False(ViewportRules.Contains(120, 40, 100, 50, 180, 95));
+    }
+
+    /// <summary>Host at <paramref name="speed"/>x sampling every <paramref name="sampleGameSeconds"/>; returns (max lead, max |lead| after settle, stalls after warm-up).</summary>
+    private static (double MaxLead, double SettledLead, int Steps, int LateStalls) SimulateClock(double speed, double sampleGameSeconds, double stallFrom, double stallTo, double seconds)
+    {
+        var slew = new Shared.Time.ClientClockSlew();
+        double real = 0, host = 50000, client = 50000, nextSample = host;
+        double maxLead = 0, settled = 0;
+        int steps = 0, lateStalls = 0;
+        bool stallEnded = false;
+        double dt = 1.0 / 60;
+        for (int frame = 0; frame < (int)(seconds * 60); frame++)
+        {
+            real += dt;
+            bool stalled = real >= stallFrom && real < stallTo;
+            if (!stalled)
+            {
+                // ONI clamps a frame to 0.2 game seconds: the frame that ends the stall advances only that much.
+                host += (!stallEnded && real >= stallTo && stallTo > stallFrom) ? 0.2 : speed * dt;
+                if (real >= stallTo) stallEnded = true;
+                if (host >= nextSample)
+                {
+                    nextSample = host + sampleGameSeconds;
+                    if (slew.OnSample(host, real, client) != Shared.Time.ClockStepKind.None) steps++;
+                }
+            }
+            float d = slew.Adjust((float)(speed * dt), real, client, speed, out bool clockStalled);
+            Check.True(d >= 0f && d <= speed * dt * Shared.Time.ClientClockSlew.MaxFactor + 1e-4);
+            client += d;
+            double lead = client - host;
+            if (lead > maxLead) maxLead = lead;
+            if (real > stallTo + 4.0 && System.Math.Abs(lead) > settled) settled = System.Math.Abs(lead);
+            if (clockStalled && real > 3.0 && (real < stallFrom || real > stallTo + 1.0)) lateStalls++;
+        }
+        return (maxLead, settled, steps, lateStalls);
+    }
+
+    private static void ClockSlewStall()
+    {
+        // Dedicated 3x: a sample every 0.2 game seconds; a 2.05 s QuickCheckpoint stall (the c366 log's 6 s leads).
+        var r = SimulateClock(3.0, 0.2, 20.0, 22.05, 40.0);
+        Check.Equal(0, r.Steps);              // no rewind (the old rule rewound at a 2 s lead)
+        Check.True(r.MaxLead <= 1.2);         // was ~6 s
+        Check.True(r.SettledLead < 0.1);      // back on the host within 4 s
+        Check.Equal(0, r.LateStalls);
+    }
+
+    private static void ClockSlewListen()
+    {
+        var r = SimulateClock(1.0, 1.0, 1e9, 1e9, 30.0);
+        Check.Equal(0, r.Steps);
+        Check.Equal(0, r.LateStalls);         // 2 x the measured 1 s spacing: never stands still between samples
+        Check.True(r.MaxLead < 0.1);
+    }
+
+    private static void ClockSlewSteps()
+    {
+        var slew = new Shared.Time.ClientClockSlew();
+        Check.Equal(Shared.Time.ClockStepKind.None, slew.OnSample(1000, 0, 1003));        // 3 s ahead: slewed
+        Check.Equal(Shared.Time.ClockStepKind.None, slew.OnSample(1001, 0.1, 997));       // 4 s behind: slewed
+        Check.Equal(Shared.Time.ClockStepKind.SnapForward, slew.OnSample(1002, 0.2, 990));
+        Check.Equal(Shared.Time.ClockStepKind.Rewind, slew.OnSample(1003, 0.3, 1040));
+        Check.True(Near(Shared.Time.ClientClockSlew.Factor(10), 1.5));
+        Check.True(Near(Shared.Time.ClientClockSlew.Factor(-10), 0.5));
+        Check.True(Near(Shared.Time.ClientClockSlew.Factor(0.5), 1.25));
+        // The same host time again (second stream) does not move the anchor.
+        var a = new Shared.Time.ClientClockSlew();
+        a.OnSample(500, 10.0, 500);
+        a.OnSample(500, 10.05, 500);
+        Check.True(Near(a.EstimateHost(10.1, 3.0), 500.3, 1e-9));
     }
 
     private static void StatsClockLead()
