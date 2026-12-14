@@ -118,6 +118,23 @@ namespace ONI_Together.Networking.Packets.Animation
 			if (MultiplayerSession.IsHost)
 				return;
 
+			// perf/motion A-F9 (protocol 33 version): start / stop work sets the nav type, facing and work anims, which
+			// arrived buffer + 50 ms ahead of the delayed body. They now wait in the worker's visual queue like its anims:
+			// due at the arrival's host time (the fastest-trip mapping) plus the playback delay, after anything queued.
+			if (NetworkIdentityRegistry.TryGetComponent<ONI_Together.Networking.OxySync.Components.OxySyncEntityPositionHandler>(WorkerNetId, out var handler)
+				&& handler != null && handler.isActiveAndEnabled)
+			{
+				var copy = Clone();
+				handler.TryEstimateHostNow(out long hostNow);
+				handler.DeferVisual(hostNow, copy.ApplyDispatched);
+				return;
+			}
+
+			ApplyDispatched();
+		}
+
+		private void ApplyDispatched()
+		{
 			int version = NextWorkerVersion(WorkerNetId);
 
 			if (TryApply())

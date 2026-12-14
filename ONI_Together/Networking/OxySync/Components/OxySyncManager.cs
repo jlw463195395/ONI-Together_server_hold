@@ -487,7 +487,8 @@ namespace ONI_Together.Networking.OxySync.Components
                     continue;
                 }
 
-                totalChanges += ProcessBehaviourTick(behaviour, now, tickTimestamp, isTransform: true);
+                // perf/motion A-F5: stamped with the frame the position was sampled in, not this tick.
+                totalChanges += ProcessBehaviourTick(behaviour, now, OxySyncEntityPositionHandler.PositionSampleTimestamp(behaviour, tickTimestamp), isTransform: true);
             }
 
             // Pass 2: Process only due non-transform behaviours via 1024-slot time wheel under per-tick budget.
@@ -597,7 +598,7 @@ namespace ONI_Together.Networking.OxySync.Components
             if (ws != null && ws.ClientViewports.Count > 0 && behaviour.GameObject != null)
             {
                 int cell = Grid.PosToCell(behaviour.GameObject.transform.position);
-                if (Grid.IsValidCell(cell) && ws.IsCellVisibleToAnyClientViewport(cell, 2))
+                if (Grid.IsValidCell(cell) && MotionViewport.IsCellInAnyClientView(ws, cell)) // perf/motion A-F11: max(6, 20%) margin
                 {
                     tier = EntityVisibilityTier.ActiveViewport;
                 }

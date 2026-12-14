@@ -18,6 +18,7 @@
     <Compile Include="../../Shared/Networking/SessionPlayerCounter.cs" Link="Production/SessionPlayerCounter.cs" />
     <Compile Include="../../Shared/Time/MonotonicClock.cs" Link="Production/MonotonicClock.cs" />
     <Compile Include="../../Shared/Time/ClientClockCorrection.cs" Link="Production/ClientClockCorrection.cs" />
+    <Compile Include="../../Shared/Time/ClientClockSlew.cs" Link="Production/ClientClockSlew.cs" />
     <Compile Include="../../Shared/Sync/NetIdCollisionRule.cs" Link="Production/NetIdCollisionRule.cs" />
     <Compile Include="../../ONI_Together/ServerMode/MoonoDedicatedBridge.cs" Link="Production/MoonoDedicatedBridge.cs" />
     <Compile Include="../../Shared/ServerMode/PauseHold.cs" Link="Production/PauseHold.cs" />
@@ -54,6 +55,9 @@
     <Compile Include="../../Shared/Sync/AdaptiveInterpolationBuffer.cs" Link="Production/AdaptiveInterpolationBuffer.cs" />
     <Compile Include="../../Shared/Sync/AdaptiveBandwidthGovernor.cs" Link="Production/AdaptiveBandwidthGovernor.cs" />
     <Compile Include="../../Shared/Sync/VisualSyncCounters.cs" Link="Production/VisualSyncCounters.cs" />
+    <Compile Include="../../Shared/Sync/MotionStats.cs" Link="Production/MotionStats.cs" />
+    <Compile Include="../../Shared/Sync/ClientMotionGuards.cs" Link="Production/ClientMotionGuards.cs" />
+    <Compile Include="../../Shared/Sync/MotionSmoothing.cs" Link="Production/MotionSmoothing.cs" />
     <Compile Include="../../Shared/Sync/CritterOrderPayload.cs" Link="Production/CritterOrderPayload.cs" />
     <Compile Include="../../Shared/Sync/CritterVisibilityRules.cs" Link="Production/CritterVisibilityRules.cs" />
     <Compile Include="../../Shared/Sync/EffectSyncRules.cs" Link="Production/EffectSyncRules.cs" />

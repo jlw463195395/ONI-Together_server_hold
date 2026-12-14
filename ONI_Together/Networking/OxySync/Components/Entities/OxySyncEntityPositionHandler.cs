@@ -25,12 +25,15 @@ namespace ONI_Together.Networking.OxySync.Components
         [SyncVar(SendMode = (int)PacketSendMode.ReliableImmediate)]
         private bool _netFlipY;
 
-        [SyncVar(Hook = nameof(OnNavTypeChanged), SendMode = (int)PacketSendMode.Reliable)]
+        // Immediate (B-F6): a nav type change goes out with the position of the same tick, not with the next flush.
+        [SyncVar(Hook = nameof(OnNavTypeChanged), SendMode = (int)PacketSendMode.ReliableImmediate)]
         private NavType _netNavType;
 
-        private const int VIEWPORT_MARGIN = 2;
-        private const double STALE_THRESHOLD = 2.0;
-        private const double HEARTBEAT_INTERVAL = 1.0;
+        // Resting entities repeat their position every 3 s (B-F6, was 1 s with both facings): the stop sample
+        // (NetworkTransform, A-F2) already ends every move, facing and nav type go reliably when they change.
+        private const double HEARTBEAT_INTERVAL = 3.0;
+        // Above the heartbeat: a resting entity in view is not "stale" between two heartbeats.
+        private const double STALE_THRESHOLD = HEARTBEAT_INTERVAL * 1.5;
         // A visual event is never held back longer than this, whatever the buffer estimate says.
         private const long MAX_VISUAL_DELAY_MS = 600;
         private double _lastHeartbeatTime;
@@ -50,6 +53,7 @@ namespace ONI_Together.Networking.OxySync.Components
         private struct PendingVisual
         {
             public long Due;
+            public bool Timed;
             public System.Action Apply;
         }
         private readonly Queue<PendingVisual> _pendingVisuals = new Queue<PendingVisual>();
@@ -59,6 +63,30 @@ namespace ONI_Together.Networking.OxySync.Components
         private bool _shownFlipY;
 
         public bool HasPendingVisuals => _pendingVisuals.Count > 0;
+
+        protected override int MotionCategory => (int)SyncCategory;
+
+        private bool _countedInStats;
+        private long _viewCheckMs = long.MinValue;
+        private bool _inLocalView;
+
+        /// <summary>Client: in the local camera rect on the active world, rechecked every 250 ms (MotionStats only).</summary>
+        protected override bool IsInLocalView
+        {
+            get
+            {
+                long now = LocalTimeMs;
+                if (now - _viewCheckMs < 250) return _inLocalView;
+                _viewCheckMs = now;
+                _inLocalView = false;
+                if (!WorldStateSyncer.TryGetLocalViewport(out var viewport, 0)) return false;
+                int cell = Grid.PosToCell(transform.position);
+                if (!Grid.IsValidCell(cell) || ClusterManager.Instance == null || Grid.WorldIdx[cell] != ClusterManager.Instance.activeWorldId)
+                    return false;
+                _inLocalView = WorldStateSyncer.IsCellInRect(cell, viewport, 0);
+                return _inLocalView;
+            }
+        }
 
         public override void OnSpawn()
         {
@@ -101,10 +129,20 @@ namespace ONI_Together.Networking.OxySync.Components
             _lastPosition = transform.position;
             _shownFlipX = _netFlipX;
             _shownFlipY = _netFlipY;
+            if (!isServer)
+            {
+                _countedInStats = true;
+                MotionStats.Entities[(int)SyncCategory]++;
+            }
         }
 
         public override void OnCleanUp()
         {
+            if (_countedInStats)
+            {
+                _countedInStats = false;
+                MotionStats.Entities[(int)SyncCategory]--;
+            }
             EntitySyncCounters.VisualsDropped += _pendingVisuals.Count;
             _pendingVisuals.Clear();
             base.OnCleanUp();
@@ -142,10 +180,25 @@ namespace ONI_Together.Networking.OxySync.Components
                 && now - _lastHeartbeatTime >= HEARTBEAT_INTERVAL)
             {
                 MarkSyncVarAsDirty(NetPositionHash);
-                MarkSyncVarAsDirty(FlipXHash);
-                MarkSyncVarAsDirty(FlipYHash);
                 _lastHeartbeatTime = now;
+                MotionStats.HeartbeatsSent++;
             }
+        }
+
+        /// <summary>
+        /// Host, OxySyncManager pass 1: the timestamp for a transform behaviour's packets this tick, the UTC time its
+        /// position was sampled (last LateUpdate) rather than the tick (A-F5). Falls back to the tick for anything else
+        /// or a sample that is missing, newer than the tick, or older than 1 s.
+        /// </summary>
+        internal static long PositionSampleTimestamp(ONI_Together.Networking.OxySync.ISyncBehaviour behaviour, long tickTimestamp)
+        {
+            if (behaviour is ONI_Together.Networking.OxySync.NativeSyncBehaviour native && native.Native is NetworkTransform transform)
+            {
+                long sampled = transform.SampleTimestampUtcMs;
+                if (sampled > 0 && sampled <= tickTimestamp && tickTimestamp - sampled <= 1000)
+                    return sampled;
+            }
+            return tickTimestamp;
         }
 
         public override void ApplySyncVar(int fieldHash, object value, long timestamp)
@@ -161,10 +214,14 @@ namespace ONI_Together.Networking.OxySync.Components
                 _applyingTimestamp = 0;
             }
 
-            if (fieldHash == NetPositionHash && !isServer && !_isMinion)
+            if (fieldHash == NetPositionHash && !isServer)
             {
-                float movedSqr = (_netPosition - prevNetPos).sqrMagnitude;
-                EnsureClientCritterVisible(_netPosition, movedSqr);
+                _lastAnyPositionSample = MonotonicClock.Seconds;
+                if (!_isMinion)
+                {
+                    float movedSqr = (_netPosition - prevNetPos).sqrMagnitude;
+                    EnsureClientCritterVisible(_netPosition, movedSqr);
+                }
             }
 
             if (fieldHash == FlipXHash || fieldHash == FlipYHash)
@@ -191,19 +248,22 @@ namespace ONI_Together.Networking.OxySync.Components
                 return;
             }
             long now = LocalTimeMs;
-            if (!isActiveAndEnabled || !TryGetPlaybackDue(hostTimestamp, out long due))
+            long due = now;
+            bool timed = isActiveAndEnabled && TryGetPlaybackDue(hostTimestamp, out due);
+            if (!timed)
                 due = now;
             if (due < _lastVisualDue) due = _lastVisualDue;
             if (due > now + MAX_VISUAL_DELAY_MS) due = now + MAX_VISUAL_DELAY_MS;
 
             if (due <= now && _pendingVisuals.Count == 0)
             {
+                if (timed) MotionStats.RecordSkew(now - due + EstimateBodyLagMs());
                 apply();
                 return;
             }
 
             _lastVisualDue = due;
-            _pendingVisuals.Enqueue(new PendingVisual { Due = due, Apply = apply });
+            _pendingVisuals.Enqueue(new PendingVisual { Due = due, Timed = timed, Apply = apply });
             EntitySyncCounters.VisualsDeferred++;
         }
 
@@ -215,6 +275,7 @@ namespace ONI_Together.Networking.OxySync.Components
             {
                 var visual = _pendingVisuals.Dequeue();
                 EntitySyncCounters.VisualsApplied++;
+                if (visual.Timed && !all) MotionStats.RecordSkew(now - visual.Due + EstimateBodyLagMs());
                 try
                 {
                     visual.Apply();
@@ -251,7 +312,11 @@ namespace ONI_Together.Networking.OxySync.Components
                 go.SetActive(true);
 
             if (worldPos.HasValue)
+            {
                 go.transform.SetPosition(worldPos.Value);
+                if (go.TryGetComponent<OxySyncEntityPositionHandler>(out var handler))
+                    handler.NoteAuthoritativeWrite();
+            }
 
             if (go.TryGetComponent<Baggable>(out var baggable) && baggable != null)
             {
@@ -280,6 +345,7 @@ namespace ONI_Together.Networking.OxySync.Components
             _netPosition = position;
             ResetSnapshots(position, _netRotation, _netScale);
             transform.SetPosition(position);
+            NoteAuthoritativeWrite();
             _lastAcceptedSnapshotTime = MonotonicClock.Seconds;
         }
 
@@ -343,8 +409,17 @@ namespace ONI_Together.Networking.OxySync.Components
             }
         }
 
+        /// <summary>Client: when any position sample last arrived (MonotonicClock seconds), for the host-hitch test.</summary>
+        private static double _lastAnyPositionSample;
+        /// <summary>No position sample of any entity for this long: the host is stalled (a save, a GC), not this entity lost.</summary>
+        private const double HOST_STALL_SECONDS = 1.0;
+
         protected override bool ShouldRequestPosition()
         {
+            // A-F7: while the host stands still (QuickCheckpoint save, GC) every entity goes quiet at once; asking for
+            // all of them only queued a burst of replies that then yanked every visible duplicant to the host's position.
+            if (MonotonicClock.Seconds - _lastAnyPositionSample > HOST_STALL_SECONDS)
+                return false;
             // Skip non-minion global interest groups; duplicants intentionally use InterestGroup == -1
             // so chunk-edge dropouts never trigger teleports, and still benefit from stale-position resyncs.
             if (InterestGroup == -1 && !_isMinion)
@@ -384,36 +459,28 @@ namespace ONI_Together.Networking.OxySync.Components
         private void TargetRpcReceiveFullState(Vector3 position, bool flipX, bool flipY, NavType navType)
         {
             EntitySyncCounters.ResyncApplied++;
+            MotionStats.Resyncs[(int)SyncCategory]++;
             _unansweredRequests = 0;
-            // The reply is the host's current state: whatever was still held back is older.
-            FlushVisuals(all: true);
-            _lastVisualDue = 0;
 
-            // Keep cached sync fields and snapshot buffer in sync so ClientUpdate
-            // does not snap the entity right back to the stale pre-resync position.
+            // A-F7: the reply is the host's current state, taken as the newest sample. The buffer restarts there and the
+            // drawn body glides over (NetworkTransform's decaying error) instead of being set there; events still held back
+            // play at their time, and the reply's facing and nav type queue up behind them (they are newer).
             Vector3 prevPos = _netPosition;
             _netPosition = position;
             _netFlipX = flipX;
             _netFlipY = flipY;
             _netNavType = navType;
-            ShowFlip(flipX, flipY);
             ResetSnapshots(position, _netRotation, _netScale);
 
             EnsureClientCritterVisible(position, (position - prevPos).sqrMagnitude);
 
-            transform.SetPosition(position);
-            if (facing != null)
+            var nav = navigator;
+            DeferVisual(0, () =>
             {
-                facing.SetFacing(flipX);
-            }
-            if (kbac != null)
-            {
-                kbac.FlipX = flipX;
-                kbac.FlipY = flipY;
-            }
-
-            if (navigator != null)
-                navigator.SetCurrentNavType(navType);
+                ShowFlip(flipX, flipY);
+                if (nav != null)
+                    nav.SetCurrentNavType(navType);
+            });
 
             double now = MonotonicClock.Seconds;
             _lastAcceptedSnapshotTime = now;

@@ -80,6 +80,7 @@ namespace ONI_Together.DebugTools
 				Show(!_visible);
 
 			float now = Time.unscaledTime;
+			TickMotionStats(now);
 			if (now < _nextSample) return;
 			_nextSample = now + 1f;
 			try
@@ -91,6 +92,48 @@ namespace ONI_Together.DebugTools
 				_text = "Sync HUD: " + ex.Message;
 			}
 		}
+
+		private const float MotionWindowSeconds = 30f;
+		private float _motionWindowStart = -1f;
+		private readonly StringBuilder _motionSb = new StringBuilder(1024);
+
+		/// <summary>
+		/// Every frame in a session: the client frame time, and every 30 s one <c>[MotionStats]</c> line in Player.log
+		/// (MotionStats, perf audit A-F13). Leaving the session resets the counters.
+		/// </summary>
+		private void TickMotionStats(float now)
+		{
+			try
+			{
+				if (!MultiplayerSession.InActiveSession)
+				{
+					if (_motionWindowStart >= 0f)
+					{
+						MotionStats.ResetSession();
+						_motionWindowStart = -1f;
+					}
+					return;
+				}
+				if (_motionWindowStart < 0f)
+				{
+					MotionStats.ResetSession();
+					_motionWindowStart = now;
+					return;
+				}
+				MotionStats.RecordFrame(Time.unscaledDeltaTime * 1000.0);
+				if (now - _motionWindowStart < MotionWindowSeconds) return;
+				string line = MotionStats.CloseWindow(_motionSb, now - _motionWindowStart, MultiplayerSession.IsHost);
+				_motionWindowStart = now;
+				DebugConsole.Log("[MotionStats] " + line);
+			}
+			catch (Exception ex)
+			{
+				if (++_motionErrors <= 3)
+					DebugConsole.LogWarning("[MotionStats] window failed: " + ex.Message);
+			}
+		}
+
+		private int _motionErrors;
 
 		private void Sample(float now)
 		{
@@ -173,6 +216,7 @@ namespace ONI_Together.DebugTools
 					Overrides = AnimSyncCounters.ReconcileOverrides,
 				};
 				sb.AppendFormat(HUD.ENTITY_EVENTS, last.Snaps - first.Snaps, last.Resyncs - first.Resyncs, last.Holds - first.Holds, last.Overrides - first.Overrides).Append('\n');
+				MotionStats.FormatHud(sb);
 			}
 
 			AppendCellSync(sb, host);
