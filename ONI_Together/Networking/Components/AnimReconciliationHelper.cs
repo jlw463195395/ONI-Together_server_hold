@@ -18,6 +18,10 @@ namespace ONI_Together.Networking.Components
 		// The reliable PlayAnimPacket stream is authoritative; a periodic state packet only fills in when the
 		// stream has been quiet this long (entity spawned or joined late, anim lost while unregistered).
 		private const float RecentAnimSeconds = 2f;
+		// perf/net M3 (A-F10): a building whose own state machine switched anims less than this ago keeps its anim
+		// until the host confirms the mismatch (AnimSync's confirmation ~1.5 s later), instead of flip-flopping.
+		private const float LocalSettleSeconds = 0.5f;
+		private static readonly System.Collections.Generic.HashSet<int> PendingBuildingMismatch = new System.Collections.Generic.HashSet<int>();
 
 		internal static void Reconcile(KBatchedAnimController kbac, HashedString animHash, KAnim.PlayMode playMode, float animSpeed, float elapsedTime, string source, int netId = 0)
 		{
@@ -32,7 +36,20 @@ namespace ONI_Together.Networking.Components
 
 				if (kbac.currentAnim != animHash)
 				{
+					if (netId != 0 && source == "AnimSyncPacket" && kbac.GetComponent<BuildingComplete>() != null)
+					{
+						bool seenBefore = PendingBuildingMismatch.Remove(netId);
+						if (Shared.Perf.AnimSendRules.DeferBuildingOverride(kbac.GetElapsedTime(), LocalSettleSeconds, seenBefore))
+						{
+							if (PendingBuildingMismatch.Count > 4096)
+								PendingBuildingMismatch.Clear();
+							PendingBuildingMismatch.Add(netId);
+							Shared.Sync.AnimSyncCounters.ReconcileSkipped++;
+							return;
+						}
+					}
 					Shared.Sync.AnimSyncCounters.ReconcileOverrides++;
+					NetPerf.RecordAnimRx(kbac.gameObject, AnimRxKind.ReconcileRestart);
 					KAnimControllerBase_Patches.AllowAnims();
 					try
 					{
@@ -48,15 +65,21 @@ namespace ONI_Together.Networking.Components
                     return;
 				}
 
+				if (netId != 0)
+					PendingBuildingMismatch.Remove(netId);
+
 				// Looping animations (walk, climb, work) play smoothly on their own;
 				// frequent elapsed-time rewinds from RTT lag cause visible leg/body twitching.
 				if (playMode == KAnim.PlayMode.Loop)
 					return;
 
 				float localElapsed = kbac.GetElapsedTime();
-				if (Mathf.Abs(localElapsed - elapsedTime) > DriftThreshold)
+				// perf/net M3: the interpolation delay is that many more anim seconds at 2x / 3x speed.
+				if (Mathf.Abs(localElapsed - elapsedTime) > Shared.Perf.AnimSendRules.RewindThreshold(DriftThreshold, Time.timeScale))
 				{
 					Shared.Sync.AnimSyncCounters.ReconcileElapsedFixes++;
+					if (elapsedTime < localElapsed - 0.1f)
+						NetPerf.RecordAnimRx(kbac.gameObject, AnimRxKind.Rewind);
                     TrySetElapsedTime(kbac, elapsedTime);
 				}
             }

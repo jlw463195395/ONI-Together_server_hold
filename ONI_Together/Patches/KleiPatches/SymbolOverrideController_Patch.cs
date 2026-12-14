@@ -20,6 +20,56 @@ namespace ONI_Together.Patches.KleiPatches
 		private static long _removeErrorCount;
 		private static long _removeAllErrorCount;
 
+		// perf/net M8 (B-F7): an identical override operation for the same controller within this window is not re-sent;
+		// the opposite operation clears it, so add / remove / add still all go out.
+		private const double DuplicateWindowSeconds = 2.0;
+		// Key without the source symbol: the last Add per target wins, so Add A, Add B, Add A sends all three.
+		private static readonly Dictionary<(int Controller, int Mode, int Target, int Priority), (double At, int Source)> LastSent = new Dictionary<(int, int, int, int), (double, int)>();
+		private static readonly List<(int Controller, int Mode, int Target, int Priority)> _forgetScratch = new List<(int, int, int, int)>();
+
+		private static bool IsDuplicate(SymbolOverrideController soc, SymbolOverridePacket.Mode mode, int target, int source, int priority)
+		{
+			double now = Shared.Time.MonotonicClock.Seconds;
+			var key = (soc.GetInstanceID(), (int)mode, target, priority);
+			if (LastSent.TryGetValue(key, out var last) && last.Source == source && now >= last.At && now - last.At < DuplicateWindowSeconds)
+			{
+				NetPerf.SymbolOverridesDeduped++;
+				return true;
+			}
+			if (LastSent.Count > 4096)
+				LastSent.Clear();
+			LastSent[key] = (now, source);
+			return false;
+		}
+
+		private static void ForgetAdds(SymbolOverrideController soc, int target, int priority)
+			=> Forget(soc.GetInstanceID(), (int)SymbolOverridePacket.Mode.AddSymbolOverride, target, priority, anyTarget: false, anyPriority: false);
+
+		private static void ForgetRemovals(SymbolOverrideController soc, int target, int priority)
+		{
+			Forget(soc.GetInstanceID(), (int)SymbolOverridePacket.Mode.RemoveSymbolOverride, target, priority, anyTarget: false, anyPriority: false);
+			Forget(soc.GetInstanceID(), (int)SymbolOverridePacket.Mode.RemoveAllSymbolsOverrides, 0, priority, anyTarget: true, anyPriority: false);
+		}
+
+		private static void ForgetController(SymbolOverrideController soc)
+		{
+			Forget(soc.GetInstanceID(), (int)SymbolOverridePacket.Mode.AddSymbolOverride, 0, 0, anyTarget: true, anyPriority: true);
+			Forget(soc.GetInstanceID(), (int)SymbolOverridePacket.Mode.RemoveSymbolOverride, 0, 0, anyTarget: true, anyPriority: true);
+		}
+
+		private static void Forget(int controller, int mode, int target, int priority, bool anyTarget, bool anyPriority)
+		{
+			if (LastSent.Count == 0)
+				return;
+			_forgetScratch.Clear();
+			foreach (var k in LastSent.Keys)
+				if (k.Controller == controller && k.Mode == mode && (anyTarget || k.Target == target) && (anyPriority || k.Priority == priority))
+					_forgetScratch.Add(k);
+			for (int i = 0; i < _forgetScratch.Count; i++)
+				LastSent.Remove(_forgetScratch[i]);
+			_forgetScratch.Clear();
+		}
+
 		private static bool ShouldBroadcast(SymbolOverrideController soc)
 		{
 			// Broader than IsHostMinion: covers bottlers / storage bins / any networked
@@ -43,6 +93,10 @@ namespace ONI_Together.Patches.KleiPatches
 				{
 					if (!ShouldBroadcast(__instance))
 						return;
+					int source = source_symbol != null ? System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(source_symbol) : 0;
+					if (IsDuplicate(__instance, SymbolOverridePacket.Mode.AddSymbolOverride, target_symbol.HashValue, source, priority))
+						return;
+					ForgetRemovals(__instance, target_symbol.HashValue, priority);
 					PacketSender.SendToAllClients(new SymbolOverridePacket(__instance, SymbolOverridePacket.Mode.AddSymbolOverride, target_symbol, source_symbol, priority));
 				}
 				catch (Exception ex)
@@ -64,6 +118,9 @@ namespace ONI_Together.Patches.KleiPatches
 				{
 					if (!ShouldBroadcast(__instance))
 						return;
+					if (IsDuplicate(__instance, SymbolOverridePacket.Mode.RemoveSymbolOverride, target_symbol.HashValue, 0, priority))
+						return;
+					ForgetAdds(__instance, target_symbol.HashValue, priority);
 					PacketSender.SendToAllClients(new SymbolOverridePacket(__instance, SymbolOverridePacket.Mode.RemoveSymbolOverride, target_symbol, priority: priority));
 				}
 				catch (Exception ex)
@@ -85,6 +142,9 @@ namespace ONI_Together.Patches.KleiPatches
 				{
 					if (!ShouldBroadcast(__instance))
 						return;
+					if (IsDuplicate(__instance, SymbolOverridePacket.Mode.RemoveAllSymbolsOverrides, 0, 0, priority))
+						return;
+					ForgetController(__instance);
 					PacketSender.SendToAllClients(new SymbolOverridePacket(__instance, SymbolOverridePacket.Mode.RemoveAllSymbolsOverrides, priority: priority));
 				}
 				catch (Exception ex)

@@ -60,6 +60,14 @@
 	</ItemGroup>
 
 	<ItemGroup>
+		<!-- perf/net M5: reusable raw-deflate compressor (Ionic.Zlib.ZlibCodec) from the game's own DotNetZip -->
+		<Reference Include="Ionic.Zip">
+			<HintPath>$(GameLibsFolder)/Ionic.Zip.dll</HintPath>
+			<Private>False</Private>
+		</Reference>
+	</ItemGroup>
+
+	<ItemGroup>
 	  <Folder Include="ModAssets\translations\" />
 	  <Folder Include="Networking\Visualizers\" />
 	  <Folder Include="Networking\Packets\BulkDataPackets\" />

@@ -124,8 +124,9 @@ namespace ONI_Together.Networking.OxySync.Components
             {
                 var amountInstance = amounts[i];
                 string id = amountInstance.amount.Id;
+                // perf/net M8 (B-F7): duplicant amounts to 0.1 (finer than any vitals display); the 1 s cadence stays.
                 float val = _isMinion
-                    ? amountInstance.value
+                    ? (float)System.Math.Round(amountInstance.value, 1)
                     : Shared.Sync.CritterVisibilityRules.QuantizeCritterAmount(id, amountInstance.value);
                 writer.Write(id);
                 writer.Write(val);

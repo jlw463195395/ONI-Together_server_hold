@@ -156,6 +156,10 @@ namespace ONI_Together.Networking.OxySync
         public int SyncVarCount => _behaviour.SyncVarFields.Count;
         public bool HasCustomFieldGroups => _typeCache.HasCustomFieldGroups;
 
+        /// <summary>perf/net M7: 0 unknown, 1 a finished building that cannot change chunk, 2 anything else.</summary>
+        internal sbyte StationaryState;
+        internal byte StationaryVisits;
+
         internal Variant ReadVariantAt(int index)
         {
             EnsureVariantCacheReady();
@@ -252,6 +256,26 @@ namespace ONI_Together.Networking.OxySync
             // Protocol 22 perf fix: CollectChangesFast reads _lastSentVariants only; calling
             // _behaviour.SyncLastSentValues() boxed every value-type SyncVar at 30 Hz (~10,800 boxes/s).
         }
+        /// <summary>perf/net M6: last-sent values of the fields that were just sent (the values that went out).</summary>
+        internal void SyncLastSentValuesFor(Dictionary<(int Group, PacketSendMode Mode), List<(int Hash, Variant Value)>> sent)
+        {
+            EnsureVariantCacheReady();
+            var fields = _behaviour.SyncVarFields;
+            foreach (var list in sent.Values)
+            {
+                for (int k = 0; k < list.Count; k++)
+                {
+                    int hash = list[k].Hash;
+                    for (int i = 0; i < fields.Count && i < _lastSentVariants.Length; i++)
+                    {
+                        if (fields[i].Hash != hash) continue;
+                        _lastSentVariants[i] = list[k].Value;
+                        break;
+                    }
+                }
+            }
+        }
+
         public ulong SyncVarDirtyBits => _behaviour.SyncVarDirtyBits;
 
         public void ApplySyncVar(int fieldHash, object value, long timestamp)

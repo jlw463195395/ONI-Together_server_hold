@@ -3,6 +3,7 @@ using System.Diagnostics;
 using ONI_Together.DebugTools;
 using ONI_Together.Networking.Packets.Animation;
 using ONI_Together.Networking.Synchronization;
+using ONI_Together.Patches.KleiPatches;
 using ONI_Together.SharedUniverse;
 using Shared.Profiling;
 using Shared.Time;
@@ -18,10 +19,14 @@ namespace ONI_Together.Networking.Components
 			public bool HasObservedState;
 			public int LastActivityKey;
 			public double LastSentTime;
+			// perf/net M3 (B-F4): one unreliable confirmation after a change or a new viewer, then silence.
+			public double ConfirmAt;
+			// 0 unknown, 1 critter (its PlayAnim stream is authoritative), 2 other
+			public byte Kind;
+			public readonly List<ulong> VisibleTo = new List<ulong>(2);
 		}
 
 		private const int ShardCount = 5;
-		private const double VisibleSyncInterval = 5.0;
 		// Minimum gap between activity-triggered sends per entity. Bounds bandwidth
 		// when activity-key quantization (speed / operational bits) flaps at tick rate.
 		private const double ActivityChangeMinInterval = 2.0;
@@ -42,8 +47,10 @@ namespace ONI_Together.Networking.Components
 
 		// Observability counters (reset on log flush every ~30s).
 		private int _sendsActivity;
-		private int _sendsInterval;
+		private int _sendsEnter;
+		private int _sendsConfirm;
 		private int _skipsOffscreen;
+		private int _skipsPlayAnim;
 		private double _lastStatsLogTime;
 		private const double StatsLogInterval = 30.0;
 
@@ -170,12 +177,21 @@ namespace ONI_Together.Networking.Components
 			RunTick(now);
 		}
 
+		private void LateUpdate()
+		{
+			if (!MultiplayerSession.InActiveSession || !MultiplayerSession.IsHost)
+				return;
+			// perf/net M3: a host ClearQueue that no Queue of the same controller picked up this frame.
+			KAnimControllerBase_Patches.FlushPendingClears();
+		}
+
 		private void RunTick(double now)
 		{
 			using var _ = Profiler.Scope();
 
 			ProcessPendingRequests(now);
 			ProcessPendingAnimationChanges(now);
+			PlayAnimInterest.Tick(); // perf/net M3: PlayAnim snapshots for duplicants / critters coming into view
 
 			FillTrackedScratch();
 			if (_trackedScratch.Count == 0)
@@ -218,7 +234,8 @@ namespace ONI_Together.Networking.Components
 					continue;
 
 				UpdateObservedState(syncer, activityKey, now);
-				SendSnapshotToVisibleClients(packet, syncer, now);
+				SendSnapshotToVisibleClients(packet, syncer, now, onlyNewViewers: false);
+				_syncStates[syncer].ConfirmAt = now + Shared.Perf.AnimSyncSendRules.ConfirmDelaySeconds;
 				_sendsActivity++;
 			}
 		}
@@ -271,50 +288,90 @@ namespace ONI_Together.Networking.Components
 			if (WorldTimelineService.HasAnyPausedWorld && WorldTimelineService.IsGameObjectPaused(syncer.gameObject))
 				return;
 
-			// Cull off-screen entities BEFORE building/allocating AnimSyncPacket snapshots.
-			if (!TryCollectVisibleRecipients(syncer))
-			{
-				_skipsOffscreen++;
-				return;
-			}
-
-			if (!syncer.TryBuildSnapshot(out var packet, out var activityKey))
-				return;
-
 			if (!_syncStates.TryGetValue(syncer, out var syncState))
 			{
 				syncState = new SyncState();
 				_syncStates[syncer] = syncState;
 			}
 
+			// Cull off-screen entities BEFORE building/allocating AnimSyncPacket snapshots.
+			if (!TryCollectVisibleRecipients(syncer))
+			{
+				syncState.VisibleTo.Clear();
+				_skipsOffscreen++;
+				return;
+			}
+
+			if (!syncer.TryReadState(out int netId, out int animHash, out byte animMode, out float animSpeed, out float animElapsed, out var activityKey))
+				return;
+			AnimSyncPacket packet = null;
+
+			if (syncState.Kind == 0)
+				syncState.Kind = AnimSyncEligibility.IsAnimatedCritter(syncer.gameObject) ? (byte)1 : (byte)2;
+			bool critter = syncState.Kind == 1;
+			// Critters: the reliable PlayAnim stream (and its snapshot when they come into view) is authoritative;
+			// AnimSync only fills in after it has been quiet (two sources restarted the same anim twice).
+			bool playAnimDriven = critter && PlayAnimInterest.PlayAnimSentWithin(netId, Shared.Perf.AnimSyncSendRules.CritterPlayAnimSilenceSeconds);
+
 			// Activity-triggered fast path: only commit LastActivityKey when we ACTUALLY send so
 			// fast transitions (e.g. plant wilt1 -> grow within ActivityChangeMinInterval) are never swallowed.
-			if (Shared.Sync.AnimSyncThrottleRules.ShouldSendActivityChange(
+			bool activityChanged = Shared.Sync.AnimSyncThrottleRules.ShouldSendActivityChange(
 				syncState.HasObservedState,
 				syncState.LastActivityKey,
 				activityKey,
 				now,
 				syncState.LastSentTime,
-				ActivityChangeMinInterval))
+				ActivityChangeMinInterval);
+			bool newViewers = !critter && HasNewViewers(syncState);
+			bool confirmDue = syncState.ConfirmAt > 0 && now >= syncState.ConfirmAt && !applyBackoff;
+
+			var action = Shared.Perf.AnimSyncSendRules.Decide(activityChanged, newViewers, confirmDue, playAnimDriven);
+			if (action != Shared.Perf.AnimSyncSendRules.Action.None)
+				packet = new AnimSyncPacket { NetId = netId, AnimHash = animHash, Mode = animMode, Speed = animSpeed, ElapsedTime = animElapsed };
+			switch (action)
 			{
-				syncState.HasObservedState = true;
-				syncState.LastActivityKey = activityKey;
-				SendSnapshotToVisibleClients(packet, syncer, now);
-				_sendsActivity++;
-				return;
+				case Shared.Perf.AnimSyncSendRules.Action.SendAll:
+					syncState.HasObservedState = true;
+					syncState.LastActivityKey = activityKey;
+					SendSnapshotToVisibleClients(packet, syncer, now, onlyNewViewers: false);
+					syncState.ConfirmAt = now + Shared.Perf.AnimSyncSendRules.ConfirmDelaySeconds;
+					_sendsActivity++;
+					break;
+				case Shared.Perf.AnimSyncSendRules.Action.SendNewViewers:
+					SendSnapshotToVisibleClients(packet, syncer, now, onlyNewViewers: true);
+					if (syncState.ConfirmAt <= 0)
+						syncState.ConfirmAt = now + Shared.Perf.AnimSyncSendRules.ConfirmDelaySeconds;
+					_sendsEnter++;
+					break;
+				case Shared.Perf.AnimSyncSendRules.Action.Confirm:
+					SendSnapshotToVisibleClients(packet, syncer, now, onlyNewViewers: false);
+					syncState.ConfirmAt = 0;
+					NetPerf.AnimSyncUnchanged += _visibleRecipients.Count;
+					_sendsConfirm++;
+					break;
+				default:
+					if (playAnimDriven)
+					{
+						// Keep the key current so the first quiet change afterwards is measured against now.
+						syncState.HasObservedState = true;
+						syncState.LastActivityKey = activityKey;
+						syncState.ConfirmAt = 0;
+						_skipsPlayAnim++;
+					}
+					break;
 			}
 
-			double interval = VisibleSyncInterval;
-			if (applyBackoff)
-				interval *= 2.0;
+			syncState.VisibleTo.Clear();
+			foreach (var r in _visibleRecipients)
+				syncState.VisibleTo.Add(r);
+		}
 
-			if (now - syncState.LastSentTime < interval)
-				return;
-
-			syncState.HasObservedState = true;
-			syncState.LastActivityKey = activityKey;
-			SendSnapshotToVisibleClients(packet, syncer, now);
-			_sendsInterval++;
+		private bool HasNewViewers(SyncState state)
+		{
+			foreach (var r in _visibleRecipients)
+				if (!state.VisibleTo.Contains(r))
+					return true;
+			return false;
 		}
 
 		private void MaybeLogStats(double now)
@@ -329,10 +386,12 @@ namespace ONI_Together.Networking.Components
 			if (now - _lastStatsLogTime < StatsLogInterval)
 				return;
 
-			DebugConsole.Log($"[AnimSync] window={StatsLogInterval:F0}s sends(activity)={_sendsActivity} sends(interval)={_sendsInterval} offscreen-skipped={_skipsOffscreen} tracked={TrackedSyncers.Count}");
+			DebugConsole.Log($"[AnimSync] window={StatsLogInterval:F0}s sends(activity)={_sendsActivity} sends(enter)={_sendsEnter} sends(confirm)={_sendsConfirm} offscreen-skipped={_skipsOffscreen} playanim-skipped={_skipsPlayAnim} tracked={TrackedSyncers.Count}");
 			_sendsActivity = 0;
-			_sendsInterval = 0;
+			_sendsEnter = 0;
+			_sendsConfirm = 0;
 			_skipsOffscreen = 0;
+			_skipsPlayAnim = 0;
 			_lastStatsLogTime = now;
 		}
 
@@ -368,17 +427,26 @@ namespace ONI_Together.Networking.Components
 			return _visibleRecipients.Count > 0;
 		}
 
-		private void SendSnapshotToVisibleClients(AnimSyncPacket packet, AnimStateSyncer syncer, double now)
+		private void SendSnapshotToVisibleClients(AnimSyncPacket packet, AnimStateSyncer syncer, double now, bool onlyNewViewers)
 		{
 			using var _ = Profiler.Scope();
 
-			var sw = Stopwatch.StartNew();
+			long t0 = Stopwatch.GetTimestamp();
+			_syncStates.TryGetValue(syncer, out var state);
+			int sent = 0;
 			foreach (var recipient in _visibleRecipients)
+			{
+				if (onlyNewViewers && state != null && state.VisibleTo.Contains(recipient))
+					continue;
 				PacketSender.SendToPlayer(recipient, packet, PacketSendMode.Unreliable);
+				sent++;
+			}
 
-			_syncStates[syncer].LastSentTime = now;
-			sw.Stop();
-			SyncStats.RecordSync(SyncStats.AnimSync, _visibleRecipients.Count, _visibleRecipients.Count * 48, (float)sw.Elapsed.TotalMilliseconds);
+			if (state != null)
+				state.LastSentTime = now;
+			float ms = (float)((Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency);
+			SyncStats.RecordSync(SyncStats.AnimSync, sent, sent * 48, ms);
+			NetPerf.RecordAnimSend(syncer.gameObject, AnimSendKind.AnimSync, sent, 21);
 		}
 
 		private bool ShouldBackOffForSteamQueue()

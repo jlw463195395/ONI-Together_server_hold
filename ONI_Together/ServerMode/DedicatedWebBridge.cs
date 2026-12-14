@@ -1707,6 +1707,7 @@ namespace ONI_Together.ServerMode
                     gameBuild = (int)KleiVersion.ChangeList,
                 },
                 network = networkDto,
+                perf = NetPerf.Describe(),
                 sync = syncDto,
                 players = playersDto,
                 worlds = worldsDto,

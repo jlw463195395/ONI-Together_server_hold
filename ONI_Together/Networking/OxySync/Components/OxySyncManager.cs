@@ -18,7 +18,7 @@ using UnityEngine;
 
 namespace ONI_Together.Networking.OxySync.Components
 {
-    public class OxySyncManager : MonoBehaviour
+    public partial class OxySyncManager : MonoBehaviour
     {
         public static OxySyncManager? Instance { get; private set; }
 
@@ -445,6 +445,7 @@ namespace ONI_Together.Networking.OxySync.Components
 
         private void Update()
         {
+            ONI_Together.DebugTools.NetPerf.OnFrame();
             if (!MultiplayerSession.IsHost)
             {
                 if (MultiplayerSession.InActiveSession)
@@ -459,6 +460,7 @@ namespace ONI_Together.Networking.OxySync.Components
                 return;
             }
             if (_behaviours.Count == 0) return;
+            PumpFullState(); // perf/net M2: paced full state, every frame
 
             _tickAccumulator += Time.unscaledDeltaTime;
             double maxAccum = GameServer.TickInterval * (double)GameServer.MaxMissedTicks;
@@ -470,6 +472,8 @@ namespace ONI_Together.Networking.OxySync.Components
             ONI_Together.DebugTools.NetStats.RecordServerTick();
 
             long startTicks = Stopwatch.GetTimestamp();
+            long startAlloc = ONI_Together.DebugTools.NetPerf.ThreadAllocatedBytes();
+            _tickSubscribedVisits = 0;
             int totalChanges = 0;
             double now = MonotonicClock.Seconds;
             long tickTimestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -531,11 +535,48 @@ namespace ONI_Together.Networking.OxySync.Components
             }
 
             DupeWorldInterest.Tick(now);
+            FlushFrame(); // perf/net M6: this tick's SyncVars, one bulk per client and reliability
 
+            // perf/net M1: fractional milliseconds (the old long cast reported 0 for every sub-ms tick).
+            double tickMs = (Stopwatch.GetTimestamp() - startTicks) * StopwatchTicksToMs;
+            long endAlloc = startAlloc >= 0 ? ONI_Together.DebugTools.NetPerf.ThreadAllocatedBytes() : -1;
+            ONI_Together.DebugTools.NetPerf.RecordOxyTick(tickMs, endAlloc >= startAlloc && startAlloc >= 0 ? endAlloc - startAlloc : 0,
+                visited + _transformBehaviours.Count, _tickSubscribedVisits);
             if (totalChanges > 0)
+                SyncStats.RecordSync(SyncStats.OxySync, totalChanges, totalChanges * 16, (float)tickMs);
+        }
+
+        private int _tickSubscribedVisits;
+        private readonly Dictionary<(ulong Player, int Group), double> _lastFullStateAt = new();
+        private const double FullStateRepeatWindowSeconds = 60.0;
+
+        /// <summary>perf/net M1: players that receive a send to <paramref name="groupId"/> (the host excluded).</summary>
+        private static int RecipientCount(int groupId)
+        {
+            if (groupId == -1)
+                return MultiplayerSession.RemotePlayerCount;
+            var members = InterestGroupManager.GetGroupMembersDirect(groupId);
+            int n = members.Count;
+            if (n > 0 && members.Contains(MultiplayerSession.HostUserID))
+                n--;
+            return n;
+        }
+
+        /// <summary>perf/net M1: attributes one SyncVar send (single packet or batch) to its fields.</summary>
+        private static void RecordSyncVarSends(ISyncBehaviour behaviour, List<(int Hash, Variant Value)> updates, int recipients, ONI_Together.DebugTools.SyncSendReason reason)
+        {
+            if (!ONI_Together.DebugTools.NetPerf.Enabled || recipients <= 0 || updates.Count == 0)
+                return;
+            var type = behaviour.UnderlyingType;
+            int count = updates.Count;
+            for (int i = 0; i < count; i++)
             {
-                long elapsedMs = (long)((Stopwatch.GetTimestamp() - startTicks) * StopwatchTicksToMs);
-                SyncStats.RecordSync(SyncStats.OxySync, totalChanges, totalChanges * 16, elapsedMs);
+                var value = updates[i].Value;
+                int size = ONI_Together.DebugTools.NetPerf.VariantSize(in value);
+                // SyncVarPacket: id 4 + NetId 4 + BehaviourId 4 + FieldHash 4 + value + Timestamp 8;
+                // SyncVarBatchPacket: id 4 + NetId 4 + BehaviourId 4 + Timestamp 8 + Count 4 shared, then hash 4 + value per field.
+                int bytes = count == 1 ? 24 + size : 4 + size + 24 / count;
+                ONI_Together.DebugTools.NetPerf.RecordSyncVar(type, updates[i].Hash, bytes, recipients, reason);
             }
         }
 
@@ -654,7 +695,7 @@ namespace ONI_Together.Networking.OxySync.Components
             // Reindex moving/relocated behaviours (such as landed rocket modules) BEFORE checking
             // subscriber presence or SyncVar deltas: a storage whose mass stopped changing before
             // landing would otherwise stay indexed in its departure asteroid's interest group.
-            if (behaviour.InterestGroup != -1 && !IsFixedInterestGroupType(behaviour.UnderlyingType))
+            if (behaviour.InterestGroup != -1 && !IsFixedInterestGroupType(behaviour.UnderlyingType) && !SkipStationaryReindex(behaviour))
             {
                 int currentWorld = behaviour.GetMyWorldId();
                 if (currentWorld >= 0 && behaviour.GameObject != null)
@@ -686,6 +727,7 @@ namespace ONI_Together.Networking.OxySync.Components
             if (ShouldSuppressHostPickupableSync(behaviour))
                 return 0;
 
+            _tickSubscribedVisits++;
             behaviour.RefreshSyncVars();
 
             ulong manualDirty = behaviour.GetAndClearDirtyBits();
@@ -712,6 +754,7 @@ namespace ONI_Together.Networking.OxySync.Components
                 var sendMode = kvp.Key.Mode;
                 var updates = kvp.Value;
                 changesCount += updates.Count;
+                RecordSyncVarSends(behaviour, updates, RecipientCount(groupId), ONI_Together.DebugTools.SyncSendReason.Delta);
 
                 if (updates.Count == 1)
                 {
@@ -748,7 +791,12 @@ namespace ONI_Together.Networking.OxySync.Components
             if (hasSubscribers)
                 behaviour.LastActiveSyncTime = now;
 
-            behaviour.SyncLastSentValues();
+            // perf/net M6 (audit P2-5): only the fields that went out move their last-sent value; a field drifting
+            // below its epsilon per visit is sent once the drift adds up instead of never. Transforms keep the old rule.
+            if (!isTransform && behaviour is NativeSyncBehaviour sentNative)
+                sentNative.SyncLastSentValuesFor(_changedByGroup);
+            else
+                behaviour.SyncLastSentValues();
 
             return changesCount;
         }
@@ -757,6 +805,8 @@ namespace ONI_Together.Networking.OxySync.Components
         private static void SendChanges(ISyncBehaviour behaviour, int groupId, Networking.Packets.Architecture.IPacket packet, PacketSendMode sendMode)
         {
             if (groupId == -1 && DupeWorldInterest.TrySendDelta(behaviour, packet, sendMode))
+                return;
+            if (Instance != null && Instance.TryQueueFrame(groupId, packet, sendMode))
                 return;
             PacketSender.SendToGroup(groupId, packet, sendMode);
         }
@@ -861,61 +911,8 @@ namespace ONI_Together.Networking.OxySync.Components
             if (!MultiplayerSession.ConnectedPlayers.TryGetValue(playerId, out var targetPlayer) || targetPlayer?.Connection == null)
                 return;
 
-            if (!Instance._behavioursByGroup.TryGetValue(groupId, out var behavioursInGroup))
-                return;
-
-            long timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            var updates = new List<(int Hash, Variant Value)>();
-            foreach (var behaviour in behavioursInGroup)
-            {
-                if (behaviour.IsDestroyed) continue;
-                if (ShouldSuppressHostPickupableSync(behaviour)) continue;
-
-                int netId = behaviour.NetId;
-                if (netId == 0) continue;
-                if (!Instance._behaviourLookup.IsIndexedAt(behaviour, netId))
-                    Instance.ReindexLookup(behaviour, netId);
-                int behaviourId = behaviour.BehaviourId;
-
-                behaviour.RefreshSyncVars();
-                int fieldCount = behaviour.SyncVarCount;
-                if (fieldCount == 0) continue;
-
-                updates.Clear();
-                var native = behaviour as NativeSyncBehaviour;
-                for (int i = 0; i < fieldCount; i++)
-                {
-                    var field = behaviour.GetSyncVar(i);
-                    int fieldGroup = field.InterestGroup;
-                    if (fieldGroup == -1) fieldGroup = behaviour.InterestGroup;
-                    if (fieldGroup != groupId) continue;
-
-                    var val = native != null ? native.ReadVariantAt(i) : VariantHelper.ObjectToVariant(field.GetValue());
-                    updates.Add((field.Hash, val));
-                }
-
-                if (updates.Count == 0) continue;
-
-                if (updates.Count == 1)
-                {
-                    var update = updates[0];
-                    PacketSender.SendToPlayer(playerId, new SyncVarPacket
-                    {
-                        NetId = netId,
-                        BehaviourId = behaviourId,
-                        FieldHash = update.Hash,
-                        Value = update.Value,
-                        Timestamp = timestamp,
-                    }, PacketSendMode.Reliable);
-                }
-                else
-                {
-                    PacketSender.SendToPlayer(playerId, new SyncVarBatchPacket(netId, behaviourId, updates)
-                    {
-                        Timestamp = timestamp,
-                    }, PacketSendMode.Reliable);
-                }
-            }
+            // perf/net M2: paced and packed (OxySyncManager.Perf.cs); values are read when they go out.
+            QueueFullStateForGroup(playerId, groupId, core: true);
         }
 
         /// <summary>
@@ -959,6 +956,7 @@ namespace ONI_Together.Networking.OxySync.Components
                     var val = native != null ? native.ReadVariantAt(i) : VariantHelper.ObjectToVariant(field.GetValue());
                     updates.Add((field.Hash, val));
                 }
+                RecordSyncVarSends(behaviour, updates, 1, ONI_Together.DebugTools.SyncSendReason.CatchUp);
 
                 if (updates.Count == 1)
                 {

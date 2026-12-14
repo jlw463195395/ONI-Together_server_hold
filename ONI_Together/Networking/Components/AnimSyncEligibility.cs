@@ -21,12 +21,12 @@ namespace ONI_Together.Networking.Components
 				return false;
 			}
 
-			// Limit building sync to components with visible state-driven animation changes.
+			// Limit building sync to components with visible state-driven animation changes. perf/net M3 (B-F4):
+			// wires, pipes, rails and logic wires (IHaveUtilityNetworkMgr / KAnimGraphTileVisualizer only) draw their
+			// connections from the client's own network and were most of the 178 unchanged AnimSyncs per second.
 			if (go.GetComponent<Operational>() != null
 				|| go.GetComponent<Door>() != null
 				|| go.GetComponent<ComplexFabricator>() != null
-				|| go.GetComponent<IHaveUtilityNetworkMgr>() != null
-				|| go.GetComponent<KAnimGraphTileVisualizer>() != null
 				|| go.GetComponent<StorageLocker>() != null
 				|| go.GetComponent<RationBox>() != null
 				|| go.GetComponent<PlantablePlot>() != null

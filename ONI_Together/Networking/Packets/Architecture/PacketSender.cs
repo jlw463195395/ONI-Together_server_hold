@@ -435,7 +435,7 @@ namespace ONI_Together.Networking
 			return SendToConnection(player.Connection, packet, sendType);
 		}
 
-		private static bool CanBroadcastTo(MultiplayerPlayer player, IPacket packet = null)
+		internal static bool CanBroadcastTo(MultiplayerPlayer player, IPacket packet = null)
 		{
 			using var _ = Profiler.Scope();
 

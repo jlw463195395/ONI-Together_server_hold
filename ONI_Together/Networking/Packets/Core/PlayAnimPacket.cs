@@ -35,7 +35,10 @@ public class PlayAnimPacket : IPacket
 	public float Speed;
 	public float TimeOffset;
 	public bool IsQueue; // Supports Queue()
-	bool MultipleAnims => AnimHashes.Count() > 1;
+	/// <summary>perf/net M3: clear the anim queue first (host ClearQueue); with no anims it is a bare ClearQueue.
+	/// Carried in bit 8 of Mode (Shared.Perf.AnimSendRules.ClearQueueFlag): wire change.</summary>
+	public bool ClearQueueFirst;
+	bool MultipleAnims => AnimHashes.Length > 1;
 
     public void Serialize(BinaryWriter writer)
 	{
@@ -43,14 +46,14 @@ public class PlayAnimPacket : IPacket
 
 		writer.Write(NetId);
 		writer.Write(TimeStamp);
-		writer.Write((int)Mode);
+		writer.Write(Shared.Perf.AnimSendRules.EncodeMode((int)Mode, ClearQueueFirst));
 		writer.Write(Speed);
 		writer.Write(TimeOffset);
 		writer.Write(IsQueue);
 
-		writer.Write(AnimHashes.Count());
-		foreach (var hashedString in AnimHashes)
-			writer.Write(hashedString.HashValue);
+		writer.Write(AnimHashes.Length);
+		for (int i = 0; i < AnimHashes.Length; i++)
+			writer.Write(AnimHashes[i].HashValue);
 	}
 
 	public void Deserialize(BinaryReader reader)
@@ -59,7 +62,7 @@ public class PlayAnimPacket : IPacket
 
 		NetId = reader.ReadInt32();
 		TimeStamp = reader.ReadInt64();
-		Mode = (KAnim.PlayMode)reader.ReadInt32();
+		Mode = (KAnim.PlayMode)Shared.Perf.AnimSendRules.DecodeMode(reader.ReadInt32(), out ClearQueueFirst);
 		Speed = reader.ReadSingle();
 		TimeOffset = reader.ReadSingle();
 		IsQueue = reader.ReadBoolean();
@@ -79,12 +82,14 @@ public class PlayAnimPacket : IPacket
 	{
 		LastIdUpdates.Remove(netId);
 		LastReceiveTimes.Remove(netId);
+		KAnimControllerBase_Patches.ForgetNetId(netId);
 	}
 
 	public static void ClearState()
 	{
 		LastIdUpdates.Clear();
 		LastReceiveTimes.Clear();
+		KAnimControllerBase_Patches.ClearSendState();
 	}
 
 	/// <summary>
@@ -115,7 +120,7 @@ public class PlayAnimPacket : IPacket
 		LastIdUpdates[NetId] = TimeStamp;
 		LastReceiveTimes[NetId] = Time.unscaledTime;
 
-		if (!AnimHashes.Any())
+		if (AnimHashes.Length == 0 && !ClearQueueFirst)
 		{
 			DebugConsole.LogWarning("emtpy anim list dispatched for " + go.name);
 			return;
@@ -137,6 +142,18 @@ public class PlayAnimPacket : IPacket
 		if (kbac == null)
 			return; // destroyed while the anim was held back
 
+		if (ClearQueueFirst)
+		{
+			kbac.ClearQueue(); // host TransitionDriver: ClearQueue + Queue(loop); stale queued anims must not play first
+			if (AnimHashes.Length == 0)
+				return;
+		}
+
+		// perf/net M1: the same anim restarted while it was still playing is a visible replay.
+		if (!IsQueue && AnimHashes.Length > 0 && kbac.currentAnim == AnimHashes[0] && kbac.GetElapsedTime() > 0.2f)
+			NetPerf.RecordAnimRx(kbac.gameObject, AnimRxKind.Replay);
+		NetPerf.RecordAnimRx(kbac.gameObject, AnimRxKind.Applied);
+
 		if (MultipleAnims)
 		{
 			KAnimControllerBase_Patches.AllowAnims();
@@ -155,9 +172,9 @@ public class PlayAnimPacket : IPacket
 			try
 			{
 				if (IsQueue)
-					kbac.Queue(AnimHashes.FirstOrDefault(), Mode, Speed, TimeOffset);
+					kbac.Queue(AnimHashes[0], Mode, Speed, TimeOffset);
 				else
-					kbac.Play(AnimHashes.FirstOrDefault(), Mode, Speed, TimeOffset);
+					kbac.Play(AnimHashes[0], Mode, Speed, TimeOffset);
 			}
 			finally
 			{
