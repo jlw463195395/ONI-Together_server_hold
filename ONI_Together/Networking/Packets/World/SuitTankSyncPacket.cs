@@ -342,6 +342,21 @@ namespace ONI_Together.Networking.Packets.World
 				|| go.GetComponent<Durability>() != null;
 		}
 
+		/// <summary>
+		/// Clothing: an Equippable of the Outfit slot (vests, custom clothing, pajamas), which has no tank and no
+		/// durability. Not every other Equippable is clothing: the Toy slot's balloon is one too, equipped as it spawns
+		/// (GetBalloonWorkable) and destroyed by its own unequip callback (EquippableBalloonConfig). Following "any
+		/// Equippable" would, by the code paths here (read, not observed in a run), give each balloon a NetId, have
+		/// clients create and equip a copy with a timer of its own (SuitLocationPlanner: Create | Equip), and announce
+		/// the popped balloon as a loose item in the frame it is destroyed (PushAfterEquipChange).
+		/// </summary>
+		internal static bool IsClothing(GameObject go)
+		{
+			if (go == null || go.IsNullOrDestroyed() || !go.TryGetComponent<Equippable>(out var equippable) || equippable == null)
+				return false;
+			return equippable.slotID == global::TUNING.EQUIPMENT.CLOTHING.SLOT;
+		}
+
 		private static string SafeObjectName(GameObject go)
 		{
 			if (go == null || go.IsNullOrDestroyed())
@@ -403,7 +418,7 @@ namespace ONI_Together.Networking.Packets.World
 			bool hasSuitParts = suitTank != null || jetTank != null || leadTank != null || durability != null;
 			// Clothing (vests, custom clothing) has no tank and no durability: only where it is gets replicated, and
 			// only the host tracks it, from its first equip or unequip on (PushAfterEquipChange -> PushNow).
-			if (!Shared.Sync.ClothingSyncRules.Tracks(hasSuitParts, go.GetComponent<Equippable>() != null, MultiplayerSession.IsClient))
+			if (!Shared.Sync.ClothingSyncRules.Tracks(hasSuitParts, IsClothing(go), MultiplayerSession.IsClient))
 				return;
 
 			if (MultiplayerSession.IsClient)
@@ -791,6 +806,9 @@ namespace ONI_Together.Networking.Packets.World
 				// Clothing too (no SuitTank, no Durability): nothing else tells clients a duplicant put it on. CJ's
 				// CustomClothing (2026-12-15) was worn on the host, never equipped on the client, and the client's loose
 				// copy was then removed by the chunk reconciliation because the host no longer had it in the world.
+				// Suits and clothing only: any other Equippable (the Toy slot's balloon) stays as it was before.
+				if (go.GetComponent<SuitTank>() == null && go.GetComponent<Durability>() == null && !SuitTankSyncManager.IsClothing(go))
+					return;
 				SuitTankSyncManager.PushNow(go);
 				// Non-locker unequip (checkpoint with no free locker, side-panel unequip) bypasses Storage.MakeWorldActive,
 				// so announce the loose suit directly to sync authoritative drop coordinates and mark the chunk dirty.

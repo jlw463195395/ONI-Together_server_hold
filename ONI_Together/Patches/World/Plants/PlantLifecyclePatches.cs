@@ -207,8 +207,17 @@ namespace ONI_Together.Patches.World.Plants
 					return;
 
 				// Crops with Growing are already broadcast by Growing.OnSpawn; broadcast non-Growing decor plants here.
-				if (TryBroadcastPlanted(__state) != Shared.Sync.PlantedDecorLookup.NotThereYet)
+				try
+				{
+					if (TryBroadcastPlanted(__state) != Shared.Sync.PlantedDecorLookup.NotThereYet)
+						return;
+				}
+				catch (System.Exception ex)
+				{
+					// Inside the game's own TryPlant (a seed's timer, a Pip's planting): never let the announce throw there.
+					ONI_Together.DebugTools.DebugConsole.LogWarning($"[PlantLifecycle] decor plant announce failed: {ex.Message}");
 					return;
+				}
 
 				// TryPlant only instantiates and activates the plant: it enters Grid.Objects in its own OnSpawn, after
 				// this postfix. Looking once, right here, never found it, so a wild decor plant (Mirth Leaf, Bluff

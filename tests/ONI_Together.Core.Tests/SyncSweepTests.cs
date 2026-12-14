@@ -104,10 +104,10 @@ internal static class SyncSweepTests
 
 	private static void ClothingTracking()
 	{
-		Expect(ClothingSyncRules.Tracks(hasSuitParts: true, isEquippable: true, isClient: false), "host tracks a suit");
-		Expect(ClothingSyncRules.Tracks(hasSuitParts: true, isEquippable: true, isClient: true), "a client tracks a suit (its resync request)");
-		Expect(ClothingSyncRules.Tracks(hasSuitParts: false, isEquippable: true, isClient: false), "host tracks clothing");
-		Expect(!ClothingSyncRules.Tracks(hasSuitParts: false, isEquippable: true, isClient: true), "a client does not ask about clothing");
-		Expect(!ClothingSyncRules.Tracks(hasSuitParts: false, isEquippable: false, isClient: false), "anything else is not tracked");
+		Expect(ClothingSyncRules.Tracks(hasSuitParts: true, isClothing: false, isClient: false), "host tracks a suit");
+		Expect(ClothingSyncRules.Tracks(hasSuitParts: true, isClothing: false, isClient: true), "a client tracks a suit (its resync request)");
+		Expect(ClothingSyncRules.Tracks(hasSuitParts: false, isClothing: true, isClient: false), "host tracks clothing");
+		Expect(!ClothingSyncRules.Tracks(hasSuitParts: false, isClothing: true, isClient: true), "a client does not ask about clothing");
+		Expect(!ClothingSyncRules.Tracks(hasSuitParts: false, isClothing: false, isClient: false), "anything else (a balloon in the Toy slot) is not tracked");
 	}
 }

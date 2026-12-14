@@ -109,7 +109,7 @@ namespace Shared.Sync
 			return value > 0.5f;
 		}
 
-		/// <summary>The host repeats the phase while exhaling; a clock that went backwards (new session) is due at once.</summary>
+		/// <summary>The host repeats the phase at an interval; a clock that went backwards (new session) is due at once.</summary>
 		public static bool RefreshDue(float now, float dueAt, float interval)
 		{
 			return now >= dueAt || dueAt - now > interval;
@@ -145,12 +145,13 @@ namespace Shared.Sync
 		/// <summary>
 		/// Suits (a tank or durability) are tracked on both sides. Clothing has neither: the host alone tracks it,
 		/// for its location (worn by a duplicant, stored, loose), so that putting it on reaches the clients.
+		/// Clothing means the Outfit slot; other equippables without suit parts (the Toy slot's balloon) are not followed.
 		/// </summary>
-		public static bool Tracks(bool hasSuitParts, bool isEquippable, bool isClient)
+		public static bool Tracks(bool hasSuitParts, bool isClothing, bool isClient)
 		{
 			if (hasSuitParts)
 				return true;
-			return isEquippable && !isClient;
+			return isClothing && !isClient;
 		}
 	}
 }

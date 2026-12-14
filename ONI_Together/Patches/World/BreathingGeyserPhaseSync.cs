@@ -28,7 +28,7 @@ namespace ONI_Together.Patches.World
 
 		internal static readonly int ConfigHash = Shared.Helpers.DeterministicHash.Hash32(ConfigKey);
 
-		/// <summary>While exhaling the host repeats the phase this often, for a client that missed the flip.</summary>
+		/// <summary>The host repeats the phase this often, in both phases, for a client that missed the flip.</summary>
 		private const float RefreshSeconds = 20f;
 
 		private static readonly Dictionary<int, float> NextRefreshAt = new Dictionary<int, float>();
@@ -73,7 +73,7 @@ namespace ONI_Together.Patches.World
 			}
 		}
 
-		private static void HostRefreshWhileExhaling(BreathingGeyser.Instance smi)
+		private static void HostRefresh(BreathingGeyser.Instance smi)
 		{
 			try
 			{
@@ -100,11 +100,19 @@ namespace ONI_Together.Patches.World
 			var smi = go.GetSMI<BreathingGeyser.Instance>();
 			if (smi == null)
 				return false;
-			if (smi.sm.exhaleFlowDirection.Get(smi) != exhaling)
+			try
 			{
-				// The parameter's own transitions move the machine (active.inhale <-> active.exhale).
-				smi.sm.exhaleFlowDirection.Set(exhaling, smi);
-				Applied++;
+				if (smi.sm.exhaleFlowDirection.Get(smi) != exhaling)
+				{
+					// The parameter's own transitions move the machine (active.inhale <-> active.exhale).
+					smi.sm.exhaleFlowDirection.Set(exhaling, smi);
+					Applied++;
+				}
+			}
+			catch (System.Exception ex)
+			{
+				// Set runs the state machine's enter/exit actions: nothing of theirs may escape into packet dispatch.
+				Warn("apply", ex);
 			}
 			return true;
 		}
@@ -128,7 +136,19 @@ namespace ONI_Together.Patches.World
 		[HarmonyPatch(typeof(BreathingGeyser.Instance), nameof(BreathingGeyser.Instance.ExhaleUpdate), new[] { typeof(float) })]
 		internal static class BreathingGeyser_ExhaleUpdate_PhaseRefreshPatch
 		{
-			public static void Postfix(BreathingGeyser.Instance __instance) => HostRefreshWhileExhaling(__instance);
+			public static void Postfix(BreathingGeyser.Instance __instance) => HostRefresh(__instance);
+		}
+
+		// The inhaling phase needs the repeat as well. A config packet that reaches a client before it is in game is
+		// dropped (BuildingConfigPacket.OnDispatched), so a flip to inhaling during a join would leave that client
+		// exhaling (its save said so) until the host's next flip to inhaling, a whole cycle later (found by reading
+		// the code, not seen in a run). ShouldGoInactive is the condition of active.Transition(inactive, ...,
+		// SIM_1000ms): the one callback that runs once a second in both phases.
+		// Same 20 s throttle per geyser (NextRefreshAt), so a geyser still sends one small packet per 20 s.
+		[HarmonyPatch(typeof(BreathingGeyser), nameof(BreathingGeyser.ShouldGoInactive))]
+		internal static class BreathingGeyser_ShouldGoInactive_PhaseRefreshPatch
+		{
+			public static void Postfix(BreathingGeyser.Instance smi) => HostRefresh(smi);
 		}
 	}
 
