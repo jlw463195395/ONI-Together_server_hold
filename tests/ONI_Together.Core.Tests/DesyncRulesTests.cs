@@ -17,6 +17,7 @@ static class DesyncRulesTests
         ("desync: shadow table drops dead shadows and empties", ShadowDropsDead),
         ("desync: removing a shadow keeps the others", ShadowRemove),
         ("desync: cell gated queue finds parked items", QueueAny),
+        ("desync: config fallback never re-keys on the host", ConfigRekey),
     };
 
     static void FreshSpawnSupersedes()
@@ -132,6 +133,15 @@ static class DesyncRulesTests
         t.Add(3, a);
         t.Clear();
         Check.Equal(0, t.Count);
+    }
+
+    static void ConfigRekey()
+    {
+        Check.False(ConfigRekeyRules.ShouldRekey(true, true, false));
+        Check.False(ConfigRekeyRules.ShouldRekey(true, false, false));
+        Check.True(ConfigRekeyRules.ShouldRekey(false, true, true));
+        Check.True(ConfigRekeyRules.ShouldRekey(false, false, false));
+        Check.False(ConfigRekeyRules.ShouldRekey(false, false, true));
     }
 
     static void QueueAny()

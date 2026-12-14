@@ -166,7 +166,14 @@ namespace ONI_Together.Networking.Packets.World
 					if (conduitGo != null && NetId != 0)
 					{
 						var existingId = conduitGo.GetComponent<NetworkIdentity>();
-						if (existingId != null)
+						if (!Shared.Sync.ConfigRekeyRules.ShouldRekey(
+								MultiplayerSession.IsHost,
+								NetIdHelper.GetDeterministicBuildingId(conduitGo) == NetId,
+								existingId != null && existingId.NetId != 0))
+						{
+							// keep this conduit's NetId (see ConfigRekeyRules)
+						}
+						else if (existingId != null)
 						{
 							existingId.OverrideNetId(NetId);
 						}
@@ -279,8 +286,15 @@ namespace ONI_Together.Networking.Packets.World
 
 				if (NetId != 0 && !NetworkIdentityRegistry.Exists(NetId))
 				{
-					var candId = candidate.AddOrGet<NetworkIdentity>();
-					candId.OverrideNetId(NetId);
+					var current = candidate.GetComponent<NetworkIdentity>();
+					if (Shared.Sync.ConfigRekeyRules.ShouldRekey(
+							MultiplayerSession.IsHost,
+							requireExactNetId,
+							current != null && current.NetId != 0))
+					{
+						var candId = candidate.AddOrGet<NetworkIdentity>();
+						candId.OverrideNetId(NetId);
+					}
 				}
 
 				if (MultiplayerSession.IsHost)

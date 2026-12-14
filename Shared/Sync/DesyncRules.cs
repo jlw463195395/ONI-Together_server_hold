@@ -59,6 +59,23 @@ namespace Shared.Sync
         }
     }
 
+    /// <summary>
+    /// A BuildingConfigPacket whose NetId resolved nowhere falls back to the building in its cell and used to give that
+    /// building the packet's NetId. On the host that NetId is a client's: two conduits in one cell ended up sharing
+    /// one NetId in the host's save (LiquidConduit + GasConduit at (157,225), GasConduit + InsulatedLiquidConduit at
+    /// (147,204), cycle 313), so every client lost one of them. The host keeps its own NetIds; a client takes the
+    /// host's only for a building that has none or whose own deterministic NetId it is.
+    /// </summary>
+    public static class ConfigRekeyRules
+    {
+        public static bool ShouldRekey(bool isHost, bool isCandidatesDeterministicId, bool candidateHasNetId)
+        {
+            if (isHost)
+                return false;
+            return isCandidatesDeterministicId || !candidateHasNetId;
+        }
+    }
+
     /// <summary>Host: which removals of a loose-item NetId are worth a GroundItemPickedUpPacket.</summary>
     public static class RemovalBroadcastRules
     {
