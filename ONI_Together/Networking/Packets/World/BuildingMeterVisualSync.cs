@@ -705,6 +705,19 @@ namespace ONI_Together.Networking.Packets.World
 
 				BuildingMeterVisualSyncManager.Register(__instance.gameObject, BuildingVisualStateKind.TravelTubeEntranceCharge);
 
+				// An exception here would surface inside TravelTubeEntrance.OnSpawn, which the game reports as a crash.
+				try
+				{
+					HealAndBind(__instance);
+				}
+				catch (Exception ex)
+				{
+					DebugConsole.LogWarning($"[TravelTubeEntrance] Binding / healing the tube above the entrance failed: {ex}");
+				}
+			}
+
+			private static void HealAndBind(TravelTubeEntrance __instance)
+			{
 				int entranceCell = Grid.PosToCell(__instance.gameObject);
 				if (!Grid.IsValidCell(entranceCell))
 					return;
@@ -773,6 +786,8 @@ namespace ONI_Together.Networking.Packets.World
 		[HarmonyPatch(typeof(KAnimGraphTileVisualizer), "OnSpawn")]
 		public static class KAnimGraphTileVisualizer_OnSpawn_HealTubeAboveEntrancePatch
 		{
+			private static int _failures;
+
 			private static void Prefix(KAnimGraphTileVisualizer __instance)
 			{
 				// Runs for every wire, pipe and tube segment that spawns (tens of thousands on a load): the reference
@@ -781,6 +796,20 @@ namespace ONI_Together.Networking.Packets.World
 					return;
 				if ((__instance.Connections & UtilityConnections.Down) == 0)
 					return;
+				// An exception here would surface inside KAnimGraphTileVisualizer.OnSpawn, which the game reports as a crash.
+				try
+				{
+					StripDownAboveEntrance(__instance);
+				}
+				catch (Exception ex)
+				{
+					if (_failures++ < 5)
+						DebugConsole.LogWarning($"[TravelTube] Checking a tube above an entrance failed: {ex.Message}");
+				}
+			}
+
+			private static void StripDownAboveEntrance(KAnimGraphTileVisualizer __instance)
+			{
 				int cell = Grid.PosToCell(__instance.gameObject);
 				if (!Grid.IsValidCell(cell))
 					return;
