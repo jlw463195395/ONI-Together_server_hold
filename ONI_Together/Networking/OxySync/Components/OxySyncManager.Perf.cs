@@ -352,6 +352,140 @@ namespace ONI_Together.Networking.OxySync.Components
             PacketSender.SendToPlayer(playerId, new BulkSenderPacket(_syncVarBatchPacketId, items), PacketSendMode.Reliable);
         }
 
+        // ---------------- perf/net M6 (G1): one bulk message per client per tick ----------------
+
+        /// <summary>
+        /// Delta SyncVars of one OxySync tick are packed per client (and per reliability) into BulkSenderPackets of
+        /// up to ~960 B instead of one message per behaviour: 500+ reliable SyncVar messages per second and client
+        /// become a few dozen, so they no longer crowd LiteNetLib's 64-message reliable window or the client's
+        /// 512-messages-per-frame receive queue. Each inner packet is serialized once and shared by every recipient;
+        /// the bulk goes out at the end of the same tick (no added delay). Wire format unchanged (BulkSenderPacket).
+        /// </summary>
+        public static bool MergeSyncFrames = true;
+
+        private sealed class FrameLane
+        {
+            public readonly BulkPacker Singles = new BulkPacker();
+            public readonly BulkPacker Batches = new BulkPacker();
+            public bool Used;
+        }
+
+        private readonly Dictionary<ulong, FrameLane[]> _frameLanes = new Dictionary<ulong, FrameLane[]>();
+        private readonly List<ulong> _framePlayersScratch = new List<ulong>();
+        private int _syncVarPacketId;
+        private bool _frameHasData;
+
+        /// <summary>Queues one delta packet for the group's members; false = send it the old way.</summary>
+        private bool TryQueueFrame(int groupId, IPacket packet, PacketSendMode sendMode)
+        {
+            if (!MergeSyncFrames)
+                return false;
+            bool isBatch = packet is SyncVarBatchPacket;
+            if (!isBatch && packet is not SyncVarPacket)
+                return false;
+            if ((sendMode & PacketSendMode.Priority) != 0)
+                return false; // control lane (channel 1) stays apart
+
+            byte[] replayBytes = null;
+            if (ONI_Together.ServerMode.JoinReplayManager.HasActiveSessions)
+                ONI_Together.ServerMode.JoinReplayManager.RecordBroadcast(packet, sendMode, ref replayBytes);
+
+            if (isBatch && _syncVarBatchPacketId == 0)
+                _syncVarBatchPacketId = PacketRegistry.GetPacketId(packet);
+            else if (!isBatch && _syncVarPacketId == 0)
+                _syncVarPacketId = PacketRegistry.GetPacketId(packet);
+
+            int lane = (sendMode & PacketSendMode.Reliable) != 0 ? 0 : 1;
+            byte[] body = null;
+            byte[] full = null;
+            if (groupId == -1)
+            {
+                foreach (var player in MultiplayerSession.ConnectedPlayers.Values)
+                    QueueFrameFor(player, packet, sendMode, isBatch, lane, ref body, ref full);
+            }
+            else
+            {
+                foreach (var playerId in InterestGroupManager.GetGroupMembersDirect(groupId))
+                {
+                    if (MultiplayerSession.ConnectedPlayers.TryGetValue(playerId, out var player))
+                        QueueFrameFor(player, packet, sendMode, isBatch, lane, ref body, ref full);
+                }
+            }
+            return true;
+        }
+
+        private void QueueFrameFor(MultiplayerPlayer player, IPacket packet, PacketSendMode sendMode, bool isBatch, int lane, ref byte[] body, ref byte[] full)
+        {
+            if (player == null || player.PlayerId == MultiplayerSession.HostUserID || player.Connection == null)
+                return;
+            if (!PacketSender.CanBroadcastTo(player, packet))
+                return;
+            body ??= packet.SerializeToByteArray();
+            if (!_frameLanes.TryGetValue(player.PlayerId, out var lanes))
+                _frameLanes[player.PlayerId] = lanes = new[] { new FrameLane(), new FrameLane() };
+            var frame = lanes[lane];
+            var packer = isBatch ? frame.Batches : frame.Singles;
+            if (!packer.Add(body, out var flushed))
+            {
+                // Too big for a bulk message: alone, after what is already queued for this client.
+                SendFramePacker(player, frame.Singles, _syncVarPacketId, sendMode);
+                SendFramePacker(player, frame.Batches, _syncVarBatchPacketId, sendMode);
+                PacketSender.SendPreSerializedToPlayer(player, packet, ref full, sendMode);
+                return;
+            }
+            frame.Used = true;
+            _frameHasData = true;
+            if (flushed != null)
+                SendFrameBulk(player, flushed, isBatch ? _syncVarBatchPacketId : _syncVarPacketId, sendMode);
+        }
+
+        private static void SendFramePacker(MultiplayerPlayer player, BulkPacker packer, int innerId, PacketSendMode mode)
+        {
+            if (packer.IsEmpty) return;
+            SendFrameBulk(player, packer.TakeCurrent(), innerId, mode);
+        }
+
+        private static void SendFrameBulk(MultiplayerPlayer player, List<byte[]> items, int innerId, PacketSendMode mode)
+        {
+            if (items == null || items.Count == 0 || innerId == 0) return;
+            NetPerf.SyncFramesMerged++;
+            if (items.Count > 1)
+                NetPerf.SyncFrameMsgsSaved += items.Count - 1;
+            byte[] cached = null;
+            PacketSender.SendPreSerializedToPlayer(player, new BulkSenderPacket(innerId, items), ref cached, mode);
+        }
+
+        /// <summary>End of the OxySync tick: sends what the tick packed.</summary>
+        private void FlushFrame()
+        {
+            if (!_frameHasData)
+                return;
+            _frameHasData = false;
+            _framePlayersScratch.Clear();
+            foreach (var kv in _frameLanes)
+                _framePlayersScratch.Add(kv.Key);
+            for (int i = 0; i < _framePlayersScratch.Count; i++)
+            {
+                ulong id = _framePlayersScratch[i];
+                var lanes = _frameLanes[id];
+                if (!MultiplayerSession.ConnectedPlayers.TryGetValue(id, out var player) || player?.Connection == null)
+                {
+                    _frameLanes.Remove(id);
+                    continue;
+                }
+                for (int lane = 0; lane < lanes.Length; lane++)
+                {
+                    var frame = lanes[lane];
+                    if (!frame.Used) continue;
+                    // Immediate / NoDelay: no transport-side coalescing delay (Steam); LiteNetLib ignores both.
+                    var mode = lane == 0 ? PacketSendMode.ReliableImmediate : PacketSendMode.UnreliableNoDelay;
+                    SendFramePacker(player, frame.Singles, _syncVarPacketId, mode);
+                    SendFramePacker(player, frame.Batches, _syncVarBatchPacketId, mode);
+                    frame.Used = false;
+                }
+            }
+        }
+
         /// <summary>netstats / tests: queued full-state jobs and planner sizes per player.</summary>
         public static Dictionary<string, object> DescribeInterest()
         {

@@ -534,6 +534,7 @@ namespace ONI_Together.Networking.OxySync.Components
             }
 
             DupeWorldInterest.Tick(now);
+            FlushFrame(); // perf/net M6: this tick's SyncVars, one bulk per client and reliability
 
             // perf/net M1: fractional milliseconds (the old long cast reported 0 for every sub-ms tick).
             double tickMs = (Stopwatch.GetTimestamp() - startTicks) * StopwatchTicksToMs;
@@ -789,7 +790,12 @@ namespace ONI_Together.Networking.OxySync.Components
             if (hasSubscribers)
                 behaviour.LastActiveSyncTime = now;
 
-            behaviour.SyncLastSentValues();
+            // perf/net M6 (audit P2-5): only the fields that went out move their last-sent value; a field drifting
+            // below its epsilon per visit is sent once the drift adds up instead of never. Transforms keep the old rule.
+            if (!isTransform && behaviour is NativeSyncBehaviour sentNative)
+                sentNative.SyncLastSentValuesFor(_changedByGroup);
+            else
+                behaviour.SyncLastSentValues();
 
             return changesCount;
         }
@@ -798,6 +804,8 @@ namespace ONI_Together.Networking.OxySync.Components
         private static void SendChanges(ISyncBehaviour behaviour, int groupId, Networking.Packets.Architecture.IPacket packet, PacketSendMode sendMode)
         {
             if (groupId == -1 && DupeWorldInterest.TrySendDelta(behaviour, packet, sendMode))
+                return;
+            if (Instance != null && Instance.TryQueueFrame(groupId, packet, sendMode))
                 return;
             PacketSender.SendToGroup(groupId, packet, sendMode);
         }
