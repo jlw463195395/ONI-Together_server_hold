@@ -105,39 +105,9 @@ namespace ONI_Together.Patches.InterfacePatches
 			}
 		}
 
-		[HarmonyPatch(typeof(EditableTitleBar), "OnEndEdit")]
-		public class EditableTitleBar_OnEndEdit_DiagPatch
-		{
-			public static void Prefix(EditableTitleBar __instance, string finalStr)
-			{
-				if (!MultiplayerSession.InActiveSession || Game.Instance == null || __instance == null)
-					return;
-
-				bool userCommitOrCancel =
-					Input.GetKeyDown(KeyCode.Return) || Input.GetKey(KeyCode.Return)
-					|| Input.GetKeyDown(KeyCode.KeypadEnter) || Input.GetKey(KeyCode.KeypadEnter)
-					|| Input.GetKeyDown(KeyCode.Escape) || Input.GetKey(KeyCode.Escape)
-					|| Input.GetMouseButtonDown(0) || Input.GetMouseButton(0)
-					|| Input.GetMouseButtonDown(1) || Input.GetMouseButton(1)
-					|| Input.GetMouseButtonDown(2) || Input.GetMouseButton(2);
-				if (userCommitOrCancel)
-					return;
-
-				var es = UnityEngine.EventSystems.EventSystem.current;
-				var selectedGo = es != null ? es.currentSelectedGameObject : null;
-				int compLen = Input.compositionString != null ? Input.compositionString.Length : 0;
-				bool spacePressed = Input.GetKeyDown(KeyCode.Space) || Input.GetKey(KeyCode.Space);
-				// Normal Return submit via TMP_InputField.OnUpdateSelected keeps the input field selected
-				// with compLen==0 even after Unity consumes KeyDown; log genuine mid-IME, Space-triggered, or focus-stolen exits.
-				if (compLen == 0 && !spacePressed && __instance.inputField != null && selectedGo == __instance.inputField.gameObject)
-					return;
-				string selectedName = selectedGo != null ? selectedGo.name : "null";
-				string stack = new System.Diagnostics.StackTrace(1, false).ToString();
-				if (stack.Length > 400)
-					stack = stack.Substring(0, 400);
-				ONI_Together.DebugTools.DebugConsole.Log(
-					$"[RenameDiag] Unexpected EditableTitleBar.OnEndEdit on '{__instance.name}' text='{finalStr}' compLen={compLen} selected='{selectedName}' stack={stack.Replace('\n', ' ').Replace('\r', ' ')}");
-			}
-		}
+		// The former EditableTitleBar.OnEndEdit "[RenameDiag]" probe never fired: a focus steal deselects the field from
+		// inside EventSystem.SetSelectedGameObject, where currentSelectedGameObject is still the rename field, so its
+		// "selected == inputField && compLen == 0" filter classified every steal as a normal submit.
+		// TextInputDiagnostics (Patches/KleiPatches/TextInputFocusGuard.cs) replaces it for every TMP field.
 	}
 }

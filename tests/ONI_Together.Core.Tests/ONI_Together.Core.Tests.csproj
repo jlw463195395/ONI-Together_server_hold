@@ -66,5 +66,6 @@
     <Compile Include="../../Shared/SharedUniverse/*.cs" LinkBase="Production/SharedUniverse" />
     <Compile Include="../../Shared/Commands/*.cs" LinkBase="Production/Commands" />
     <Compile Include="../../Shared/Rockets/*.cs" LinkBase="Production/Rockets" />
+    <Compile Include="../../Shared/UI/TextInputFocusRules.cs" Link="Production/TextInputFocusRules.cs" />
   </ItemGroup>
 </Project>
