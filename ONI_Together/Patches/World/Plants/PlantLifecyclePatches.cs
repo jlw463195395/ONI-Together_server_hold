@@ -158,11 +158,13 @@ namespace ONI_Together.Patches.World.Plants
 			private struct State
 			{
 				public bool TrackHostWildDecor;
+				/// <summary>TryPlant's own conditions hold: it is about to instantiate the plant.</summary>
+				public bool WillPlant;
 				public int Cell;
 				public Tag PlantId;
 			}
 
-			private static bool Prefix(PlantableSeed __instance, out State __state)
+			private static bool Prefix(PlantableSeed __instance, bool allow_plant_from_storage, out State __state)
 			{
 				__state = default;
 				if (!MultiplayerSession.InActiveSession)
@@ -177,9 +179,20 @@ namespace ONI_Together.Patches.World.Plants
 					int cell = Grid.PosToCell(__instance.gameObject);
 					if (Grid.IsValidCell(cell) && __instance.PlantID.IsValid)
 					{
+						bool willPlant = false;
+						try
+						{
+							willPlant = (allow_plant_from_storage || !__instance.gameObject.HasTag(GameTags.Stored))
+								&& __instance.TestSuitableGround(cell);
+						}
+						catch (System.Exception ex)
+						{
+							ONI_Together.DebugTools.DebugConsole.LogWarning($"[PlantLifecycle] TryPlant ground check failed: {ex.Message}");
+						}
 						__state = new State
 						{
 							TrackHostWildDecor = true,
+							WillPlant = willPlant,
 							Cell = cell,
 							PlantId = __instance.PlantID,
 						};
@@ -202,6 +215,9 @@ namespace ONI_Together.Patches.World.Plants
 				// Briar: no Growing) that a seed or a Pip planted was never announced: on 2026-12-15 the client had
 				// no LeafyPlant at two cells the host had one, got "already absent" for each of its 19 removals, and
 				// every AnimSync / SyncVar / ClientRpc for it missed the registry (~1,280 lookup failures).
+				// Only when TryPlant really planted: it is also called for seeds that cannot take root where they lie.
+				if (!__state.WillPlant)
+					return;
 				try
 				{
 					if (Game.Instance != null)
