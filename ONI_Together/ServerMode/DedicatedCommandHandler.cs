@@ -308,6 +308,51 @@ namespace ONI_Together.ServerMode
                     return result;
                 }
 
+                case DedicatedCommandKind.Rollback:
+                {
+                    if (string.Equals(parsed.OpAction, "list", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var cps = QuickCheckpointService.ListCheckpoints();
+                        if (cps == null || cps.Count == 0)
+                            return "当前没有可用的单星回档检查点。";
+                        var sb = new StringBuilder();
+                        sb.Append($"可用检查点 ({cps.Count}): ");
+                        int show = Math.Min(cps.Count, 12);
+                        for (int i = 0; i < show; i++)
+                        {
+                            if (i > 0) sb.Append(", ");
+                            sb.Append(cps[i].FileName);
+                        }
+                        return sb.ToString();
+                    }
+
+                    int targetWorld = parsed.WorldId ?? -1;
+                    string targetFile = parsed.TargetQuery ?? string.Empty;
+                    if (string.Equals(targetFile, "latest", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var cps = QuickCheckpointService.ListCheckpoints();
+                        if (cps == null || cps.Count == 0)
+                            return "单星回档失败：当前没有可用检查点。";
+                        targetFile = cps[0].FileName;
+                    }
+
+                    string actorKey = isConsole ? ONI_Together.SharedUniverse.PerPlayerOwnership.LocalKey : (senderKey ?? string.Empty);
+                    bool ok = ONI_Together.SharedUniverse.SingleWorldRollbackService.TryRollbackSingleWorld(
+                        targetWorld,
+                        targetFile,
+                        actorKey,
+                        actor,
+                        isHost: true,
+                        out string rbMsg);
+                    DebugConsole.Log($"[DedicatedCmd] Executed actor={actorTag} cmd='/rollback w{targetWorld} {DedicatedHealthFormatter.SanitizeInline(targetFile, 64, "")}' ok={ok}");
+                    if (ok)
+                    {
+                        broadcastPublic = true;
+                        publicNotice = $"[Server] 管理员 {actor} 发起单星回档 w{targetWorld} -> {targetFile}";
+                    }
+                    return rbMsg;
+                }
+
                 case DedicatedCommandKind.Stop:
                 {
                     broadcastPublic = true;

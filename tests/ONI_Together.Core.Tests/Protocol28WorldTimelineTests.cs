@@ -33,6 +33,8 @@ internal static class Protocol28WorldTimelineTests
         ("P28: Inline Storage InstanceID deduplication, OutputMaxInstanceId & PodMail conflict guard", InlineStorageDedupAndPodMailConflict),
         ("P28: Strict MergeDirectories rejects mismatched schema bytes", StrictMergeDirectoriesRejectsSchemaDrift),
         ("P28: Chunked Adler-32 (>16KB) matches & ZlibDecompress rejects corrupted checksum", ChunkedAdler32AndCorruptChecksumRejected),
+        ("P28: WorldTimelineBucketDispatch matches derived generic StateMachine buckets (invariance regression guard)", GenericStateMachineBucketDispatchMatchesDerivedTypes),
+        ("P28: DedicatedCommandParser /rollback requires admin and blocks path traversal", DedicatedRollbackCommandParsingAndSecurity),
     };
 
     private static void PerPlanetPauseAdvancesOnlyUnpausedWorlds()
@@ -861,6 +863,105 @@ internal static class Protocol28WorldTimelineTests
         var r = MakeEntity(tag, x, y, id);
         r.Components.Add(new SaveComponentBlob { TypeName = "ClustercraftExteriorDoor", RawBytes = BitConverter.GetBytes(targetWorldId) });
         return r;
+    }
+
+    private abstract class FakeBaseBucket { }
+
+    private sealed class FakeTypedBucket<T> : FakeBaseBucket
+    {
+        public readonly List<T> Items = new List<T>();
+        public readonly List<T> Updated = new List<T>();
+    }
+
+    private sealed class FakeNonGenericBucket : FakeBaseBucket { }
+
+    private class FakeSmiBase
+    {
+        public bool Paused;
+    }
+
+    private sealed class FakeScaldingSmi : FakeSmiBase { }
+
+    private sealed class FakePrivateRadSmi : FakeSmiBase { }
+
+    private sealed class FakeNonSmiUpdater { }
+
+    private static void FakeHandleTypedSmiBucket<T>(FakeBaseBucket raw, float dt) where T : FakeSmiBase
+    {
+        var b = (FakeTypedBucket<T>)raw;
+        for (int i = 0; i < b.Items.Count; i++)
+        {
+            if (!b.Items[i].Paused)
+                b.Updated.Add(b.Items[i]);
+        }
+    }
+
+    private static void GenericStateMachineBucketDispatchMatchesDerivedTypes()
+    {
+        var openHandler = typeof(Protocol28WorldTimelineTests).GetMethod(
+            nameof(FakeHandleTypedSmiBucket),
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+        AssertTrue(openHandler != null, "open handler must exist");
+
+        // Prove the exact C# invariance trap we fixed: FakeTypedBucket<FakeScaldingSmi> is NOT FakeTypedBucket<FakeSmiBase>.
+        FakeBaseBucket scaldingBucketRaw = new FakeTypedBucket<FakeScaldingSmi>();
+        AssertFalse(scaldingBucketRaw is FakeTypedBucket<FakeSmiBase>, "C# generic class must be invariant");
+
+        var scaldingDispatch = WorldTimelineBucketDispatch.ResolveGenericSubtypeDispatcher<FakeBaseBucket>(
+            scaldingBucketRaw.GetType(), typeof(FakeTypedBucket<>), typeof(FakeSmiBase), openHandler);
+        AssertTrue(scaldingDispatch != null, "derived public/nested SM bucket must match");
+
+        var scaldingBucket = (FakeTypedBucket<FakeScaldingSmi>)scaldingBucketRaw;
+        var pausedDupe = new FakeScaldingSmi { Paused = true };
+        var activeDupe = new FakeScaldingSmi { Paused = false };
+        scaldingBucket.Items.Add(pausedDupe);
+        scaldingBucket.Items.Add(activeDupe);
+        scaldingDispatch!(scaldingBucketRaw, 0.2f);
+        AssertEqual(1, scaldingBucket.Updated.Count);
+        AssertTrue(ReferenceEquals(activeDupe, scaldingBucket.Updated[0]), "only active world SM should update");
+
+        // Private nested derived SM type must also resolve cleanly.
+        var radBucket = new FakeTypedBucket<FakePrivateRadSmi>();
+        var radDispatch = WorldTimelineBucketDispatch.ResolveGenericSubtypeDispatcher<FakeBaseBucket>(
+            radBucket.GetType(), typeof(FakeTypedBucket<>), typeof(FakeSmiBase), openHandler);
+        AssertTrue(radDispatch != null, "derived private nested SM bucket must match");
+
+        // Base SM type itself must also resolve.
+        var baseBucket = new FakeTypedBucket<FakeSmiBase>();
+        var baseDispatch = WorldTimelineBucketDispatch.ResolveGenericSubtypeDispatcher<FakeBaseBucket>(
+            baseBucket.GetType(), typeof(FakeTypedBucket<>), typeof(FakeSmiBase), openHandler);
+        AssertTrue(baseDispatch != null, "base SM bucket must match");
+
+        // Non-SM generic bucket (e.g. ISim200ms) and non-generic bucket must return null so they fall through.
+        var simBucket = new FakeTypedBucket<FakeNonSmiUpdater>();
+        AssertTrue(WorldTimelineBucketDispatch.ResolveGenericSubtypeDispatcher<FakeBaseBucket>(
+            simBucket.GetType(), typeof(FakeTypedBucket<>), typeof(FakeSmiBase), openHandler) == null,
+            "non-SM generic bucket must not match SM dispatcher");
+        AssertTrue(WorldTimelineBucketDispatch.ResolveGenericSubtypeDispatcher<FakeBaseBucket>(
+            typeof(FakeNonGenericBucket), typeof(FakeTypedBucket<>), typeof(FakeSmiBase), openHandler) == null,
+            "non-generic bucket must not match SM dispatcher");
+    }
+
+    private static void DedicatedRollbackCommandParsingAndSecurity()
+    {
+        var ok = DedicatedCommandParser.Parse("/rollback w0 cp_manual_20261214_163545_c0362_p36.sav");
+        AssertEqual(DedicatedCommandKind.Rollback, ok.Kind);
+        AssertTrue(ok.RequiresAdmin && ok.IsSensitive, "/rollback must require admin");
+        AssertTrue(string.IsNullOrEmpty(ok.ParseError), ok.ParseError);
+        AssertEqual(0, ok.WorldId ?? -1);
+        AssertEqual("cp_manual_20261214_163545_c0362_p36.sav", ok.TargetQuery);
+        AssertFalse(DedicatedCommandParser.IsAuthorized(ok, CommandAuthority.Player), "player must not be authorized for /rollback");
+        AssertTrue(DedicatedCommandParser.IsAuthorized(ok, CommandAuthority.Admin), "admin must be authorized");
+        AssertTrue(DedicatedCommandParser.IsAuthorized(ok, CommandAuthority.Console), "console must be authorized");
+
+        var list = DedicatedCommandParser.Parse("/rollback list");
+        AssertEqual(DedicatedCommandKind.Rollback, list.Kind);
+        AssertEqual("list", list.OpAction);
+        AssertTrue(string.IsNullOrEmpty(list.ParseError), list.ParseError);
+
+        var traversal = DedicatedCommandParser.Parse("/rollback 0 ../evil.sav");
+        AssertEqual(DedicatedCommandKind.Rollback, traversal.Kind);
+        AssertTrue(!string.IsNullOrEmpty(traversal.ParseError), "path traversal must be rejected");
     }
 
     private static void AssertTrue(bool cond, string? msg = null)

@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Reflection;
 using HarmonyLib;
 using Klei.AI;
 using ONI_Together.DebugTools;
+using Shared.SharedUniverse;
 using UnityEngine;
 
 namespace ONI_Together.SharedUniverse
@@ -19,6 +21,8 @@ namespace ONI_Together.SharedUniverse
 		{
 			AmountInstance_BatchUpdate_Patch.ClearBuffer();
 			SolidTransferArm_BatchUpdate_Patch.ClearBuffer();
+			StructureTemperatureComponents_Sim200ms_Patch.ClearBuffer();
+			DiseaseContainers_Sim200ms_Patch.ClearBuffer();
 		}
 
 		// ---- 1. Native C++ SimDLL activeRegions gating (freezes gases/liquids/heat/phase/disease/rad/7 SimComponents) ----
@@ -41,6 +45,8 @@ namespace ONI_Together.SharedUniverse
 				{
 					var region = activeRegions[i].region;
 					int sampleCell = Grid.XYToCell(region.first.x, region.first.y);
+					if (!Grid.IsValidCell(sampleCell) || Grid.WorldIdx[sampleCell] == ClusterManager.INVALID_WORLD_IDX)
+						sampleCell = Grid.XYToCell((region.first.x + region.second.x) / 2, (region.first.y + region.second.y) / 2);
 					if (Grid.IsValidCell(sampleCell) && WorldTimelineService.IsCellPaused(sampleCell))
 						activeRegions.RemoveAt(i);
 				}
@@ -164,11 +170,28 @@ namespace ONI_Together.SharedUniverse
 				!WorldTimelineService.HasAnyPausedWorld || !WorldTimelineService.IsStateMachinePaused(smi);
 		}
 
-		// ---- 4. StateMachineUpdater.BucketGroup.AdvanceOneSubTick (NON-GENERIC, skips paused StateMachine buckets!) ----
+		// ---- 4. StateMachineUpdater.BucketGroup.AdvanceOneSubTick (NON-GENERIC Harmony patch, handles ALL closed UpdateBucketWithUpdater<SpecificSMI>!) ----
 
 		[HarmonyPatch(typeof(StateMachineUpdater.BucketGroup), nameof(StateMachineUpdater.BucketGroup.AdvanceOneSubTick))]
 		internal static class BucketGroup_AdvanceOneSubTick_Patch
 		{
+			// Per-closed-generic-type cache: maps UpdateBucketWithUpdater<DerivedSMI> -> strongly-typed filtered updater,
+			// and non-StateMachine buckets (e.g. UpdateBucketWithUpdater<ISim200ms>) -> null (fall through to bucket.Update).
+			private static readonly Dictionary<Type, Action<StateMachineUpdater.BaseUpdateBucket, float>> _typedSmBucketDispatchers =
+				new Dictionary<Type, Action<StateMachineUpdater.BaseUpdateBucket, float>>(256);
+
+			private static readonly MethodInfo _updateTypedSmBucketMethod =
+				typeof(BucketGroup_AdvanceOneSubTick_Patch).GetMethod(
+					nameof(UpdateTypedStateMachineBucket),
+					BindingFlags.NonPublic | BindingFlags.Static);
+
+			private static class TypedSmBucketBuffer<T> where T : StateMachine.Instance
+			{
+				public static readonly List<UpdateBucketWithUpdater<T>.Entry> Active = new List<UpdateBucketWithUpdater<T>.Entry>(64);
+				public static readonly List<int> ActiveIndices = new List<int>(64);
+				public static bool InUse;
+			}
+
 			private static bool Prefix(StateMachineUpdater.BucketGroup __instance, float dt)
 			{
 				if (!WorldTimelineService.HasAnyPausedWorld)
@@ -189,9 +212,10 @@ namespace ONI_Together.SharedUniverse
 					if (bucket.count <= 0)
 						continue;
 
-					if (bucket is UpdateBucketWithUpdater<StateMachine.Instance> smBucket)
+					var dispatcher = GetOrCreateSmDispatcher(bucket.GetType());
+					if (dispatcher != null)
 					{
-						UpdateStateMachineBucketFiltered(smBucket, dt);
+						dispatcher(bucket, dt);
 					}
 					else
 					{
@@ -204,11 +228,36 @@ namespace ONI_Together.SharedUniverse
 				return false;
 			}
 
-			private static void UpdateStateMachineBucketFiltered(UpdateBucketWithUpdater<StateMachine.Instance> bucket, float dt)
+			private static Action<StateMachineUpdater.BaseUpdateBucket, float> GetOrCreateSmDispatcher(Type bucketType)
+			{
+				if (_typedSmBucketDispatchers.TryGetValue(bucketType, out var cached))
+					return cached;
+
+				Action<StateMachineUpdater.BaseUpdateBucket, float> resolved = null;
+				try
+				{
+					resolved = WorldTimelineBucketDispatch.ResolveGenericSubtypeDispatcher<StateMachineUpdater.BaseUpdateBucket>(
+						bucketType,
+						typeof(UpdateBucketWithUpdater<>),
+						typeof(StateMachine.Instance),
+						_updateTypedSmBucketMethod);
+				}
+				catch (Exception ex)
+				{
+					DebugConsole.LogWarning($"[WorldTimeline] Failed to bind typed SM bucket dispatcher for {bucketType.FullName}: {ex.Message}");
+				}
+
+				_typedSmBucketDispatchers[bucketType] = resolved;
+				return resolved;
+			}
+
+			private static void UpdateTypedStateMachineBucket<T>(StateMachineUpdater.BaseUpdateBucket rawBucket, float dt)
+				where T : StateMachine.Instance
 			{
 				if (KMonoBehaviour.isLoadingScene)
 					return;
 
+				var bucket = (UpdateBucketWithUpdater<T>)rawBucket;
 				var entries = bucket.entries;
 				if (bucket.pendingRemovals != null && bucket.pendingRemovals.Count > 0)
 				{
@@ -221,23 +270,47 @@ namespace ONI_Together.SharedUniverse
 				int num = dataList.Count;
 				if (bucket.batch_update_delegate != null)
 				{
-					var active = new List<UpdateBucketWithUpdater<StateMachine.Instance>.Entry>(num);
-					var activeIndices = new List<int>(num);
-					for (int i = 0; i < num; i++)
+					bool useShared = !TypedSmBucketBuffer<T>.InUse;
+					var active = useShared ? TypedSmBucketBuffer<T>.Active : new List<UpdateBucketWithUpdater<T>.Entry>(num);
+					var activeIndices = useShared ? TypedSmBucketBuffer<T>.ActiveIndices : new List<int>(num);
+					if (useShared)
 					{
-						var e = dataList[i];
-						if (e.data != null && WorldTimelineService.IsStateMachinePaused(e.data))
-							continue;
-						active.Add(e);
-						activeIndices.Add(i);
+						TypedSmBucketBuffer<T>.InUse = true;
+						active.Clear();
+						activeIndices.Clear();
+						if (active.Capacity < num) active.Capacity = num;
+						if (activeIndices.Capacity < num) activeIndices.Capacity = num;
 					}
-					bucket.batch_update_delegate(active, dt);
-					int writeBack = Math.Min(active.Count, activeIndices.Count);
-					for (int k = 0; k < writeBack; k++)
+					try
 					{
-						int idx = activeIndices[k];
-						if (idx < dataList.Count)
-							dataList[idx] = active[k];
+						for (int i = 0; i < num; i++)
+						{
+							var e = dataList[i];
+							if (e.data != null && WorldTimelineService.IsStateMachinePaused(e.data))
+								continue;
+							active.Add(e);
+							activeIndices.Add(i);
+						}
+						if (active.Count > 0)
+						{
+							bucket.batch_update_delegate(active, dt);
+							int writeBack = Math.Min(active.Count, activeIndices.Count);
+							for (int k = 0; k < writeBack; k++)
+							{
+								int idx = activeIndices[k];
+								if (idx < dataList.Count)
+									dataList[idx] = active[k];
+							}
+						}
+					}
+					finally
+					{
+						if (useShared)
+						{
+							active.Clear();
+							activeIndices.Clear();
+							TypedSmBucketBuffer<T>.InUse = false;
+						}
 					}
 					return;
 				}
@@ -973,6 +1046,240 @@ namespace ONI_Together.SharedUniverse
 				__instance.queuedRemoves.Clear();
 				return false;
 			}
+		}
+
+		// ---- 8b. Global KComponentManagers & MonoBehaviour.Update() leaks on paused worlds ----
+
+		/// <summary>
+		/// Prevents active buildings on paused planets from injecting ExhaustHeat / ModifyBuildingEnergy into SimDLL
+		/// every 200ms while SimDLL heat diffusion on that world is frozen (otherwise running buildings superheat
+		/// their own tiles during pause).
+		/// </summary>
+		[HarmonyPatch(typeof(StructureTemperatureComponents), nameof(StructureTemperatureComponents.Sim200ms))]
+		internal static class StructureTemperatureComponents_Sim200ms_Patch
+		{
+			private struct SavedHeader
+			{
+				public int Index;
+				public bool Dirty;
+				public bool IsActiveBuilding;
+			}
+
+			private static readonly List<SavedHeader> _sharedSaved = new List<SavedHeader>(256);
+			private static bool _inUse;
+
+			internal static void ClearBuffer()
+			{
+				_sharedSaved.Clear();
+				_inUse = false;
+			}
+
+			private static void Prefix(StructureTemperatureComponents __instance, out List<SavedHeader> __state)
+			{
+				__state = null;
+				if (!WorldTimelineService.HasAnyPausedWorld || __instance == null)
+					return;
+
+				__instance.GetDataLists(out var headers, out var payloads);
+				if (headers == null || payloads == null)
+					return;
+
+				int count = Math.Min(headers.Count, payloads.Count);
+				List<SavedHeader> saved = null;
+				bool useShared = !_inUse;
+				for (int i = 0; i < count; i++)
+				{
+					var h = headers[i];
+					if (!h.dirty && !h.isActiveBuilding)
+						continue;
+
+					var p = payloads[i];
+					Component target = p.building != null ? (Component)p.building : p.primaryElement;
+					if (target == null || !WorldTimelineService.IsComponentPaused(target))
+						continue;
+
+					if (saved == null)
+					{
+						if (useShared)
+						{
+							_inUse = true;
+							_sharedSaved.Clear();
+							saved = _sharedSaved;
+						}
+						else
+						{
+							saved = new List<SavedHeader>(32);
+						}
+					}
+
+					saved.Add(new SavedHeader { Index = i, Dirty = h.dirty, IsActiveBuilding = h.isActiveBuilding });
+					h.dirty = false;
+					h.isActiveBuilding = false;
+					headers[i] = h;
+				}
+				__state = saved;
+			}
+
+			private static void Finalizer(StructureTemperatureComponents __instance, List<SavedHeader> __state)
+			{
+				if (__state == null)
+					return;
+				try
+				{
+					if (__instance != null)
+					{
+						__instance.GetDataLists(out var headers, out _);
+						if (headers != null)
+						{
+							for (int i = 0; i < __state.Count; i++)
+							{
+								var s = __state[i];
+								if (s.Index < headers.Count)
+								{
+									var h = headers[s.Index];
+									h.dirty = s.Dirty;
+									h.isActiveBuilding = s.IsActiveBuilding;
+									headers[s.Index] = h;
+								}
+							}
+						}
+					}
+				}
+				finally
+				{
+					if (ReferenceEquals(__state, _sharedSaved))
+					{
+						_sharedSaved.Clear();
+						_inUse = false;
+					}
+				}
+			}
+		}
+
+		/// <summary>
+		/// Freezes germ growth/decay on items and buildings belonging to paused worlds inside DiseaseContainers.Sim200ms.
+		/// </summary>
+		[HarmonyPatch(typeof(DiseaseContainers), nameof(DiseaseContainers.Sim200ms))]
+		internal static class DiseaseContainers_Sim200ms_Patch
+		{
+			private struct SavedDisease
+			{
+				public int Index;
+				public byte DiseaseIdx;
+			}
+
+			private static readonly List<SavedDisease> _sharedSaved = new List<SavedDisease>(256);
+			private static bool _inUse;
+
+			internal static void ClearBuffer()
+			{
+				_sharedSaved.Clear();
+				_inUse = false;
+			}
+
+			private static void Prefix(DiseaseContainers __instance, out List<SavedDisease> __state)
+			{
+				__state = null;
+				if (!WorldTimelineService.HasAnyPausedWorld || __instance == null)
+					return;
+
+				__instance.GetDataLists(out var headers, out _);
+				if (headers == null)
+					return;
+
+				int count = headers.Count;
+				List<SavedDisease> saved = null;
+				bool useShared = !_inUse;
+				for (int i = 0; i < count; i++)
+				{
+					var h = headers[i];
+					if (h.diseaseIdx == byte.MaxValue || h.primaryElement == null)
+						continue;
+					if (!WorldTimelineService.IsComponentPaused(h.primaryElement))
+						continue;
+
+					if (saved == null)
+					{
+						if (useShared)
+						{
+							_inUse = true;
+							_sharedSaved.Clear();
+							saved = _sharedSaved;
+						}
+						else
+						{
+							saved = new List<SavedDisease>(32);
+						}
+					}
+
+					saved.Add(new SavedDisease { Index = i, DiseaseIdx = h.diseaseIdx });
+					h.diseaseIdx = byte.MaxValue;
+					headers[i] = h;
+				}
+				__state = saved;
+			}
+
+			private static void Finalizer(DiseaseContainers __instance, List<SavedDisease> __state)
+			{
+				if (__state == null)
+					return;
+				try
+				{
+					if (__instance != null)
+					{
+						__instance.GetDataLists(out var headers, out _);
+						if (headers != null)
+						{
+							for (int i = 0; i < __state.Count; i++)
+							{
+								var s = __state[i];
+								if (s.Index < headers.Count)
+								{
+									var h = headers[s.Index];
+									h.diseaseIdx = s.DiseaseIdx;
+									headers[s.Index] = h;
+								}
+							}
+						}
+					}
+				}
+				finally
+				{
+					if (ReferenceEquals(__state, _sharedSaved))
+					{
+						_sharedSaved.Clear();
+						_inUse = false;
+					}
+				}
+			}
+		}
+
+		[HarmonyPatch(typeof(EffectArea), "Update")]
+		internal static class EffectArea_Update_Patch
+		{
+			private static bool Prefix(EffectArea __instance) =>
+				!WorldTimelineService.HasAnyPausedWorld || !WorldTimelineService.IsComponentPaused(__instance);
+		}
+
+		[HarmonyPatch(typeof(LogicMassSensor), "Update")]
+		internal static class LogicMassSensor_Update_Patch
+		{
+			private static bool Prefix(LogicMassSensor __instance) =>
+				!WorldTimelineService.HasAnyPausedWorld || !WorldTimelineService.IsComponentPaused(__instance);
+		}
+
+		[HarmonyPatch(typeof(DissolvingElementDiseaseEmitter), "Update")]
+		internal static class DissolvingElementDiseaseEmitter_Update_Patch
+		{
+			private static bool Prefix(DissolvingElementDiseaseEmitter __instance) =>
+				!WorldTimelineService.HasAnyPausedWorld || !WorldTimelineService.IsComponentPaused(__instance);
+		}
+
+		[HarmonyPatch(typeof(CreatureSimTemperatureTransfer), "Update")]
+		internal static class CreatureSimTemperatureTransfer_Update_Patch
+		{
+			private static bool Prefix(CreatureSimTemperatureTransfer __instance) =>
+				!WorldTimelineService.HasAnyPausedWorld || !WorldTimelineService.IsComponentPaused(__instance);
 		}
 
 		// ---- 9. Animations freeze cleanly on paused worlds (preserves list cleanup, UI anims, and paused blueprint forceRebuild!) ----

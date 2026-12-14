@@ -23,6 +23,7 @@ namespace Shared.ServerMode
         Stop = 12,
         Broadcast = 13,
         Snapshot = 14,
+        Rollback = 15,
     }
 
     public enum CommandAuthority
@@ -259,6 +260,38 @@ namespace Shared.ServerMode
                     parsed.IsSensitive = false;
                     return parsed;
 
+                case "rollback":
+                    // /rollback list | /rollback <w<id>|<id>> <checkpointFile|latest>
+                    parsed.Kind = DedicatedCommandKind.Rollback;
+                    parsed.RequiresAdmin = true;
+                    parsed.IsSensitive = true;
+                    if (args.Length == 1 && args[0].Equals("list", StringComparison.OrdinalIgnoreCase))
+                    {
+                        parsed.OpAction = "list";
+                    }
+                    else if (args.Length == 2 && TryParseWorldIdToken(args[0], out int rbWorldId))
+                    {
+                        string cpArg = args[1].Trim();
+                        if (string.IsNullOrEmpty(cpArg)
+                            || cpArg.IndexOf('/') >= 0
+                            || cpArg.IndexOf('\\') >= 0
+                            || cpArg.Contains(".."))
+                        {
+                            parsed.ParseError = "非法检查点文件名（仅允许文件名或 latest）。";
+                        }
+                        else
+                        {
+                            parsed.OpAction = "world";
+                            parsed.WorldId = rbWorldId;
+                            parsed.TargetQuery = cpArg;
+                        }
+                    }
+                    else
+                    {
+                        parsed.ParseError = "用法: /rollback list 或 /rollback <w<id>|<id>> <检查点文件名|latest>";
+                    }
+                    return parsed;
+
                 case "stop":
                 case "shutdown":
                     parsed.Kind = DedicatedCommandKind.Stop;
@@ -327,7 +360,7 @@ namespace Shared.ServerMode
         {
             if (!includeAdmin)
                 return "可用命令: /help, /status";
-            return "可用命令: /help, /status, /save, /backup [tag], /pause [all|world <id>|w<id>], /unpause [all|world <id>|w<id>], /speed [1|2|3|auto], /broadcast <消息>, /kick <名|ID>, /resync [名|all], /snapshot [start [标签]|cancel|status|list|report <标签>], /op <add|remove|list|key>, /deop <key|名>, /stop";
+            return "可用命令: /help, /status, /save, /backup [tag], /pause [all|world <id>|w<id>], /unpause [all|world <id>|w<id>], /speed [1|2|3|auto], /broadcast <消息>, /kick <名|ID>, /resync [名|all], /snapshot [start [标签]|cancel|status|list|report <标签>], /rollback [list|w<id> <文件|latest>], /op <add|remove|list|key>, /deop <key|名>, /stop";
         }
 
         private static void ParseWorldOrAllArg(ParsedDedicatedCommand parsed, string[] args)

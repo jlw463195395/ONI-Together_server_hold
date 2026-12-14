@@ -687,4 +687,39 @@ namespace Shared.SharedUniverse
             return snap;
         }
     }
+
+    /// <summary>
+    /// Resolves closed generic bucket types (e.g. <c>UpdateBucketWithUpdater&lt;ScaldingMonitor.Instance&gt;</c>)
+    /// whose element type inherits <paramref name="requiredBaseElementType"/> (e.g. <c>StateMachine.Instance</c>).
+    /// C# generic classes are invariant in <c>T</c>, so <c>bucket is UpdateBucketWithUpdater&lt;StateMachine.Instance&gt;</c>
+    /// evaluates to <c>false</c> for every concrete <c>GameStateMachine</c> subclass; this helper binds a
+    /// strongly-typed closed delegate once per bucket <see cref="Type"/> with zero per-frame allocations.
+    /// </summary>
+    public static class WorldTimelineBucketDispatch
+    {
+        public static Action<TBucketBase, float>? ResolveGenericSubtypeDispatcher<TBucketBase>(
+            Type? bucketType,
+            Type openBucketGenericDef,
+            Type requiredBaseElementType,
+            System.Reflection.MethodInfo? openGenericHandlerMethod)
+        {
+            if (bucketType == null
+                || openBucketGenericDef == null
+                || requiredBaseElementType == null
+                || openGenericHandlerMethod == null)
+            {
+                return null;
+            }
+
+            if (!bucketType.IsGenericType || bucketType.GetGenericTypeDefinition() != openBucketGenericDef)
+                return null;
+
+            var args = bucketType.GetGenericArguments();
+            if (args.Length != 1 || !requiredBaseElementType.IsAssignableFrom(args[0]))
+                return null;
+
+            var closed = openGenericHandlerMethod.MakeGenericMethod(args[0]);
+            return (Action<TBucketBase, float>)Delegate.CreateDelegate(typeof(Action<TBucketBase, float>), closed);
+        }
+    }
 }
