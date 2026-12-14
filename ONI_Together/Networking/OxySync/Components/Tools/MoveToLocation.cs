@@ -277,5 +277,158 @@ namespace ONI_Together.Networking.OxySync.Components.Tools
                 GroundItemPickedUpPacket.IsApplying = prevApplying;
             }
         }
+
+        // ---- "Relocate here" marker (MovePickupablePlacer) lifetime is host-authoritative ----
+        // Each peer spawns its own placer when it applies RpcMoveToLocation, but only the host runs the
+        // MovePickupableChore, so only the host's placer ever sees OnChoreEnd / RemoveMovable and destroys itself.
+        // A client's placer only went away when its copy of the critter happened to change tags or be destroyed,
+        // so the marker often stayed on the client after the critter was delivered.
+
+        private static readonly Dictionary<CancellableMove, float> ClientPlacers = new Dictionary<CancellableMove, float>();
+        private const float PlacerSweepInterval = 5f;
+        private const float PlacerMinAge = 10f;
+        private float _nextPlacerSweep;
+
+        internal static void TrackPlacer(CancellableMove move)
+        {
+            if (move != null && MultiplayerSession.IsClient)
+                ClientPlacers[move] = Time.realtimeSinceStartup;
+        }
+
+        internal static void UntrackPlacer(CancellableMove move)
+        {
+            if (move != null)
+                ClientPlacers.Remove(move);
+        }
+
+        /// <summary>Host: a placer is gone (delivered, cancelled or emptied); clients drop theirs at the same cell.</summary>
+        internal static void NotifyPlacerRemoved(int cell)
+        {
+            var syncer = Instance;
+            if (syncer == null || !Grid.IsValidCell(cell))
+                return;
+            try
+            {
+                syncer.CallClientRpc(nameof(RpcPlacerRemoved), cell);
+            }
+            catch (System.Exception ex)
+            {
+                DebugConsole.LogWarning($"[MoveToLocationToolSyncer] Could not broadcast placer removal at cell {cell}: {ex.Message}");
+            }
+        }
+
+        [ClientRpc]
+        private void RpcPlacerRemoved(int cell)
+        {
+            if (!MultiplayerSession.IsClient || !Grid.IsValidCell(cell))
+                return;
+            CancellableMove move = null;
+            var go = Grid.Objects[cell, (int)ObjectLayer.MovePlacer];
+            if (go != null)
+                go.TryGetComponent(out move);
+            if (move == null)
+            {
+                foreach (var tracked in ClientPlacers.Keys)
+                {
+                    if (tracked != null && Grid.PosToCell(tracked) == cell)
+                    {
+                        move = tracked;
+                        break;
+                    }
+                }
+            }
+            if (move != null)
+                RemoveClientPlacer(move, "host removed it");
+        }
+
+        private static void RemoveClientPlacer(CancellableMove move, string reason)
+        {
+            if (move == null || move.gameObject == null)
+                return;
+            int cell = Grid.PosToCell(move);
+            try
+            {
+                var movables = move.movingObjects;
+                if (movables != null)
+                {
+                    foreach (var movableRef in new List<Ref<Movable>>(movables))
+                    {
+                        var movable = movableRef?.Get();
+                        if (movable == null)
+                            continue;
+                        try { movable.ClearMove(); }
+                        catch (System.Exception) { }
+                    }
+                    movables.Clear();
+                }
+            }
+            catch (System.Exception ex)
+            {
+                DebugConsole.LogWarning($"[MoveToLocationToolSyncer] Clearing movables of the placer at cell {cell} failed: {ex.Message}");
+            }
+            UntrackPlacer(move);
+            DebugConsole.Log($"[MoveToLocationToolSyncer] Removed the relocate marker at cell {cell} ({reason})");
+            Util.KDestroyGameObject(move.gameObject);
+        }
+
+        /// <summary>
+        /// Client safety net for a missed removal: a marker older than <see cref="PlacerMinAge"/> whose movables are all
+        /// gone, or all lie loose on the marker's own cell, is finished on the host too.
+        /// </summary>
+        private void Update()
+        {
+            if (!MultiplayerSession.IsClient || ClientPlacers.Count == 0)
+                return;
+            float now = Time.realtimeSinceStartup;
+            if (now < _nextPlacerSweep)
+                return;
+            _nextPlacerSweep = now + PlacerSweepInterval;
+
+            List<CancellableMove> done = null;
+            List<CancellableMove> dead = null;
+            foreach (var entry in ClientPlacers)
+            {
+                var move = entry.Key;
+                if (move == null || move.gameObject == null)
+                {
+                    (dead ??= new List<CancellableMove>()).Add(move);
+                    continue;
+                }
+                if (now - entry.Value < PlacerMinAge)
+                    continue;
+                try
+                {
+                    if (Shared.Sync.MovePlacerRules.IsFinished(DescribeMovables(move, Grid.PosToCell(move))))
+                        (done ??= new List<CancellableMove>()).Add(move);
+                }
+                catch (System.Exception) { }
+            }
+            if (dead != null)
+                foreach (var move in dead)
+                    ClientPlacers.Remove(move);
+            if (done != null)
+                foreach (var move in done)
+                    RemoveClientPlacer(move, "its delivery is complete");
+        }
+
+        private static IEnumerable<Shared.Sync.MovePlacerRules.MovableState> DescribeMovables(CancellableMove move, int placerCell)
+        {
+            var movables = move.movingObjects;
+            if (movables == null)
+                yield break;
+            foreach (var movableRef in movables)
+            {
+                var movable = movableRef?.Get();
+                if (movable == null || movable.gameObject == null)
+                {
+                    yield return Shared.Sync.MovePlacerRules.MovableState.Gone;
+                    continue;
+                }
+                bool stored = movable.TryGetComponent<Pickupable>(out var pickupable) && pickupable != null && pickupable.storage != null;
+                yield return !stored && Grid.PosToCell(movable) == placerCell
+                    ? Shared.Sync.MovePlacerRules.MovableState.LooseOnPlacerCell
+                    : Shared.Sync.MovePlacerRules.MovableState.Pending;
+            }
+        }
     }
 }

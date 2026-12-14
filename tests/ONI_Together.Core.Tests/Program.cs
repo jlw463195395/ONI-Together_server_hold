@@ -44,6 +44,7 @@ tests = tests.Concat(DeterministicHashTests.All).Concat(SharedUniverseTests.All)
 
 tests = tests.Concat(SyncSnapshotTests.All).ToArray(); // own line: keeps merges with other branches' test lists clean
 tests = tests.Concat(SnapshotC366Tests.All).ToArray(); // own line, as above
+tests = tests.Concat(GameplayFixTests.All).ToArray(); // own line, as above
 
 var failures = 0;
 foreach (var test in tests)

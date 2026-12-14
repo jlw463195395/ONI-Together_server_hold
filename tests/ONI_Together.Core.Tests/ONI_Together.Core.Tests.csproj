@@ -58,6 +58,7 @@
     <Compile Include="../../Shared/Sync/CritterVisibilityRules.cs" Link="Production/CritterVisibilityRules.cs" />
     <Compile Include="../../Shared/Sync/EffectSyncRules.cs" Link="Production/EffectSyncRules.cs" />
     <Compile Include="../../Shared/Sync/DesyncRules.cs" Link="Production/DesyncRules.cs" />
+    <Compile Include="../../Shared/Sync/MovePlacerRules.cs" Link="Production/MovePlacerRules.cs" />
     <Compile Include="../../Shared/Sync/ReceptacleSyncRules.cs" Link="Production/ReceptacleSyncRules.cs" />
     <Compile Include="../../Shared/Sync/RemoteProgressInterpolator.cs" Link="Production/RemoteProgressInterpolator.cs" />
     <Compile Include="../../Shared/Sync/WiltConditionMask.cs" Link="Production/WiltConditionMask.cs" />
