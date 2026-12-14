@@ -342,9 +342,15 @@ namespace ONI_Together.Networking.Packets.World
 				var identity = worn.gameObject.GetExistingNetIdentity();
 				if (identity != null && identity.NetId != 0 && _lastHeard.TryGetValue(identity.NetId, out float heard) && now - heard <= PHANTOM_SECONDS)
 					continue;
-				SuitStateApplier.TakeOffSuit(equipment);
+				// Worn suits are left out of the chunk reconciliation, so nothing else would ever remove it. If the host
+				// does have it after all, its next state recreates it under the same NetId.
+				string suitName = worn.name;
+				int suitNetId = identity != null ? identity.NetId : 0;
+				if (identity != null && identity.NetId != 0)
+					NetworkIdentityRegistry.Unregister(identity.NetId, identity);
+				ONI_Together.Misc.Utils.DestroyReplicatedItem(worn.gameObject);
 				if (++_phantomsRemoved <= 10 || _phantomsRemoved % 100 == 0)
-					DebugConsole.Log($"[SuitTankSyncManager] {target.name} wore {worn.name} (NetId {identity?.NetId ?? 0}) the host never reported; taken off (#{_phantomsRemoved})");
+					DebugConsole.Log($"[SuitTankSyncManager] {target.name} wore {suitName} (NetId {suitNetId}) the host has not reported for {PHANTOM_SECONDS:F0}s; removed (#{_phantomsRemoved})");
 			}
 		}
 
