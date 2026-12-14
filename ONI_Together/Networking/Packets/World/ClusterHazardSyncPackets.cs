@@ -85,6 +85,65 @@ namespace ONI_Together.Networking.Packets.World
 			Phase = reader.ReadByte();
 		}
 
+		internal static long Adopted;
+		private static readonly List<(bool SamePrefab, bool SameDestination, bool HasNetId, int Q, int R)> AdoptScratch = new List<(bool, bool, bool, int, int)>();
+		private static readonly List<GameObject> AdoptObjects = new List<GameObject>();
+
+		private GameObject TryAdoptLocalCopy()
+		{
+			if (string.IsNullOrEmpty(PrefabId) || ClusterGrid.Instance == null || ClusterGrid.Instance.cellContents == null)
+				return null;
+			AdoptScratch.Clear();
+			AdoptObjects.Clear();
+			try
+			{
+				foreach (var kv in ClusterGrid.Instance.cellContents)
+				{
+					var list = kv.Value;
+					if (list == null)
+						continue;
+					for (int i = 0; i < list.Count; i++)
+					{
+						var entity = list[i];
+						if (entity == null || entity.gameObject == null || entity.gameObject.IsNullOrDestroyed())
+							continue;
+						var candidate = entity.gameObject;
+						if (AdoptObjects.Contains(candidate))
+							continue;
+						bool samePrefab = candidate.PrefabID().Name == PrefabId;
+						if (!samePrefab)
+							continue;
+						int dest = -1;
+						var shower = candidate.GetSMI<ClusterMapMeteorShower.Instance>();
+						if (shower != null)
+							dest = shower.DestinationWorldID;
+						else
+						{
+							var impactor = candidate.GetSMI<ClusterMapLargeImpactor.Instance>();
+							if (impactor != null)
+								dest = impactor.DestinationWorldID;
+						}
+						bool hasNetId = candidate.TryGetComponent<NetworkIdentity>(out var existing) && existing != null && existing.NetId != 0;
+						AdoptObjects.Add(candidate);
+						AdoptScratch.Add((true, DestWorldId < 0 || dest == DestWorldId, hasNetId, entity.Location.Q, entity.Location.R));
+					}
+				}
+				int pick = Shared.Sync.ClusterHazardAdoption.Pick(AdoptScratch, Q, R);
+				if (pick < 0)
+					return null;
+				var go = AdoptObjects[pick];
+				go.AddOrGet<NetworkIdentity>().OverrideNetId(NetId);
+				Adopted++;
+				DebugConsole.Log($"[ClusterMapHazardPacket] Adopted the loaded {PrefabId} as NetId {NetId}");
+				return go;
+			}
+			finally
+			{
+				AdoptScratch.Clear();
+				AdoptObjects.Clear();
+			}
+		}
+
 		public void OnDispatched()
 		{
 			using var _ = Profiler.Scope();
@@ -97,7 +156,13 @@ namespace ONI_Together.Networking.Packets.World
 				var phase = (ClusterHazardPhase)Phase;
 				var kind = (ClusterHazardKind)Kind;
 
-				NetworkIdentityRegistry.TryGetGameObject(NetId, out var go);
+				GameObject go = null;
+				if (NetworkIdentityRegistry.Exists(NetId))
+					NetworkIdentityRegistry.TryGetGameObject(NetId, out go);
+				// The save this client loaded may hold the hazard without a NetId (created while nobody was online; the
+				// host names it at the join snapshot): take that copy over instead of adding a second one beside it.
+				if (go == null || go.IsNullOrDestroyed())
+					go = TryAdoptLocalCopy();
 
 				if (phase == ClusterHazardPhase.Destroyed || phase == ClusterHazardPhase.Arrived)
 				{
