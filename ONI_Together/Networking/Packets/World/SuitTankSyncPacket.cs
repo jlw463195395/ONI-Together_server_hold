@@ -281,6 +281,7 @@ namespace ONI_Together.Networking.Packets.World
 		private float _phantomTimer;
 		private float _inGameSince = -1f;
 		private int _phantomsRemoved;
+		private static int _hostErrors;
 
 		public override void OnSpawn()
 		{
@@ -411,20 +412,29 @@ namespace ONI_Together.Networking.Packets.World
 			if (inst == null || !MultiplayerSession.IsHostInSession || !MultiplayerSession.SessionHasPlayers || go == null || go.IsNullOrDestroyed())
 				return;
 
-			Track(go);
-			int instanceId = go.GetInstanceID();
-			if (!inst._tracked.TryGetValue(instanceId, out var entry))
-				return;
+			try
+			{
+				Track(go);
+				int instanceId = go.GetInstanceID();
+				if (!inst._tracked.TryGetValue(instanceId, out var entry))
+					return;
 
-			int netId = ResolveSuitNetId(entry.Go);
-			if (netId == 0 || !Sample(entry, out var snap, out var elemHash) || !SuitStateCadence.Sends(snap.Location.Kind))
-				return;
+				int netId = ResolveSuitNetId(entry.Go);
+				if (netId == 0 || !Sample(entry, out var snap, out var elemHash) || !SuitStateCadence.Sends(snap.Location.Kind))
+					return;
 
-			entry.HasSent = true;
-			entry.LastSentAt = Time.unscaledTime;
-			entry.LastSnapshot = snap;
-			inst._tracked[instanceId] = entry;
-			PacketSender.SendToAllClients(BuildPacket(netId, snap, elemHash, entry.Go), PacketSendMode.Reliable);
+				entry.HasSent = true;
+				entry.LastSentAt = Time.unscaledTime;
+				entry.LastSnapshot = snap;
+				inst._tracked[instanceId] = entry;
+				PacketSender.SendToAllClients(BuildPacket(netId, snap, elemHash, entry.Go), PacketSendMode.Reliable);
+			}
+			catch (Exception ex)
+			{
+				// Called from postfixes inside the game's own equip code: never let it throw there.
+				if (++_hostErrors <= 5 || _hostErrors % 500 == 0)
+					DebugConsole.LogWarning($"[SuitTankSyncManager] push of {go.name} failed (#{_hostErrors}): {ex.Message}");
+			}
 		}
 
 		internal static void SendImmediateForNetId(int netId)
@@ -534,22 +544,31 @@ namespace ONI_Together.Networking.Packets.World
 					continue;
 				}
 
-				int netId = ResolveSuitNetId(entry.Go);
-				if (netId == 0)
-					continue;
-
-				if (!Sample(entry, out var snap, out var elemHash) || !SuitStateCadence.Sends(snap.Location.Kind))
-					continue;
-
-				float now = Time.unscaledTime;
-				if (SuitStateCadence.ShouldSend(entry.HasSent, entry.LastSnapshot, snap, entry.LastSentAt, now))
+				try
 				{
-					entry.HasSent = true;
-					entry.LastSentAt = now;
-					entry.LastSnapshot = snap;
-					_tracked[instanceId] = entry;
+					int netId = ResolveSuitNetId(entry.Go);
+					if (netId == 0)
+						continue;
 
-					PacketSender.SendToAllClients(BuildPacket(netId, snap, elemHash, entry.Go), PacketSendMode.Reliable);
+					if (!Sample(entry, out var snap, out var elemHash) || !SuitStateCadence.Sends(snap.Location.Kind))
+						continue;
+
+					float now = Time.unscaledTime;
+					if (SuitStateCadence.ShouldSend(entry.HasSent, entry.LastSnapshot, snap, entry.LastSentAt, now))
+					{
+						entry.HasSent = true;
+						entry.LastSentAt = now;
+						entry.LastSnapshot = snap;
+						_tracked[instanceId] = entry;
+
+						PacketSender.SendToAllClients(BuildPacket(netId, snap, elemHash, entry.Go), PacketSendMode.Reliable);
+					}
+				}
+				catch (Exception ex)
+				{
+					// An exception escaping Update shows ONI's crash screen; one bad suit must not stop the others.
+					if (++_hostErrors <= 5 || _hostErrors % 500 == 0)
+						DebugConsole.LogWarning($"[SuitTankSyncManager] sampling {entry.Go.name} failed (#{_hostErrors}): {ex.Message}");
 				}
 			}
 
@@ -570,13 +589,21 @@ namespace ONI_Together.Networking.Packets.World
 				var entry = kvp.Value;
 				if (entry.Go == null || entry.Go.IsNullOrDestroyed())
 					continue;
-				int netId = ResolveSuitNetId(entry.Go);
-				if (netId == 0)
-					continue;
-				if (!Sample(entry, out var snap, out var elemHash) || !SuitStateCadence.Sends(snap.Location.Kind))
-					continue;
+				try
+				{
+					int netId = ResolveSuitNetId(entry.Go);
+					if (netId == 0)
+						continue;
+					if (!Sample(entry, out var snap, out var elemHash) || !SuitStateCadence.Sends(snap.Location.Kind))
+						continue;
 
-				PacketSender.SendToPlayer(clientId, BuildPacket(netId, snap, elemHash, entry.Go), PacketSendMode.Reliable);
+					PacketSender.SendToPlayer(clientId, BuildPacket(netId, snap, elemHash, entry.Go), PacketSendMode.Reliable);
+				}
+				catch (Exception ex)
+				{
+					if (++_hostErrors <= 5 || _hostErrors % 500 == 0)
+						DebugConsole.LogWarning($"[SuitTankSyncManager] join snapshot of {entry.Go.name} failed (#{_hostErrors}): {ex.Message}");
+				}
 			}
 		}
 

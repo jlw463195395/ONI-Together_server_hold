@@ -362,7 +362,10 @@ namespace ONI_Together.DebugTools
 				var jet = t.GetComponent<JetSuitTank>();
 				var lead = t.GetComponent<LeadSuitTank>();
 				string extra = jet != null ? $":j{jet.amount:F1}" : (lead != null ? $":b{lead.batteryCharge:F2}" : string.Empty);
-				parts.Add($"{nid}:{o2:F1}:{d:F2}{extra}");
+				// Where the suit is (Worn(dupe)/Stored(holder:index)/Loose/Carried) and its facade: compare host and client.
+				string where = ONI_Together.Networking.Packets.World.SuitStateApplier.Describe(t.gameObject).ToString();
+				string facade = ONI_Together.Networking.Packets.World.SuitStateApplier.FacadeOf(t.gameObject);
+				parts.Add($"{nid}:{o2:F1}:{d:F2}{extra}@{where}{(facade.Length > 0 ? "#" + facade : string.Empty)}");
 			}
 			return $"count={tanks.Length} suits=[{string.Join(",", parts)}]";
 		}

@@ -79,7 +79,13 @@ namespace ONI_Together.Networking.Packets.World
 
 			if (!MultiplayerSession.IsHostInSession || locker == null || equipment == null)
 				return;
+			// Runs in postfixes inside the game's own equip code: never throw there.
+			try { SendInner(locker, equipment, equip, suit); }
+			catch (System.Exception ex) { Warn($"send failed: {ex.Message}"); }
+		}
 
+		private static void SendInner(SuitLocker locker, Equipment equipment, bool equip, GameObject suit)
+		{
 			var minion = equipment.GetTargetGameObject();
 			var minionIdentity = minion != null ? minion.GetComponent<NetworkIdentity>() : null;
 			if (minionIdentity == null || minionIdentity.NetId == 0)
@@ -110,7 +116,12 @@ namespace ONI_Together.Networking.Packets.World
 
 			if (MultiplayerSession.IsHost || !ONI_Together.Misc.Utils.IsInGame())
 				return;
+			try { DispatchInner(); }
+			catch (System.Exception ex) { Warn($"replay failed: {ex.Message}"); }
+		}
 
+		private void DispatchInner()
+		{
 			if (!NetworkIdentityRegistry.TryGetComponent<SuitLocker>(LockerNetId, out var locker) || locker == null
 				|| !NetworkIdentityRegistry.TryGetComponent<MinionIdentity>(MinionNetId, out var minion) || minion == null)
 			{
