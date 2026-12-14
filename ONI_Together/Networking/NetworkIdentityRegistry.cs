@@ -131,6 +131,19 @@ namespace ONI_Together.Networking
 		}
 		public static bool Exists(int netId) => identities.ContainsKey(netId);
 
+		/// <summary>The different, live object that holds the slot of <paramref name="netId"/>, if any.</summary>
+		public static bool TryGetOtherLiveHolder(int netId, NetworkIdentity self, out NetworkIdentity holder)
+		{
+			holder = null;
+			if (!identities.TryGetValue(netId, out var existing)
+				|| ReferenceEquals(existing, self)
+				|| existing.IsNullOrDestroyed()
+				|| existing.gameObject.IsNullOrDestroyed())
+				return false;
+			holder = existing;
+			return true;
+		}
+
 		/// <summary>
 		/// Re-index every live NetworkIdentity in the scene under the NetId it carries.
 		/// NetworkConfig.Stop clears this registry, but the objects of a loaded world stay,
