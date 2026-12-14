@@ -62,6 +62,16 @@ namespace Shared.Sync
             return moved;
         }
 
+        /// <summary>True when a parked item matches <paramref name="predicate"/>.</summary>
+        public bool Any(Func<T, bool> predicate)
+        {
+            if (predicate == null) return false;
+            for (int i = 0; i < _entries.Count; i++)
+                if (predicate(_entries[i].Item))
+                    return true;
+            return false;
+        }
+
         public void Clear() => _entries.Clear();
     }
 }
