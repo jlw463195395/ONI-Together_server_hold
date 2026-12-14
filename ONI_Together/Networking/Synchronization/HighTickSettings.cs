@@ -14,7 +14,15 @@ namespace ONI_Together.Networking.Synchronization
     {
         public const int DedicatedCellViewportIntervalMs = 100;
         public const int DedicatedCellViewedWorldIntervalMs = 350;
-        public const int DedicatedCellBudgetBytesPerSecond = AdaptiveBandwidthGovernor.DefaultBaseBudgetBytesPerSecond; // 192 KiB/s
+        // perf/net M5 (audit B-F3): 48 KiB/s per client, now charged at the real per-update cost (it was 192 KiB/s of
+        // 14 B estimates, ~95 KB/s real, spent mostly on float jitter of gas cells).
+        public const int DedicatedCellBudgetBytesPerSecond = 48 * 1024;
+        /// <summary>perf/net M5 defaults: a 2 % relative mass floor and 2 K, replacing the old 0.2 % / 1 K that let
+        /// diffusion jitter through. Configs still holding the old defaults get the new ones; a live synccfg wins.</summary>
+        public const float DefaultCellMassRelativeThreshold = 0.02f;
+        public const float DefaultCellTemperatureThresholdK = 2f;
+        private const float LegacyCellMassRelativeThreshold = 0.002f;
+        private const float LegacyCellTemperatureThresholdK = 1f;
         public const float DedicatedDupeOffWorldHz = 3f;
         public const double DedicatedConduitSyncIntervalSeconds = 0.5;
         public const double ListenConduitSyncIntervalSeconds = 1.5;
@@ -114,9 +122,31 @@ namespace ONI_Together.Networking.Synchronization
         public static CellDeltaThresholds CellThresholds => new CellDeltaThresholds
         {
             MassKg = 0.01f,
-            MassRelative = Mathf.Clamp(Server?.CellMassRelativeThreshold ?? 0f, 0f, 0.5f),
-            TemperatureK = Mathf.Max(0f, Server?.CellTemperatureThresholdK ?? 0f),
+            MassRelative = Mathf.Clamp(EffectiveMassRelative, 0f, 0.5f),
+            TemperatureK = Mathf.Max(0f, EffectiveTemperatureK),
         };
+
+        private static float EffectiveMassRelative
+        {
+            get
+            {
+                float configured = Server?.CellMassRelativeThreshold ?? DefaultCellMassRelativeThreshold;
+                if (!LiveOverrides.Contains("massrel") && Mathf.Abs(configured - LegacyCellMassRelativeThreshold) < 1e-6f)
+                    configured = DefaultCellMassRelativeThreshold;
+                return configured;
+            }
+        }
+
+        private static float EffectiveTemperatureK
+        {
+            get
+            {
+                float configured = Server?.CellTemperatureThresholdK ?? DefaultCellTemperatureThresholdK;
+                if (!LiveOverrides.Contains("tempk") && Mathf.Abs(configured - LegacyCellTemperatureThresholdK) < 1e-6f)
+                    configured = DefaultCellTemperatureThresholdK;
+                return configured;
+            }
+        }
 
         /// <summary>Chunk resync (CellResyncHost.cs); needs the per-player shadows of CellInterestSync.</summary>
         public static bool CellResync => (Server?.CellResync ?? false) && CellInterestSync;
@@ -261,8 +291,8 @@ namespace ONI_Together.Networking.Synchronization
                     case "budget": s.CellBudgetBytesPerSecond = (int)number; LiveOverrides.Add("budget"); break;
                     case "uploadcap": s.TotalServerUploadCapBytesPerSecond = (int)number; LiveOverrides.Add("uploadcap"); break;
                     case "adaptiveinterp": AdaptiveInterpolationBuffer.AdaptiveEnabled = flag; break;
-                    case "tempk": s.CellTemperatureThresholdK = number; break;
-                    case "massrel": s.CellMassRelativeThreshold = number; break;
+                    case "tempk": s.CellTemperatureThresholdK = number; LiveOverrides.Add("tempk"); break;
+                    case "massrel": s.CellMassRelativeThreshold = number; LiveOverrides.Add("massrel"); break;
                     case "resync": s.CellResync = flag; break;
                     case "resyncms": s.CellResyncIntervalMs = (int)number; break;
                     case "resyncbatch": s.CellResyncBatchSize = (int)number; break;

@@ -4,7 +4,7 @@ using Shared.Perf;
 /// <summary>perf/net: pure logic behind the bandwidth / jitter work (Shared/Perf).</summary>
 static partial class PerfNetTests
 {
-    public static (string Name, System.Action Run)[] All => M1.Concat(M2).Concat(M3).Concat(M4).ToArray();
+    public static (string Name, System.Action Run)[] All => M1.Concat(M2).Concat(M3).Concat(M4).Concat(M5).ToArray();
 
     static readonly System.Collections.Generic.List<(string Name, System.Action Run)> M1 = new()
     {
@@ -318,5 +318,107 @@ static partial class PerfNetTests
         var v1b = StatusBlobCodec.Encode(new[] { new StatusBlobEntry { ItemId = "WireCircuitStatus", CategoryId = "", Kind = StatusDataKind.Opaque, Name = Text(520), Tooltip = Text(520) } });
         Check.True(v2.Length * 5 < v1a.Length);
         Check.Equal(false, System.Linq.Enumerable.SequenceEqual(v1a, v1b)); // text blobs change with the load, the v2 blob does not carry it
+    }
+
+    static readonly System.Collections.Generic.List<(string Name, System.Action Run)> M5 = new()
+    {
+        ("perf m5: compact cell entries round-trip within the quantization bounds", CellCodecRoundTrip),
+        ("perf m5: compact cell entries escape out-of-range values exactly", CellCodecEscapes),
+        ("perf m5: compact cell entries are well under half the old 19 bytes", CellCodecSize),
+        ("perf m5: bytes-per-update estimator learns the real cost within its clamps", CellCostEstimator),
+    };
+
+    static void CellCodecRoundTrip()
+    {
+        var rng = new System.Random(1214);
+        int n = 500;
+        var cells = new int[n]; var elems = new ushort[n]; var mass = new float[n]; var temp = new float[n]; var didx = new byte[n]; var dcnt = new int[n];
+        int cell = rng.Next(0, 50);
+        for (int i = 0; i < n; i++)
+        {
+            cell += 1 + rng.Next(0, i % 7 == 0 ? 5000 : 40);
+            cells[i] = cell;
+            elems[i] = (ushort)rng.Next(0, 400);
+            mass[i] = i % 11 == 0 ? 0f : (float)System.Math.Pow(10, rng.NextDouble() * 9 - 4); // 1e-4 .. 1e5 kg
+            temp[i] = (float)(rng.NextDouble() * 3000);
+            didx[i] = i % 3 == 0 ? CellUpdateCodec.NoDisease : (byte)rng.Next(0, 10);
+            dcnt[i] = didx[i] == CellUpdateCodec.NoDisease ? 0 : rng.Next(0, 2_000_000);
+        }
+        var ms = new System.IO.MemoryStream();
+        var w = new System.IO.BinaryWriter(ms);
+        CellUpdateCodec.WriteVarUInt(w, (uint)n);
+        int prev = -1;
+        for (int i = 0; i < n; i++)
+            CellUpdateCodec.WriteEntry(w, ref prev, cells[i], elems[i], mass[i], temp[i], didx[i], dcnt[i]);
+        w.Flush();
+        ms.Position = 0;
+        var r = new System.IO.BinaryReader(ms);
+        Check.Equal((uint)n, CellUpdateCodec.ReadVarUInt(r));
+        prev = -1;
+        for (int i = 0; i < n; i++)
+        {
+            CellUpdateCodec.ReadEntry(r, ref prev, out int c, out ushort e, out float m, out float t, out byte di, out int dc);
+            Check.Equal(cells[i], c);
+            Check.Equal(elems[i], e);
+            if (mass[i] == 0f) Check.Equal(0f, m);
+            else Check.True(System.Math.Abs(m - mass[i]) <= mass[i] * 0.00025f);
+            Check.True(System.Math.Abs(t - temp[i]) <= CellUpdateCodec.TemperatureStep / 2 + 1e-3f);
+            Check.Equal(didx[i], di);
+            Check.Equal(dcnt[i], dc);
+        }
+        Check.Equal(ms.Length, ms.Position);
+    }
+
+    static void CellCodecEscapes()
+    {
+        var values = new[] { (m: 5e-9f, t: 7000f), (m: 3e5f, t: -1f), (m: float.NaN, t: float.NaN), (m: 1e-7f, t: 0f) };
+        var ms = new System.IO.MemoryStream();
+        var w = new System.IO.BinaryWriter(ms);
+        int prev = -1;
+        for (int i = 0; i < values.Length; i++)
+            CellUpdateCodec.WriteEntry(w, ref prev, i * 3, 1, values[i].m, values[i].t, CellUpdateCodec.NoDisease, 0);
+        w.Flush();
+        ms.Position = 0;
+        var r = new System.IO.BinaryReader(ms);
+        prev = -1;
+        for (int i = 0; i < values.Length; i++)
+        {
+            CellUpdateCodec.ReadEntry(r, ref prev, out int c, out _, out float m, out float t, out _, out _);
+            Check.Equal(i * 3, c);
+            if (float.IsNaN(values[i].m)) Check.True(float.IsNaN(m)); else if (i < 3) Check.Equal(values[i].m, m);
+            if (float.IsNaN(values[i].t)) Check.True(float.IsNaN(t)); else if (i < 3) Check.Equal(values[i].t, t);
+        }
+        Check.Equal(CellUpdateCodec.Escape, CellUpdateCodec.MassCode(2.5e5f));
+        Check.Equal(CellUpdateCodec.Escape, CellUpdateCodec.TemperatureCode(4000f));
+        bool threw = false;
+        try { int p2 = 10; CellUpdateCodec.WriteEntry(new System.IO.BinaryWriter(new System.IO.MemoryStream()), ref p2, 10, 0, 0, 0, 255, 0); }
+        catch (System.ArgumentException) { threw = true; }
+        Check.True(threw); // cells must be ascending
+    }
+
+    static void CellCodecSize()
+    {
+        var ms = new System.IO.MemoryStream();
+        var w = new System.IO.BinaryWriter(ms);
+        int prev = -1;
+        for (int i = 0; i < 96; i++)
+            CellUpdateCodec.WriteEntry(w, ref prev, 100_000 + i * 3, 12, 1.25f + i * 0.01f, 293.15f, CellUpdateCodec.NoDisease, 0);
+        w.Flush();
+        Check.True(ms.Length <= 96 * 8 + 4); // vs 96 * 19 = 1824 raw bytes before
+    }
+
+    static void CellCostEstimator()
+    {
+        var e = new BytesPerItemEstimator(6, 2, 24, 0.5);
+        Check.Equal(60, e.Estimate(10));
+        e.Observe(400, 100); // 4 B per item
+        Check.Equal(5.0, e.Value);
+        for (int i = 0; i < 20; i++) e.Observe(100, 100);
+        Check.Equal(2.0, e.Value); // clamped low
+        e.Observe(0, 10);
+        Check.Equal(2.0, e.Value); // ignored
+        for (int i = 0; i < 20; i++) e.Observe(10_000, 10);
+        Check.Equal(24.0, e.Value); // clamped high
+        Check.Equal(0, e.Estimate(0));
     }
 }

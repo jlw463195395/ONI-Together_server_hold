@@ -35,9 +35,10 @@ namespace ONI_Together.Networking.Synchronization
         private const double TickSeconds = 0.05;
         private const int MaxChunksPerTick = 64;
         private const double BurstSeconds = 0.5;
-        /// <summary>A deflated WorldUpdatePacket.CellUpdate (19 bytes raw); NetStats has the real totals.</summary>
-        private const int BytesPerUpdate = 14;
-        private const int BytesPerPacket = 16;
+        /// <summary>perf/net M5: first guess of the wire bytes per queued update (compact + deflate, headers included);
+        /// each client then learns its real cost from the packets it was sent (the old fixed 14 B was twice the real
+        /// cost of the old layout, so the budget allowed half of what it said).</summary>
+        private const double InitialBytesPerUpdate = 6.0;
         private const double BaselineMaxAgeSeconds = 600.0;
         private const double SharedBaselineMaxAgeSeconds = 180.0;
         private const int ViewportMargin = 2;
@@ -53,6 +54,7 @@ namespace ONI_Together.Networking.Synchronization
             public CellChunkScheduler Scheduler;
             public ByteBudget Budget;
             public readonly AdaptiveBandwidthGovernor Governor = new AdaptiveBandwidthGovernor();
+            public readonly Shared.Perf.BytesPerItemEstimator Cost = new Shared.Perf.BytesPerItemEstimator(InitialBytesPerUpdate, 2.0, 24.0);
             public bool FromBaseline;
             /// <summary>The viewport's chunk rectangle (inclusive; ViewX1 &lt; ViewX0 for none), for the resync planner.</summary>
             public int ViewX0, ViewY0, ViewX1 = -1, ViewY1 = -1;
@@ -607,34 +609,39 @@ namespace ONI_Together.Networking.Synchronization
                 }
             }
             client.Cells += (long)(x1 - x0) * (y1 - y0);
-            return queued * BytesPerUpdate;
+            return client.Cost.Estimate(queued);
         }
 
         /// <summary>Sends the queued updates in the legacy batcher's MTU-safe packet sizes.</summary>
         private static void Flush(Client client, bool lan)
         {
-            int overhead = SendBatches(client, client.Reliable, lan ? 32 : 128, PacketSendMode.Reliable, allowElementChange: true)
-                + SendBatches(client, client.Unreliable, lan ? 32 : 60, PacketSendMode.Unreliable, allowElementChange: false);
-            client.Budget.Spend(overhead);
+            // The compact layout is about 5 B per update after deflate: 96 unreliable updates stay under the
+            // 1000 B chunking threshold even when they hardly compress (they used to be 60).
+            SendBatches(client, client.Reliable, lan ? 32 : 128, PacketSendMode.Reliable, allowElementChange: true);
+            SendBatches(client, client.Unreliable, lan ? 32 : 96, PacketSendMode.Unreliable, allowElementChange: false);
         }
 
-        private static int SendBatches(Client client, List<WorldUpdatePacket.CellUpdate> updates, int perPacket, PacketSendMode mode, bool allowElementChange)
+        private static void SendBatches(Client client, List<WorldUpdatePacket.CellUpdate> updates, int perPacket, PacketSendMode mode, bool allowElementChange)
         {
-            if (updates.Count == 0) return 0;
+            if (updates.Count == 0) return;
             int packets = 0;
+            long bytes = 0;
             for (int i = 0; i < updates.Count; i += perPacket)
             {
                 int count = Math.Min(perPacket, updates.Count - i);
                 var packet = new WorldUpdatePacket { AllowElementChange = allowElementChange };
                 for (int j = 0; j < count; j++)
                     packet.Updates.Add(updates[i + j]);
-                PacketSender.SendToPlayer(client.Player.PlayerId, packet, mode);
+                // Serialized here once: the size teaches the budget its real per-update cost.
+                byte[] serialized = PacketSender.SerializePacketForSending(packet);
+                PacketSender.SendPreSerializedToPlayer(client.Player, packet, ref serialized, mode);
+                bytes += serialized.Length;
                 packets++;
             }
+            client.Cost.Observe(bytes, updates.Count);
             client.Packets += packets;
-            client.EstimatedBytes += (long)updates.Count * BytesPerUpdate + packets * BytesPerPacket;
+            client.EstimatedBytes += bytes;
             updates.Clear();
-            return packets * BytesPerPacket;
         }
 
         public static void ResetCounters()
@@ -665,6 +672,7 @@ namespace ONI_Together.Networking.Synchronization
                     ["diseaseOnly"] = c.DiseaseOnly,
                     ["packets"] = c.Packets,
                     ["estimatedBytes"] = c.EstimatedBytes,
+                    ["bytesPerUpdate"] = Math.Round(c.Cost.Value, 2),
                     ["ticks"] = c.Ticks,
                     ["starvedTicks"] = c.StarvedTicks,
                     ["backoff"] = Math.Round(s.LowerTierMultiplier, 3),

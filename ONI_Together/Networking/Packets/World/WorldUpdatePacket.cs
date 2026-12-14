@@ -49,39 +49,48 @@ namespace ONI_Together.Networking.Packets.World
 			public int DiseaseCount;
 		}
 
+		// perf/net M5 (G3): first byte = flags; bit 0 AllowElementChange (the old bool), bit 7 compact entries
+		// (Shared.Perf.CellUpdateCodec). Old payloads (0 / 1) still read. Wire change.
+		private const byte FlagAllowElementChange = 1;
+		private const byte FlagCompact = 0x80;
+		private static readonly System.Comparison<CellUpdate> ByCell = (a, b) => a.Cell.CompareTo(b.Cell);
+
 		public void Serialize(BinaryWriter w)
 		{
 			using var _ = Profiler.Scope();
 
-			using (var ms = new MemoryStream())
+			// Sorted and one entry per cell (the last one wins): the compact layout writes ascending cell gaps.
+			Updates.Sort(ByCell);
+			int n = 0;
+			for (int i = 0; i < Updates.Count; i++)
 			{
-				using (var deflate = new DeflateStream(ms, CompressionLevel.Fastest, true))
-				using (var compressedWriter = new BinaryWriter(deflate))
-				{
-					compressedWriter.Write(Updates.Count);
-					foreach (var u in Updates)
-					{
-						compressedWriter.Write(u.Cell);
-						compressedWriter.Write(u.ElementIdx);
-						compressedWriter.Write(u.Temperature);
-						compressedWriter.Write(u.Mass);
-						compressedWriter.Write(u.DiseaseIdx);
-						compressedWriter.Write(u.DiseaseCount);
-					}
-				}
-
-				byte[] compressedData = ms.ToArray();
-				w.Write(AllowElementChange);
-				w.Write(compressedData.Length); // Write compressed length
-				w.Write(compressedData);        // Write compressed payload
+				if (n > 0 && Updates[n - 1].Cell == Updates[i].Cell)
+					Updates[n - 1] = Updates[i];
+				else
+					Updates[n++] = Updates[i];
 			}
+			if (n < Updates.Count)
+				Updates.RemoveRange(n, Updates.Count - n);
+
+			var raw = PooledDeflate.BeginRaw();
+			Shared.Perf.CellUpdateCodec.WriteVarUInt(raw, (uint)Updates.Count);
+			int previous = -1;
+			for (int i = 0; i < Updates.Count; i++)
+			{
+				var u = Updates[i];
+				Shared.Perf.CellUpdateCodec.WriteEntry(raw, ref previous, u.Cell, u.ElementIdx, u.Mass, u.Temperature, u.DiseaseIdx, u.DiseaseCount);
+			}
+			w.Write((byte)((AllowElementChange ? FlagAllowElementChange : 0) | FlagCompact));
+			PooledDeflate.WriteCompressed(w);
 		}
 
 		public void Deserialize(BinaryReader r)
 		{
 			using var _ = Profiler.Scope();
 
-			AllowElementChange = r.ReadBoolean();
+			byte flags = r.ReadByte();
+			AllowElementChange = (flags & FlagAllowElementChange) != 0;
+			bool compact = (flags & FlagCompact) != 0;
 			int compressedLength = r.ReadInt32();
 			if (compressedLength < 0 || compressedLength > MaxCompressedBytes)
 			{
@@ -99,15 +108,30 @@ namespace ONI_Together.Networking.Packets.World
 			using (var deflate = new DeflateStream(ms, CompressionMode.Decompress))
 			using (var reader = new BinaryReader(deflate))
 			{
-				int count = reader.ReadInt32();
+				int count = compact ? (int)Shared.Perf.CellUpdateCodec.ReadVarUInt(reader) : reader.ReadInt32();
 				if (count < 0 || count > MaxUpdatesPerPacket)
 				{
 					Updates = new List<CellUpdate>(0);
 					return;
 				}
 				Updates = new List<CellUpdate>(count);
+				int previous = -1;
 				for (int i = 0; i < count; i++)
 				{
+					if (compact)
+					{
+						Shared.Perf.CellUpdateCodec.ReadEntry(reader, ref previous, out int cell, out ushort element, out float mass, out float temperature, out byte diseaseIdx, out int diseaseCount);
+						Updates.Add(new CellUpdate
+						{
+							Cell = cell,
+							ElementIdx = element,
+							Mass = mass,
+							Temperature = temperature,
+							DiseaseIdx = diseaseIdx,
+							DiseaseCount = diseaseCount,
+						});
+						continue;
+					}
 					Updates.Add(new CellUpdate
 					{
 						Cell = reader.ReadInt32(),

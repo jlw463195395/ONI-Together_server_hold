@@ -504,9 +504,9 @@ namespace ONI_Together
         // Total server upload cap shared across active remote players by AdaptiveBandwidthGovernor (default 500 KiB/s ~ 4 Mbps).
         [JsonProperty] public int TotalServerUploadCapBytesPerSecond { get; set; } = Shared.Sync.AdaptiveBandwidthGovernor.DefaultServerUploadCapBytesPerSecond;
         // A temperature change alone is sent above this many kelvin (0 = never, as before M5).
-        [JsonProperty] public float CellTemperatureThresholdK { get; set; } = 1f;
+        [JsonProperty] public float CellTemperatureThresholdK { get; set; } = 2f; // perf/net M5 (was 1; 1 still maps to 2)
         // Mass changes below this share of the cell's mass are noise (the 10 g floor always applies; 0 = floor only, as before M5).
-        [JsonProperty] public float CellMassRelativeThreshold { get; set; } = 0.002f;
+        [JsonProperty] public float CellMassRelativeThreshold { get; set; } = 0.02f; // perf/net M5 (was 0.002; 0.002 still maps to 0.02)
         // M5 chunk resync (needs CellInterestSync): the host asks each player for digests of CellResyncBatchSize chunks of
         // the world it views every CellResyncIntervalMs (viewport chunks again after CellResyncRecheckMs), compares them
         // with its own and resends a chunk that mismatched CellResyncConfirmRounds times in a row (at most once per
