@@ -486,6 +486,33 @@ namespace ONI_Together.Networking.OxySync.Components
             }
         }
 
+        // ---------------- perf/net M7 (audit P2-1, F9): cheap visits of fixed buildings ----------------
+
+        /// <summary>
+        /// Finished buildings (no Pickupable, not a rocket module) do not change chunk, so the wheel skips their
+        /// reindex (world id, transform, PosToCell, group id) on 15 of 16 visits; the 16th still checks, in case a
+        /// building is relocated. With ~85 % of 27k behaviours in unsubscribed chunks this was most of each tick.
+        /// </summary>
+        private static bool SkipStationaryReindex(ISyncBehaviour behaviour)
+        {
+            if (behaviour is not NativeSyncBehaviour native)
+                return false;
+            if (native.StationaryState == 0)
+            {
+                var go = behaviour.GameObject;
+                if (go == null)
+                    return false;
+                bool stationary = go.GetComponent<BuildingComplete>() != null
+                    && go.GetComponent<Pickupable>() == null
+                    && go.GetComponent<RocketModuleCluster>() == null
+                    && go.GetComponent<RocketModule>() == null;
+                native.StationaryState = stationary ? (sbyte)1 : (sbyte)2;
+            }
+            if (native.StationaryState != 1)
+                return false;
+            return (++native.StationaryVisits & 15) != 0;
+        }
+
         /// <summary>netstats / tests: queued full-state jobs and planner sizes per player.</summary>
         public static Dictionary<string, object> DescribeInterest()
         {

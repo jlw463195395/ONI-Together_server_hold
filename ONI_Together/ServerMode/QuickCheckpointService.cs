@@ -32,7 +32,7 @@ namespace ONI_Together.ServerMode
 
 		public static QuickCheckpointInterval CurrentInterval
 		{
-			get => Configuration.Instance?.Host?.Server?.QuickCheckpointInterval ?? QuickCheckpointInterval.CycleHalf;
+			get => Configuration.Instance?.Host?.Server?.QuickCheckpointInterval ?? QuickCheckpointInterval.CycleFull;
 			set
 			{
 				var cfg = Configuration.Instance;
@@ -387,7 +387,17 @@ namespace ONI_Together.ServerMode
 			{
 				if (Scheduler.ShouldAutoSave(CurrentInterval, clock.GetTime(), Time.unscaledDeltaTime, speed.IsPaused))
 				{
-					SaveCheckpoint(QuickCheckpointKind.Auto);
+					// perf/net M7: an autosave / backup / checkpoint within the last 5 real minutes already covers the
+					// rollback window; skip this one instead of stalling the host for another full save.
+					if (Shared.Perf.HostSavePolicy.ShouldSkipAutoCheckpoint(MonotonicClock.Seconds, ONI_Together.Patches.GamePatches.SaveLoader_Save_Timing_Patch.LastSaveEndSeconds))
+					{
+						Scheduler.Reset(clock.GetTime());
+						ONI_Together.DebugTools.NetPerf.CheckpointsSkipped++;
+					}
+					else
+					{
+						SaveCheckpoint(QuickCheckpointKind.Auto);
+					}
 				}
 			}
 

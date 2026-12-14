@@ -38,7 +38,7 @@ public class PlayAnimPacket : IPacket
 	/// <summary>perf/net M3: clear the anim queue first (host ClearQueue); with no anims it is a bare ClearQueue.
 	/// Carried in bit 8 of Mode (Shared.Perf.AnimSendRules.ClearQueueFlag): wire change.</summary>
 	public bool ClearQueueFirst;
-	bool MultipleAnims => AnimHashes.Count() > 1;
+	bool MultipleAnims => AnimHashes.Length > 1;
 
     public void Serialize(BinaryWriter writer)
 	{
@@ -51,9 +51,9 @@ public class PlayAnimPacket : IPacket
 		writer.Write(TimeOffset);
 		writer.Write(IsQueue);
 
-		writer.Write(AnimHashes.Count());
-		foreach (var hashedString in AnimHashes)
-			writer.Write(hashedString.HashValue);
+		writer.Write(AnimHashes.Length);
+		for (int i = 0; i < AnimHashes.Length; i++)
+			writer.Write(AnimHashes[i].HashValue);
 	}
 
 	public void Deserialize(BinaryReader reader)
@@ -120,7 +120,7 @@ public class PlayAnimPacket : IPacket
 		LastIdUpdates[NetId] = TimeStamp;
 		LastReceiveTimes[NetId] = Time.unscaledTime;
 
-		if (!AnimHashes.Any() && !ClearQueueFirst)
+		if (AnimHashes.Length == 0 && !ClearQueueFirst)
 		{
 			DebugConsole.LogWarning("emtpy anim list dispatched for " + go.name);
 			return;
@@ -172,9 +172,9 @@ public class PlayAnimPacket : IPacket
 			try
 			{
 				if (IsQueue)
-					kbac.Queue(AnimHashes.FirstOrDefault(), Mode, Speed, TimeOffset);
+					kbac.Queue(AnimHashes[0], Mode, Speed, TimeOffset);
 				else
-					kbac.Play(AnimHashes.FirstOrDefault(), Mode, Speed, TimeOffset);
+					kbac.Play(AnimHashes[0], Mode, Speed, TimeOffset);
 			}
 			finally
 			{

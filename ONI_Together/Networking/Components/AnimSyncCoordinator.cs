@@ -302,15 +302,16 @@ namespace ONI_Together.Networking.Components
 				return;
 			}
 
-			if (!syncer.TryBuildSnapshot(out var packet, out var activityKey))
+			if (!syncer.TryReadState(out int netId, out int animHash, out byte animMode, out float animSpeed, out float animElapsed, out var activityKey))
 				return;
+			AnimSyncPacket packet = null;
 
 			if (syncState.Kind == 0)
 				syncState.Kind = AnimSyncEligibility.IsAnimatedCritter(syncer.gameObject) ? (byte)1 : (byte)2;
 			bool critter = syncState.Kind == 1;
 			// Critters: the reliable PlayAnim stream (and its snapshot when they come into view) is authoritative;
 			// AnimSync only fills in after it has been quiet (two sources restarted the same anim twice).
-			bool playAnimDriven = critter && PlayAnimInterest.PlayAnimSentWithin(packet.NetId, Shared.Perf.AnimSyncSendRules.CritterPlayAnimSilenceSeconds);
+			bool playAnimDriven = critter && PlayAnimInterest.PlayAnimSentWithin(netId, Shared.Perf.AnimSyncSendRules.CritterPlayAnimSilenceSeconds);
 
 			// Activity-triggered fast path: only commit LastActivityKey when we ACTUALLY send so
 			// fast transitions (e.g. plant wilt1 -> grow within ActivityChangeMinInterval) are never swallowed.
@@ -324,7 +325,10 @@ namespace ONI_Together.Networking.Components
 			bool newViewers = !critter && HasNewViewers(syncState);
 			bool confirmDue = syncState.ConfirmAt > 0 && now >= syncState.ConfirmAt && !applyBackoff;
 
-			switch (Shared.Perf.AnimSyncSendRules.Decide(activityChanged, newViewers, confirmDue, playAnimDriven))
+			var action = Shared.Perf.AnimSyncSendRules.Decide(activityChanged, newViewers, confirmDue, playAnimDriven);
+			if (action != Shared.Perf.AnimSyncSendRules.Action.None)
+				packet = new AnimSyncPacket { NetId = netId, AnimHash = animHash, Mode = animMode, Speed = animSpeed, ElapsedTime = animElapsed };
+			switch (action)
 			{
 				case Shared.Perf.AnimSyncSendRules.Action.SendAll:
 					syncState.HasObservedState = true;

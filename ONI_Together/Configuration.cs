@@ -449,7 +449,8 @@ namespace ONI_Together
         // false (default) keeps the game paused so players manually unpause once everyone is ready.
         [JsonProperty] public bool ResumeWhenAllReady { get; set; } = false;
         // Quick SL automatic checkpoint cadence and rolling retention cap.
-        [JsonProperty] public Shared.ServerMode.QuickCheckpointInterval QuickCheckpointInterval { get; set; } = Shared.ServerMode.QuickCheckpointInterval.CycleHalf;
+        // perf/net M7 (audit P1-1): one cycle (was half a cycle: a synchronous full save every 100-150 s real at 2x-3x).
+        [JsonProperty] public Shared.ServerMode.QuickCheckpointInterval QuickCheckpointInterval { get; set; } = Shared.ServerMode.QuickCheckpointInterval.CycleFull;
         [JsonProperty] public int QuickCheckpointMaxCount { get; set; } = Shared.ServerMode.QuickCheckpointRules.DefaultMaxAuto;
         // Server use: keep the game paused while no player is connected. ONI_TOGETHER_SERVER=1 forces both on.
         [JsonProperty] public bool PauseWhileEmpty { get; set; } = false;

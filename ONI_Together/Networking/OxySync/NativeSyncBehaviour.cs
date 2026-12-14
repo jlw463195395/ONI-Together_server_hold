@@ -156,6 +156,10 @@ namespace ONI_Together.Networking.OxySync
         public int SyncVarCount => _behaviour.SyncVarFields.Count;
         public bool HasCustomFieldGroups => _typeCache.HasCustomFieldGroups;
 
+        /// <summary>perf/net M7: 0 unknown, 1 a finished building that cannot change chunk, 2 anything else.</summary>
+        internal sbyte StationaryState;
+        internal byte StationaryVisits;
+
         internal Variant ReadVariantAt(int index)
         {
             EnsureVariantCacheReady();

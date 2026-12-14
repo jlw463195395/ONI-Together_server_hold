@@ -4,7 +4,7 @@ using Shared.Perf;
 /// <summary>perf/net: pure logic behind the bandwidth / jitter work (Shared/Perf).</summary>
 static partial class PerfNetTests
 {
-    public static (string Name, System.Action Run)[] All => M1.Concat(M2).Concat(M3).Concat(M4).Concat(M5).ToArray();
+    public static (string Name, System.Action Run)[] All => M1.Concat(M2).Concat(M3).Concat(M4).Concat(M5).Concat(M7).ToArray();
 
     static readonly System.Collections.Generic.List<(string Name, System.Action Run)> M1 = new()
     {
@@ -420,5 +420,19 @@ static partial class PerfNetTests
         for (int i = 0; i < 20; i++) e.Observe(10_000, 10);
         Check.Equal(24.0, e.Value); // clamped high
         Check.Equal(0, e.Estimate(0));
+    }
+
+    static readonly System.Collections.Generic.List<(string Name, System.Action Run)> M7 = new()
+    {
+        ("perf m7: an auto checkpoint within 5 min of any save is skipped", SavePolicySkip),
+    };
+
+    static void SavePolicySkip()
+    {
+        Check.Equal(true, HostSavePolicy.ShouldSkipAutoCheckpoint(1000, 900));
+        Check.Equal(false, HostSavePolicy.ShouldSkipAutoCheckpoint(1300, 1000));
+        Check.Equal(true, HostSavePolicy.ShouldSkipAutoCheckpoint(1299.9, 1000));
+        Check.Equal(false, HostSavePolicy.ShouldSkipAutoCheckpoint(10, -1e9)); // never saved
+        Check.Equal(false, HostSavePolicy.ShouldSkipAutoCheckpoint(10, 50));   // clock went backwards
     }
 }

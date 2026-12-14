@@ -44,6 +44,9 @@ namespace ONI_Together.DebugTools
         public static long StatusTextOnly, StatusSigChange, AnimSyncUnchanged, DupStateHeartbeats, FullStateGroups, FullStateRepeats, FullStateSkipped;
         // M2+: deferred/paced work.
         public static long FullStatePacedBytes, FullStateDeferredFrames, SyncFramesMerged, SyncFrameMsgsSaved;
+        // M7: automatic quick checkpoints skipped because another save ran within 5 minutes.
+        public static long CheckpointsSkipped;
+        private static bool _gcModeApplied;
 
         private static readonly LatencyHistogram OxyTick = new LatencyHistogram(0.05, 2000);
         private static readonly LatencyHistogram Frames = new LatencyHistogram(1.0, 3000);
@@ -185,6 +188,8 @@ namespace ONI_Together.DebugTools
         /// <summary>Every frame (OxySyncManager.Update, host and client): frame time, spikes and the 30 s report.</summary>
         public static void OnFrame()
         {
+            if (!_gcModeApplied)
+                ApplyDedicatedGcMode();
             if (!Enabled) return;
             double ms = Time.unscaledDeltaTime * 1000.0;
             Frames.Record(ms);
@@ -208,6 +213,24 @@ namespace ONI_Together.DebugTools
                 catch (Exception ex) { DebugConsole.LogWarning("[NetStats] report failed: " + ex.Message); }
                 ResetWindow();
                 Window.Restart(now);
+            }
+        }
+
+        /// <summary>perf/net M7 (B-F8): a dedicated host prefers background Gen2 over blocking ones (bigger heap, shorter pauses).</summary>
+        private static void ApplyDedicatedGcMode()
+        {
+            if (!MultiplayerSession.IsDedicatedServer)
+                return;
+            _gcModeApplied = true;
+            try
+            {
+                var before = System.Runtime.GCSettings.LatencyMode;
+                System.Runtime.GCSettings.LatencyMode = System.Runtime.GCLatencyMode.SustainedLowLatency;
+                DebugConsole.Log($"[Perf] GC latency mode {before} -> {System.Runtime.GCSettings.LatencyMode} (server GC: {System.Runtime.GCSettings.IsServerGC})");
+            }
+            catch (Exception ex)
+            {
+                DebugConsole.LogWarning("[Perf] GC latency mode unchanged: " + ex.Message);
             }
         }
 
@@ -330,8 +353,9 @@ namespace ONI_Together.DebugTools
               .Append(" max=").Append(NetPerfFormat.Ms(Frames.Max))
               .Append(" >100=").Append(_frames100).Append(" >250=").Append(_frames250).Append(" >1000=").Append(_frames1000)
               .Append(" gen2=").Append(GC.CollectionCount(2));
-            if (_saves > 0)
-                sb.Append(" | save: n=").Append(_saves).Append(" max=").Append(_saveMsMax.ToString("0")).Append("ms avg=").Append((_saveMsSum / _saves).ToString("0")).Append("ms");
+            if (_saves > 0 || CheckpointsSkipped > 0)
+                sb.Append(" | save: n=").Append(_saves).Append(" max=").Append(_saveMsMax.ToString("0")).Append("ms avg=")
+                  .Append(_saves > 0 ? (_saveMsSum / _saves).ToString("0") : "0").Append("ms cpSkipped=").Append(CheckpointsSkipped);
 
             LastLine = sb.ToString();
             DebugConsole.Log(LastLine);
@@ -391,6 +415,7 @@ namespace ONI_Together.DebugTools
                 {
                     ["count"] = _saves,
                     ["maxMs"] = Math.Round(_saveMsMax, 0),
+                    ["checkpointsSkipped"] = CheckpointsSkipped,
                     ["recent"] = new List<string>(SaveLog),
                 },
                 ["spikes"] = new List<string>(Spikes),

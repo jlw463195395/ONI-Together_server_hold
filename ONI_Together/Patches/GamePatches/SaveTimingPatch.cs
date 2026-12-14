@@ -4,17 +4,28 @@ using ONI_Together.DebugTools;
 namespace ONI_Together.Patches.GamePatches
 {
     /// <summary>
-    /// perf/net M1: times every main-thread SaveLoader.Save (quick checkpoints, dedicated autosave/backup,
-    /// Klei autosave, hard-sync stubs) and counts the Gen2 collections it caused, for the [Perf] save log
-    /// line and the spike attribution in NetPerf (the audit's prime suspect for 0.4-2 s host frame spikes).
+    /// perf/net M1/M7: around every main-thread SaveLoader.Save (quick checkpoints, dedicated autosave/backup,
+    /// Klei autosave, hard-sync stubs):
+    /// <list type="bullet">
+    /// <item>times it and counts the Gen2 collections it caused ([Perf] save line, NetPerf spike attribution);</item>
+    /// <item>switches the GC to LowLatency for the duration (no blocking Gen2 in the middle of the save's
+    /// hundreds of MB of LOH churn unless memory is short), then restores the previous mode;</item>
+    /// <item>remembers when the last save ended, so a quick checkpoint right after another save is skipped.</item>
+    /// </list>
+    /// The finalizer runs even when the save throws, so the latency mode is always restored.
     /// </summary>
     [HarmonyPatch(typeof(SaveLoader), nameof(SaveLoader.Save), new[] { typeof(string), typeof(bool), typeof(bool) })]
     internal static class SaveLoader_Save_Timing_Patch
     {
+        /// <summary>MonotonicClock seconds when the last save finished (negative: none yet).</summary>
+        public static double LastSaveEndSeconds { get; private set; } = -1e9;
+
         internal struct State
         {
             public long StartTicks;
             public int Gen2;
+            public bool ModeChanged;
+            public System.Runtime.GCLatencyMode PreviousMode;
         }
 
         [HarmonyPriority(Priority.First)]
@@ -25,16 +36,34 @@ namespace ONI_Together.Patches.GamePatches
                 StartTicks = System.Diagnostics.Stopwatch.GetTimestamp(),
                 Gen2 = System.GC.CollectionCount(2),
             };
+            try
+            {
+                __state.PreviousMode = System.Runtime.GCSettings.LatencyMode;
+                System.Runtime.GCSettings.LatencyMode = System.Runtime.GCLatencyMode.LowLatency;
+                __state.ModeChanged = true;
+            }
+            catch (System.Exception)
+            {
+                // Runtimes without latency modes (or server GC) keep their mode.
+            }
         }
 
         [HarmonyPriority(Priority.Last)]
-        private static void Postfix(State __state, object[] __args)
+        private static void Finalizer(State __state, object[] __args)
         {
             try
             {
+                if (__state.ModeChanged)
+                    System.Runtime.GCSettings.LatencyMode = __state.PreviousMode;
+            }
+            catch (System.Exception) { }
+
+            try
+            {
+                LastSaveEndSeconds = Shared.Time.MonotonicClock.Seconds;
+                double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - __state.StartTicks) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                 string filename = __args != null && __args.Length > 0 ? __args[0] as string : null;
                 bool isAutoSave = __args != null && __args.Length > 1 && __args[1] is bool b && b;
-                double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - __state.StartTicks) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                 string name = System.IO.Path.GetFileName(filename ?? string.Empty) ?? string.Empty;
                 string kind = name.StartsWith("cp_", System.StringComparison.Ordinal) ? "quick"
                     : isAutoSave ? "autosave"

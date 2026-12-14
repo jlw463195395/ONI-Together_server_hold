@@ -64,11 +64,34 @@ namespace ONI_Together.Networking.Components
 			base.OnCleanUp();
 		}
 
+		/// <summary>perf/net M7: the snapshot packet, built only when it is sent.</summary>
 		internal bool TryBuildSnapshot(out AnimSyncPacket packet, out int activityKey)
+		{
+			packet = null;
+			if (!TryReadState(out int netId, out int animHash, out byte mode, out float speed, out float elapsedTime, out activityKey))
+				return false;
+			packet = new AnimSyncPacket
+			{
+				NetId = netId,
+				AnimHash = animHash,
+				Mode = mode,
+				Speed = speed,
+				ElapsedTime = elapsedTime
+			};
+			return true;
+		}
+
+		/// <summary>perf/net M7: the current anim state and its activity key, allocation-free (evaluated ~4x a second
+		/// per visible object; the old code built an AnimSyncPacket every time even when nothing was sent).</summary>
+		internal bool TryReadState(out int netId, out int animHash, out byte mode, out float speed, out float elapsedTime, out int activityKey)
 		{
 			using var _ = Profiler.Scope();
 
-			packet = null;
+			netId = 0;
+			animHash = 0;
+			mode = 0;
+			speed = 0f;
+			elapsedTime = 0f;
 			activityKey = 0;
 
 			try
@@ -84,22 +107,14 @@ namespace ONI_Together.Networking.Components
 				if (animController.CurrentAnim == null)
 					return false;
 
-				int animHash = animController.currentAnim.hash;
+				animHash = animController.currentAnim.hash;
 				if (animHash == 0)
 					return false;
 
-				byte mode = (byte)animController.mode;
-				float speed = animController.playSpeed;
-				float elapsedTime = animController.GetElapsedTime();
-
-				packet = new AnimSyncPacket
-				{
-					NetId = networkIdentity.NetId,
-					AnimHash = animHash,
-					Mode = mode,
-					Speed = speed,
-					ElapsedTime = elapsedTime
-				};
+				netId = networkIdentity.NetId;
+				mode = (byte)animController.mode;
+				speed = animController.playSpeed;
+				elapsedTime = animController.GetElapsedTime();
 
 				activityKey = BuildActivityKey(animHash, mode, speed);
 				return true;

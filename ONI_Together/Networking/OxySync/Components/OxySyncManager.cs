@@ -694,7 +694,7 @@ namespace ONI_Together.Networking.OxySync.Components
             // Reindex moving/relocated behaviours (such as landed rocket modules) BEFORE checking
             // subscriber presence or SyncVar deltas: a storage whose mass stopped changing before
             // landing would otherwise stay indexed in its departure asteroid's interest group.
-            if (behaviour.InterestGroup != -1 && !IsFixedInterestGroupType(behaviour.UnderlyingType))
+            if (behaviour.InterestGroup != -1 && !IsFixedInterestGroupType(behaviour.UnderlyingType) && !SkipStationaryReindex(behaviour))
             {
                 int currentWorld = behaviour.GetMyWorldId();
                 if (currentWorld >= 0 && behaviour.GameObject != null)
