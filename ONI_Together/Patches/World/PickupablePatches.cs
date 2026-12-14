@@ -187,7 +187,13 @@ namespace ONI_Together.Patches.World
         {
             private static long _skipCount;
 
-            public static void Postfix(Pickupable __instance)
+            // Pickupable.OnCleanUp calls storage.Remove first, so the holder is read before it runs.
+            public static void Prefix(Pickupable __instance, out Storage __state)
+            {
+                __state = __instance != null ? __instance.storage : null;
+            }
+
+            public static void Postfix(Pickupable __instance, Storage __state)
             {
                 using var _ = Profiler.Scope();
                 try
@@ -218,7 +224,13 @@ namespace ONI_Together.Patches.World
                         return;
                     }
 
-                    if (!identity.AnnouncedToClients || identity.RemovalBroadcastSent)
+                    var holder = __state != null ? __state : __instance.storage;
+                    bool inStorage = holder != null && !holder.IsNullOrDestroyed();
+                    if (!Shared.Sync.RemovalBroadcastRules.ShouldBroadcastGroundRemoval(
+                            identity.AnnouncedToClients,
+                            identity.RemovalBroadcastSent,
+                            inStorage,
+                            holderIsEquipment: inStorage && holder.GetComponent<Equippable>() != null))
                         return;
 
                     identity.RemovalBroadcastSent = true;
