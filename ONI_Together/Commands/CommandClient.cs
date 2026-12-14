@@ -366,11 +366,17 @@ namespace ONI_Together.Commands
 			_links.Add(new Link { Handler = handler, Cell = cell, Header = header, Data = data, NetId = netId, HostState = hostState, Frame = Time.frameCount });
 		}
 
-		public static long LinkKindMismatches;
+		public static long LinkKindMismatches, LinkRefused;
+
+		private const int LinkTries = 10;
+		private const double LinkResyncSeconds = 10.0;
+		private static readonly Dictionary<int, double> _linkResyncAsked = new Dictionary<int, double>();
 
 		/// <summary>
 		/// Gives each local object of an applied entry the host object's NetId. Objects created this frame register
 		/// their own (deterministic) NetId when they spawn, so this waits a frame and retries a few times.
+		/// <see cref="CommandLinkRules"/> decides: the NetId only goes to the object the request identified, never onto
+		/// a NetId another live object holds, and onto a cell guess only when it is that object's own NetId.
 		/// </summary>
 		private static void ProcessLinks()
 		{
@@ -379,36 +385,98 @@ namespace ONI_Together.Commands
 				var link = _links[i];
 				if (link.Frame >= Time.frameCount)
 					continue;
-				var go = link.Handler.FindLocal(link.Cell, link.Header, link.Data);
-				var identity = go != null ? go.GetExistingNetIdentity() : null;
-				bool spawned = identity != null && identity.isSpawned && identity.NetId != 0;
-				if (!spawned)
+				bool done;
+				try
 				{
-					if (++link.Tries < 10)
-						continue;
+					done = ProcessLink(link);
+				}
+				catch (System.Exception ex)
+				{
+					// One bad link must not hold back the ones behind it every frame.
+					done = true;
 					LinkMisses++;
-					_links.RemoveAt(i--);
-					continue;
+					DebugConsole.LogWarning($"[Commands] Linking at {link.Cell} to host NetId {link.NetId} failed and was dropped: {ex.Message}");
 				}
-				// The host's NetId is of the kind it has in the cell (site or finished building); giving it to the other
-				// kind here misdirected the host's construction work and orphaned the real building (BuildLinkRules).
-				if (identity.NetId != link.NetId && !link.Handler.CanLink(go, link.HostState))
-				{
-					if (++link.Tries < 10)
-						continue;
-					LinkKindMismatches++;
-					DebugConsole.Log($"[Commands] Not linking {go.name} at {link.Cell} to host NetId {link.NetId}: the host has a different kind of object there");
+				if (done)
 					_links.RemoveAt(i--);
-					continue;
-				}
-				if (identity.NetId != link.NetId)
-				{
+			}
+		}
+
+		/// <summary>True when the link is settled (linked, already linked or given up).</summary>
+		private static bool ProcessLink(Link link)
+		{
+			var go = link.Handler.FindLocal(link.Cell, link.Header, link.Data, out var source);
+			var identity = go != null ? go.GetExistingNetIdentity() : null;
+			bool spawned = identity != null && identity.isSpawned && identity.NetId != 0;
+			if (!spawned)
+			{
+				if (++link.Tries < LinkTries)
+					return false;
+				LinkMisses++;
+				return true;
+			}
+
+			bool differs = identity.NetId != link.NetId;
+			// The host's NetId is of the kind it has in the cell (site or finished building); giving it to the other
+			// kind here misdirected the host's construction work and orphaned the real building (BuildLinkRules).
+			bool kindMatches = !differs || link.Handler.CanLink(go, link.HostState);
+			bool heldByOther = differs && NetworkIdentityRegistry.TryGetOtherLiveHolder(link.NetId, identity, out _);
+			int ownNetId = differs && source == LinkTargetSource.CellGuess ? NetIdHelper.GetDeterministicBuildingId(go) : 0;
+			var decision = CommandLinkRules.Decide(source, identity.NetId, link.NetId, ownNetId, heldByOther, kindMatches);
+			switch (decision)
+			{
+				case LinkDecision.AlreadyLinked:
+					Linked++;
+					return true;
+				case LinkDecision.Link:
 					DebugConsole.Log($"[Commands] Linking {go.name} at {link.Cell}: NetId {identity.NetId} -> host {link.NetId}");
 					identity.OverrideNetId(link.NetId);
 					Relinked++;
-				}
-				Linked++;
-				_links.RemoveAt(i--);
+					Linked++;
+					return true;
+			}
+
+			// The right object may still spawn, or the other holder may be on its way out: look again for a few frames.
+			if (++link.Tries < LinkTries)
+				return false;
+			if (decision == LinkDecision.KindMismatch)
+			{
+				LinkKindMismatches++;
+				DebugConsole.Log($"[Commands] Not linking {go.name} at {link.Cell} to host NetId {link.NetId}: {CommandLinkRules.Describe(decision)}");
+				return true;
+			}
+			LinkRefused++;
+			DebugConsole.LogWarning($"[Commands] Not linking {go.name} (NetId {identity.NetId}, found by {source}) at {link.Cell} to host NetId {link.NetId}: {CommandLinkRules.Describe(decision)}");
+			RequestLinkResync(link.Cell);
+			return true;
+		}
+
+		/// <summary>
+		/// A refused link means this client and the host disagree about what is in the cell: ask the host for the
+		/// cell's chunk (the entity reconciler's own request, at most once per chunk in <see cref="LinkResyncSeconds"/>).
+		/// </summary>
+		private static void RequestLinkResync(int cell)
+		{
+			try
+			{
+				if (!MultiplayerSession.IsClient || !Grid.IsValidCell(cell) || Grid.WidthInCells <= 0)
+					return;
+				int chunk = Shared.Sync.EntityDigest.ChunkOf(cell, Grid.WidthInCells);
+				double now = MonotonicClock.Seconds;
+				if (_linkResyncAsked.TryGetValue(chunk, out double asked) && now - asked < LinkResyncSeconds)
+					return;
+				if (_linkResyncAsked.Count >= 256)
+					_linkResyncAsked.Clear();
+				_linkResyncAsked[chunk] = now;
+				PacketSender.SendToHost(new ONI_Together.Networking.Packets.World.EntityResyncRequestPacket
+				{
+					RequesterId = MultiplayerSession.LocalUserID,
+					Chunks = new List<int> { chunk },
+				});
+			}
+			catch (System.Exception ex)
+			{
+				DebugConsole.LogWarning($"[Commands] Asking the host to resync cell {cell} failed: {ex.Message}");
 			}
 		}
 
@@ -417,7 +485,7 @@ namespace ONI_Together.Commands
 			var sb = new StringBuilder();
 			sb.Append($"client enabled={Enabled} ").Append(_table.Describe(MonotonicClock.Seconds));
 			sb.Append($" batch={(_open != null ? _open.Batch.Count : 0)} closed={_closed.Count} converged={Converged} convergeSkipped={ConvergeSkipped} convergeFailed={ConvergeFailed}");
-			sb.Append($" replicated={Replicated} replicaSkipped={ReplicaSkipped} linked={Linked} relinked={Relinked} linkMisses={LinkMisses} linkKindMismatches={LinkKindMismatches} pendingLinks={_links.Count}");
+			sb.Append($" replicated={Replicated} replicaSkipped={ReplicaSkipped} linked={Linked} relinked={Relinked} linkMisses={LinkMisses} linkKindMismatches={LinkKindMismatches} linkRefused={LinkRefused} pendingLinks={_links.Count}");
 			if (_table.Rejections.Count > 0)
 			{
 				sb.Append(" | last rejections:");
@@ -475,6 +543,7 @@ namespace ONI_Together.Commands
 				["relinked"] = Relinked,
 				["linkMisses"] = LinkMisses,
 				["linkKindMismatches"] = LinkKindMismatches,
+				["linkRefused"] = LinkRefused,
 				["lastRejections"] = rejections,
 			};
 		}

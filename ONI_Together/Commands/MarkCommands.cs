@@ -345,11 +345,29 @@ namespace ONI_Together.Commands
 		}
 
 		/// <summary>The object by NetId, else whatever sits on its layer at the cell (with 4-neighbor fallback for bridges).</summary>
-		private static GameObject Find(int cell, byte[] data)
+		private static GameObject Find(int cell, byte[] data) => Find(cell, data, out _);
+
+		/// <summary>
+		/// The same with how it was found: by the request's NetId it is the object the player acted on; on the layer it
+		/// is whatever sits there now (the object may have been removed and another built since), a guess for linking.
+		/// </summary>
+		private static GameObject Find(int cell, byte[] data, out LinkTargetSource source)
 		{
+			source = LinkTargetSource.None;
 			ReadData(data, out int netId, out _, out int layer);
 			if (netId != 0 && NetworkIdentityRegistry.TryGetGameObject(netId, out var go) && go != null)
+			{
+				source = LinkTargetSource.Identified;
 				return go;
+			}
+			var guess = FindOnLayer(cell, layer);
+			if (guess != null)
+				source = LinkTargetSource.CellGuess;
+			return guess;
+		}
+
+		private static GameObject FindOnLayer(int cell, int layer)
+		{
 			if (!Grid.IsValidCell(cell) || layer < 0 || layer >= CellMasks.Layers)
 				return null;
 			var direct = Grid.Objects[cell, layer];
@@ -428,6 +446,8 @@ namespace ONI_Together.Commands
 		}
 
 		public override GameObject FindLocal(int cell, byte[] header, byte[] data) => Find(cell, data);
+
+		public override GameObject FindLocal(int cell, byte[] header, byte[] data, out LinkTargetSource source) => Find(cell, data, out source);
 
 		public override void Converge(int cell, byte[] header, byte[] data, byte[] state, byte[] extra, int netId)
 		{

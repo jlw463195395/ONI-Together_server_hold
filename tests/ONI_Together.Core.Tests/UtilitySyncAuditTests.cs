@@ -1,4 +1,5 @@
 using System;
+using Shared.Commands;
 using Shared.Sync;
 
 internal static class UtilitySyncAuditTests
@@ -13,6 +14,9 @@ internal static class UtilitySyncAuditTests
 		("poisoned tube-above-entrance Down edge detection", PoisonedTubeAboveEntranceRules),
 		("travel tube entrance charge delta gating", TubeEntranceChargeDeltaRules),
 		("conduit cancel-emptying suppresses cleanup and unmarked conduits", CancelConduitEmptyingRules),
+		("command link never re-keys a cell guess to a removed building's NetId (bug #6)", LinkRefusesUnprovenCellGuess),
+		("command link moves a NetId only onto the identified object", LinkIdentifiedObjectRules),
+		("command link has no target without an object or a host NetId", LinkNoTargetRules),
 	};
 
 	private static void UtilityPathCellValidityRules()
@@ -129,5 +133,87 @@ internal static class UtilitySyncAuditTests
 			throw new Exception("Active chore cancel outside cleanup must broadcast");
 		if (!UtilitySyncPolicy.ShouldCancelConduitEmptyingSync(false, 0.5f, false))
 			throw new Exception("In-progress empty cancel outside cleanup must broadcast");
+	}
+
+	private static void ExpectLink(LinkDecision expected, LinkDecision actual, string what)
+	{
+		if (expected != actual)
+			throw new Exception($"{what}: expected {expected}, got {actual}");
+	}
+
+	private static void LinkRefusesUnprovenCellGuess()
+	{
+		// 2026-12-15, Player_local_night.log L7816: the farm tile 870961076 at cell 405585 was removed, the cell
+		// fallback found WireComplete -724061842 (its own deterministic NetId) and it was re-keyed to the tile's NetId.
+		ExpectLink(LinkDecision.Unproven,
+			CommandLinkRules.Decide(LinkTargetSource.CellGuess, -724061842, 870961076, -724061842, false, true),
+			"wire in the cell of a removed farm tile");
+		// L17144 / L17484 / L17533: the same with the liquid pipes through three hydroponic tiles.
+		ExpectLink(LinkDecision.Unproven,
+			CommandLinkRules.Decide(LinkTargetSource.CellGuess, 1315044407, 280578795, 1315044407, false, true),
+			"liquid pipe 509477");
+		ExpectLink(LinkDecision.Unproven,
+			CommandLinkRules.Decide(LinkTargetSource.CellGuess, 1315044404, 280578792, 1315044404, false, true),
+			"liquid pipe 509478");
+		ExpectLink(LinkDecision.Unproven,
+			CommandLinkRules.Decide(LinkTargetSource.CellGuess, 1315044405, 280578793, 1315044405, false, true),
+			"liquid pipe 509479");
+		// A guess whose deterministic NetId differs from both its current one and the host's stays as it is.
+		ExpectLink(LinkDecision.Unproven,
+			CommandLinkRules.Decide(LinkTargetSource.CellGuess, 11, 22, 33, false, true),
+			"guess with a third NetId");
+		// The guess is provably the host's object when the host's NetId is its own deterministic one: that is the
+		// way back for an object re-keyed by mistake earlier.
+		ExpectLink(LinkDecision.Link,
+			CommandLinkRules.Decide(LinkTargetSource.CellGuess, 870961076, -724061842, -724061842, false, true),
+			"mis-keyed wire back to its own NetId");
+		// ... but never onto a NetId another live object holds.
+		ExpectLink(LinkDecision.HostIdTaken,
+			CommandLinkRules.Decide(LinkTargetSource.CellGuess, 870961076, -724061842, -724061842, true, true),
+			"own NetId held by another live object");
+		// A guess that already carries the host's NetId needs nothing.
+		ExpectLink(LinkDecision.AlreadyLinked,
+			CommandLinkRules.Decide(LinkTargetSource.CellGuess, 42, 42, 7, false, true),
+			"guess already linked");
+	}
+
+	private static void LinkIdentifiedObjectRules()
+	{
+		// The client's own site (its NetId) and the host's site under another NetId: link.
+		ExpectLink(LinkDecision.Link,
+			CommandLinkRules.Decide(LinkTargetSource.Identified, 5, 9, 0, false, true),
+			"identified object");
+		ExpectLink(LinkDecision.AlreadyLinked,
+			CommandLinkRules.Decide(LinkTargetSource.Identified, 9, 9, 0, false, true),
+			"identified object with the host's NetId");
+		// Already linked wins over every refusal: nothing is moved.
+		ExpectLink(LinkDecision.AlreadyLinked,
+			CommandLinkRules.Decide(LinkTargetSource.Identified, 9, 9, 0, true, false),
+			"already linked with stale flags");
+		// Site against finished building (BuildLinkRules) still refuses.
+		ExpectLink(LinkDecision.KindMismatch,
+			CommandLinkRules.Decide(LinkTargetSource.Identified, 5, 9, 0, false, false),
+			"other kind");
+		ExpectLink(LinkDecision.KindMismatch,
+			CommandLinkRules.Decide(LinkTargetSource.Identified, 5, 9, 0, true, false),
+			"other kind and taken");
+		// The host's NetId names another live object here: taking it would strip that object of its NetId.
+		ExpectLink(LinkDecision.HostIdTaken,
+			CommandLinkRules.Decide(LinkTargetSource.Identified, 5, 9, 0, true, true),
+			"host NetId held by another live object");
+		if (CommandLinkRules.Describe(LinkDecision.Unproven) == CommandLinkRules.Describe(LinkDecision.HostIdTaken))
+			throw new Exception("refusal reasons must read differently in the log");
+	}
+
+	private static void LinkNoTargetRules()
+	{
+		ExpectLink(LinkDecision.NoTarget,
+			CommandLinkRules.Decide(LinkTargetSource.None, 5, 9, 0, false, true), "no object");
+		ExpectLink(LinkDecision.NoTarget,
+			CommandLinkRules.Decide(LinkTargetSource.Identified, 5, 0, 0, false, true), "no host NetId");
+		ExpectLink(LinkDecision.NoTarget,
+			CommandLinkRules.Decide(LinkTargetSource.Identified, 0, 9, 0, false, true), "object without a NetId");
+		ExpectLink(LinkDecision.NoTarget,
+			CommandLinkRules.Decide(LinkTargetSource.CellGuess, 0, 9, 9, false, true), "guess without a NetId");
 	}
 }

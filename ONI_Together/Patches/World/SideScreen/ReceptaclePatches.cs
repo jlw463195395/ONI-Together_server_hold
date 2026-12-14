@@ -227,6 +227,27 @@ namespace ONI_Together.Patches.World.SideScreen
 		}
 	}
 
+	/// <summary>
+	/// <c>SingleEntityReceptacle.OnCleanUp</c> always calls <c>CancelActiveRequest()</c>. That is the teardown of a
+	/// building both sides remove on their own, not a player's cancel: sent as a setting it reached the host while the
+	/// host's deconstructed farm tile was still alive (SimCellOccupier.DestroySelf waits for the sim), and the answer
+	/// re-keyed the wire / pipe in the cell on the client (bug #6 of 2026-12-15). Counted, not a flag: a receptacle's
+	/// cleanup can destroy an occupant that is a receptacle itself.
+	/// </summary>
+	[HarmonyPatch(typeof(SingleEntityReceptacle), "OnCleanUp")]
+	public static class SingleEntityReceptacle_OnCleanUp_GuardPatch
+	{
+		internal static int Depth;
+
+		public static void Prefix() => Depth++;
+
+		public static void Finalizer()
+		{
+			if (Depth > 0)
+				Depth--;
+		}
+	}
+
 	[HarmonyPatch(typeof(SingleEntityReceptacle), nameof(SingleEntityReceptacle.CancelActiveRequest))]
 	public static class SingleEntityReceptacle_CancelActiveRequest_Patch
 	{
@@ -251,6 +272,8 @@ namespace ONI_Together.Patches.World.SideScreen
 			if (BuildingConfigPacket.IsApplyingPacket || ReceptacleOccupantPacket.IsApplying || CopySettingsToolPatch.IsClientCopyInProgress) return;
 			if (!MultiplayerSession.InActiveSession) return;
 			if (__instance.IsNullOrDestroyed()) return;
+			// The receptacle is being destroyed (OnCleanUp): nothing to cancel on the other side, which removes its own.
+			if (SingleEntityReceptacle_OnCleanUp_GuardPatch.Depth > 0) return;
 
 			var identity = __instance.gameObject.GetComponent<NetworkIdentity>();
 			if (!identity || identity.NetId == 0)

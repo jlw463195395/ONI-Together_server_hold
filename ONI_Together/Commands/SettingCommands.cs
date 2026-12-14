@@ -143,6 +143,12 @@ namespace ONI_Together.Commands
 				return linked;
 			if (packet.NetId != 0 && NetworkIdentityRegistry.TryGetGameObject(packet.NetId, out var go) && go != null)
 				return go;
+			return CellFallback(packet);
+		}
+
+		/// <summary>Whatever sits in the packet's cell, building layers first: a guess, not the object the packet named.</summary>
+		private static GameObject CellFallback(BuildingConfigPacket packet)
+		{
 			if (!Grid.IsValidCell(packet.Cell))
 				return null;
 			var layers = BuildingConfigPacket.CellFallbackLayers;
@@ -446,6 +452,34 @@ namespace ONI_Together.Commands
 		protected override CellResult Classify(byte[] predicted, byte[] host) => CellResult.Diverged;
 
 		public override GameObject FindLocal(int cell, byte[] header, byte[] data) => Resolve(Read(data));
+
+		/// <summary>
+		/// For linking: the request's own object, by the typed special lookup or by the NetId the request carries.
+		/// When that NetId names nothing here any more (the building was removed while the command was under way: a
+		/// deconstructed farm tile's OnCleanUp cancel, bug #6 of 2026-12-15) the cell fallback is only a guess and is
+		/// reported as one, so the wire or pipe in the cell is not given the removed building's NetId.
+		/// </summary>
+		public override GameObject FindLocal(int cell, byte[] header, byte[] data, out LinkTargetSource source)
+		{
+			source = LinkTargetSource.None;
+			var packet = Read(data);
+			var special = BuildingConfigPacket.ResolveSpecialTarget(packet);
+			if (special != null)
+			{
+				source = LinkTargetSource.Identified;
+				return special;
+			}
+			// Quiet lookup: a miss is expected here and must not count as a registry failure every frame of the retry.
+			if (packet.NetId != 0 && NetworkIdentityRegistry.TryGetOtherLiveHolder(packet.NetId, null, out var named) && named != null)
+			{
+				source = LinkTargetSource.Identified;
+				return named.gameObject;
+			}
+			var guess = CellFallback(packet);
+			if (guess != null)
+				source = LinkTargetSource.CellGuess;
+			return guess;
+		}
 
 		public override void Converge(int cell, byte[] header, byte[] data, byte[] state, byte[] extra, int netId)
 		{

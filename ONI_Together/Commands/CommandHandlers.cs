@@ -112,6 +112,19 @@ namespace ONI_Together.Commands
 		/// <summary>The client's object for this entry, to link to the host's NetId (null when the kind creates none).</summary>
 		public virtual UnityEngine.GameObject FindLocal(int cell, byte[] header, byte[] data) => null;
 
+		/// <summary>
+		/// The same for linking, with how the object was found (<see cref="CommandLinkRules"/>). The default suits the
+		/// kinds whose <see cref="FindLocal(int, byte[], byte[])"/> is a typed lookup (the entry's building on its layer,
+		/// a dig or mop marker); a kind that can fall back to "whatever is in the cell" must report
+		/// <see cref="LinkTargetSource.CellGuess"/> for it, or it re-keys unrelated objects (bug #6 of 2026-12-15).
+		/// </summary>
+		public virtual UnityEngine.GameObject FindLocal(int cell, byte[] header, byte[] data, out LinkTargetSource source)
+		{
+			var go = FindLocal(cell, header, data);
+			source = go != null ? LinkTargetSource.Identified : LinkTargetSource.None;
+			return go;
+		}
+
 		/// <summary>Whether <paramref name="local"/> is the same kind of object as the host's in <paramref name="hostState"/> (core blob).</summary>
 		public virtual bool CanLink(UnityEngine.GameObject local, byte[] hostState) => true;
 
