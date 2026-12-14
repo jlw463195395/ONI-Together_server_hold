@@ -180,7 +180,8 @@ namespace ONI_Together.Networking.Packets.World
                     && CanCreateOnClient
                     && ConsumedPrefabHash != 0
                     && ConsumedAmount > 0f
-                    && targetStorage.GetComponent<MinionIdentity>() == null)
+                    && targetStorage.GetComponent<MinionIdentity>() == null
+                    && targetStorage.GetComponent<SolidTransferArm>() == null)
                 {
                     var created = ONI_Together.Networking.Synchronization.StorageReconciler.CreateFromStorePacket(
                         targetStorage, NetId, ConsumedPrefabHash, IsElement, ConsumedAmount, Temperature, DiseaseIndex, DiseaseCount);
@@ -224,6 +225,12 @@ namespace ONI_Together.Networking.Packets.World
                     storage.Remove(pickupable.gameObject, do_disease_transfer: false);
                     if (pickupable.transform.parent == storage.transform)
                         pickupable.transform.SetParent(null);
+                    // Storage.Remove alone leaves pickupable.storage pointing at the old building Storage,
+                    // which caused PickupItemPacket (storage == null check) to skip destroying items taken onto
+                    // SolidConduit rails and left FallMonitor disabled so eggs floated permanently on the ceiling.
+                    pickupable.Trigger((int)GameHashes.OnStore, null);
+                    if (!isLivingEntity && pickupable.TryGetComponent<KAnimControllerBase>(out var removedAnim) && removedAnim != null)
+                        removedAnim.enabled = false;
                     BuildingMeterVisualSyncManager.RefreshStorageBackedMeters(storage.gameObject);
                 }
                 return;
@@ -267,18 +274,25 @@ namespace ONI_Together.Networking.Packets.World
             // locker's looked empty here). StorageReconciler corrects what the client's own merging does differently.
             if (storage.GetComponent<MinionIdentity>() == null)
             {
+                bool isTransientSweeper = storage.GetComponent<SolidTransferArm>() != null;
                 if (pickupable.storage == storage)
                 {
                     // Host merged another chunk into this already-stored item; mirror the updated mass/temp/germs
                     // and notify event-driven listeners (IrrigationMonitor / FertilizationMonitor).
                     if (ApplyPrimaryElementState(pickupable.gameObject, storage, triggerStorageChange: true))
                         BuildingMeterVisualSyncManager.RefreshStorageBackedMeters(storage.gameObject);
+                    if (isTransientSweeper && pickupable.TryGetComponent<KAnimControllerBase>(out var existingArmAnim) && existingArmAnim != null)
+                        existingArmAnim.enabled = false;
                     return;
                 }
+                if (!isTransientSweeper && pickupable.TryGetComponent<KAnimControllerBase>(out var destAnim) && destAnim != null && !destAnim.enabled)
+                    destAnim.enabled = true;
                 if (pickupable.storage != null)
                     pickupable.storage.Transfer(pickupable.gameObject, storage, block_events: false, hide_popups: true);
                 else
                     storage.Store(pickupable.gameObject, hide_popups: true, block_events: false, do_disease_transfer: DoDiseaseTransfer);
+                if (isTransientSweeper && pickupable.TryGetComponent<KAnimControllerBase>(out var armAnim) && armAnim != null)
+                    armAnim.enabled = false;
                 ApplyPrimaryElementState(pickupable.gameObject, storage, triggerStorageChange: true);
                 BuildingMeterVisualSyncManager.RefreshStorageBackedMeters(storage.gameObject);
                 return;

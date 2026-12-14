@@ -71,9 +71,13 @@ namespace ONI_Together.Patches.World
 				pe.Mass = mass;
 				if (temperature > 0f) pe.Temperature = temperature;
 			}
+			// Re-enable visual if previously hidden while in transit from a building storage / SolidTransferArm.
+			if (go.TryGetComponent<KAnimControllerBase>(out var kbac) && kbac != null && !kbac.enabled)
+				kbac.enabled = true;
 			int cell = Grid.PosToCell(position);
-			if (!Grid.IsValidCell(cell) || cell == Grid.PosToCell(go)) return;
-			go.transform.SetPosition(position);
+			if (!Grid.IsValidCell(cell)) return;
+			if (cell != Grid.PosToCell(go))
+				go.transform.SetPosition(position);
 			if (!GameComps.Fallers.Has(go)) GameComps.Fallers.Add(go, Vector2.zero);
 		}
 	}
