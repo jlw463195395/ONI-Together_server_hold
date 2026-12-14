@@ -419,9 +419,14 @@ namespace ONI_Together.Networking.OxySync.Components
                 }
                 else
                 {
-                    if (SpeedControlScreen.Instance.IsPaused)
+                    bool wasPaused = SpeedControlScreen.Instance.IsPaused;
+                    if (wasPaused)
                         SpeedControlScreen.Instance.TogglePause();
-                    SpeedControlScreen.Instance.SetSpeed((int)speedState);
+                    // The host re-sends the speed every FORCE_SYNC_INTERVAL even when it did not change. SetSpeed
+                    // calls KToggle.Select() on the speed button, which steals the keyboard from any text field the
+                    // player is typing in, so only call it when the speed really changes (or right after unpausing).
+                    if (wasPaused || SpeedControlScreen.Instance.GetSpeed() != (int)speedState)
+                        SpeedControlScreen.Instance.SetSpeed((int)speedState);
                 }
 
                 _currentState = speedState;
