@@ -192,7 +192,12 @@ namespace ONI_Together.Networking
 		//   PayloadSyncer (RailGunPayload/DebrisPayload), LanderDeploySyncer (Pioneer/Scout JettisonableCargoModule),
 		//   base-game SpacecraftSyncer/RocketSeatSyncer/StarmapSyncer, and global-interest rocket module/launchpad storages
 		//   (HEPFuelTank, ResourceHarvestModule, RoboPilotModule, BaseModularLaunchpadPortConfig).
-		public const int CurrentProtocolVersion = 30;
+		// 31 (2026-12-14): suits are host-authoritative (SuitTankSyncPacket appends TimeEquipped/PrefabHash/location/
+		//   facade, SuitLockerEquipPacket appends SuitNetId/SuitPrefabHash/Stored; worn equipment left out of the chunk
+		//   reconcile digests), and the desync fixes change behaviour peers must agree on (pending removals only cancelled
+		//   by DeferredDrops, same-kind build links, host keeps its NetId in the BuildingConfigPacket cell fallback,
+		//   shared-NetId buildings re-keyed at load). Old and new builds must not mix.
+		public const int CurrentProtocolVersion = 31;
 
 		private static int? _packetFingerprint;
 		private static string _modVersion;

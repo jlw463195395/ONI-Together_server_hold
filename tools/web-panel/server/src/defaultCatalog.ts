@@ -678,7 +678,7 @@ export function createBuiltinFallbackCatalog(): CatalogData {
     source: 'builtin_fallback',
     fetchedAt: new Date().toISOString(),
     gameVersion: 'U60-fallback',
-    protocolVersion: 30,
+    protocolVersion: 31,
     dlcs: DEFAULT_DLCS,
     clusters: DEFAULT_CLUSTERS,
     storyTraits: DEFAULT_STORY_TRAITS,
