@@ -176,6 +176,9 @@ namespace ONI_Together.Networking.Synchronization
 			if (go.GetComponent<MinionIdentity>() != null || go.GetComponent<SolidTransferArm>() != null || go.GetComponent<Equippable>() != null || go.GetComponent<LiquidPumpingStation>() != null) return false;
 			if (storage.storageID == ONI_Together.SharedUniverse.PodMailbox.OutboxStorageId || storage.storageID == ONI_Together.SharedUniverse.PodMailbox.TransitStorageId) return false;
 			if (go.TryGetComponent<Pickupable>(out var held) && held.storage != null) return false;
+			// A repair errand's material storage exists on the host only (clients run no chores): listed in a chunk's
+			// state, its unresolved holder made the client back the whole chunk off for 60 s (2026-12-15, 8 times).
+			if (IsHostOnlyHelper(go)) return false;
 			var identity = go.GetExistingNetIdentity();
 			if (identity == null || identity.NetId == 0 || !EntityReconciler.InReplicatedWorld(go)) return false;
 			// Rocket modules in flight sit off the grid (no chunk): their cargo bays and fuel/oxidizer tanks are mirrored
@@ -187,6 +190,14 @@ namespace ONI_Together.Networking.Synchronization
 			if (index < 0 || index >= StorageDigest.MaxStoragesPerHolder) return false;
 			holderNetId = identity.NetId;
 			return true;
+		}
+
+		private static readonly Tag RepairableStorageProxyTag = new Tag(Shared.Sync.HostOnlyHelperRules.RepairableStorageProxyId);
+
+		/// <summary>A storage holder only the host makes (see <see cref="Shared.Sync.HostOnlyHelperRules"/>).</summary>
+		internal static bool IsHostOnlyHelper(GameObject go)
+		{
+			return go != null && go.TryGetComponent<KPrefabID>(out var kpid) && kpid != null && kpid.PrefabTag == RepairableStorageProxyTag;
 		}
 
 		internal static bool CountsItem(GameObject go, out NetworkIdentity identity, out KPrefabID kpid, out PrimaryElement pe)

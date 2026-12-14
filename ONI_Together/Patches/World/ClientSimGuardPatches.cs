@@ -136,6 +136,41 @@ namespace ONI_Together.Patches.World
 			private static bool Prefix() => !IsClientInSession();
 		}
 
+		// --- Work that turns world or pipe contents into items: the host's duplicant works here too ---
+
+		// Mopping. A client starts the host duplicant's work on the Moppable (StandardWorker_WorkingState_Packet), so
+		// OnStartWork and Sim200ms ran MopTick here: SimMessages.ConsumeMass on the client's own cells, and the
+		// callback bottled whatever element the client had there. Its cells lag the host's (that night the host turned
+		// down 10 of the 84 cells of the client's mop drags as "no liquid to mop"), so it could bottle Water / Dirty
+		// Water where the host bottled Salt Water / Crude Oil - under the same NetId, because a chunk's NetId comes
+		// from its cell and not its element. The host's announcement then finds the NetId taken, and mass and
+		// temperature follow the host's by SyncVar. That is the shape of the 5 PrefabMismatch items of snapshot
+		// 2026-12-15 (same id, mass and temperature, other element; loose liquid on w4 floor cells a few cells from
+		// where the players were building at 17:24-17:37, with the client's five mop drags at 17:27-17:31). Which
+		// cells those drags covered is not in the logs, so this is the fitting explanation, not a proven one.
+		// Sweepy mops through MopCell as well.
+		[HarmonyPatch(typeof(Moppable), nameof(Moppable.MopCell))]
+		internal static class Moppable_MopCell_ClientPatch
+		{
+			private static bool Prefix() => !IsClientInSession();
+		}
+
+		// "Empty pipe" errand, the same pattern: after 4 s of work EmptyContents takes what this side's copy of the
+		// pipe holds and makes a bottle of it. The host's bottle is announced like any other item and the pipe's
+		// contents follow ConduitFlowSyncer; OnWorkTick resets the timer itself.
+		[HarmonyPatch(typeof(EmptyConduitWorkable), nameof(EmptyConduitWorkable.EmptyContents))]
+		internal static class EmptyConduitWorkable_EmptyContents_ClientPatch
+		{
+			private static bool Prefix() => !IsClientInSession();
+		}
+
+		// Same errand on a conveyor rail: RemovePickupable would take the mirrored item off the client's rail.
+		[HarmonyPatch(typeof(EmptySolidConduitWorkable), nameof(EmptySolidConduitWorkable.EmptyContents))]
+		internal static class EmptySolidConduitWorkable_EmptyContents_ClientPatch
+		{
+			private static bool Prefix() => !IsClientInSession();
+		}
+
 		// --- Direct grid emitters / consumers / offgassing ---
 
 		[HarmonyPatch(typeof(Sublimates), nameof(Sublimates.Sim200ms))]

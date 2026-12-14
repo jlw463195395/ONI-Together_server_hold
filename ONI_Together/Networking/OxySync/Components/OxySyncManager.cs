@@ -585,6 +585,10 @@ namespace ONI_Together.Networking.OxySync.Components
             var go = behaviour?.GameObject;
             if (go == null)
                 return false;
+            // A repair errand's material storage exists on the host only (clients run no chores): every SyncVar for it
+            // missed the client's registry (2026-12-15: SyncVarBatchPacket lookups for RepairableStorageProxy).
+            if (ONI_Together.Networking.Synchronization.StorageReconciler.IsHostOnlyHelper(go))
+                return true;
             if (!go.TryGetComponent<Pickupable>(out var pickupable))
                 return false;
             if (go.GetComponent<MinionIdentity>() != null

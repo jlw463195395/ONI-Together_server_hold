@@ -29,7 +29,7 @@ namespace ONI_Together.Patches.World
 			return idx > 0 && idx <= byte.MaxValue ? (byte)idx : (byte)0;
 		}
 
-		private static void BroadcastMergedItemState(Storage storage, GameObject itemGo, PrimaryElement pe, bool hidePopups)
+		internal static void BroadcastMergedItemState(Storage storage, GameObject itemGo, PrimaryElement pe, bool hidePopups)
 		{
 			if (storage == null || itemGo == null || pe == null || pe.Mass <= 0f) return;
 			if (storage.GetComponent<MinionIdentity>() != null) return;
@@ -238,12 +238,46 @@ namespace ONI_Together.Patches.World
 		}
 
 		[HarmonyPostfix]
-		private static void Postfix(Storage __instance, PrimaryElement __result)
+		private static void Postfix(Storage __instance, PrimaryElement __result, float mass)
 		{
 			// When AddLiquid/AddOre/AddGasChunk merges into an existing stored chunk (e.g. HydroponicFarm
 			// Ethanol refill), Storage.Store is NOT called; mark the chunk dirty so clients reconcile promptly.
-			if (MultiplayerSession.IsHostInSession && __instance != null && __result != null)
-				EntityReconciler.MarkChanged(Grid.PosToCell(__instance));
+			if (!MultiplayerSession.IsHostInSession || __instance == null || __result == null)
+				return;
+			EntityReconciler.MarkChanged(Grid.PosToCell(__instance));
+			try
+			{
+				PushSuitChunk(__instance, __result, mass);
+			}
+			catch (System.Exception ex)
+			{
+				DebugConsole.LogWarning($"[StorageLocalChunkPatch] suit chunk push: {ex.Message}");
+			}
+		}
+
+		/// <summary>
+		/// Host: suit storages are left out of StorageReconciler (Equippable holders) and SuitTankSyncPacket carries the
+		/// tank gas only, so the CO2 a suited duplicant breathes into the suit (OxygenBreather.Sim200ms, AddGasChunk
+		/// merging into the chunk every 0.02 kg) never reached clients: all 6 worn Atmo Suits showed 0.02 kg there
+		/// against 0.28-0.76 kg on the host (2026-12-15). Push the grown chunk as the mass update clients already apply.
+		/// </summary>
+		private static void PushSuitChunk(Storage storage, PrimaryElement chunk, float addedMass)
+		{
+			var holder = storage.gameObject;
+			if (holder == null || holder.GetComponent<Equippable>() == null)
+				return;
+			var chunkGo = chunk.gameObject;
+			if (chunkGo == null || chunkGo.IsNullOrDestroyed())
+				return;
+			bool isTankElement = false;
+			if (holder.TryGetComponent<SuitTank>(out var tank) && tank != null)
+			{
+				Tag tankTag = tank.elementTag.IsValid ? tank.elementTag : GameTags.Oxygen;
+				isTankElement = chunkGo.HasTag(tankTag);
+			}
+			if (!Shared.Sync.SuitStorageRules.ShouldPushMergedChunk(true, isTankElement, chunk.Mass, addedMass))
+				return;
+			StorageMirrorPatches.BroadcastMergedItemState(storage, chunkGo, chunk, hidePopups: true);
 		}
 	}
 }

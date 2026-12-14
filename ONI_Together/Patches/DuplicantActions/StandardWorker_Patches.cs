@@ -64,6 +64,10 @@ namespace ONI_Together.Patches.DuplicantActions
 				if (workableId == null || workableId.NetId == 0)
 					return;
 
+				// A repair errand's material storage is host only: no client can start work on it (2026-12-15 lookups).
+				if (ONI_Together.Networking.Synchronization.StorageReconciler.IsHostOnlyHelper(start_work_info.workable.gameObject))
+					return;
+
                 PacketSender.SendToAllClients(new StandardWorker_WorkingState_Packet(__instance, start_work_info.workable, true));
 			}
 
@@ -94,7 +98,9 @@ namespace ONI_Together.Patches.DuplicantActions
 				if (workable == null || workable.IsNullOrDestroyed())
 					return;
 
-				if (workable is not Edible && workable is not Pickupable)
+				// Not for the host-only repair material storage either: its start-work is not sent, so there is no bar to hide.
+				if (workable is not Edible && workable is not Pickupable
+					&& !ONI_Together.Networking.Synchronization.StorageReconciler.IsHostOnlyHelper(workable.gameObject))
 				{
 					var workableId = workable.GetExistingNetIdentity();
 					if (workableId != null && workableId.NetId != 0)
@@ -142,7 +148,9 @@ namespace ONI_Together.Patches.DuplicantActions
 				if (workable == null || workable.IsNullOrDestroyed())
 					return;
 
-				if (workable is not Edible && workable is not Pickupable)
+				// Not for the host-only repair material storage either: its start-work is not sent, so there is no bar to hide.
+				if (workable is not Edible && workable is not Pickupable
+					&& !ONI_Together.Networking.Synchronization.StorageReconciler.IsHostOnlyHelper(workable.gameObject))
 				{
 					var workableId = workable.GetExistingNetIdentity();
 					if (workableId != null && workableId.NetId != 0)

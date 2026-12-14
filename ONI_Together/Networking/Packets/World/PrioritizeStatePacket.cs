@@ -2,6 +2,7 @@ using ONI_Together.Networking.Packets.Architecture;
 using System.Collections.Generic;
 using System.IO;
 using Shared.Profiling;
+using Shared.Sync;
 
 namespace ONI_Together.Networking.Packets.World
 {
@@ -55,6 +56,7 @@ namespace ONI_Together.Networking.Packets.World
 			using var _ = Profiler.Scope();
 
 			// Both host and client need to apply priority changes
+			var resolved = new List<bool>(Priorities.Count);
 			try
 			{
 				IsApplying = true;
@@ -103,6 +105,7 @@ namespace ONI_Together.Networking.Packets.World
 						}
 					}
 
+					resolved.Add(prioritizable != null);
 					if (prioritizable != null)
 					{
 						var newSetting = new PrioritySetting((PriorityScreen.PriorityClass)p.PriorityClass, p.PriorityValue);
@@ -119,10 +122,16 @@ namespace ONI_Together.Networking.Packets.World
 				IsApplying = false;
 			}
 
-			// If host received from client, rebroadcast to all other clients
+			// If host received from client, rebroadcast to all other clients - but only what the host itself resolved.
+			// An entry the host cannot find (a client-local dig marker, an object already gone here) changed nothing
+			// on the authoritative side; relaying it only made every client miss the same NetId again.
 			if (MultiplayerSession.IsHost && Priorities.Count > 0)
 			{
-				PacketSender.SendToAllClients(this);
+				var relay = PriorityRelayPolicy.Resolved(Priorities, resolved);
+				if (relay.Count == Priorities.Count)
+					PacketSender.SendToAllClients(this);
+				else if (relay.Count > 0)
+					PacketSender.SendToAllClients(new PrioritizeStatePacket { Priorities = relay });
 			}
 		}
 	}
