@@ -73,6 +73,11 @@ namespace ONI_Together.Patches.World
 			if (go.TryGetComponent<NetworkIdentity>(out var identity) && identity.NetId != 0)
 			{
 				PacketSender.SendToAllClients(new GroundItemPickedUpPacket { NetId = identity.NetId });
+				// A maturing baby is a critter: its OnCleanUp would queue a second removal (CritterRemovedPacket) for the
+				// object this packet already removed, which every client then missed (2026-12-14 CritterRemovedPacket lookups).
+				// Only when this packet can remove it there (it resolves a Pickupable); otherwise the critter removal stays.
+				if (go.GetComponent<Pickupable>() != null)
+					identity.RemovalBroadcastSent = true;
 			}
 		}
 

@@ -175,6 +175,7 @@ namespace ONI_Together.Networking.Components
 			using var _ = Profiler.Scope();
 
 			if (NetId != 0
+				&& !RemovalBroadcastSent
 				&& MultiplayerSession.IsHostInSession
 				&& MultiplayerSession.SessionHasPlayers
 				&& !App.IsExiting
