@@ -96,3 +96,24 @@
 - 只影响 GameClock（时段、昼夜、周期事件）；模拟 dt、动画、插值时间轴（UTC/Stopwatch）不受影响。
 
 **验证（Core 模拟）**：3× 专服 + 2.05 s 主机卡顿：0 次阶跃，最大领先 ≤1.2 s（旧逻辑约 6 s 并回拨），4 s 内回到 <0.1 s；1× 监听主机 1 s 一个样本：预热后 0 次停钟；阶跃阈值、调速因子边界、双路重复样本各有测试。
+
+**验证**：8ka 门禁（HEAD 06d081e4）268/14/7 无新告警，561/561，AUDIT_ERRORS=0，协议 33；DLL SHA-256 `4572cc32…3c9e`，7,893,504 B。
+
+## M6 开工包与散落物（A-F9 协议 33 版、A-F12）
+
+**已完成**
+- `StandardWorker_WorkingState_Packet.OnDispatched`：工人带 `OxySyncEntityPositionHandler` 时，把开工/收工（NavType、朝向、StartWork/StopWork、MultitoolController 动画）克隆一份排进该实体的视觉延后队列：due = 到达时刻按"最快到达"映射回主机时间 + 播放延迟，并排在已排队事件之后；版本号与重试协程在真正执行时才取（保持新包取消旧重试的语义）。
+- `ScatterGlide`（新文件）：`ItemAnnouncements.ApplyToKnownItem` 发现格子不同时，≤3 格的校正用 150 ms smoothstep 滑过去（滑动期间移除本地重力，结束时恢复 Faller），>3 格或物体未激活仍直接 SetPosition；被拾取/销毁即取消。计数 `scatter glide / snap`。
+
+**关键决定**
+- 开工包没有主机时间戳（协议 33 不改线格式），只能用"到达时间 − 最快单程"近似；精确对齐需协议 34 给包加时间戳。
+
+## 需要协议 34 才能做的增强
+1. 开工/收工包（`StandardWorker_WorkingState_Packet`）带主机时间戳，按真实主机时刻排队（A-F9 精确版）。
+2. resync 回复（`TargetRpcReceiveFullState`）带主机时间戳，回复可直接按时间插入缓冲而不是重置（A-F7(c)）。
+3. （可选）停步样本加显式"静止"标记，客机无需靠"两样本位置相同"判断。
+
+## 未完成 / 下一步
+- 实机验收（188 / 本机均未碰）：同一存档 3×、改前（M1 构建）与改后各 20–30 min，看 `[MotionStats]`：`lw`/`fm`=0、`snap`=0、`over` 最大 ≤0.05 格、`skew` 均值 ≤10 ms、`under` ≤1%、`rew`=0、`|lead|` P95 ≤0.3 s。
+- 相机速度前瞻上报视口（`CursorManager`/`PlayerCursorPacket`，属 perf/net）。
+- RationalAi 其余 Monitor 是否写 transform：看实机 `lw`。

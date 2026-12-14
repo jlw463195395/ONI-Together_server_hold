@@ -86,8 +86,9 @@ namespace ONI_Together.Patches.World
 				kbac.enabled = true;
 			int cell = Grid.PosToCell(position);
 			if (!Grid.IsValidCell(cell)) return;
-			if (cell != Grid.PosToCell(go))
-				go.transform.SetPosition(position);
+			// perf/motion A-F12: a short correction glides (the faller comes back at its end) instead of a teleport.
+			if (cell != Grid.PosToCell(go) && ONI_Together.Networking.Synchronization.ScatterGlide.MoveTo(go, pickupable, position))
+				return;
 			if (!GameComps.Fallers.Has(go)) GameComps.Fallers.Add(go, Vector2.zero);
 		}
 	}
