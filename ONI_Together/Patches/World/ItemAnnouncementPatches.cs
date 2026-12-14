@@ -28,6 +28,9 @@ namespace ONI_Together.Patches.World
 			if (go == null || go.IsNullOrDestroyed()) return;
 			if (go.GetComponent<CreatureBrain>() != null || go.GetComponent<Health>() != null || go.GetComponent<MinionIdentity>() != null || go.GetComponent<RemoteWorker>() != null) return;
 			if (!go.TryGetComponent<KPrefabID>(out var kpid)) return;
+			// SuitLocker.EquipTo drops the suit out of the locker only to put it on the duplicant; announcing that
+			// drop made clients take it out of their locker before SuitLockerEquipPacket could equip it.
+			if (kpid.HasTag(GameTags.Equipped) || (SuitLockerEquipPacket.InHostCall > 0 && go.GetComponent<Equippable>() != null)) return;
 
 			var identity = go.AddOrGet<NetworkIdentity>();
 			if (identity.NetId == 0) identity.RegisterIdentity();
@@ -57,6 +60,9 @@ namespace ONI_Together.Patches.World
 		{
 			if (!go.TryGetComponent<Pickupable>(out var pickupable)) return;
 			if (go.GetComponent<CreatureBrain>() != null || go.GetComponent<Health>() != null || go.GetComponent<MinionIdentity>() != null || go.GetComponent<RemoteWorker>() != null) return;
+			// A suit a duplicant wears here is moved by the suit state (SuitStateApplier), not by item announcements:
+			// this used to re-enable its sprite and pull it to the host's position while it stayed equipped.
+			if (go.HasTag(GameTags.Equipped)) return;
 			// Clients keep stored items now (StorageItemPacket); the host announces only loose ones, so this one was
 			// dropped there (deconstruction, emptying, a fabricator's output).
 			if (pickupable.storage != null)

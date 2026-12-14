@@ -13,19 +13,23 @@ namespace ONI_Together.Patches.World.SideScreen
 	/// </summary>
 
 	// A dupe takes its suit from a locker or returns it through the checkpoint reactables, which only
-	// run on the host. Tell the clients, who replay the call; nothing inside it is sent on its own.
+	// run on the host. Tell the clients which suit moved; nothing inside the call is sent on its own
+	// (Storage.Drop's world announcement included), and the suit's whole state follows right after.
 	[HarmonyPatch(typeof(SuitLocker), nameof(SuitLocker.EquipTo))]
 	public static class SuitLocker_EquipTo_Patch
 	{
-		public static void Prefix(SuitLocker __instance, out bool __state)
+		public static void Prefix(SuitLocker __instance, out GameObject __state)
 		{
-			__state = __instance.GetStoredOutfit() != null;
+			var outfit = __instance.GetStoredOutfit();
+			__state = outfit != null ? outfit.gameObject : null;
 			SuitLockerEquipPacket.BeginHostCall();
 		}
 
-		public static void Postfix(SuitLocker __instance, Equipment equipment, bool __state)
+		public static void Postfix(SuitLocker __instance, Equipment equipment, GameObject __state)
 		{
-			if (__state) SuitLockerEquipPacket.Send(__instance, equipment, true);
+			if (__state == null || !MultiplayerSession.IsHostInSession) return;
+			SuitLockerEquipPacket.Send(__instance, equipment, true, __state);
+			SuitTankSyncManager.PushNow(__state);
 		}
 
 		public static void Finalizer() => SuitLockerEquipPacket.EndHostCall();
@@ -34,18 +38,34 @@ namespace ONI_Together.Patches.World.SideScreen
 	[HarmonyPatch(typeof(SuitLocker), nameof(SuitLocker.UnequipFrom))]
 	public static class SuitLocker_UnequipFrom_Patch
 	{
-		public static void Prefix(Equipment equipment, out bool __state)
+		public static void Prefix(Equipment equipment, out GameObject __state)
 		{
-			__state = equipment != null && equipment.GetAssignable(Db.Get().AssignableSlots.Suit) != null;
+			var suit = equipment != null ? equipment.GetAssignable(Db.Get().AssignableSlots.Suit) : null;
+			__state = suit != null ? suit.gameObject : null;
 			SuitLockerEquipPacket.BeginHostCall();
 		}
 
-		public static void Postfix(SuitLocker __instance, Equipment equipment, bool __state)
+		public static void Postfix(SuitLocker __instance, Equipment equipment, GameObject __state)
 		{
-			if (__state) SuitLockerEquipPacket.Send(__instance, equipment, false);
+			if (__state == null || !MultiplayerSession.IsHostInSession) return;
+			SuitLockerEquipPacket.Send(__instance, equipment, false, __state);
+			// A worn-out suit is being destroyed (its cleanup packet removes it); a returned one is in the locker.
+			if (!__state.IsNullOrDestroyed() && __state.TryGetComponent<Pickupable>(out var pickupable) && pickupable.storage != null)
+				SuitTankSyncManager.PushNow(__state);
 		}
 
 		public static void Finalizer() => SuitLockerEquipPacket.EndHostCall();
+	}
+
+	// Lockers are addressed by NetId (suit state, storage packets); give every one its deterministic id at spawn.
+	[HarmonyPatch(typeof(SuitLocker), "OnSpawn")]
+	public static class SuitLocker_OnSpawn_IdentityPatch
+	{
+		public static void Postfix(SuitLocker __instance)
+		{
+			if (__instance != null && !__instance.IsNullOrDestroyed())
+				__instance.gameObject.GetNetIdentity();
+		}
 	}
 
 	[HarmonyPatch(typeof(SuitLocker), nameof(SuitLocker.ConfigRequestSuit))]

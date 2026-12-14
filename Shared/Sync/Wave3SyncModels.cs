@@ -11,6 +11,8 @@ namespace Shared.Sync
 		JetFuel = 1 << 1,
 		LeadBattery = 1 << 2,
 		Durability = 1 << 3,
+		/// <summary>Protocol 31: the packet carries where the host keeps the suit (see <see cref="SuitLocation"/>).</summary>
+		Location = 1 << 4,
 	}
 
 	public struct SuitTankSnapshot
@@ -19,7 +21,11 @@ namespace Shared.Sync
 		public float OxygenMass;
 		public float JetFuel;
 		public float LeadBattery;
+		/// <summary>Protocol 31: the raw stored durability (Durability.durability), not GetDurability().</summary>
 		public float Durability;
+		public float TimeEquipped;
+		public SuitLocation Location;
+		public int FacadeHash;
 	}
 
 	public static class SuitTankDeltaPolicy
