@@ -199,7 +199,11 @@ namespace ONI_Together.Networking
 		//   shared-NetId buildings re-keyed at load). Old and new builds must not mix.
 		// 32 (2026-12-14): synchronized sync snapshot diagnostics (SyncSnapshotControlPacket / SyncSnapshotReplyPacket /
 		//   SyncSnapshotChunkPacket) — new packet types change the packet fingerprint.
-		public const int CurrentProtocolVersion = 32;
+		// 33 (2026-12-14): peers must agree on which building keeps a shared NetId when the registry is rebuilt from the
+		//   scene (NetIdCollisionRule), the host flags storages whose mass band changed for the next digest batch, the
+		//   client clock can be rewound to the host's, and the client no longer re-applies an unchanged game speed
+		//   (which stole the keyboard from text fields). Old and new builds must not mix.
+		public const int CurrentProtocolVersion = 33;
 
 		private static int? _packetFingerprint;
 		private static string _modVersion;

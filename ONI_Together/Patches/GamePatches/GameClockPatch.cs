@@ -23,6 +23,7 @@ namespace ONI_Together.Patches.GamePatches
 			_lastSentTime = __instance.GetTime();
 			_lastCycle = __instance.GetCycle();
 			GameServerHardSync.ResetCycleCounter();
+			ONI_Together.Networking.Synchronization.ClientClockSync.Reset();
 
 			// Attach OxySync time sync component directly to GameClock
 			if (!__instance.TryGetComponent<GameTimeSyncer>(out var gtsc))
@@ -39,12 +40,16 @@ namespace ONI_Together.Patches.GamePatches
             GameServerHardSync.ResetCycleCounter();
         }
 
-		// Allow clients to advance time smoothly locally; host sync will correct drift
+		// Clients advance time locally and the host's samples correct it (ClientClockSync). A client that is ahead
+		// owes the host some seconds: its clock stands still for them (SetTime's own AddTime is never held back).
 		[HarmonyPatch(nameof(GameClock.AddTime))]
 		[HarmonyPrefix]
-		public static bool AddTime_Prefix()
+		public static bool AddTime_Prefix(ref float dt)
 		{
-			return true;
+			if (allowAddTimeForSetTime || !MultiplayerSession.InActiveSession || MultiplayerSession.IsHost)
+				return true;
+			dt = ONI_Together.Networking.Synchronization.ClientClockSync.Spend(dt);
+			return dt > 0f;
 		}
 
 		// Host logic: send WorldCyclePacket every 1s and trigger HardSync at cycle start

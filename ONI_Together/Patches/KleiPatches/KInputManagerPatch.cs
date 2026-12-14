@@ -27,6 +27,8 @@ public static class KInputManagerPatch
 		if (!string.IsNullOrEmpty(Input.compositionString))
 			_lastImeCompositionFrame = Time.frameCount;
 
+		ONI_Together.Patches.KleiPatches.TextInputDiagnostics.Tick();
+
 		// Suppress ONI hotkey/controller processing while typing in chat or any focused text input.
 		if (UnityChatBoxUI.IsFocused() || ONI_Together.Misc.Utils.IsAnyTextInputFocused())
 		{

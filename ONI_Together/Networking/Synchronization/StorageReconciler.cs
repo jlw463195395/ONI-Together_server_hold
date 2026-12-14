@@ -204,6 +204,40 @@ namespace ONI_Together.Networking.Synchronization
 
 		// --- host ---
 
+		private static readonly StorageStepWatch<Storage> StepWatch = new StorageStepWatch<Storage>();
+		internal static long StepMarks;
+
+		/// <summary>
+		/// Host, before each digest batch: a storage whose items crossed a mass step since the last scan (consumed or
+		/// produced in place, which fires no Store/Remove) puts its chunk into the next batch (StorageStepWatch).
+		/// </summary>
+		internal static void HostWatchSteps(DigestSchedule schedule)
+		{
+			if (!Enabled || schedule == null) return;
+			using var _ = Shared.Profiling.Profiler.Scope();
+			int width = Grid.WidthInCells;
+			StepWatch.Begin();
+			double now = MonotonicClock.Seconds;
+			foreach (var storage in All)
+			{
+				if (storage == null || !Counts(storage, out int holder, out int index)) continue;
+				// Flow buffers refill and drain every tick; their chunk objects churn on clients anyway (open issue: the
+				// client's own pumps, vents and toilets), so they keep the walk's pace instead of marking every 20 s.
+				var go = storage.gameObject;
+				if (go.GetComponent<Pump>() != null || go.GetComponent<Vent>() != null || go.GetComponent<FlushToilet>() != null || go.GetComponent<Toilet>() != null) continue;
+				ulong signature = 0;
+				foreach (var item in storage.items)
+				{
+					if (!CountsItem(item, out var identity, out var kpid, out var pe)) continue;
+					signature ^= StorageDigest.Item(holder, index, identity.NetId, kpid.PrefabTag.GetHashCode(), pe.Mass);
+				}
+				if (!StepWatch.Observe(storage, signature, now)) continue;
+				schedule.MarkUrgent(EntityDigest.ChunkOf(Grid.PosToCell(storage), width));
+				StepMarks++;
+			}
+			StepWatch.End();
+		}
+
 		/// <summary>Host: the storage digest of the batch the entity digest just covered.</summary>
 		internal static void HostDigest(List<int> batch)
 		{
@@ -704,6 +738,7 @@ namespace ONI_Together.Networking.Synchronization
 			Reset();
 			All.Clear();
 			Dead.Clear();
+			StepWatch.Clear();
 		}
 	}
 }

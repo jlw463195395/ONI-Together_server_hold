@@ -167,7 +167,7 @@ export function loadOrCreatePanelConfig(explicitDataDir?: string): LoadedConfigR
       defaultMaxPlayers: typeof parsed.defaultMaxPlayers === 'number' ? parsed.defaultMaxPlayers : 8,
       lanAddress: parsed.lanAddress || detected.lanAddress,
       tailscaleAddress: parsed.tailscaleAddress || detected.tailscaleAddress,
-      protocolVersion: typeof parsed.protocolVersion === 'number' ? parsed.protocolVersion : 32,
+      protocolVersion: typeof parsed.protocolVersion === 'number' ? parsed.protocolVersion : 33,
       gcMode: parsed.gcMode || 'low-memory',
     };
 
@@ -201,7 +201,7 @@ export function loadOrCreatePanelConfig(explicitDataDir?: string): LoadedConfigR
       defaultMaxPlayers: 8,
       lanAddress: process.env.PANEL_LAN_ADDRESS || detected.lanAddress,
       tailscaleAddress: process.env.PANEL_TAILSCALE_ADDRESS || detected.tailscaleAddress,
-      protocolVersion: 32,
+      protocolVersion: 33,
       gcMode: 'low-memory',
     };
     writeFileAtomic(configPath, JSON.stringify(config, null, 2) + '\n', 0o600);

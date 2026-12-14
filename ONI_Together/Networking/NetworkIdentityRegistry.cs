@@ -189,19 +189,64 @@ namespace ONI_Together.Networking
 			_lookupFailCount = 0;
 
 			int collisions = 0;
+			var collided = new List<NetworkIdentity>();
 			// Sorted by instance id, so two live objects with one id resolve the same way
 			// on every rebuild (the older object, which registered first, wins).
 			foreach (var identity in UnityEngine.Object.FindObjectsByType<NetworkIdentity>(FindObjectsInactive.Include, FindObjectsSortMode.InstanceID))
 			{
 				if (identity == null || identity.NetId == 0) continue;
-				if (identities.ContainsKey(identity.NetId)) { collisions++; shadowed.Add(identity.NetId, identity); continue; }
+				if (identities.ContainsKey(identity.NetId)) { collisions++; shadowed.Add(identity.NetId, identity); collided.Add(identity); continue; }
 				identities[identity.NetId] = identity;
 			}
 
+			int healed = HealBuildingCollisions(collided);
 			if (collisions > 0)
-				DebugConsole.LogWarning($"[NetEntityRegistry] {collisions} objects share a NetId with another live object; the first one found keeps the id");
+				DebugConsole.LogWarning($"[NetEntityRegistry] {collisions} objects share a NetId with another live object; {healed} building(s) moved to their own deterministic NetId, the first one found keeps the id otherwise");
 
 			return identities.Count;
+		}
+
+		/// <summary>
+		/// Two buildings in one NetId (an old save, see NetIdCollisionRule): the instance order above differs between
+		/// machines (snapshot c366: the host kept GasConduit, the clients LiquidConduit), so the building that does not
+		/// own the id by its deterministic formula moves to its own one. The NetId is saved, so later saves (and the
+		/// clients that load them) carry the fix.
+		/// </summary>
+		private static int HealBuildingCollisions(List<NetworkIdentity> collided)
+		{
+			int healed = 0;
+			foreach (var other in collided)
+			{
+				try
+				{
+					if (other.IsNullOrDestroyed() || other.gameObject.IsNullOrDestroyed() || other.GetComponent<Building>() == null) continue;
+					int shared = other.NetId;
+					if (!identities.TryGetValue(shared, out var holder) || holder == null || ReferenceEquals(holder, other)
+						|| holder.IsNullOrDestroyed() || holder.GetComponent<Building>() == null) continue;
+					int holderOwn = NetIdHelper.GetDeterministicBuildingId(holder.gameObject);
+					int otherOwn = NetIdHelper.GetDeterministicBuildingId(other.gameObject);
+					switch (Shared.Sync.NetIdCollisionRule.Decide(shared, holderOwn, otherOwn, identities.ContainsKey))
+					{
+						case Shared.Sync.NetIdCollisionFix.MoveOther:
+							shadowed.Remove(shared, other);
+							DebugConsole.Log($"[NetEntityRegistry] {other.gameObject.name} shared NetId {shared} with {holder.gameObject.name}; moving it to its own {otherOwn}");
+							other.OverrideNetId(otherOwn);
+							healed++;
+							break;
+						case Shared.Sync.NetIdCollisionFix.MoveHolder:
+							DebugConsole.Log($"[NetEntityRegistry] {holder.gameObject.name} held NetId {shared} of {other.gameObject.name}; moving it to its own {holderOwn}");
+							// Leaving the slot promotes the shadowed owner into it (Unregister -> PromoteShadow).
+							holder.OverrideNetId(holderOwn);
+							healed++;
+							break;
+					}
+				}
+				catch (Exception ex)
+				{
+					DebugConsole.LogWarning($"[NetEntityRegistry] NetId collision heal failed: {ex.Message}");
+				}
+			}
+			return healed;
 		}
 
 

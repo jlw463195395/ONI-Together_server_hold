@@ -88,6 +88,24 @@ namespace ONI_Together.Patches.World.SideScreen
 		}
 	}
 
+    /// <summary>
+    /// Client, while applying the host's AssignmentPacket: the host already checked the assignment preconditions.
+    /// Assignable.Assign returns silently when CanAssignTo fails, and the client evaluates them on its own copy of the
+    /// duplicant (a triage cot asks for missing hit points or a disease, and effects/health are host-side): the host
+    /// gave MedicalCot@415484 to 操作 at 08:37:55, the client logged "Assigned ... to 操作" and kept 农民 (snapshot c366).
+    /// </summary>
+    [HarmonyPatch(typeof(Assignable), nameof(Assignable.CanAssignTo))]
+    public static class Assignable_CanAssignTo_HostAuthorityPatch
+    {
+        public static bool Prefix(ref bool __result)
+        {
+            if (!AssignmentPacket.IsApplying || MultiplayerSession.IsHost || !MultiplayerSession.InActiveSession)
+                return true;
+            __result = true;
+            return false;
+        }
+    }
+
     // Assignable.OnCleanUp unassigns the object it destroys. That is not a player's choice: on a
     // client it fires when the host's packets remove an item, and the host would then unassign
     // its own, living copy.

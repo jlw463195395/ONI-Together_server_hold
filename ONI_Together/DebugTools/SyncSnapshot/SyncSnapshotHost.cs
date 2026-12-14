@@ -189,6 +189,9 @@ namespace ONI_Together.DebugTools.SyncSnapshot
 						header["wasPaused"] = _wasPaused ? 1 : 0;
 						header["clients"] = string.Join(",", Model.Peers.Values.Select(p => p.Name + "#" + p.Id + (p.Failed != null ? "(" + p.Failed + ")" : "")));
 						_capture = new SyncSnapshotCapture(header, _rows, union);
+						// Which chunks each client receives (G records): the report counts what it holds elsewhere apart.
+						foreach (var p in Model.Peers.Values)
+							_capture.Views[p.Id.ToString(CultureInfo.InvariantCulture)] = ONI_Together.Networking.OxySync.InterestGroupManager.GetGroupsPlayerIsIn(p.Id);
 						Enter(SnapshotPhase.Capturing, now);
 						return;
 					}

@@ -108,6 +108,8 @@ namespace ONI_Together.DebugTools.SyncSnapshot
 						header["settleMs"] = Math.Round(_settleMs);
 						header["deferredDrops"] = DeferredDrops.Count;
 						header["detailRequested"] = _detail.Length;
+						header["clockSync"] = ClientClockSync.Describe();
+						header["sleepLocatorsRemoved"] = ONI_Together.Patches.Duplicant.SleepChore_Cancel_LocatorPatch.Destroyed;
 						_capture = new SyncSnapshotCapture(header, _rows, _detail);
 						_stage = Stage.Capturing;
 						return false;

@@ -17,6 +17,8 @@
     <Compile Include="../../Shared/Networking/TcpTransferPacer.cs" Link="Production/TcpTransferPacer.cs" />
     <Compile Include="../../Shared/Networking/SessionPlayerCounter.cs" Link="Production/SessionPlayerCounter.cs" />
     <Compile Include="../../Shared/Time/MonotonicClock.cs" Link="Production/MonotonicClock.cs" />
+    <Compile Include="../../Shared/Time/ClientClockCorrection.cs" Link="Production/ClientClockCorrection.cs" />
+    <Compile Include="../../Shared/Sync/NetIdCollisionRule.cs" Link="Production/NetIdCollisionRule.cs" />
     <Compile Include="../../ONI_Together/ServerMode/MoonoDedicatedBridge.cs" Link="Production/MoonoDedicatedBridge.cs" />
     <Compile Include="../../Shared/ServerMode/PauseHold.cs" Link="Production/PauseHold.cs" />
     <Compile Include="../../Shared/ServerMode/QuickCheckpointRules.cs" Link="Production/QuickCheckpointRules.cs" />
@@ -66,5 +68,6 @@
     <Compile Include="../../Shared/SharedUniverse/*.cs" LinkBase="Production/SharedUniverse" />
     <Compile Include="../../Shared/Commands/*.cs" LinkBase="Production/Commands" />
     <Compile Include="../../Shared/Rockets/*.cs" LinkBase="Production/Rockets" />
+    <Compile Include="../../Shared/UI/TextInputFocusRules.cs" Link="Production/TextInputFocusRules.cs" />
   </ItemGroup>
 </Project>

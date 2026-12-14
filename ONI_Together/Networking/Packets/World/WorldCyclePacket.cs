@@ -34,26 +34,10 @@ namespace ONI_Together.Networking.Packets.World
 			if (MultiplayerSession.IsHost)
 				return;
 
-			float hostTotalTime = Cycle * 600f + CycleTime;
-
 			if (GameClock.Instance != null)
 			{
-				float clientTime = GameClock.Instance.GetTime();
-				float diff = hostTotalTime - clientTime;
-
-				if (UnityEngine.Mathf.Abs(diff) > 1.0f || GameClock.Instance.GetCycle() != Cycle)
-				{
-					GameClockPatch.allowAddTimeForSetTime = true;
-					GameClock.Instance.SetTime(hostTotalTime);
-					GameClockPatch.allowAddTimeForSetTime = false;
-				}
-				else if (UnityEngine.Mathf.Abs(diff) > 0.05f)
-				{
-					float correctedTime = UnityEngine.Mathf.Lerp(clientTime, hostTotalTime, 0.5f);
-					GameClockPatch.allowAddTimeForSetTime = true;
-					GameClock.Instance.SetTime(correctedTime);
-					GameClockPatch.allowAddTimeForSetTime = false;
-				}
+				// Both directions (ONI's SetTime only moves forward; an ahead client used to stay ahead for good).
+				ONI_Together.Networking.Synchronization.ClientClockSync.ApplyHostTime(Cycle, CycleTime);
 			}
 			else
 			{

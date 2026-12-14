@@ -50,6 +50,26 @@ namespace Shared.Diagnostics
         public int SyncVarsHostOnly, SyncVarsClientOnly, MinionsHostOnly, MinionsClientOnly;
         public readonly Dictionary<string, int> SyncVarsHostOnlyByType = new Dictionary<string, int>(StringComparer.Ordinal);
 
+        /// <summary>What the client was subscribed to; differences outside it are counted apart (stale by design).</summary>
+        public SyncSnapshotView View = new SyncSnapshotView(null, -1, 0);
+
+        /// <summary>Client GameClock minus host GameClock in seconds (null when a header lacks the time).</summary>
+        public double? ClockLeadSeconds;
+
+        /// <summary>Visual state (anim, mode, meters) of objects in chunks the client is not subscribed to.</summary>
+        public int StatesOutOfView;
+        public readonly Dictionary<string, int> StatesOutOfViewByField = new Dictionary<string, int>(StringComparer.Ordinal);
+
+        /// <summary>SyncVars of chunk groups the client is not subscribed to.</summary>
+        public int SyncVarsOutOfView;
+        public readonly Dictionary<string, int> SyncVarsOutOfViewByType = new Dictionary<string, int>(StringComparer.Ordinal);
+
+        /// <summary>Storages that differ only inside the reconciliation's mass step (about 19 %), which it leaves alone.</summary>
+        public readonly List<SnapshotStorageDiff> StorageDrift = new List<SnapshotStorageDiff>();
+
+        /// <summary>Matched objects whose masses differ inside one mass step (a pile that grew by a little).</summary>
+        public int MassWithinStep => Entities.Entries.Count(SyncSnapshotDiff.IsMassWithinStep);
+
         private bool Counts(EntityDiffEntry e) => !e.InFlight && !e.Internal && !e.Helper && !e.Empty;
         public int MissingOnClient => Entities.Entries.Count(e => e.Kind == EntityDiffKind.HostOnly && Counts(e));
         public int ExtraOnClient => Entities.Entries.Count(e => e.Kind == EntityDiffKind.ClientOnly && Counts(e));
@@ -75,6 +95,8 @@ namespace Shared.Diagnostics
                 ClientName = client.Get("name", "client"),
                 Entities = EntityDiff.Compare(host.Entities, client.Entities),
                 Cells = CellDigestCompare.Compare(host.Cells, client.Cells, worst),
+                View = SyncSnapshotView.For(host, client),
+                ClockLeadSeconds = ClockLead(host, client),
             };
             CompareStates(r, host, client);
             CompareMinions(r, host, client);
@@ -82,6 +104,41 @@ namespace Shared.Diagnostics
             CompareSyncVars(r, host, client);
             CompareCellDetail(r, host, client);
             return r;
+        }
+
+        /// <summary>Client GameClock time minus the host's (both from the "time" header).</summary>
+        public static double? ClockLead(SyncSnapshotDump host, SyncSnapshotDump client)
+        {
+            if (!double.TryParse(host.Get("time"), NumberStyles.Float, CultureInfo.InvariantCulture, out var h)
+                || !double.TryParse(client.Get("time"), NumberStyles.Float, CultureInfo.InvariantCulture, out var c))
+                return null;
+            return c - h;
+        }
+
+        /// <summary>A matched object whose mass differs, but inside the coarse step the reconciliation compares.</summary>
+        public static bool IsMassWithinStep(EntityDiffEntry e) =>
+            e.Kind == EntityDiffKind.MassMismatch && e.Host != null && e.Client != null && StorageDigest.SameStep(e.Host.Mass, e.Client.Mass);
+
+        /// <summary>
+        /// State fields a client only keeps fresh for chunks it is subscribed to (anim resync requests, OxySync meters);
+        /// assignment, priority, enable buttons, doors and suits arrive by packets wherever the object is.
+        /// </summary>
+        public static bool IsViewportField(string field) =>
+            field == "anim" || field == "mode" || field.StartsWith("m.", StringComparison.Ordinal);
+
+        /// <summary>
+        /// A sub-animation ("m." field, "anim@position") playing the same anim at another point. Only meters ("meter*")
+        /// and transfer arms ("arm") encode a level or an angle in the position; for every other anim it is playback time,
+        /// which differs between machines (a dedicated server does not advance it at all: doors "closed@0" on the host,
+        /// "closed@2.97" on the client). These were about 90 % of the meter differences in snapshot c366.
+        /// </summary>
+        public static bool SamePlayback(string field, string? a, string? b)
+        {
+            if (a == null || b == null || !field.StartsWith("m.", StringComparison.Ordinal)) return false;
+            int ia = a.LastIndexOf('@'), ib = b.LastIndexOf('@');
+            if (ia <= 0 || ib <= 0 || ia != ib || string.CompareOrdinal(a, 0, b, 0, ia) != 0) return false;
+            string anim = a.Substring(0, ia);
+            return !anim.StartsWith("meter", StringComparison.Ordinal) && anim != "arm";
         }
 
         /// <summary>Equal, or both numbers within 0.01 absolute or 1 % relative.</summary>
@@ -117,7 +174,7 @@ namespace Shared.Diagnostics
             {
                 h.TryGetValue(key, out var hv);
                 c.TryGetValue(key, out var cv);
-                if (SameValue(hv ?? "", cv ?? "")) continue;
+                if (SameValue(hv ?? "", cv ?? "") || SamePlayback(key, hv, cv)) continue;
                 into.Add(new SnapshotFieldDiff { NetId = netId, Prefab = prefab, Field = prefix + key, Host = hv ?? "(none)", Client = cv ?? "(none)" });
             }
         }
@@ -131,13 +188,24 @@ namespace Shared.Diagnostics
             var hs = Unique(host.States, s => s.NetId);
             var cs = Unique(client.States, s => s.NetId);
             var empty = new SortedDictionary<string, string>(StringComparer.Ordinal);
+            var found = new List<SnapshotFieldDiff>();
             foreach (int id in hs.Keys.Union(cs.Keys).OrderBy(k => k))
             {
                 if (!he.TryGetValue(id, out var h) || !ce.TryGetValue(id, out var c) || h.Prefab != c.Prefab) continue;
                 hs.TryGetValue(id, out var hState);
                 cs.TryGetValue(id, out var cState);
                 r.StatesCompared++;
-                CompareFields(r.States, id, h.Prefab, hState?.Fields ?? empty, cState?.Fields ?? empty);
+                found.Clear();
+                CompareFields(found, id, h.Prefab, hState?.Fields ?? empty, cState?.Fields ?? empty);
+                bool inView = r.View.CoversCell(h.World, h.Cell);
+                foreach (var d in found)
+                {
+                    if (inView || !IsViewportField(d.Field)) { r.States.Add(d); continue; }
+                    r.StatesOutOfView++;
+                    string key = d.Field.StartsWith("m.", StringComparison.Ordinal) ? "meters" : d.Field;
+                    r.StatesOutOfViewByField.TryGetValue(key, out int n);
+                    r.StatesOutOfViewByField[key] = n + 1;
+                }
             }
         }
 
@@ -176,6 +244,14 @@ namespace Shared.Diagnostics
             return totals;
         }
 
+        /// <summary>The totals without prefabs that hold no mass (the dump rounds to grams).</summary>
+        public static SortedDictionary<string, double> WithoutEmpty(SortedDictionary<string, double> totals)
+        {
+            foreach (var key in totals.Where(t => t.Value <= 0).Select(t => t.Key).ToList())
+                totals.Remove(key);
+            return totals;
+        }
+
         private static string Describe(SortedDictionary<string, double> totals) =>
             totals.Count == 0 ? "(empty)" : string.Join(" ", totals.Select(t => t.Key + "=" + t.Value.ToString("0.###", CultureInfo.InvariantCulture)));
 
@@ -194,10 +270,20 @@ namespace Shared.Diagnostics
                     continue;
                 }
                 r.StoragesCompared++;
-                var ht = ItemTotals(h.Items);
-                var ct = ItemTotals(c.Items);
-                bool differs = !ht.Keys.SequenceEqual(ct.Keys) || ht.Any(t => EntityDiff.MassDiffers((float)t.Value, (float)ct[t.Key]));
-                if (differs) r.Storages.Add(new SnapshotStorageDiff { Key = key, HolderPrefab = h.HolderPrefab, Cell = h.Cell, World = h.World, Kind = "content", Host = Describe(ht), Client = Describe(ct) });
+                // Empty chunks a building keeps for reuse (KeepZeroMassObject) are not reconciled: a host "DirtyWater=0"
+                // the client never had is no difference (WashSink, pumps, vents, toilets in snapshot c366).
+                var ht = WithoutEmpty(ItemTotals(h.Items));
+                var ct = WithoutEmpty(ItemTotals(c.Items));
+                bool sameKeys = ht.Keys.SequenceEqual(ct.Keys);
+                bool differs = !sameKeys || ht.Any(t => EntityDiff.MassDiffers((float)t.Value, (float)ct[t.Key]));
+                if (!differs) continue;
+                var diff = new SnapshotStorageDiff { Key = key, HolderPrefab = h.HolderPrefab, Cell = h.Cell, World = h.World, Kind = "content", Host = Describe(ht), Client = Describe(ct) };
+                if (sameKeys && ht.All(t => StorageDigest.SameStep((float)t.Value, (float)ct[t.Key])))
+                {
+                    diff.Kind = "drift";
+                    r.StorageDrift.Add(diff);
+                }
+                else r.Storages.Add(diff);
             }
             foreach (var c in client.Storages)
                 if (!seen.Contains(c.Key) && c.Count > 0)
@@ -223,8 +309,16 @@ namespace Shared.Diagnostics
                     continue;
                 }
                 r.SyncVarsCompared++;
-                if (!SameValue(h.Value, c.Value))
-                    r.SyncVars.Add(new SnapshotFieldDiff { NetId = h.NetId, Prefab = h.Type, Field = h.Field + (h.Group != -1 ? " g" + h.Group.ToString(CultureInfo.InvariantCulture) : ""), Host = h.Value, Client = c.Value });
+                if (SameValue(h.Value, c.Value)) continue;
+                if (!r.View.Covers(h.Group))
+                {
+                    r.SyncVarsOutOfView++;
+                    string type = h.Type + "." + h.Field;
+                    r.SyncVarsOutOfViewByType.TryGetValue(type, out int n);
+                    r.SyncVarsOutOfViewByType[type] = n + 1;
+                    continue;
+                }
+                r.SyncVars.Add(new SnapshotFieldDiff { NetId = h.NetId, Prefab = h.Type, Field = h.Field + (h.Group != -1 ? " g" + h.Group.ToString(CultureInfo.InvariantCulture) : ""), Host = h.Value, Client = c.Value });
             }
             r.SyncVarsClientOnly = client.SyncVars.Count(c => !seen.Contains(c.Key));
         }
