@@ -138,4 +138,19 @@ namespace Shared.Sync
 			return found == PlantedDecorLookup.NotThereYet;
 		}
 	}
+
+	/// <summary>Which equippables the suit state sync (SuitTankSyncPacket) follows.</summary>
+	public static class ClothingSyncRules
+	{
+		/// <summary>
+		/// Suits (a tank or durability) are tracked on both sides. Clothing has neither: the host alone tracks it,
+		/// for its location (worn by a duplicant, stored, loose), so that putting it on reaches the clients.
+		/// </summary>
+		public static bool Tracks(bool hasSuitParts, bool isEquippable, bool isClient)
+		{
+			if (hasSuitParts)
+				return true;
+			return isEquippable && !isClient;
+		}
+	}
 }

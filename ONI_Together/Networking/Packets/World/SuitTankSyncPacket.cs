@@ -400,7 +400,10 @@ namespace ONI_Together.Networking.Packets.World
 			var jetTank = go.GetComponent<JetSuitTank>();
 			var leadTank = go.GetComponent<LeadSuitTank>();
 			var durability = go.GetComponent<Durability>();
-			if (suitTank == null && jetTank == null && leadTank == null && durability == null)
+			bool hasSuitParts = suitTank != null || jetTank != null || leadTank != null || durability != null;
+			// Clothing (vests, custom clothing) has no tank and no durability: only where it is gets replicated, and
+			// only the host tracks it, from its first equip or unequip on (PushAfterEquipChange -> PushNow).
+			if (!Shared.Sync.ClothingSyncRules.Tracks(hasSuitParts, go.GetComponent<Equippable>() != null, MultiplayerSession.IsClient))
 				return;
 
 			if (MultiplayerSession.IsClient)
@@ -785,8 +788,9 @@ namespace ONI_Together.Networking.Packets.World
 				var go = equippable.gameObject;
 				if (go == null || go.IsNullOrDestroyed())
 					return;
-				if (go.GetComponent<SuitTank>() == null && go.GetComponent<Durability>() == null)
-					return;
+				// Clothing too (no SuitTank, no Durability): nothing else tells clients a duplicant put it on. CJ's
+				// CustomClothing (2026-12-15) was worn on the host, never equipped on the client, and the client's loose
+				// copy was then removed by the chunk reconciliation because the host no longer had it in the world.
 				SuitTankSyncManager.PushNow(go);
 				// Non-locker unequip (checkpoint with no free locker, side-panel unequip) bypasses Storage.MakeWorldActive,
 				// so announce the loose suit directly to sync authoritative drop coordinates and mark the chunk dirty.

@@ -14,6 +14,7 @@ internal static class SyncSweepTests
 		("sweep: only a merged non-tank chunk in a suit is pushed", SuitMergedChunkPush),
 		("sweep: only the host flips the reef geyser phase", ReefGeyserPhaseRules),
 		("sweep: a planted decor plant is announced once it has spawned", PlantedDecorAnnounce),
+		("sweep: the host tracks clothing for its location, clients do not", ClothingTracking),
 	};
 
 	private static void Expect(bool condition, string what)
@@ -99,5 +100,14 @@ internal static class SyncSweepTests
 		Expect(!PlantedDecorRules.KeepWaiting(PlantedDecorLookup.Announced), "announced: done");
 		Expect(!PlantedDecorRules.KeepWaiting(PlantedDecorLookup.AnnouncedElsewhere), "a crop is Growing.OnSpawn's: done");
 		Expect(PlantedDecorRules.MaxWaitFrames >= 2 && PlantedDecorRules.MaxWaitFrames <= 30, "the wait is at least the spawn frame and stays short");
+	}
+
+	private static void ClothingTracking()
+	{
+		Expect(ClothingSyncRules.Tracks(hasSuitParts: true, isEquippable: true, isClient: false), "host tracks a suit");
+		Expect(ClothingSyncRules.Tracks(hasSuitParts: true, isEquippable: true, isClient: true), "a client tracks a suit (its resync request)");
+		Expect(ClothingSyncRules.Tracks(hasSuitParts: false, isEquippable: true, isClient: false), "host tracks clothing");
+		Expect(!ClothingSyncRules.Tracks(hasSuitParts: false, isEquippable: true, isClient: true), "a client does not ask about clothing");
+		Expect(!ClothingSyncRules.Tracks(hasSuitParts: false, isEquippable: false, isClient: false), "anything else is not tracked");
 	}
 }
