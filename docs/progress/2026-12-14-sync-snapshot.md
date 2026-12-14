@@ -120,4 +120,16 @@
 
 ## 五、门禁（8ka，`DOTNET_ROLL_FORWARD=Major`，工作区 `~/oni-build/wt-snap`，ModFolder `~/oni-build/mod-output-snap`）
 
-见提交说明与本节下方记录。
+代码提交 `6092d3dd`（本文档提交只改文档，不影响 DLL）：
+
+| 门禁 | 结果 |
+| :--- | :--- |
+| Release 编译 `ONI_Together.csproj` | 0 错误；去重后 265 条警告（与基线相同，新文件 0 警告） |
+| Core Tests | **493/493**（基线 474 + 本分支 19） |
+| Mono.Cecil 审计（`/tmp/oni-audit-desync` 的扩展版拷贝为 `/tmp/oni-audit-snap`，只改 DLL 路径与期望协议 30） | `AUDIT_ERRORS=0`：协议 30、1216/1216 HarmonyPatch、10405 个游戏成员引用 0 未解析 |
+| `tools/web-panel` `npm run typecheck && npm run build && npm test` | 全过，9/9（基线 8 + 1） |
+| `tools/snapshot-diff` 编译 | 通过 |
+| `ONI_Together.dll` | 7,791,616 bytes，SHA-256 `fc386e4ded30c1dff35b94a35adcccb111b6a8d6fabbd9bc3e12a9cee4b6a622` |
+
+合并预演：开发期间 `origin/liweijin` 已前进到 `c3803df0`（合入 `fix/suits` + `fix/desync`，协议 31）。在 8ka 上把本分支合进
+`c3803df0`：**无冲突**，Release 0 错误，Core Tests **514/514**。合并时协议号沿用/再升由编排方决定（本分支不改 `ProtocolCompatibility`）。
