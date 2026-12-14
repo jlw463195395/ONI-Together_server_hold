@@ -145,8 +145,10 @@ namespace ONI_Together.Patches.World
 		// Water where the host bottled Salt Water / Crude Oil - under the same NetId, because a chunk's NetId comes
 		// from its cell and not its element. The host's announcement then finds the NetId taken, and mass and
 		// temperature follow the host's by SyncVar. That is the shape of the 5 PrefabMismatch items of snapshot
-		// 2026-12-15 (same id, mass and temperature, other element; loose liquid on floor cells of the w4 area the
-		// players mopped from 17:27 on). Sweepy mops through MopCell as well.
+		// 2026-12-15 (same id, mass and temperature, other element; loose liquid on w4 floor cells a few cells from
+		// where the players were building at 17:24-17:37, with the client's five mop drags at 17:27-17:31). Which
+		// cells those drags covered is not in the logs, so this is the fitting explanation, not a proven one.
+		// Sweepy mops through MopCell as well.
 		[HarmonyPatch(typeof(Moppable), nameof(Moppable.MopCell))]
 		internal static class Moppable_MopCell_ClientPatch
 		{
