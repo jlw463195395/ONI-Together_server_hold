@@ -203,7 +203,12 @@ namespace ONI_Together.Networking
 		//   scene (NetIdCollisionRule), the host flags storages whose mass band changed for the next digest batch, the
 		//   client clock can be rewound to the host's, and the client no longer re-applies an unchanged game speed
 		//   (which stole the keyboard from text fields). Old and new builds must not mix.
-		public const int CurrentProtocolVersion = 33;
+		// 34 (2026-12-14): sync speed and bandwidth (perf/net + perf/motion): PlayAnimPacket.Mode bit 8 = clear the
+		//   queue first (zero-anim packets allowed) and Speed carries PlaySpeedMultiplier; StatusItemsSyncer blob v2
+		//   (ids + data descriptors, magic 0xB2) plus the new StatusTextRequestPacket; WorldUpdatePacket flag byte with a
+		//   compact layout (bit 7); SyncVars merged per tick into BulkSenderPacket; stop samples and sample-time
+		//   position stamps; client clock slews instead of rewinding. Old and new builds must not mix.
+		public const int CurrentProtocolVersion = 34;
 
 		private static int? _packetFingerprint;
 		private static string _modVersion;
