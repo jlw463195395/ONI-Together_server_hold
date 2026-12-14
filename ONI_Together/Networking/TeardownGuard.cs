@@ -8,30 +8,33 @@ using UnityEngine;
 namespace ONI_Together.Networking
 {
 	/// <summary>
-	/// The shared "is being destroyed" test for outgoing packets. <c>KMonoBehaviour.OnDestroy</c> is the only caller of
-	/// <c>OnCleanUp</c> (and of <c>OnForcedCleanUp</c> / <c>OnLoadLevel</c>), so the components whose OnDestroy is on the
-	/// call stack are exactly the objects in teardown. <see cref="PacketSender"/> asks <see cref="ShouldDrop"/> for every
-	/// packet it sends: a setting or an assignment about an object in teardown is not a player's choice
+	/// The shared "is being destroyed" test for outgoing packets. An object is torn down in two places:
+	/// <c>DeleteObject()</c> fires QueueDestroyObject at once (state machines stop, storages drop, workers are sent
+	/// away), and at the end of the frame <c>KMonoBehaviour.OnDestroy</c> runs <c>OnCleanUp</c> (it is its only caller,
+	/// as of <c>OnForcedCleanUp</c> / <c>OnLoadLevel</c>). Both are bracketed, so what is on the stack here are exactly
+	/// the objects in teardown. <see cref="PacketSender"/> asks <see cref="ShouldDrop"/> for every packet it sends: a
+	/// setting or an assignment about an object in teardown is not a player's choice
 	/// (<see cref="TeardownSendRules"/>), whichever patch produced it.
 	/// </summary>
 	internal static class TeardownGuard
 	{
 		private const int StackSize = 16;
-		private static readonly KMonoBehaviour[] _stack = new KMonoBehaviour[StackSize];
+		/// <summary>The component whose OnDestroy runs, or the GameObject whose DeleteObject runs.</summary>
+		private static readonly UnityEngine.Object[] _stack = new UnityEngine.Object[StackSize];
 		private static int _depth;
 		private static bool _failureLogged;
 
 		/// <summary>Packets dropped so far (in <see cref="ONI_Together.Commands.CommandClient.Describe"/>).</summary>
 		public static long Suppressed;
 
-		/// <summary>True while some component's OnDestroy runs.</summary>
+		/// <summary>True while some object's teardown runs.</summary>
 		public static bool Active => _depth > 0;
 
-		internal static void Enter(KMonoBehaviour behaviour)
+		internal static void Enter(UnityEngine.Object target)
 		{
 			int depth = _depth;
 			if (depth >= 0 && depth < StackSize)
-				_stack[depth] = behaviour;
+				_stack[depth] = target;
 			_depth = depth + 1;
 		}
 
@@ -48,7 +51,7 @@ namespace ONI_Together.Networking
 			_depth = depth;
 		}
 
-		/// <summary>The teardown of <paramref name="go"/> (one of its components' OnDestroy) is running right now.</summary>
+		/// <summary>The teardown of <paramref name="go"/> (its DeleteObject or one of its components' OnDestroy) is running right now.</summary>
 		public static bool IsTearingDown(GameObject go)
 		{
 			return _depth > 0 && !(go is null) && IsOnStack(go);
@@ -59,12 +62,16 @@ namespace ONI_Together.Networking
 			int count = _depth < StackSize ? _depth : StackSize;
 			for (int i = 0; i < count; i++)
 			{
-				var behaviour = _stack[i];
-				if (behaviour is null)
+				var entry = _stack[i];
+				if (entry is null)
+					continue;
+				if (ReferenceEquals(entry, go))
+					return true;
+				if (!(entry is Component component))
 					continue;
 				try
 				{
-					if (ReferenceEquals(behaviour.gameObject, go))
+					if (ReferenceEquals(component.gameObject, go))
 						return true;
 				}
 				catch (System.Exception)
@@ -168,6 +175,19 @@ namespace ONI_Together.Networking
 	internal static class KMonoBehaviour_OnDestroy_TeardownScopePatch
 	{
 		public static void Prefix(KMonoBehaviour __instance) => TeardownGuard.Enter(__instance);
+
+		public static void Finalizer() => TeardownGuard.Exit();
+	}
+
+	/// <summary>
+	/// The first half of a teardown: <c>DeleteObject</c> triggers QueueDestroyObject on the object before Unity destroys
+	/// it (StateMachineController stops its state machines, Storage drops its contents, Workable sends its worker
+	/// away, ...). What those handlers make the object say about itself is as little a player's choice as OnCleanUp's.
+	/// </summary>
+	[HarmonyPatch(typeof(TracesExtesions), nameof(TracesExtesions.DeleteObject), new[] { typeof(GameObject) })]
+	internal static class TracesExtesions_DeleteObject_TeardownScopePatch
+	{
+		public static void Prefix(GameObject go) => TeardownGuard.Enter(go);
 
 		public static void Finalizer() => TeardownGuard.Exit();
 	}
