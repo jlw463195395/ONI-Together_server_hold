@@ -561,6 +561,13 @@ namespace ONI_Together.Networking.OxySync.Components
             // and never spawn unannounced internal splits; skip SyncVar spam for both.
             if (pickupable.storage != null && pickupable.storage.GetComponent<MinionIdentity>() != null)
                 return true;
+            // Status items of stored items (a pump's gas chunk, a purifier's water) show nowhere on clients, and those
+            // chunks are recreated and merged every tick, so their SyncVars mostly missed (2026-12-14 SyncVarPacket lookups).
+            if (Shared.Sync.StoredItemSyncRules.SuppressStatusSync(
+                    behaviour is NativeSyncBehaviour native && native.Native is StatusItemsSyncer,
+                    pickupable.storage != null,
+                    isLivingCritter: false))
+                return true;
             if (go.TryGetComponent<NetworkIdentity>(out var identity) && !identity.AnnouncedToClients)
                 return true;
             return false;
