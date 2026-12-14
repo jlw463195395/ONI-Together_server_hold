@@ -124,6 +124,10 @@ public class SpawnPrefabPacket : IPacket
         ProcessingIncoming = true;
         try
         {
+            // A removal queued before this (fresh) spawn belonged to an older object with the same deterministic
+            // NetId; only one that arrived while this spawn was parked in DeferredDrops is this object's.
+            bool removedWhileParked = DeferredDrops.ResolvePendingRemoval(NetId);
+
             // If already registered with this NetId on client, do not spawn a duplicate.
             // Check Exists() first so brand-new spawns do not record false Registry lookup failures.
             if (NetId != 0 && NetworkIdentityRegistry.Exists(NetId) && NetworkIdentityRegistry.TryGet(NetId, out var existing) && existing != null)
@@ -310,7 +314,7 @@ public class SpawnPrefabPacket : IPacket
                 // Race condition guard: ONLY for loose substance/ore ground resources, NEVER destroy living creatures / plants / minions / buildings!
                 if (HasElementData || go.GetComponent<ElementChunk>() != null || go.GetComponent<SubstanceChunk>() != null)
                 {
-                    if (GroundItemPickedUpPacket.TryConsumePending(NetId) || StorageItemPacket.TryConsumePending(NetId))
+                    if (removedWhileParked)
                     {
                         if (DebugConsole.VerboseEnabled)
                             DebugConsole.LogVerbose($"[SpawnPrefabPacket] Consumed pending pickup for resource NetId {NetId}");

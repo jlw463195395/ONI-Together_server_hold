@@ -28,6 +28,11 @@ namespace ONI_Together.Networking.Packets.World
 			return PendingPickupNetIds.Remove(netId);
 		}
 
+		public static bool HasPending(int netId) => PendingPickupNetIds.Contains(netId);
+
+		/// <summary>The queued removal belonged to an older object with this NetId; a newer spawn replaces it.</summary>
+		public static void SupersedePending(int netId) => PendingPickupNetIds.Supersede(netId);
+
 		public static void ClearPending()
 		{
 			using var _ = Profiler.Scope();
@@ -54,7 +59,8 @@ namespace ONI_Together.Networking.Packets.World
 		{
 			using var _ = Profiler.Scope();
 
-			if (!NetworkIdentityRegistry.TryGetComponent<Pickupable>(NetId, out var pickupable))
+			// Exists first: a removal of an item this client never had is counted by PendingRemovals, not as a registry failure.
+			if (!NetworkIdentityRegistry.Exists(NetId) || !NetworkIdentityRegistry.TryGetComponent<Pickupable>(NetId, out var pickupable))
 			{
 				PendingPickupNetIds.Add(NetId);
 				return;
@@ -86,7 +92,7 @@ namespace ONI_Together.Networking.Packets.World
 	{
 		private const float ExpirySeconds = 60f;
 		private const float SummaryInterval = 60f;
-		private static long _queued, _consumed, _expired;
+		private static long _queued, _consumed, _expired, _superseded;
 		private static int _window;
 		private static float _lastSummary;
 		private readonly string _name;
@@ -113,7 +119,7 @@ namespace ONI_Together.Networking.Packets.World
 				DebugConsole.LogWarning($"[{_name}] Pickupable NetId {netId} not yet registered; queued pending removal");
 			else if (now - _lastSummary > SummaryInterval)
 			{
-				DebugConsole.LogWarning($"[PendingPickup] {_window} removals of items this client never spawned since the last summary (total {_queued}, consumed by a late spawn {_consumed}, expired {_expired})");
+				DebugConsole.LogWarning($"[PendingPickup] {_window} removals of items this client never spawned since the last summary (total {_queued}, consumed by a late spawn {_consumed}, superseded by a newer object {_superseded}, expired {_expired})");
 				_window = 0;
 				_lastSummary = now;
 			}
@@ -124,6 +130,15 @@ namespace ONI_Together.Networking.Packets.World
 			if (!_ids.Remove(netId)) return false;
 			_consumed++;
 			return true;
+		}
+
+		public bool Contains(int netId) => _ids.ContainsKey(netId);
+
+		/// <summary>Drops the entry without counting it as consumed: it belonged to an older object with this NetId.</summary>
+		public void Supersede(int netId)
+		{
+			if (_ids.Remove(netId))
+				_superseded++;
 		}
 
 		public void Clear() => _ids.Clear();
@@ -141,6 +156,7 @@ namespace ONI_Together.Networking.Packets.World
 		{
 			["queued"] = _queued,
 			["consumedByLateSpawn"] = _consumed,
+			["supersededByNewerObject"] = _superseded,
 			["expired"] = _expired,
 		};
 	}

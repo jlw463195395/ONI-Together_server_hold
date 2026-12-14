@@ -36,6 +36,39 @@ namespace ONI_Together.Networking.Synchronization
 
 		internal static int Count => Queue.Count;
 
+		/// <summary>True while a spawn of <paramref name="netId"/> waits here (a removal queued meanwhile is that spawn's).</summary>
+		internal static bool IsParked(int netId)
+		{
+			if (netId == 0 || Queue.Count == 0) return false;
+			return Queue.Any(p => (p is SpawnPrefabPacket s && s.NetId == netId)
+				|| (p is WorldDamageSpawnResourcePacket d && d.NetId == netId));
+		}
+
+		/// <summary>
+		/// Client, before a spawn of <paramref name="netId"/> is applied: drops the removals of an older object with
+		/// that NetId and says whether the spawned object must be discarded (a removal that arrived while this very
+		/// spawn was parked). See <see cref="PendingRemovalRules"/>.
+		/// </summary>
+		internal static bool ResolvePendingRemoval(int netId)
+		{
+			if (netId == 0) return false;
+			bool pending = GroundItemPickedUpPacket.HasPending(netId) || StorageItemPacket.HasPending(netId);
+			var outcome = PendingRemovalRules.Decide(Replaying, pending, !Replaying && IsParked(netId));
+			switch (outcome)
+			{
+				case PendingRemovalRules.SpawnOutcome.DiscardRemoved:
+					GroundItemPickedUpPacket.TryConsumePending(netId);
+					StorageItemPacket.TryConsumePending(netId);
+					return true;
+				case PendingRemovalRules.SpawnOutcome.SupersedeAndSpawn:
+					GroundItemPickedUpPacket.SupersedePending(netId);
+					StorageItemPacket.SupersedePending(netId);
+					return false;
+				default:
+					return false;
+			}
+		}
+
 		/// <summary>Parks the packet when its cell is solid on this client; the caller then returns.</summary>
 		internal static bool DeferWhileSolid(IPacket packet, Vector3 position)
 		{

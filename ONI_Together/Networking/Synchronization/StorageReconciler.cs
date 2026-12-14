@@ -636,9 +636,10 @@ namespace ONI_Together.Networking.Synchronization
 		internal static GameObject CreateFromStorePacket(Storage storage, int netId, int prefabHash, bool isElement, float mass, float temperature, byte diseaseIdx, int diseaseCount)
 		{
 			if (storage == null || MultiplayerSession.IsHost) return null;
-			// If a removal already arrived for this NetId, do not resurrect a destroyed item into storage.
-			if (netId != 0 && GroundItemPickedUpPacket.TryConsumePending(netId))
-				return null;
+			// A removal queued before this store (same ordered channel) was for an older object with this deterministic
+			// NetId (the previous gas chunk of a pump, the previous pile in the cell); it used to keep the new one out.
+			if (netId != 0)
+				GroundItemPickedUpPacket.SupersedePending(netId);
 			var entry = new StorageChunkStatePacket.ItemEntry
 			{
 				NetId = netId,

@@ -46,6 +46,11 @@ namespace ONI_Together.Networking.Packets.World
             return PendingPickupNetIds.Remove(netId);
         }
 
+        public static bool HasPending(int netId) => PendingPickupNetIds.Contains(netId);
+
+        /// <summary>The queued store belonged to an older object with this NetId; a newer spawn replaces it.</summary>
+        public static void SupersedePending(int netId) => PendingPickupNetIds.Supersede(netId);
+
         public static void ClearPending()
         {
             using var _ = Profiler.Scope();

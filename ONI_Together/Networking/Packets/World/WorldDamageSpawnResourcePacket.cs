@@ -75,6 +75,7 @@ namespace ONI_Together.Networking.Packets.World
 
 			// Already here (the reconciler or another packet already created it): check BEFORE
 			// queueing in DeferredDrops so we never park an already-existing drop for 3s.
+			bool removedWhileParked = !MultiplayerSession.IsHost && ONI_Together.Networking.Synchronization.DeferredDrops.ResolvePendingRemoval(NetId);
 			if (!MultiplayerSession.IsHost && NetId != 0 && NetworkIdentityRegistry.Exists(NetId))
 				return;
 
@@ -101,7 +102,7 @@ namespace ONI_Together.Networking.Packets.World
 					DebugConsole.LogVerbose($"[WorldDamageSpawnResourcePacket] Synchronized Network ID {NetId}");
 
 				// First check GroundItemPickedUp, then PickupItem then StoreItem, TODO: Rope into 1 list
-				if (GroundItemPickedUpPacket.TryConsumePending(NetId) || StorageItemPacket.TryConsumePending(NetId))
+				if (removedWhileParked)
 				{
 					if (DebugConsole.VerboseEnabled)
 						DebugConsole.LogVerbose($"[WorldDamageSpawnResourcePacket] Consumed pending ground-item pickup for NetId {NetId}");
