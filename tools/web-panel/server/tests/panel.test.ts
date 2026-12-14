@@ -410,9 +410,7 @@ describe('Unit: sync snapshot list normalization', () => {
         {
           tag: 'live1',
           createdUtc: '2026-12-14T10:00:00Z',
-          summary: 'client=alice missingOnClient=2
-client=bob missingOnClient=0
-',
+          summary: 'client=alice missingOnClient=2\nclient=bob missingOnClient=0\n',
           status: {
             phase: 'Done',
             result: 'ok',

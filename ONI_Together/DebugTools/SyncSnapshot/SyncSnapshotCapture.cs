@@ -200,7 +200,7 @@ namespace ONI_Together.DebugTools.SyncSnapshot
 
 		private void WriteStorages()
 		{
-			foreach (var storage in Networking.Synchronization.StorageReconciler.AllStorages)
+			foreach (var storage in Networking.Synchronization.StorageReconciler.AllStorages.ToList())
 			{
 				try
 				{
@@ -235,7 +235,7 @@ namespace ONI_Together.DebugTools.SyncSnapshot
 
 		private void WriteMinions()
 		{
-			foreach (var mi in global::Components.LiveMinionIdentities.Items)
+			foreach (var mi in global::Components.LiveMinionIdentities.Items.ToList())
 			{
 				try
 				{
@@ -262,7 +262,7 @@ namespace ONI_Together.DebugTools.SyncSnapshot
 		{
 			var manager = OxySyncManager.Instance;
 			if (manager == null) return;
-			foreach (var behaviour in manager.AllBehaviours)
+			foreach (var behaviour in manager.AllBehaviours.ToList())
 			{
 				try
 				{

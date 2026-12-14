@@ -69,8 +69,7 @@ export function normalizeSnapshotList(raw: Record<string, unknown>): SnapshotLis
       phase: str(status, 'unknown', 'phase', 'Phase'),
       result: str(status, '', 'result', 'Result'),
       summary: str(rec, '', 'summary', 'Summary')
-        .split('
-')
+        .split(/\r?\n/)
         .map((l) => l.trim())
         .filter((l) => l.length > 0),
       clients: clientsRaw

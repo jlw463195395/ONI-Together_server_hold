@@ -118,7 +118,8 @@ namespace ONI_Together.DebugTools.SyncSnapshot
 				if (_cancel == null && now - Model.Started > MaxSessionSeconds) _cancel = "took longer than " + MaxSessionSeconds + " s";
 				if (_cancel != null)
 				{
-					foreach (var p in Active) Send(p, SyncSnapshotControlPacket.Cancel, note: _cancel);
+					if (MultiplayerSession.InActiveSession)
+						foreach (var p in Active) Send(p, SyncSnapshotControlPacket.Cancel, note: _cancel);
 					ReleasePause();
 					Result = "cancelled: " + _cancel;
 					DebugConsole.LogWarning($"[SyncSnapshot] '{Tag}' {Result}");
