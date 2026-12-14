@@ -84,8 +84,17 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 				if (logicSwitch != null)
 				{
 					bool targetState = packet.Value > 0.5f;
-					// Use Traverse to call SetState since it may be private/protected
+					// Switch.SetState does NOT call LogicSwitch.UpdateVisualization/UpdateLogicCircuit
+					// (those are only invoked by LogicSwitch.Toggle/OnSpawn/OnCopySettings).
+					// Always propagate visualization and LogicPorts signal, and clear any paused ToggleRequested.
 					logicSwitch.SetState(targetState);
+					if (logicSwitch.ToggleRequested)
+					{
+						logicSwitch.ToggleRequested = false;
+						logicSwitch.GetSelectable()?.SetStatusItem(Db.Get().StatusItemCategories.Main, null);
+					}
+					logicSwitch.UpdateVisualization();
+					logicSwitch.UpdateLogicCircuit();
 					//DebugConsole.Log($"[MiscBuildingHandler] Set LogicSwitch state={targetState} on {go.name}");
 					return true;
 				}

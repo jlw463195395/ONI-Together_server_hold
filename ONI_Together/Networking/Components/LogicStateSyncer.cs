@@ -648,6 +648,11 @@ namespace ONI_Together.Networking.Components
                 bool targetOn = packet.Value.Int != 0 || (packet.Value.Type == Variant.TypeCode.Float && packet.Value.Float > 0.5f);
                 if (sw.IsSwitchedOn != targetOn)
                     sw.SetState(targetOn);
+                if (sw is LogicSwitch logicSw)
+                {
+                    logicSw.UpdateVisualization();
+                    logicSw.UpdateLogicCircuit();
+                }
             }
 
             // LogicGate output values + circuit/animation propagation
