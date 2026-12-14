@@ -86,4 +86,33 @@ namespace Shared.Sync
 			return chunkMassAfter > addedMass + MergeEpsilon;
 		}
 	}
+
+	/// <summary>Reef geyser (BreathingGeyser) inhale/exhale phase: the host flips it, clients follow.</summary>
+	public static class BreathingGeyserPhaseRules
+	{
+		/// <summary>
+		/// Only the host may flip the phase (StopInhaling / StopExhaling). A client's storage merely follows the
+		/// host's through reconciliation, so its own "full" / "empty" moments came seconds late or early.
+		/// </summary>
+		public static bool AllowLocalFlip(bool isClient)
+		{
+			return !isClient;
+		}
+
+		public static float Encode(bool exhaling)
+		{
+			return exhaling ? 1f : 0f;
+		}
+
+		public static bool Decode(float value)
+		{
+			return value > 0.5f;
+		}
+
+		/// <summary>The host repeats the phase while exhaling; a clock that went backwards (new session) is due at once.</summary>
+		public static bool RefreshDue(float now, float dueAt, float interval)
+		{
+			return now >= dueAt || dueAt - now > interval;
+		}
+	}
 }

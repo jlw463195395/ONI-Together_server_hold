@@ -12,6 +12,7 @@ internal static class SyncSweepTests
 		("sweep: the repair material proxy is a host-only storage holder", RepairProxyIsHostOnly),
 		("sweep: stale fabricator needs are cleared only while not operational", StaleFabricatorNeeds),
 		("sweep: only a merged non-tank chunk in a suit is pushed", SuitMergedChunkPush),
+		("sweep: only the host flips the reef geyser phase", ReefGeyserPhaseRules),
 	};
 
 	private static void Expect(bool condition, string what)
@@ -78,5 +79,16 @@ internal static class SyncSweepTests
 		Expect(!SuitStorageRules.ShouldPushMergedChunk(true, false, float.NaN, 0.02f), "NaN mass is ignored");
 		Expect(!SuitStorageRules.ShouldPushMergedChunk(true, false, 1f, 0f), "a zero add is ignored");
 		Expect(!SuitStorageRules.ShouldPushMergedChunk(true, false, 1f, float.NaN), "a NaN add is ignored");
+	}
+
+	private static void ReefGeyserPhaseRules()
+	{
+		Expect(BreathingGeyserPhaseRules.AllowLocalFlip(isClient: false), "host (and single player) flips the phase itself");
+		Expect(!BreathingGeyserPhaseRules.AllowLocalFlip(isClient: true), "a client waits for the host");
+		Expect(BreathingGeyserPhaseRules.Decode(BreathingGeyserPhaseRules.Encode(true)), "exhaling survives the round trip");
+		Expect(!BreathingGeyserPhaseRules.Decode(BreathingGeyserPhaseRules.Encode(false)), "inhaling survives the round trip");
+		Expect(!BreathingGeyserPhaseRules.RefreshDue(now: 10f, dueAt: 25f, interval: 20f), "not due before the interval");
+		Expect(BreathingGeyserPhaseRules.RefreshDue(now: 25f, dueAt: 25f, interval: 20f), "due at the interval");
+		Expect(BreathingGeyserPhaseRules.RefreshDue(now: 1f, dueAt: 500f, interval: 20f), "a due time far ahead (clock restarted) is due at once");
 	}
 }

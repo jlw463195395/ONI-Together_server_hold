@@ -49,6 +49,7 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 			RegisterHandler(new AuthoritativeStateHandler());
 			RegisterHandler(new ONI_Together.SharedUniverse.PodMailConfigHandler());
 			RegisterHandler(new InteractionAndDlcHandler());
+			RegisterHandler(new ONI_Together.Patches.World.BreathingGeyserPhaseHandler());
 
 			DebugConsole.Log($"[BuildingConfigHandlerRegistry] Initialized with {_allHandlers.Count} handlers, {_handlersByHash.Count} hash mappings");
 		}
