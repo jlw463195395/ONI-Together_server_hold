@@ -18,6 +18,7 @@ internal static class UtilitySyncAuditTests
 		("command link moves a NetId only onto the identified object", LinkIdentifiedObjectRules),
 		("command link has no target without an object or a host NetId", LinkNoTargetRules),
 		("travel tube entrance joules stay on the host's side of the launch threshold", TubeEntranceJoulesRules),
+		("a setting sent from an object's own teardown is dropped, everything else goes out", TeardownSendRulesTests),
 	};
 
 	private static void UtilityPathCellValidityRules()
@@ -245,5 +246,36 @@ internal static class UtilitySyncAuditTests
 			throw new Exception("ratio above 1 must clamp");
 		if (UtilitySyncPolicy.TubeEntranceJoulesFor(0.5f, cap, 0f, false) != 20000f)
 			throw new Exception("no launch cost: plain ratio");
+	}
+
+	private static void TeardownSendRulesTests()
+	{
+		// Bug #6: the client deletes the deconstructed farm tile 870961076, SingleEntityReceptacle.OnCleanUp cancels
+		// its request and the patch sends that as a setting. Its teardown is running: dropped.
+		if (!TeardownSendRules.ShouldSuppress(true, 870961076, true, true, false))
+			throw new Exception("a setting about the object in teardown must be dropped");
+		// The same once NetworkIdentity has already unregistered (component order): the sender no longer knows it.
+		if (!TeardownSendRules.ShouldSuppress(true, 870961076, false, false, false))
+			throw new Exception("a setting about an object whose identity is gone must be dropped inside a teardown");
+		// Teardown of one object resets another that is queued for destruction too.
+		if (!TeardownSendRules.ShouldSuppress(true, 7, true, false, true))
+			throw new Exception("a setting about an object queued for destruction must be dropped inside a teardown");
+
+		// A dying duplicant frees its bed: the bed lives, the change must reach the other side.
+		if (TeardownSendRules.ShouldSuppress(true, 7, true, false, false))
+			throw new Exception("a change to a living object made by another object's teardown must go out");
+		// Outside any teardown nothing is dropped: not a player's setting, not the last action of a building
+		// that removes itself (queued for destruction), not a NetId this machine does not know.
+		if (TeardownSendRules.ShouldSuppress(false, 7, true, false, false))
+			throw new Exception("an ordinary setting must go out");
+		if (TeardownSendRules.ShouldSuppress(false, 7, true, false, true))
+			throw new Exception("the last action of an object queued for destruction must go out");
+		if (TeardownSendRules.ShouldSuppress(false, 7, true, true, true))
+			throw new Exception("nothing is dropped outside a teardown");
+		if (TeardownSendRules.ShouldSuppress(false, 7, false, false, false))
+			throw new Exception("an unknown NetId outside a teardown is sent as before");
+		// Addressed by cell only (uproot with NetId 0): the object cannot be told, sent as before.
+		if (TeardownSendRules.ShouldSuppress(true, 0, false, false, false))
+			throw new Exception("a cell-addressed packet must go out");
 	}
 }

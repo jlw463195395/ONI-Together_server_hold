@@ -485,7 +485,7 @@ namespace ONI_Together.Commands
 			var sb = new StringBuilder();
 			sb.Append($"client enabled={Enabled} ").Append(_table.Describe(MonotonicClock.Seconds));
 			sb.Append($" batch={(_open != null ? _open.Batch.Count : 0)} closed={_closed.Count} converged={Converged} convergeSkipped={ConvergeSkipped} convergeFailed={ConvergeFailed}");
-			sb.Append($" replicated={Replicated} replicaSkipped={ReplicaSkipped} linked={Linked} relinked={Relinked} linkMisses={LinkMisses} linkKindMismatches={LinkKindMismatches} linkRefused={LinkRefused} pendingLinks={_links.Count}");
+			sb.Append($" replicated={Replicated} replicaSkipped={ReplicaSkipped} linked={Linked} relinked={Relinked} linkMisses={LinkMisses} linkKindMismatches={LinkKindMismatches} linkRefused={LinkRefused} teardownDropped={TeardownGuard.Suppressed} pendingLinks={_links.Count}");
 			if (_table.Rejections.Count > 0)
 			{
 				sb.Append(" | last rejections:");
@@ -544,6 +544,7 @@ namespace ONI_Together.Commands
 				["linkMisses"] = LinkMisses,
 				["linkKindMismatches"] = LinkKindMismatches,
 				["linkRefused"] = LinkRefused,
+				["teardownDropped"] = TeardownGuard.Suppressed,
 				["lastRejections"] = rejections,
 			};
 		}

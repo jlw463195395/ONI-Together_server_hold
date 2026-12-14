@@ -294,6 +294,9 @@ namespace ONI_Together.Commands
 		{
 			if (go == null)
 				return;
+			// Called from the teardown of the object itself (an OnCleanUp that cancels its own order): not a player's action.
+			if (TeardownGuard.IsTearingDown(go))
+				return;
 			int cell = Grid.PosToCell(go);
 			var building = go.GetComponent<Building>();
 			var layer = building != null && building.Def != null ? building.Def.ObjectLayer : ObjectLayer.Building;

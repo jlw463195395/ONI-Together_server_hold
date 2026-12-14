@@ -467,6 +467,9 @@ namespace ONI_Together.Networking
 		public static void SendToHost(IPacket packet, PacketSendMode sendType = PacketSendMode.ReliableImmediate)
 		{
 			using var _ = Profiler.Scope();
+			// A setting or an assignment about an object that is being destroyed is no player action (TeardownGuard).
+			if (TeardownGuard.ShouldDrop(packet))
+				return;
 
 			if (!MultiplayerSession.HostUserID.IsValid())
 			{
@@ -503,6 +506,9 @@ namespace ONI_Together.Networking
 		public static void SendToAll(IPacket packet, ulong? exclude = null, PacketSendMode sendType = PacketSendMode.Reliable)
 		{
 			using var _ = Profiler.Scope();
+			// A setting or an assignment about an object that is being destroyed is no player action (TeardownGuard).
+			if (TeardownGuard.ShouldDrop(packet))
+				return;
 			byte[] cachedBytes = null;
 
 			if (MultiplayerSession.IsHost && ONI_Together.ServerMode.JoinReplayManager.HasActiveSessions)
@@ -535,6 +541,9 @@ namespace ONI_Together.Networking
         public static void SendToGroup(int groupId, IPacket packet, PacketSendMode sendType = PacketSendMode.Reliable)
         {
             using var _ = Profiler.Scope();
+            // A setting or an assignment about an object that is being destroyed is no player action (TeardownGuard).
+            if (TeardownGuard.ShouldDrop(packet))
+                return;
 
             if (!MultiplayerSession.IsHost)
             {
@@ -576,6 +585,9 @@ namespace ONI_Together.Networking
 		public static void SendToAllExcluding(IPacket packet, HashSet<ulong> excludedIds, PacketSendMode sendType = PacketSendMode.Reliable)
 		{
 			using var _ = Profiler.Scope();
+			// A setting or an assignment about an object that is being destroyed is no player action (TeardownGuard).
+			if (TeardownGuard.ShouldDrop(packet))
+				return;
 			byte[] cachedBytes = null;
 
 			if (MultiplayerSession.IsHost && ONI_Together.ServerMode.JoinReplayManager.HasActiveSessions)
@@ -615,6 +627,9 @@ namespace ONI_Together.Networking
 		public static void SendToAllOtherPeersFromHost(IPacket packet)
 		{
 			using var _ = Profiler.Scope();
+			// A setting or an assignment about an object that is being destroyed is no player action (TeardownGuard).
+			if (TeardownGuard.ShouldDrop(packet))
+				return;
 
 			if (!MultiplayerSession.InActiveSession)
 			{
@@ -657,6 +672,9 @@ namespace ONI_Together.Networking
 		public static void SendToAllOtherPeers(IPacket packet)
 		{
 			using var _ = Profiler.Scope();
+			// A setting or an assignment about an object that is being destroyed is no player action (TeardownGuard).
+			if (TeardownGuard.ShouldDrop(packet))
+				return;
 
 			if (!MultiplayerSession.InActiveSession)
 			{
