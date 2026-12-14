@@ -267,7 +267,7 @@ namespace Shared.Sync
     /// hydroponic farms 0.3-3.5 kg off on both clients. A changed storage's chunk is digested right away instead
     /// (<see cref="DigestSchedule.MarkUrgent"/>); the client then asks for it as for any mismatching chunk.
     /// </summary>
-    public sealed class StorageStepWatch<TKey>
+    public sealed class StorageStepWatch<TKey> where TKey : notnull
     {
         /// <summary>One storage marks its chunk at most this often; a change in between waits (it is not lost).</summary>
         public const double DefaultMinIntervalSeconds = 20.0;
