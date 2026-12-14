@@ -12,6 +12,10 @@ namespace ONI_Together.Networking
 	public static class NetworkIdentityRegistry
 	{
 		private static readonly Dictionary<int, NetworkIdentity> identities = new Dictionary<int, NetworkIdentity>();
+		// Live objects carrying a NetId another live object holds the slot for (a building replaced in place spawns
+		// its successor before the old one is destroyed); one takes the slot when the holder leaves.
+		private static readonly Shared.Sync.IdentityShadowTable<NetworkIdentity> shadowed = new Shared.Sync.IdentityShadowTable<NetworkIdentity>();
+		public static long ShadowPromotions;
 		private static readonly System.Random rng = new System.Random();
 
 		private static int _lookupFailCount = 0;
@@ -54,6 +58,7 @@ namespace ONI_Together.Networking
 			PlayAnimPacket.ForgetNetId(netId);
 			ONI_Together.Patches.World.SideScreen.Door_SetWorldState_Patch.ForgetNetId(netId);
 			Overlay.NetIdActivityTracker.Instance?.Forget(netId);
+			PromoteShadow(netId, null);
 		}
 
 		public static void Unregister(int netId, NetworkIdentity owner)
@@ -61,12 +66,31 @@ namespace ONI_Together.Networking
 			using var _ = Profiler.Scope();
 
 			if (identities.TryGetValue(netId, out var existing) && !ReferenceEquals(existing, owner))
+			{
+				shadowed.Remove(netId, owner);
 				return;
+			}
 
 			identities.Remove(netId);
 			PlayAnimPacket.ForgetNetId(netId);
 			ONI_Together.Patches.World.SideScreen.Door_SetWorldState_Patch.ForgetNetId(netId);
 			Overlay.NetIdActivityTracker.Instance?.Forget(netId);
+			PromoteShadow(netId, owner);
+		}
+
+		private static void PromoteShadow(int netId, NetworkIdentity leaving)
+		{
+			if (netId == 0)
+				return;
+			var next = shadowed.TakeLive(netId, candidate =>
+				!ReferenceEquals(candidate, leaving)
+				&& !candidate.IsNullOrDestroyed()
+				&& !candidate.gameObject.IsNullOrDestroyed()
+				&& candidate.NetId == netId);
+			if (next == null)
+				return;
+			identities[netId] = next;
+			ShadowPromotions++;
 		}
 
 
@@ -79,6 +103,10 @@ namespace ONI_Together.Networking
 				|| existing.gameObject.IsNullOrDestroyed())
 			{
 				identities[netId] = entity;
+			}
+			else if (!ReferenceEquals(existing, entity))
+			{
+				shadowed.Add(netId, entity);
 			}
 		}
 
@@ -117,6 +145,7 @@ namespace ONI_Together.Networking
 			using var _ = Profiler.Scope();
 
 			identities.Clear();
+			shadowed.Clear();
 			_lookupFailCount = 0;
 
 			int collisions = 0;
@@ -125,7 +154,7 @@ namespace ONI_Together.Networking
 			foreach (var identity in UnityEngine.Object.FindObjectsByType<NetworkIdentity>(FindObjectsInactive.Include, FindObjectsSortMode.InstanceID))
 			{
 				if (identity == null || identity.NetId == 0) continue;
-				if (identities.ContainsKey(identity.NetId)) { collisions++; continue; }
+				if (identities.ContainsKey(identity.NetId)) { collisions++; shadowed.Add(identity.NetId, identity); continue; }
 				identities[identity.NetId] = identity;
 			}
 
@@ -177,6 +206,12 @@ namespace ONI_Together.Networking
 			{
 				identities.Remove(netId);
 				entity = null;
+				PromoteShadow(netId, null);
+				if (found && identities.TryGetValue(netId, out var promoted))
+				{
+					entity = promoted;
+					return true;
+				}
 				return false;
 			}
 			
@@ -255,6 +290,7 @@ namespace ONI_Together.Networking
 			using var _ = Profiler.Scope();
 
 			identities.Clear();
+			shadowed.Clear();
 			_lookupFailCount = 0;
 			ResetFailureStats();
 			// TODO Rope into 1
