@@ -78,6 +78,13 @@ namespace Shared.Diagnostics
         public readonly List<SnapshotSyncVar> SyncVars = new List<SnapshotSyncVar>();
         public readonly List<CellDigestEntry> Cells = new List<CellDigestEntry>();
         public readonly List<SnapshotCellChunk> CellDetail = new List<SnapshotCellChunk>();
+
+        /// <summary>
+        /// Host only: the chunk interest groups each client is subscribed to (G records, keyed by the client's player id).
+        /// A client gets SyncVars, anims and positions of these chunks only; everything else it holds is as fresh as its
+        /// last visit (the host sends a full state when it subscribes again).
+        /// </summary>
+        public readonly SortedDictionary<string, SortedSet<int>> Views = new SortedDictionary<string, SortedSet<int>>(StringComparer.Ordinal);
         public int BadLines;
 
         public string Get(string key, string fallback = "") => Header.TryGetValue(key, out var v) ? v : fallback;
@@ -86,7 +93,8 @@ namespace Shared.Diagnostics
     /// <summary>
     /// Line-based text format of a sync snapshot (gzip-compressed on disk and on the wire). One record per line,
     /// tab-separated, the first column names the record: H header, E entity, T object state, S storage, M duplicant,
-    /// V SyncVar, C cell digest row of one chunk, X every cell of one chunk. Unknown records are skipped, so the
+    /// V SyncVar, C cell digest row of one chunk, X every cell of one chunk, G the interest groups a client is subscribed
+    /// to (host dump only). Unknown records are skipped, so the
     /// reader stays compatible when new records are added.
     /// </summary>
     public static class SyncSnapshotFormat
@@ -153,6 +161,20 @@ namespace Shared.Diagnostics
 
         public static void Cell(StringBuilder sb, CellDigestEntry e) => sb.Append("C\t").Append(e.Format()).Append('\n');
 
+        /// <summary>G record: one client's subscribed interest groups, comma-separated.</summary>
+        public static void View(StringBuilder sb, string playerId, IEnumerable<int> groups)
+        {
+            sb.Append("G\t").Append(Clean(playerId, 64)).Append('\t');
+            bool first = true;
+            foreach (int g in groups)
+            {
+                if (!first) sb.Append(',');
+                first = false;
+                sb.Append(g.ToString(Inv));
+            }
+            sb.Append('\n');
+        }
+
         public static void CellChunk(StringBuilder sb, SnapshotCellChunk c)
         {
             sb.Append("X\t").Append(c.World.ToString(Inv)).Append('\t').Append(c.ChunkX.ToString(Inv)).Append('\t').Append(c.ChunkY.ToString(Inv)).Append('\t');
@@ -188,6 +210,7 @@ namespace Shared.Diagnostics
             foreach (var v in d.SyncVars) SyncVar(sb, v);
             foreach (var c in d.Cells) Cell(sb, c);
             foreach (var x in d.CellDetail) CellChunk(sb, x);
+            foreach (var v in d.Views) View(sb, v.Key, v.Value);
         }
 
         public static SyncSnapshotDump Read(TextReader reader)
@@ -219,6 +242,7 @@ namespace Shared.Diagnostics
             target.SyncVars.AddRange(extra.SyncVars);
             target.Cells.AddRange(extra.Cells);
             target.CellDetail.AddRange(extra.CellDetail);
+            foreach (var v in extra.Views) if (!target.Views.ContainsKey(v.Key)) target.Views[v.Key] = v.Value;
             target.BadLines += extra.BadLines;
         }
 
@@ -286,6 +310,16 @@ namespace Shared.Diagnostics
                             }
                         }
                         d.CellDetail.Add(x);
+                        return true;
+                    }
+                    case "G":
+                    {
+                        if (c.Length < 2) return false;
+                        var groups = new SortedSet<int>();
+                        if (c.Length > 2)
+                            foreach (var part in c[2].Split(','))
+                                if (part.Length > 0) groups.Add(I(part));
+                        d.Views[c[1]] = groups;
                         return true;
                     }
                     default:

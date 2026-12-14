@@ -173,6 +173,13 @@ namespace ONI_Together.Networking.Packets.World
 
 		private static void AssignWithRefresh(Assignable assignable, IAssignableIdentity identity, AssignableSlotInstance slotInstance)
 		{
+			// Client: a building moving to another duplicant leaves the previous one first. Assign only fills the new
+			// owner's slot, so the old owner kept it ("own.Clinic" on two duplicants, snapshot c366). Equippables keep
+			// their own path (unassigning one unequips it).
+			if (!MultiplayerSession.IsHost && !(assignable is Equippable) && assignable.assignee != null
+				&& !ReferenceEquals(assignable.assignee, identity) && !(assignable.assignee is AssignmentGroup))
+				assignable.Unassign();
+
 			if (slotInstance == null)
 			{
 				assignable.Assign(identity);

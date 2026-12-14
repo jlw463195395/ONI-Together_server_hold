@@ -62,28 +62,11 @@ namespace ONI_Together.Networking.OxySync.Components
 
             _pendingTimeUpdate = false;
 
-            if (GameClock.Instance == null)
+            if (GameClock.Instance == null || isServer)
                 return;
 
-            float hostTotalTime = _cycle * 600f + _cycleTime;
-            float clientTime = GameClock.Instance.GetTime();
-            float diff = hostTotalTime - clientTime;
-
-            // If time is significantly off (> 1.0s) or cycle differs, snap time
-            if (UnityEngine.Mathf.Abs(diff) > 1.0f || GameClock.Instance.GetCycle() != _cycle)
-            {
-                GameClockPatch.allowAddTimeForSetTime = true;
-                GameClock.Instance.SetTime(hostTotalTime);
-                GameClockPatch.allowAddTimeForSetTime = false;
-            }
-            else if (UnityEngine.Mathf.Abs(diff) > 0.05f)
-            {
-                // Smoothly nudge clock towards host time without teleporting
-                float correctedTime = UnityEngine.Mathf.Lerp(clientTime, hostTotalTime, 0.5f);
-                GameClockPatch.allowAddTimeForSetTime = true;
-                GameClock.Instance.SetTime(correctedTime);
-                GameClockPatch.allowAddTimeForSetTime = false;
-            }
+            // Both directions: ONI's SetTime only moves forward, so a client that got ahead used to stay ahead.
+            ClientClockSync.ApplyHostTime(_cycle, _cycleTime);
         }
     }
 }

@@ -147,8 +147,12 @@ namespace Shared.Diagnostics
         /// <summary>In a storage. Since the storage reconciliation every storage is replicated; these are counted apart from the world.</summary>
         internal static bool IsInternal(EntityRecord r) => r.Kind == "stored";
 
-        /// <summary>An invisible chore helper (SleepLocator and the like, created by the chore monitors that also run on clients).</summary>
-        internal static bool IsHelper(EntityRecord r) => r.Kind == "other" && r.Prefab.EndsWith("Locator", System.StringComparison.Ordinal);
+        /// <summary>
+        /// An invisible chore helper: SleepLocator and the like (created by the chore monitors that also run on clients),
+        /// and the RepairableStorageProxy a repair chore holds its materials in (host only: clients run no chores).
+        /// </summary>
+        internal static bool IsHelper(EntityRecord r) => r.Kind == "other"
+            && (r.Prefab.EndsWith("Locator", System.StringComparison.Ordinal) || r.Prefab == "RepairableStorageProxy");
 
         /// <summary>A stored chunk with no mass left (the dump rounds to grams).</summary>
         internal static bool IsEmptyStored(EntityRecord r) => r.Kind == "stored" && r.Mass <= 0f;
