@@ -26,3 +26,19 @@
 **验证**：8ka 门禁 268/14/7 无新告警，548/548，AUDIT_ERRORS=0，协议 33。
 
 **踩过的坑**：增量构建会少报依赖项目的告警（第二次构建只剩 218/0），门禁改为每次清空 obj/bin。
+
+## M2 客机拦截 FallMonitor 抢写（A-F1）
+
+**已完成**
+- `FallMonitorClientGuard.Block = true`：客机上带 `OxySyncEntityPositionHandler` 的实体
+  - `FallMonitor.Instance.UpdateFalling` 前缀直接置 `isFalling=false`、`isEntombed=false` 并跳过原判定；
+  - 兜底拦截 `MoveToCell`、`TryEntombedEscape`、`TeleportInWorld`、`LandFloor`、`MountLadder`、`MountPole`、`Swim`、`Recover`、`AttemptInitialRecovery`，`CanRecoverToLadder/Pole/Swim` 返回 false；
+  - `Navigator.BeginTransition` 也拦（正常路径已被 AdvancePath 补丁拦住，剩下的只会来自本地恢复逻辑，会留下 TransitionDriver 倍速、朝向、层级副作用）。
+- 规则放 `Shared/Sync/ClientMotionGuards.cs`（纯逻辑 + Core 测试）；只在 `InActiveSession && !IsHost` 生效。
+- 计数：被拦的写入记 `fmBlk`，放行的记 `fm`（Block=true 时 `fm` 应恒为 0，作回归哨兵）；`lw` 仍记录其余本地写入者。
+
+**关键决定**
+- 不强行把状态机切回 standing（读档时停在 falling / entombed.stuck 的实体由参数转移自行回到 standing；falling 态的重力本就被拦），避免触发 EntombedChore 等退出回调。
+- RationalAi 里其余 Monitor 是否写 transform 没有逐个审计，改为看 `[MotionStats]` 的 `lw`：若实机 `lw>0`，再按 prefab 定位。
+
+**验证**：见 M2 提交后的门禁行（本节末尾补）。

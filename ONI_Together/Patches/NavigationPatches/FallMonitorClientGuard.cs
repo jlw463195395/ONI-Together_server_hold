@@ -17,8 +17,8 @@ namespace ONI_Together.Patches.Navigation
 	/// </summary>
 	internal static class FallMonitorClientGuard
 	{
-		/// <summary>Block the client writes (A-F1). False only counts them (the M1 baseline build).</summary>
-		internal static bool Block = false;
+		/// <summary>Block the client writes (A-F1, on). False only counts them (the M1 baseline build).</summary>
+		internal static bool Block = true;
 
 		internal static bool IsClientSynced(GameObject go, out int category)
 		{
@@ -34,14 +34,15 @@ namespace ONI_Together.Patches.Navigation
 		/// <summary>Prefix result for a method that moves the entity: true lets the original run.</summary>
 		internal static bool AllowWrite(GameObject go, bool count = true)
 		{
-			if (!IsClientSynced(go, out int category))
-				return true;
-			if (Block)
+			bool synced = IsClientSynced(go, out int category);
+			bool inSession = MultiplayerSession.InActiveSession, host = MultiplayerSession.IsHost;
+			if (ClientMotionGuards.BlockLocalMotion(inSession, host, synced, Block))
 			{
 				if (count) MotionStats.FallMonitorBlocked[category]++;
 				return false;
 			}
-			if (count) MotionStats.FallMonitorWrites[category]++;
+			if (count && ClientMotionGuards.CountLocalMotion(inSession, host, synced, Block))
+				MotionStats.FallMonitorWrites[category]++;
 			return true;
 		}
 

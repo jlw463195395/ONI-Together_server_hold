@@ -10,6 +10,7 @@ static class PerfMotionTests
         ("motion stats: stops keep the largest and the mean overshoot", StatsStops),
         ("motion stats: a closed window resets the window and keeps the session totals", StatsWindow),
         ("motion stats: clock lead keeps min and max", StatsClockLead),
+        ("fall monitor guard: only a client's host-synced entities are blocked", FallMonitorGuard),
     };
 
     private static void StatsBuckets()
@@ -64,6 +65,18 @@ static class PerfMotionTests
         Check.True(hostLine.Contains("host stopSamples=0"));
         MotionStats.Entities[0] = 0;
         MotionStats.ResetSession();
+    }
+
+    private static void FallMonitorGuard()
+    {
+        Check.True(ClientMotionGuards.BlockLocalMotion(inActiveSession: true, isHost: false, hostSyncedPosition: true, guardEnabled: true));
+        Check.False(ClientMotionGuards.BlockLocalMotion(true, isHost: true, true, true));
+        Check.False(ClientMotionGuards.BlockLocalMotion(inActiveSession: false, false, true, true));
+        Check.False(ClientMotionGuards.BlockLocalMotion(true, false, hostSyncedPosition: false, true));
+        Check.False(ClientMotionGuards.BlockLocalMotion(true, false, true, guardEnabled: false));
+        Check.True(ClientMotionGuards.CountLocalMotion(true, false, true, guardEnabled: false));
+        Check.False(ClientMotionGuards.CountLocalMotion(true, false, true, guardEnabled: true));
+        Check.False(ClientMotionGuards.CountLocalMotion(true, isHost: true, true, false));
     }
 
     private static void StatsClockLead()
