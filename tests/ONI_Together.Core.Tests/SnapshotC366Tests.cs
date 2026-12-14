@@ -244,6 +244,13 @@ static class SnapshotC366Tests
     {
         var (host, client) = Pair();
         host.Views["3"] = new SortedSet<int> { Group(4, 100 * Width + 100) };
+        host.States[0].Fields["m.DoorComplete_fg"] = "closed@0"; // playback time, not a level
+        client.States[0].Fields["m.DoorComplete_fg"] = "closed@2.97";
+        Check.True(SyncSnapshotDiff.SamePlayback("m.DoorComplete_fg", "closed@0", "closed@2.97"));
+        Check.False(SyncSnapshotDiff.SamePlayback("m.BatteryMediumComplete.meter", "meter@0.65", "meter@0.9"));
+        Check.False(SyncSnapshotDiff.SamePlayback("m.SolidTransferArmComplete.arm", "arm@0.1", "arm@0.5"));
+        Check.False(SyncSnapshotDiff.SamePlayback("m.ReefGeneratorComplete_fg", "exhale_loop@0", "inhale_loop@40"));
+        Check.False(SyncSnapshotDiff.SamePlayback("anim", "closed@0", "closed@1"));
         var r = SyncSnapshotDiff.Compare(host, client);
         // In view: the battery's SyncVar and meter, and the broadcast vitals.
         Check.Equal(2, r.SyncVars.Count);

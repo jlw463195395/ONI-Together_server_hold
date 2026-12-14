@@ -126,6 +126,21 @@ namespace Shared.Diagnostics
         public static bool IsViewportField(string field) =>
             field == "anim" || field == "mode" || field.StartsWith("m.", StringComparison.Ordinal);
 
+        /// <summary>
+        /// A sub-animation ("m." field, "anim@position") playing the same anim at another point. Only meters ("meter*")
+        /// and transfer arms ("arm") encode a level or an angle in the position; for every other anim it is playback time,
+        /// which differs between machines (a dedicated server does not advance it at all: doors "closed@0" on the host,
+        /// "closed@2.97" on the client). These were about 90 % of the meter differences in snapshot c366.
+        /// </summary>
+        public static bool SamePlayback(string field, string? a, string? b)
+        {
+            if (a == null || b == null || !field.StartsWith("m.", StringComparison.Ordinal)) return false;
+            int ia = a.LastIndexOf('@'), ib = b.LastIndexOf('@');
+            if (ia <= 0 || ib <= 0 || ia != ib || string.CompareOrdinal(a, 0, b, 0, ia) != 0) return false;
+            string anim = a.Substring(0, ia);
+            return !anim.StartsWith("meter", StringComparison.Ordinal) && anim != "arm";
+        }
+
         /// <summary>Equal, or both numbers within 0.01 absolute or 1 % relative.</summary>
         public static bool SameValue(string a, string b)
         {
@@ -159,7 +174,7 @@ namespace Shared.Diagnostics
             {
                 h.TryGetValue(key, out var hv);
                 c.TryGetValue(key, out var cv);
-                if (SameValue(hv ?? "", cv ?? "")) continue;
+                if (SameValue(hv ?? "", cv ?? "") || SamePlayback(key, hv, cv)) continue;
                 into.Add(new SnapshotFieldDiff { NetId = netId, Prefab = prefab, Field = prefix + key, Host = hv ?? "(none)", Client = cv ?? "(none)" });
             }
         }
