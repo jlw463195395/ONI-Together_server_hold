@@ -268,6 +268,7 @@ namespace ONI_Together.Networking.Packets.World
             {
                 if (pickupable.storage == storage)
                     return;
+                SuitStateApplier.DetachForStorage(pickupable.gameObject);
                 if (pickupable.storage != null)
                     pickupable.storage.Drop(pickupable.gameObject, true);
                 storage.Store(pickupable.gameObject, true);

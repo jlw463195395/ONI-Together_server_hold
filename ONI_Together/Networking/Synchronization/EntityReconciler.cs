@@ -176,7 +176,10 @@ namespace ONI_Together.Networking.Synchronization
 			if (item == null || item.storage != null || !item.gameObject.activeInHierarchy || item.IsEntombed) return false;
 			var go = item.gameObject;
 			if (go.GetComponent<CreatureBrain>() != null || go.GetComponent<Health>() != null || go.GetComponent<MinionIdentity>() != null || go.GetComponent<RemoteWorker>() != null) return false;
-			if (!go.TryGetComponent<KPrefabID>(out _) || !go.TryGetComponent(out primaryElement) || go.name.Contains("Locator")) return false;
+			if (!go.TryGetComponent<KPrefabID>(out var kpid) || !go.TryGetComponent(out primaryElement) || go.name.Contains("Locator")) return false;
+			// Worn suits and clothing hang under the duplicant's MinionAssignablesProxy at (0,0,0): they are not loose
+			// items of chunk 0 (clients deleted their worn suits there). SuitTankSyncPacket carries where suits are.
+			if (kpid.HasTag(GameTags.Equipped)) return false;
 			identity = go.GetExistingNetIdentity();
 			return identity != null && identity.NetId != 0 && InReplicatedWorld(go);
 		}

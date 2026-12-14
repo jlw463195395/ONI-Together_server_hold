@@ -13,8 +13,9 @@ using UnityEngine;
 namespace ONI_Together.Networking.Packets.World
 {
 	/// <summary>
-	/// Host -> Client synchronization for equippable suit tanks, jet fuel, lead suit batteries,
-	/// and equipment durability (which StorageReconciler intentionally excludes via Equippable filter).
+	/// Host -> Client state of one suit (atmo/jet/lead suit, oxygen mask): tank oxygen, jet fuel, lead suit battery,
+	/// durability, and since protocol 31 where the host keeps it (worn by a duplicant, in a storage, loose) with its
+	/// prefab and facade, so a client that lost, renumbered or misplaced its copy puts it back (SuitStateApplier).
 	/// </summary>
 	public class SuitTankSyncPacket : IPacket
 	{
@@ -24,9 +25,17 @@ namespace ONI_Together.Networking.Packets.World
 		public float OxygenMass;
 		public float JetFuel;
 		public float LeadBattery;
+		/// <summary>Raw Durability.durability (protocol 31; it was GetDurability(), which a worn suit's client counted twice).</summary>
 		public float Durability;
+		// Protocol 31
+		public float TimeEquipped;
+		public int PrefabHash;
+		public byte LocationKind;
+		public int LocationNetId;
+		public byte LocationIndex;
+		public string FacadeId = string.Empty;
 
-		private static readonly FieldInfo DurabilityValueField = AccessTools.Field(typeof(Durability), "durability");
+		internal static readonly FieldInfo DurabilityValueField = AccessTools.Field(typeof(Durability), "durability");
 		private static readonly MethodInfo SuitLockerRefreshMeterMethod = AccessTools.Method(typeof(SuitLocker), "RefreshMeter");
 		private static readonly MethodInfo JetSuitLockerRefreshMeterMethod = AccessTools.Method(typeof(JetSuitLocker), "RefreshMeter");
 		private static readonly MethodInfo LeadSuitLockerRefreshMeterMethod = AccessTools.Method(typeof(LeadSuitLocker), "RefreshMeter");
@@ -41,6 +50,12 @@ namespace ONI_Together.Networking.Packets.World
 			writer.Write(JetFuel);
 			writer.Write(LeadBattery);
 			writer.Write(Durability);
+			writer.Write(TimeEquipped);
+			writer.Write(PrefabHash);
+			writer.Write(LocationKind);
+			writer.Write(LocationNetId);
+			writer.Write(LocationIndex);
+			writer.Write(FacadeId ?? string.Empty);
 		}
 
 		public void Deserialize(BinaryReader reader)
@@ -53,7 +68,15 @@ namespace ONI_Together.Networking.Packets.World
 			JetFuel = reader.ReadSingle();
 			LeadBattery = reader.ReadSingle();
 			Durability = reader.ReadSingle();
+			TimeEquipped = reader.ReadSingle();
+			PrefabHash = reader.ReadInt32();
+			LocationKind = reader.ReadByte();
+			LocationNetId = reader.ReadInt32();
+			LocationIndex = reader.ReadByte();
+			FacadeId = reader.ReadString() ?? string.Empty;
 		}
+
+		internal SuitLocation Location => new SuitLocation((SuitLocationKind)LocationKind, LocationNetId, LocationIndex);
 
 		public void OnDispatched()
 		{
@@ -70,17 +93,24 @@ namespace ONI_Together.Networking.Packets.World
 				return;
 			}
 
-			if (!MultiplayerSession.IsClient || Fields == 0)
+			if (!MultiplayerSession.IsClient || Fields == 0 || !ONI_Together.Misc.Utils.IsInGame())
 				return;
 
-			if (!NetworkIdentityRegistry.TryGetGameObject(NetId, out var go) || go == null || go.IsNullOrDestroyed())
+			SuitTankSyncManager.NoteHeard(NetId);
+			var mask = (SuitTankFields)Fields;
+			GameObject go = null;
+			// Exists() first: a suit this client lacks is not a failed lookup when the location below recreates it.
+			if (NetworkIdentityRegistry.Exists(NetId) && NetworkIdentityRegistry.TryGetGameObject(NetId, out var known) && known != null && !known.IsNullOrDestroyed())
+				go = known;
+			if ((mask & SuitTankFields.Location) != 0)
+				go = SuitStateApplier.Apply(NetId, go, Location, PrefabHash, FacadeId);
+			if (go == null || go.IsNullOrDestroyed())
 				return;
 
 			SuitTankSyncManager.ClearPendingClientRequest(go);
 
 			try
 			{
-				var mask = (SuitTankFields)Fields;
 				bool tankChanged = false;
 
 				if ((mask & SuitTankFields.Oxygen) != 0 && go.TryGetComponent<SuitTank>(out var suitTank) && suitTank != null)
@@ -104,6 +134,9 @@ namespace ONI_Together.Networking.Packets.World
 				if ((mask & SuitTankFields.Durability) != 0 && DurabilityValueField != null && go.TryGetComponent<Durability>(out var dur) && dur != null)
 				{
 					DurabilityValueField.SetValue(dur, SuitTankDeltaPolicy.ClampUnit(Durability));
+					// GetDurability() of a worn suit subtracts the wear since TimeEquipped: take the host's start time.
+					if (!float.IsNaN(TimeEquipped) && !float.IsInfinity(TimeEquipped))
+						dur.TimeEquipped = TimeEquipped;
 				}
 
 				if (tankChanged && go.TryGetComponent<Pickupable>(out var pickupable) && pickupable != null && pickupable.storage != null)
@@ -219,6 +252,7 @@ namespace ONI_Together.Networking.Packets.World
 			public LeadSuitTank LeadTank;
 			public Durability Durability;
 			public bool HasSent;
+			public float LastSentAt;
 			public SuitTankSnapshot LastSnapshot;
 		}
 
@@ -237,6 +271,17 @@ namespace ONI_Together.Networking.Packets.World
 		private readonly List<int> _keyScratch = new List<int>();
 		private readonly List<PendingClientRequest> _clientPendingRequests = new List<PendingClientRequest>();
 		private float _timer;
+
+		// Client: when the host last reported each suit. The host reports every suit at least every
+		// SuitStateCadence.RefreshSeconds, so a suit a duplicant wears here that it has not reported for
+		// PHANTOM_SECONDS is not on the host's duplicant (a replay this client missed) and comes off.
+		private const float PHANTOM_SECONDS = 45f;
+		private const float PHANTOM_CHECK_SECONDS = 5f;
+		private readonly Dictionary<int, float> _lastHeard = new Dictionary<int, float>();
+		private float _phantomTimer;
+		private float _inGameSince = -1f;
+		private int _phantomsRemoved;
+		private static int _hostErrors;
 
 		public override void OnSpawn()
 		{
@@ -260,6 +305,53 @@ namespace ONI_Together.Networking.Packets.World
 			inst._keyScratch.Clear();
 			inst._clientPendingRequests.Clear();
 			inst._timer = 0f;
+			inst._lastHeard.Clear();
+			inst._phantomTimer = 0f;
+			inst._inGameSince = -1f;
+		}
+
+		internal static void NoteHeard(int netId)
+		{
+			var inst = Instance;
+			if (inst != null && netId != 0)
+				inst._lastHeard[netId] = Time.unscaledTime;
+		}
+
+		private void CheckPhantomSuits(float now)
+		{
+			_phantomTimer += Time.unscaledDeltaTime;
+			if (_phantomTimer < PHANTOM_CHECK_SECONDS)
+				return;
+			_phantomTimer = 0f;
+			if (_inGameSince < 0f || now - _inGameSince < PHANTOM_SECONDS)
+				return;
+
+			var suitSlot = Db.Get().AssignableSlots.Suit;
+			var all = global::Components.Equipment.Items;
+			for (int i = 0; i < all.Count; i++)
+			{
+				var equipment = all[i];
+				if (equipment == null || equipment.IsNullOrDestroyed() || equipment.destroyed)
+					continue;
+				var target = equipment.GetTargetGameObject();
+				if (target == null || target.GetComponent<MinionIdentity>() == null)
+					continue;
+				var worn = equipment.GetAssignable(suitSlot) as Equippable;
+				if (worn == null || !worn.isEquipped)
+					continue;
+				var identity = worn.gameObject.GetExistingNetIdentity();
+				if (identity != null && identity.NetId != 0 && _lastHeard.TryGetValue(identity.NetId, out float heard) && now - heard <= PHANTOM_SECONDS)
+					continue;
+				// Worn suits are left out of the chunk reconciliation, so nothing else would ever remove it. If the host
+				// does have it after all, its next state recreates it under the same NetId.
+				string suitName = worn.name;
+				int suitNetId = identity != null ? identity.NetId : 0;
+				if (identity != null && identity.NetId != 0)
+					NetworkIdentityRegistry.Unregister(identity.NetId, identity);
+				ONI_Together.Misc.Utils.DestroyReplicatedItem(worn.gameObject);
+				if (++_phantomsRemoved <= 10 || _phantomsRemoved % 100 == 0)
+					DebugConsole.Log($"[SuitTankSyncManager] {target.name} wore {suitName} (NetId {suitNetId}) the host has not reported for {PHANTOM_SECONDS:F0}s; removed (#{_phantomsRemoved})");
+			}
 		}
 
 		public static void Track(GameObject go)
@@ -314,25 +406,41 @@ namespace ONI_Together.Networking.Packets.World
 		/// Host: immediately pushes suit tank/durability state when a suit is stored into a locker/container
 		/// (clients may have recreated the suit via StorageItemPacket at 0 kg O2 after it was carried).
 		/// </summary>
-		public static void NotifySuitStoredOnHost(GameObject go)
+		public static void NotifySuitStoredOnHost(GameObject go) => PushNow(go);
+
+		/// <summary>
+		/// Host: sends this suit's whole state now (values and location), e.g. right after a duplicant put it on or
+		/// took it off, so clients do not wait for the next change or the slow refresh.
+		/// </summary>
+		internal static void PushNow(GameObject go)
 		{
 			var inst = Instance;
 			if (inst == null || !MultiplayerSession.IsHostInSession || !MultiplayerSession.SessionHasPlayers || go == null || go.IsNullOrDestroyed())
 				return;
 
-			Track(go);
-			int instanceId = go.GetInstanceID();
-			if (!inst._tracked.TryGetValue(instanceId, out var entry))
-				return;
+			try
+			{
+				Track(go);
+				int instanceId = go.GetInstanceID();
+				if (!inst._tracked.TryGetValue(instanceId, out var entry))
+					return;
 
-			int netId = ResolveSuitNetId(entry.Go);
-			if (netId == 0 || !Sample(entry, out var snap, out var elemHash))
-				return;
+				int netId = ResolveSuitNetId(entry.Go);
+				if (netId == 0 || !Sample(entry, out var snap, out var elemHash) || !SuitStateCadence.Sends(snap.Location.Kind))
+					return;
 
-			entry.HasSent = true;
-			entry.LastSnapshot = snap;
-			inst._tracked[instanceId] = entry;
-			PacketSender.SendToAllClients(BuildPacket(netId, snap, elemHash), PacketSendMode.Reliable);
+				entry.HasSent = true;
+				entry.LastSentAt = Time.unscaledTime;
+				entry.LastSnapshot = snap;
+				inst._tracked[instanceId] = entry;
+				PacketSender.SendToAllClients(BuildPacket(netId, snap, elemHash, entry.Go), PacketSendMode.Reliable);
+			}
+			catch (Exception ex)
+			{
+				// Called from postfixes inside the game's own equip code: never let it throw there.
+				if (++_hostErrors <= 5 || _hostErrors % 500 == 0)
+					DebugConsole.LogWarning($"[SuitTankSyncManager] push of {go.name} failed (#{_hostErrors}): {ex.Message}");
+			}
 		}
 
 		internal static void SendImmediateForNetId(int netId)
@@ -350,10 +458,10 @@ namespace ONI_Together.Networking.Packets.World
 				LeadTank = go.GetComponent<LeadSuitTank>(),
 				Durability = go.GetComponent<Durability>(),
 			};
-			if (!Sample(entry, out var snap, out var elemHash))
+			if (!Sample(entry, out var snap, out var elemHash) || !SuitStateCadence.Sends(snap.Location.Kind))
 				return;
 
-			PacketSender.SendToAllClients(BuildPacket(netId, snap, elemHash), PacketSendMode.Reliable);
+			PacketSender.SendToAllClients(BuildPacket(netId, snap, elemHash, go), PacketSendMode.Reliable);
 		}
 
 		internal static void ClearPendingClientRequest(GameObject go)
@@ -385,9 +493,18 @@ namespace ONI_Together.Networking.Packets.World
 
 			if (MultiplayerSession.IsClient)
 			{
-				if (_clientPendingRequests.Count == 0 || !MultiplayerSession.InActiveSession || GameClient.State != ONI_Together.Networking.States.ClientState.InGame)
+				if (!MultiplayerSession.InActiveSession || GameClient.State != ONI_Together.Networking.States.ClientState.InGame)
+				{
+					_inGameSince = -1f;
 					return;
+				}
 				float now = Time.unscaledTime;
+				if (_inGameSince < 0f)
+					_inGameSince = now;
+				try { CheckPhantomSuits(now); }
+				catch (Exception ex) { DebugConsole.LogWarning($"[SuitTankSyncManager] phantom suit check failed: {ex.Message}"); }
+				if (_clientPendingRequests.Count == 0)
+					return;
 				for (int i = _clientPendingRequests.Count - 1; i >= 0; i--)
 				{
 					var req = _clientPendingRequests[i];
@@ -433,20 +550,31 @@ namespace ONI_Together.Networking.Packets.World
 					continue;
 				}
 
-				int netId = ResolveSuitNetId(entry.Go);
-				if (netId == 0)
-					continue;
-
-				if (!Sample(entry, out var snap, out var elemHash))
-					continue;
-
-				if (!entry.HasSent || SuitTankDeltaPolicy.ShouldSend(entry.LastSnapshot, snap))
+				try
 				{
-					entry.HasSent = true;
-					entry.LastSnapshot = snap;
-					_tracked[instanceId] = entry;
+					int netId = ResolveSuitNetId(entry.Go);
+					if (netId == 0)
+						continue;
 
-					PacketSender.SendToAllClients(BuildPacket(netId, snap, elemHash), PacketSendMode.Reliable);
+					if (!Sample(entry, out var snap, out var elemHash) || !SuitStateCadence.Sends(snap.Location.Kind))
+						continue;
+
+					float now = Time.unscaledTime;
+					if (SuitStateCadence.ShouldSend(entry.HasSent, entry.LastSnapshot, snap, entry.LastSentAt, now))
+					{
+						entry.HasSent = true;
+						entry.LastSentAt = now;
+						entry.LastSnapshot = snap;
+						_tracked[instanceId] = entry;
+
+						PacketSender.SendToAllClients(BuildPacket(netId, snap, elemHash, entry.Go), PacketSendMode.Reliable);
+					}
+				}
+				catch (Exception ex)
+				{
+					// An exception escaping Update shows ONI's crash screen; one bad suit must not stop the others.
+					if (++_hostErrors <= 5 || _hostErrors % 500 == 0)
+						DebugConsole.LogWarning($"[SuitTankSyncManager] sampling {entry.Go.name} failed (#{_hostErrors}): {ex.Message}");
 				}
 			}
 
@@ -467,13 +595,21 @@ namespace ONI_Together.Networking.Packets.World
 				var entry = kvp.Value;
 				if (entry.Go == null || entry.Go.IsNullOrDestroyed())
 					continue;
-				int netId = ResolveSuitNetId(entry.Go);
-				if (netId == 0)
-					continue;
-				if (!Sample(entry, out var snap, out var elemHash))
-					continue;
+				try
+				{
+					int netId = ResolveSuitNetId(entry.Go);
+					if (netId == 0)
+						continue;
+					if (!Sample(entry, out var snap, out var elemHash) || !SuitStateCadence.Sends(snap.Location.Kind))
+						continue;
 
-				PacketSender.SendToPlayer(clientId, BuildPacket(netId, snap, elemHash), PacketSendMode.Reliable);
+					PacketSender.SendToPlayer(clientId, BuildPacket(netId, snap, elemHash, entry.Go), PacketSendMode.Reliable);
+				}
+				catch (Exception ex)
+				{
+					if (++_hostErrors <= 5 || _hostErrors % 500 == 0)
+						DebugConsole.LogWarning($"[SuitTankSyncManager] join snapshot of {entry.Go.name} failed (#{_hostErrors}): {ex.Message}");
+				}
 			}
 		}
 
@@ -503,13 +639,28 @@ namespace ONI_Together.Networking.Packets.World
 			if (entry.Durability != null)
 			{
 				snap.Fields |= SuitTankFields.Durability;
-				snap.Durability = SuitTankDeltaPolicy.ClampUnit(entry.Durability.GetDurability());
+				// The stored value and the equip time, as Durability keeps them: GetDurability() of a worn suit
+				// already subtracts the wear since TimeEquipped, and the client subtracted it a second time.
+				float raw = SuitTankSyncPacket.DurabilityValueField != null && SuitTankSyncPacket.DurabilityValueField.GetValue(entry.Durability) is float stored
+					? stored
+					: entry.Durability.GetDurability();
+				snap.Durability = SuitTankDeltaPolicy.ClampUnit(raw);
+				snap.TimeEquipped = entry.Durability.TimeEquipped;
+			}
+
+			if (entry.Go != null && entry.Go.GetComponent<Equippable>() != null)
+			{
+				snap.Location = SuitStateApplier.Describe(entry.Go);
+				if (snap.Location.Kind != SuitLocationKind.Unknown)
+					snap.Fields |= SuitTankFields.Location;
+				string facade = SuitStateApplier.FacadeOf(entry.Go);
+				snap.FacadeHash = facade.Length == 0 ? 0 : Shared.Helpers.DeterministicHash.Hash32(facade);
 			}
 
 			return snap.Fields != SuitTankFields.None;
 		}
 
-		private static SuitTankSyncPacket BuildPacket(int netId, in SuitTankSnapshot snap, SimHashes elemHash)
+		private static SuitTankSyncPacket BuildPacket(int netId, in SuitTankSnapshot snap, SimHashes elemHash, GameObject go)
 		{
 			return new SuitTankSyncPacket
 			{
@@ -520,6 +671,12 @@ namespace ONI_Together.Networking.Packets.World
 				JetFuel = snap.JetFuel,
 				LeadBattery = snap.LeadBattery,
 				Durability = snap.Durability,
+				TimeEquipped = snap.TimeEquipped,
+				PrefabHash = go != null && !go.IsNullOrDestroyed() ? go.PrefabID().GetHashCode() : 0,
+				LocationKind = (byte)snap.Location.Kind,
+				LocationNetId = snap.Location.OwnerNetId,
+				LocationIndex = snap.Location.StorageIndex,
+				FacadeId = go != null && !go.IsNullOrDestroyed() ? SuitStateApplier.FacadeOf(go) : string.Empty,
 			};
 		}
 	}
@@ -573,6 +730,35 @@ namespace ONI_Together.Networking.Packets.World
 				if (__instance != null && __instance.gameObject != null)
 					SuitTankSyncManager.Track(__instance.gameObject);
 			}
+		}
+
+		// Host: a duplicant put a suit on or took it off outside SuitLocker.EquipTo / UnequipFrom (EquippableWorkable
+		// after a manual assignment, a checkpoint without a free locker, the side screen's unequip). No packet carries
+		// the equip itself, so the suit's state goes out now. OnEquip runs once the suit hangs under the duplicant's
+		// proxy; OnUnequip once it is off (Equipment.Unequip runs before it, with isEquipped still set).
+		private static void PushAfterEquipChange(Equippable equippable)
+		{
+			if (!MultiplayerSession.IsHostInSession || equippable == null || equippable.IsNullOrDestroyed())
+				return;
+			// A locker call pushes once it is done; a suit being destroyed is removed on clients by its cleanup packet.
+			if (SuitLockerEquipPacket.InHostCall > 0 || ONI_Together.Patches.World.SideScreen.Assignable_OnCleanUp_Patch.Active)
+				return;
+			if (equippable.GetComponent<SuitTank>() == null && equippable.GetComponent<Durability>() == null)
+				return;
+			try { SuitTankSyncManager.PushNow(equippable.gameObject); }
+			catch (Exception ex) { DebugConsole.LogWarning($"[SuitTankSyncManager] push after equip change failed: {ex.Message}"); }
+		}
+
+		[HarmonyPatch(typeof(Equippable), nameof(Equippable.OnEquip))]
+		public static class Equippable_OnEquip_PushPatch
+		{
+			private static void Postfix(Equippable __instance) => PushAfterEquipChange(__instance);
+		}
+
+		[HarmonyPatch(typeof(Equippable), nameof(Equippable.OnUnequip))]
+		public static class Equippable_OnUnequip_PushPatch
+		{
+			private static void Postfix(Equippable __instance) => PushAfterEquipChange(__instance);
 		}
 
 		// SuitLocker.ChargeSuit / JetSuitLocker.FuelSuit / LeadSuitLocker.FillBattery mutate stored suit

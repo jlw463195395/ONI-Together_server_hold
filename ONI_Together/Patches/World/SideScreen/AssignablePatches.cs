@@ -104,24 +104,33 @@ namespace ONI_Together.Patches.World.SideScreen
     [HarmonyPatch(typeof(Assignable), nameof(Assignable.Unassign))]
 	public static class Assignable_Unassign_Patch
 	{
-		public static void Prefix(Assignable __instance, out GameObject __state)
+		public sealed class State
 		{
-			__state = null;
+			public bool WasAssigned;
+			public GameObject Wearer;
+		}
+
+		public static void Prefix(Assignable __instance, out State __state)
+		{
+			__state = new State { WasAssigned = __instance != null && __instance.assignee != null };
 			if (__instance is Equippable eq && eq.assignee != null)
 			{
 				var owner = eq.assignee.GetSoleOwner();
 				if (owner != null)
 				{
 					var proxy = owner.GetComponent<MinionAssignablesProxy>();
-					__state = proxy != null ? proxy.GetTargetGameObject() : owner.gameObject;
+					__state.Wearer = proxy != null ? proxy.GetTargetGameObject() : owner.gameObject;
 				}
 			}
 		}
 
-		public static void Postfix(Assignable __instance, GameObject __state)
+		public static void Postfix(Assignable __instance, State __state)
 		{
 			using var _ = Profiler.Scope();
 
+			// Unassign() of something nobody had (every destroyed or re-stored suit calls it) changes nothing:
+			// sending it anyway made the host unassign its own copy, and log "not found" once it was gone.
+			if (__state == null || !__state.WasAssigned) return;
 			if (AssignmentPacket.IsApplying || BuildingConfigPacket.IsApplyingPacket) return;
 			if (Assignable_OnCleanUp_Patch.Active) return;
 			if (!MultiplayerSession.InActiveSession) return;
@@ -132,10 +141,10 @@ namespace ONI_Together.Patches.World.SideScreen
 			{
 				// SuitEquipper "Unequip" button unassigns an Equippable whose NetId may be
 				// absent on clients; sync via the wearer Duplicant's NetworkIdentity + slot id instead.
-				if (__instance is Equippable eq && __state != null)
+				if (__instance is Equippable eq && __state.Wearer != null)
 				{
 					string slotId = eq.slot != null ? eq.slot.Id : string.Empty;
-					SideScreenSyncHelper.SendConfig(__state, "SuitEquipperUnequip", 1f, BuildingConfigType.String, slotId);
+					SideScreenSyncHelper.SendConfig(__state.Wearer, "SuitEquipperUnequip", 1f, BuildingConfigType.String, slotId);
 				}
 				return;
 			}

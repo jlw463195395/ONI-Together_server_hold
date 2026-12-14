@@ -501,6 +501,9 @@ namespace ONI_Together.Networking.Synchronization
 								{
 									var go = ElsewhereItem(host[step.Host].NetId, storage);
 									if (go == null) { Skipped++; break; }
+									// A suit a duplicant still wears here comes off first (stored while equipped, it stayed
+									// on the duplicant's body and in its equipment slot).
+									SuitStateApplier.DetachForStorage(go);
 									var pickupable = go.GetComponent<Pickupable>();
 									if (pickupable.storage != null) pickupable.storage.Transfer(go, storage, block_events: false, hide_popups: true);
 									else storage.Store(go, hide_popups: true, block_events: false, do_disease_transfer: false);

@@ -41,7 +41,14 @@ namespace ONI_Together.Misc
 				return;
 
 			if (item.TryGetComponent<Equippable>(out var equippable) && equippable != null)
-				equippable.Unassign();
+			{
+				// Replication, not a player's choice: the unassignment must not go back to the host as an
+				// AssignmentPacket (it unassigned the host's living suit of the same NetId, or logged "not found").
+				bool wasApplying = ONI_Together.Networking.Packets.World.AssignmentPacket.IsApplying;
+				ONI_Together.Networking.Packets.World.AssignmentPacket.IsApplying = true;
+				try { equippable.Unassign(); }
+				finally { ONI_Together.Networking.Packets.World.AssignmentPacket.IsApplying = wasApplying; }
+			}
 
 			Util.KDestroyGameObject(item);
 		}

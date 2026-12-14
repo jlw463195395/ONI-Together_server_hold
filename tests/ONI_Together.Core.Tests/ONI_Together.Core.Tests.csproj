@@ -59,6 +59,7 @@
     <Compile Include="../../Shared/Sync/WiltConditionMask.cs" Link="Production/WiltConditionMask.cs" />
     <Compile Include="../../Shared/Sync/OperationalStateModel.cs" Link="Production/OperationalStateModel.cs" />
     <Compile Include="../../Shared/Sync/Wave3SyncModels.cs" Link="Production/Wave3SyncModels.cs" />
+    <Compile Include="../../Shared/Sync/SuitSyncModels.cs" Link="Production/SuitSyncModels.cs" />
     <Compile Include="../../Shared/OxySync/InterestGroupIds.cs" Link="Production/InterestGroupIds.cs" />
     <Compile Include="../../Shared/OxySync/BehaviourLookupIndex.cs" Link="Production/BehaviourLookupIndex.cs" />
     <Compile Include="../../Shared/SharedUniverse/*.cs" LinkBase="Production/SharedUniverse" />
