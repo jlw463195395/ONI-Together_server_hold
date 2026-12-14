@@ -11,6 +11,14 @@ static class PerfMotionTests
         ("motion stats: a closed window resets the window and keeps the session totals", StatsWindow),
         ("motion stats: clock lead keeps min and max", StatsClockLead),
         ("fall monitor guard: only a client's host-synced entities are blocked", FallMonitorGuard),
+        ("smoothing: extrapolation is capped at 1.5 measured intervals and 100 ms", ExtrapolationCap),
+        ("smoothing: irregular or stale segments are not extrapolated", ExtrapolationGate),
+        ("smoothing: extrapolated travel fades to half the cap (bounded overshoot)", ExtrapolationTravel),
+        ("smoothing: discontinuity error decays with an 80 ms time constant", ErrorDecayRule),
+        ("smoothing: playback delay slews at 5% and never jumps", DelaySlew),
+        ("smoothing: measured interval follows moving-sample gaps", IntervalEma),
+        ("smoothing: one stop sample per stop, not for a single still frame", StopSamples),
+        ("smoothing: jitter P90 over a 2 s window ignores a short burst", JitterP90),
     };
 
     private static void StatsBuckets()
@@ -77,6 +85,114 @@ static class PerfMotionTests
         Check.True(ClientMotionGuards.CountLocalMotion(true, false, true, guardEnabled: false));
         Check.False(ClientMotionGuards.CountLocalMotion(true, false, true, guardEnabled: true));
         Check.False(ClientMotionGuards.CountLocalMotion(true, isHost: true, true, false));
+    }
+
+    private static bool Near(double a, double b, double eps = 1e-6) => System.Math.Abs(a - b) <= eps;
+
+    private static void ExtrapolationCap()
+    {
+        Check.True(Near(MotionSmoothing.ExtrapolationCapMs(15.625), 23.4375));   // duplicant, 64 Hz
+        Check.True(Near(MotionSmoothing.ExtrapolationCapMs(31.25), 46.875));     // critter, 32 Hz
+        Check.True(Near(MotionSmoothing.ExtrapolationCapMs(100), 100));          // 10 Hz: the old limit
+        Check.True(Near(MotionSmoothing.ExtrapolationCapMs(333), 100));
+        Check.True(Near(MotionSmoothing.ExtrapolationCapMs(0), 0));              // unknown: none
+    }
+
+    private static void ExtrapolationGate()
+    {
+        Check.True(MotionSmoothing.CanExtrapolate(16, 15.6));
+        Check.True(MotionSmoothing.CanExtrapolate(31, 15.6));
+        Check.False(MotionSmoothing.CanExtrapolate(40, 15.6));   // more than twice the interval
+        Check.False(MotionSmoothing.CanExtrapolate(4, 15.6));
+        Check.False(MotionSmoothing.CanExtrapolate(300, 0));
+        Check.True(MotionSmoothing.CanExtrapolate(100, 0));      // no measurement yet: the old 5-250 ms rule
+    }
+
+    private static void ExtrapolationTravel()
+    {
+        double cap = MotionSmoothing.ExtrapolationCapMs(15.625);
+        Check.True(Near(MotionSmoothing.ExtrapolationTravelMs(0, cap), 0));
+        Check.True(Near(MotionSmoothing.ExtrapolationTravelMs(-5, cap), 0));
+        Check.True(MotionSmoothing.ExtrapolationTravelMs(5, cap) < 5 && MotionSmoothing.ExtrapolationTravelMs(5, cap) > 4);
+        Check.True(Near(MotionSmoothing.ExtrapolationTravelMs(cap, cap), cap / 2));
+        Check.True(Near(MotionSmoothing.ExtrapolationTravelMs(1000, cap), cap / 2));
+        // 3x speed duplicant, ~10 cells/s = 0.01 cells/ms: the worst overshoot of a lost stop sample is ~0.12 cells
+        // (was ~1 cell with 100 ms of full-speed extrapolation and the bounce back).
+        Check.True(0.01 * MotionSmoothing.ExtrapolationTravelMs(1000, cap) < 0.12);
+        double prev = 0;
+        for (int e = 1; e <= 30; e++)
+        {
+            double t = MotionSmoothing.ExtrapolationTravelMs(e, cap);
+            Check.True(t >= prev - 1e-12);
+            prev = t;
+        }
+    }
+
+    private static void ErrorDecayRule()
+    {
+        Check.True(Near(MotionSmoothing.ErrorDecay(0.08), System.Math.Exp(-1)));
+        Check.True(Near(MotionSmoothing.ErrorDecay(0), 1));
+        double left = 1;
+        for (int i = 0; i < 15; i++) left *= MotionSmoothing.ErrorDecay(1.0 / 60);
+        Check.True(left < 0.05); // 250 ms at 60 fps: under 5% left
+    }
+
+    private static void DelaySlew()
+    {
+        Check.True(Near(MotionSmoothing.SlewDelay(-1, 61, 16), 61));    // first frame takes the target
+        Check.True(Near(MotionSmoothing.SlewDelay(61, 116, 16), 61.8)); // +55 ms target: +0.8 ms per 16 ms frame
+        Check.True(Near(MotionSmoothing.SlewDelay(61, 61.5, 16), 61.5));
+        Check.True(Near(MotionSmoothing.SlewDelay(116, 61, 16), 115.2));
+        Check.True(Near(MotionSmoothing.SlewDelay(61, 116, 500), 66));  // a long frame counts as 100 ms
+        double d = 61;
+        int frames = 0;
+        while (d < 116 && frames < 1000) { d = MotionSmoothing.SlewDelay(d, 116, 1000.0 / 60); frames++; }
+        Check.True(frames > 60 && frames < 70); // ~1.1 s to absorb a 55 ms step
+    }
+
+    private static void IntervalEma()
+    {
+        double ema = MotionSmoothing.UpdateIntervalEma(0, 15.6);
+        Check.True(Near(ema, 15.6));
+        for (int i = 0; i < 100; i++) ema = MotionSmoothing.UpdateIntervalEma(ema, 100);
+        Check.True(ema > 99 && ema <= 100);
+        Check.True(Near(MotionSmoothing.UpdateIntervalEma(ema, 5000), ema)); // a pause is not an interval
+        Check.True(Near(MotionSmoothing.UpdateIntervalEma(ema, 0), ema));
+    }
+
+    private static void StopSamples()
+    {
+        var d = new StopSampleDetector();
+        Check.False(d.Update(false)); // never moved
+        Check.False(d.Update(false));
+        Check.False(d.Update(true));
+        Check.False(d.Update(false)); // one frame without a sim sub-tick
+        Check.False(d.Update(true));
+        Check.False(d.Update(false));
+        Check.True(d.Update(false));  // two still frames: the stop
+        Check.False(d.Update(false)); // once per stop
+        Check.False(d.Update(false));
+        Check.False(d.Update(true));
+        Check.False(d.Update(false));
+        Check.True(d.Update(false));
+    }
+
+    private static void JitterP90()
+    {
+        var w = new JitterWindow();
+        long t = 0;
+        for (int i = 0; i < 60; i++) { w.Add(2, t); t += 16; }
+        Check.True(w.P90 <= 2.0001);
+        for (int i = 0; i < 4; i++) w.Add(90, t); // a burst after a hitch: under 10% of the window
+        for (int i = 0; i < 4; i++) { w.Add(2, t); t += 16; }
+        Check.True(w.P90 <= 2.0001);
+        for (int i = 0; i < 20; i++) { w.Add(40, t); t += 16; } // sustained jitter does count
+        Check.True(w.P90 >= 39.9);
+        t += 5000;                                              // all of it older than the window
+        w.Add(3, t);
+        Check.True(Near(w.Percentile(t, 0.9), 3, 1e-4));
+        w.Clear();
+        Check.True(Near(w.P90, 0));
     }
 
     private static void StatsClockLead()

@@ -487,7 +487,8 @@ namespace ONI_Together.Networking.OxySync.Components
                     continue;
                 }
 
-                totalChanges += ProcessBehaviourTick(behaviour, now, tickTimestamp, isTransform: true);
+                // perf/motion A-F5: stamped with the frame the position was sampled in, not this tick.
+                totalChanges += ProcessBehaviourTick(behaviour, now, OxySyncEntityPositionHandler.PositionSampleTimestamp(behaviour, tickTimestamp), isTransform: true);
             }
 
             // Pass 2: Process only due non-transform behaviours via 1024-slot time wheel under per-tick budget.

@@ -25,12 +25,15 @@ namespace ONI_Together.Networking.OxySync.Components
         [SyncVar(SendMode = (int)PacketSendMode.ReliableImmediate)]
         private bool _netFlipY;
 
-        [SyncVar(Hook = nameof(OnNavTypeChanged), SendMode = (int)PacketSendMode.Reliable)]
+        // Immediate (B-F6): a nav type change goes out with the position of the same tick, not with the next flush.
+        [SyncVar(Hook = nameof(OnNavTypeChanged), SendMode = (int)PacketSendMode.ReliableImmediate)]
         private NavType _netNavType;
 
-        private const int VIEWPORT_MARGIN = 2;
-        private const double STALE_THRESHOLD = 2.0;
-        private const double HEARTBEAT_INTERVAL = 1.0;
+        // Resting entities repeat their position every 3 s (B-F6, was 1 s with both facings): the stop sample
+        // (NetworkTransform, A-F2) already ends every move, facing and nav type go reliably when they change.
+        private const double HEARTBEAT_INTERVAL = 3.0;
+        // Above the heartbeat: a resting entity in view is not "stale" between two heartbeats.
+        private const double STALE_THRESHOLD = HEARTBEAT_INTERVAL * 1.5;
         // A visual event is never held back longer than this, whatever the buffer estimate says.
         private const long MAX_VISUAL_DELAY_MS = 600;
         private double _lastHeartbeatTime;
@@ -177,11 +180,25 @@ namespace ONI_Together.Networking.OxySync.Components
                 && now - _lastHeartbeatTime >= HEARTBEAT_INTERVAL)
             {
                 MarkSyncVarAsDirty(NetPositionHash);
-                MarkSyncVarAsDirty(FlipXHash);
-                MarkSyncVarAsDirty(FlipYHash);
                 _lastHeartbeatTime = now;
                 MotionStats.HeartbeatsSent++;
             }
+        }
+
+        /// <summary>
+        /// Host, OxySyncManager pass 1: the timestamp for a transform behaviour's packets this tick, the UTC time its
+        /// position was sampled (last LateUpdate) rather than the tick (A-F5). Falls back to the tick for anything else
+        /// or a sample that is missing, newer than the tick, or older than 1 s.
+        /// </summary>
+        internal static long PositionSampleTimestamp(ONI_Together.Networking.OxySync.ISyncBehaviour behaviour, long tickTimestamp)
+        {
+            if (behaviour is ONI_Together.Networking.OxySync.NativeSyncBehaviour native && native.Native is NetworkTransform transform)
+            {
+                long sampled = transform.SampleTimestampUtcMs;
+                if (sampled > 0 && sampled <= tickTimestamp && tickTimestamp - sampled <= 1000)
+                    return sampled;
+            }
+            return tickTimestamp;
         }
 
         public override void ApplySyncVar(int fieldHash, object value, long timestamp)

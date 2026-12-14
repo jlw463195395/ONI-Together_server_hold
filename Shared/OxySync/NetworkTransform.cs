@@ -109,6 +109,45 @@ namespace Shared.OxySync
         private const float MOVED_SQR = 1e-6f;
         private const float LOCAL_WRITE_SQR = 1e-4f;
 
+        // --- client playback (perf audit A-F2 / A-F3 / A-F4 / A-F11) ---
+        /// <summary>Playback delay actually used (ms); follows CurrentBufferMs at 0.95-1.05x. Negative = not started.</summary>
+        private double _playbackDelayMs = -1.0;
+        /// <summary>Measured host-time gap between this entity's moving samples (ms, EMA; 0 = none yet).</summary>
+        private double _intervalEmaMs;
+        /// <summary>Drawn minus interpolated position after a discontinuity; decays with MotionSmoothing.ErrorDecaySeconds.</summary>
+        private Vector3 _errorOffset;
+        private bool _captureError;
+        private bool _crossedCut;
+        private long _cutAppliedTs = long.MinValue;
+        /// <summary>Last frame played past the newest sample: the extrapolation it drew, to keep the drawing continuous.</summary>
+        private bool _wasPastNewest;
+        private Vector3 _extrapBase, _extrapVelocity;
+        private long _extrapBaseTs;
+        private double _extrapCapMs;
+        private int _offsetOutliers;
+        private readonly Shared.Sync.JitterWindow _jitter = new Shared.Sync.JitterWindow();
+
+        // --- host sampling ---
+        private Shared.Sync.StopSampleDetector _stopDetector;
+        private Vector3 _hostPrevFramePos;
+        private bool _hostHasPrevFrame;
+        /// <summary>Host: UTC ms of the frame _netPosition was sampled in (stamped on its SyncVar packets, A-F5).</summary>
+        public long SampleTimestampUtcMs { get; private set; }
+        private static int _utcFrame = -1;
+        private static long _utcFrameMs;
+
+        /// <summary>UTC ms, read once per frame (the clock of SyncVar and PlayAnimPacket timestamps).</summary>
+        public static long FrameUtcMs()
+        {
+            int frame = UnityEngine.Time.frameCount;
+            if (frame != _utcFrame)
+            {
+                _utcFrame = frame;
+                _utcFrameMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            }
+            return _utcFrameMs;
+        }
+
         public override void OnSpawn()
         {
             base.OnSpawn();
@@ -170,8 +209,11 @@ namespace Shared.OxySync
             get
             {
                 int rttMs = GetCurrentRttMs?.Invoke() ?? 0;
+                // The interval this entity's samples actually arrive at (A-F11): a duplicant at the edge of the view at
+                // 10 Hz gets the buffer for 10 Hz, not for the nominal 64 Hz.
+                float intervalSec = _intervalEmaMs > 0.0 ? (float)(_intervalEmaMs / 1000.0) : SyncInterval;
                 return Shared.Sync.AdaptiveInterpolationBuffer.ComputeBufferMs(
-                    SyncInterval,
+                    intervalSec,
                     (float)_jitterEstimateMs,
                     rttMs,
                     Shared.Sync.AdaptiveInterpolationBuffer.AdaptiveEnabled);
@@ -188,8 +230,23 @@ namespace Shared.OxySync
             dueLocalMs = 0;
             if (!useSnapshotInterpolation || !_hasClockOffset || hostTimestamp == 0)
                 return false;
-            dueLocalMs = hostTimestamp + (long)_clockOffsetMs + CurrentBufferMs;
+            dueLocalMs = hostTimestamp + (long)_clockOffsetMs + PlaybackDelayMs;
             return true;
+        }
+
+        /// <summary>The delay the position is drawn behind the host right now (ms): the slewed playback delay.</summary>
+        public long PlaybackDelayMs => _playbackDelayMs >= 0.0 ? (long)Math.Round(_playbackDelayMs) : CurrentBufferMs;
+
+        /// <summary>
+        /// The host time (UTC ms) of an event that arrives now, as far as this entity's clock mapping can tell (the fastest
+        /// arrival): for packets without a timestamp that should line up with the drawn body. False without a mapping.
+        /// </summary>
+        public bool TryEstimateHostNow(out long hostTimestamp)
+        {
+            hostTimestamp = 0;
+            if (!useSnapshotInterpolation || !_hasClockOffset) return false;
+            hostTimestamp = GetLocalTimeMs() - (long)_clockOffsetMs;
+            return hostTimestamp != 0;
         }
 
         /// <summary>
@@ -213,6 +270,11 @@ namespace Shared.OxySync
             _hasClockOffset = false;
             _clockOffsetMs = 0.0;
             _jitterEstimateMs = 0.0;
+            _jitter.Clear();
+            _offsetOutliers = 0;
+            _wasPastNewest = false;
+            // The drawn body does not jump to the reset position: the gap becomes an error that decays (A-F3).
+            _captureError = _hasWritten;
         }
 
         private bool AddSnapshot(long hostTimestamp, bool isPosition)
@@ -249,30 +311,36 @@ namespace Shared.OxySync
             if (isPosition)
                 RecordSampleStats(hostTimestamp, localNow);
             double measuredOffset = localNow - hostTimestamp;
-            if (!_hasClockOffset || Math.Abs(measuredOffset - _clockOffsetMs) > 1000.0)
+            bool outlier = _hasClockOffset && Math.Abs(measuredOffset - _clockOffsetMs) > 1000.0;
+            if (!_hasClockOffset || (outlier && ++_offsetOutliers >= 5))
             {
+                // A new mapping only after five samples in a row more than 1 s off (A-F4): a burst of samples that
+                // waited out a local hitch is late, not a new clock, and is played at its own host time.
                 if (_hasClockOffset)
                     Shared.Sync.EntitySyncCounters.ClockResets++;
                 _clockOffsetMs = measuredOffset;
                 _jitterEstimateMs = 0.0;
+                _jitter.Clear();
+                _offsetOutliers = 0;
                 _hasClockOffset = true;
             }
-            else
+            else if (!outlier)
             {
+                _offsetOutliers = 0;
                 // Minimum-envelope clock tracking: fast drop when a packet arrives with lower RTT,
                 // very slow upward drift so Steam P2P latency spikes never shift the playback clock.
                 double delta = measuredOffset - _clockOffsetMs;
                 if (delta < 0.0)
-                {
                     _clockOffsetMs += delta * 0.25;
-                }
                 else
-                {
                     _clockOffsetMs += delta * 0.002;
-                    // Track positive arrival jitter to adaptively expand the interpolation buffer.
-                    _jitterEstimateMs = Math.Min(130.0, _jitterEstimateMs + (delta - _jitterEstimateMs) * 0.15);
+                // Arrival jitter = 90th percentile of the lateness over 2 s (A-F4). Samples handled after a long local
+                // frame arrived bunched up by the client itself and are left out.
+                if (UnityEngine.Time.unscaledDeltaTime * 1000.0 <= Shared.Sync.MotionSmoothing.LongFrameMs)
+                {
+                    _jitter.Add(Math.Max(0.0, measuredOffset - _clockOffsetMs), localNow);
+                    _jitterEstimateMs = Math.Min(130.0, _jitter.P90);
                 }
-                _jitterEstimateMs *= 0.995;
             }
 
             Shared.Sync.EntitySyncCounters.LastClockOffsetMs = _clockOffsetMs;
@@ -307,6 +375,24 @@ namespace Shared.OxySync
                 }
                 if (adjustedTimestamp <= prevTs)
                     adjustedTimestamp = prevTs + 1;
+
+                // First move after a rest (or after a host hitch): the entity left its resting place about one sample
+                // interval before this sample, not when the previous sample (a stop, a heartbeat up to 3 s ago) was
+                // taken. Without the extra point it slid across the whole gap and arrived at once (A-F2).
+                var prevEntry = _snapshots[_snapshots.Count - 1];
+                double stepMs = _intervalEmaMs > 0.0 ? _intervalEmaMs : SyncInterval * 1000.0;
+                if (isPosition && !cut && stepMs > 0.0 && adjustedTimestamp - prevTs > Math.Max(250.0, 4.0 * stepMs)
+                    && (_netPosition - prevEntry.position).sqrMagnitude > MOVED_SQR)
+                {
+                    _snapshots.Add(new SnapshotEntry
+                    {
+                        timestamp = adjustedTimestamp - (long)Math.Max(1.0, stepMs),
+                        position = prevEntry.position,
+                        rotation = prevEntry.rotation,
+                        scale = prevEntry.scale,
+                        cut = false,
+                    });
+                }
             }
 
             _lastHostTimestamp = hostTimestamp;
@@ -340,12 +426,15 @@ namespace Shared.OxySync
             Shared.Sync.MotionStats.Samples[c]++;
             bool moved = _hasLastSample && (_netPosition - _lastSamplePos).sqrMagnitude > MOVED_SQR;
             bool inView = IsInLocalView;
-            if (moved && inView)
+            if (moved && _prevSampleMoved && _lastMovingHostTs != 0 && hostTimestamp > _lastMovingHostTs)
             {
-                Shared.Sync.MotionStats.RxMoving[c]++;
-                if (_prevSampleMoved && _lastMovingHostTs != 0 && hostTimestamp > _lastMovingHostTs)
-                    Shared.Sync.MotionStats.RecordGap(c, hostTimestamp - _lastMovingHostTs, SyncInterval * 1000.0);
+                long gap = hostTimestamp - _lastMovingHostTs;
+                _intervalEmaMs = Shared.Sync.MotionSmoothing.UpdateIntervalEma(_intervalEmaMs, gap);
+                if (inView)
+                    Shared.Sync.MotionStats.RecordGap(c, gap, SyncInterval * 1000.0);
             }
+            if (moved && inView)
+                Shared.Sync.MotionStats.RxMoving[c]++;
             if (_eventOpen)
             {
                 if (moved)
@@ -488,6 +577,17 @@ namespace Shared.OxySync
                 _netPosition = coordinateSpace == CoordinateSpace.Local
                     ? target.localPosition
                     : target.position;
+
+                // Stop sample (A-F2): the first frames without movement after moving send the resting position once
+                // more (the 0.01 epsilon and the heartbeat sent nothing for up to 1 s), so clients end the stream there.
+                bool moved = _hostHasPrevFrame && (_netPosition - _hostPrevFramePos).sqrMagnitude > POSITION_EPSILON_SQR;
+                _hostPrevFramePos = _netPosition;
+                _hostHasPrevFrame = true;
+                if (_stopDetector.Update(moved))
+                {
+                    MarkSyncVarAsDirty(NetPositionHash);
+                    Shared.Sync.MotionStats.StopSamplesSent++;
+                }
             }
             if (syncRotation)
             {
@@ -501,6 +601,8 @@ namespace Shared.OxySync
                     ? target.localScale
                     : target.lossyScale;
             }
+            // The packets carry the time of this sample, not the time of the next OxySync tick a frame later (A-F5).
+            SampleTimestampUtcMs = FrameUtcMs();
         }
 
         [Client]
@@ -523,33 +625,80 @@ namespace Shared.OxySync
                 if (useSnapshotInterpolation)
                     RecoverStaleSnapshotBuffer();
 
-                Vector3 desired = useSnapshotInterpolation ? _interpolatedPosition : _netPosition;
-                Vector3 currentPos = coordinateSpace == CoordinateSpace.Local
-                    ? target.localPosition
-                    : target.position;
-
-                float dist = Vector3.Distance(currentPos, desired);
-
-                if (dist > snapThreshold)
+                Vector3 currentPos = CurrentTargetPosition();
+                if (useSnapshotInterpolation)
                 {
-                    Shared.Sync.EntitySyncCounters.Snaps++;
-                    Shared.Sync.MotionStats.Snaps[MotionCategory]++;
-                    ApplyTargetPosition(desired);
-                }
-                else if (interpolatePosition)
-                {
-                    // Frame-rate independent exponential smoothing eliminates micro-stutter
-                    // when unreliable position snapshots arrive with jitter or a dropped packet.
-                    float alpha = 1f - Mathf.Exp(-lerpSpeed * UnityEngine.Time.unscaledDeltaTime);
-                    ApplyTargetPosition(Vector3.Lerp(currentPos, desired, alpha));
+                    ApplySnapshotPosition(currentPos);
+                    TrackDrawnFrame(GetLocalTimeMs(), CurrentTargetPosition());
                 }
                 else
-                {
-                    ApplyTargetPosition(desired);
-                }
-                TrackDrawnFrame(GetLocalTimeMs(), CurrentTargetPosition());
+                    ApplyFollowPosition(currentPos, _netPosition);
             }
 
+            ClientUpdateRotationScale();
+            TryRequestPosition();
+        }
+
+        /// <summary>
+        /// Snapshot entities draw the interpolated position itself (A-F3): the exponential follow (lerpSpeed) on top of
+        /// it kept the body ~50 ms behind the deferred anims and facing, slid it diagonally through stair blocks after a
+        /// jump and fed FallMonitor's entombed check. Only a discontinuity (buffer reset, resync, a late sample after an
+        /// extrapolation) leaves an error vector that fades out; teleport cuts and errors past snapThreshold jump.
+        /// </summary>
+        private void ApplySnapshotPosition(Vector3 currentPos)
+        {
+            Vector3 raw = _interpolatedPosition;
+            float decay = (float)Shared.Sync.MotionSmoothing.ErrorDecay(UnityEngine.Time.unscaledDeltaTime);
+            if (_captureError)
+            {
+                _captureError = false;
+                _errorOffset = currentPos - raw;
+            }
+            if (_crossedCut || !interpolatePosition)
+            {
+                _errorOffset = Vector3.zero;
+            }
+            else if (_errorOffset.sqrMagnitude > snapThreshold * snapThreshold)
+            {
+                Shared.Sync.EntitySyncCounters.Snaps++;
+                Shared.Sync.MotionStats.Snaps[MotionCategory]++;
+                _errorOffset = Vector3.zero;
+            }
+            else
+            {
+                _errorOffset *= decay;
+                if (_errorOffset.sqrMagnitude < POSITION_EPSILON_SQR)
+                    _errorOffset = Vector3.zero;
+            }
+            ApplyTargetPosition(raw + _errorOffset);
+        }
+
+        /// <summary>Entities without snapshot interpolation: exponential follow of the latest value (unchanged).</summary>
+        private void ApplyFollowPosition(Vector3 currentPos, Vector3 desired)
+        {
+            float dist = Vector3.Distance(currentPos, desired);
+            if (dist > snapThreshold)
+            {
+                Shared.Sync.EntitySyncCounters.Snaps++;
+                Shared.Sync.MotionStats.Snaps[MotionCategory]++;
+                ApplyTargetPosition(desired);
+            }
+            else if (interpolatePosition)
+            {
+                // Frame-rate independent exponential smoothing eliminates micro-stutter
+                // when unreliable position snapshots arrive with jitter or a dropped packet.
+                float alpha = 1f - Mathf.Exp(-lerpSpeed * UnityEngine.Time.unscaledDeltaTime);
+                ApplyTargetPosition(Vector3.Lerp(currentPos, desired, alpha));
+            }
+            else
+            {
+                ApplyTargetPosition(desired);
+            }
+            TrackDrawnFrame(GetLocalTimeMs(), CurrentTargetPosition());
+        }
+
+        private void ClientUpdateRotationScale()
+        {
             if (syncRotation)
             {
                 Quaternion desired = useSnapshotInterpolation ? _interpolatedRotation : _netRotation;
@@ -591,8 +740,6 @@ namespace Shared.OxySync
                     target.localScale = desired;
                 }
             }
-
-            TryRequestPosition();
         }
 
         /// <summary>
@@ -621,18 +768,22 @@ namespace Shared.OxySync
         {
             long now = GetLocalTimeMs();
             PruneSnapshots(now);
+            _crossedCut = false;
 
             if (_snapshots.Count == 0)
             {
                 _interpolatedPosition = _netPosition;
                 _interpolatedRotation = _netRotation;
                 _interpolatedScale = _netScale;
+                _wasPastNewest = false;
                 return;
             }
 
-            // Minimum 150ms buffer + adaptive jitter margin (up to 280ms) prevents buffer underruns
-            // at 30 Hz (0.033s) when Steam P2P relay jitter spikes.
-            long bufferMs = CurrentBufferMs;
+            // The delay follows the RTT/jitter-adaptive target at 0.95-1.05x (A-F4): a jitter spike after a local hitch
+            // used to step every entity back by the whole change in one frame.
+            long targetMs = CurrentBufferMs;
+            _playbackDelayMs = Shared.Sync.MotionSmoothing.SlewDelay(_playbackDelayMs, targetMs, UnityEngine.Time.unscaledDeltaTime * 1000.0);
+            long bufferMs = (long)Math.Round(_playbackDelayMs);
             long playbackTime = now - bufferMs;
             Shared.Sync.EntitySyncCounters.BufferMsSum += bufferMs;
             Shared.Sync.EntitySyncCounters.BufferFrames++;
@@ -651,6 +802,11 @@ namespace Shared.OxySync
                 }
             }
 
+            // What last frame's extrapolation draws at this playback time: when a newer sample replaces it, the jump
+            // between the two becomes a decaying error instead of a visible snap back (A-F2 / A-F3).
+            bool hadModel = _wasPastNewest;
+            Vector3 oldModel = hadModel ? ExtrapolatedFromBase(playbackTime) : default;
+
             if (index == -1)
             {
                 if (playbackTime < _snapshots[0].timestamp)
@@ -658,39 +814,55 @@ namespace Shared.OxySync
                     _interpolatedPosition = _snapshots[0].position;
                     _interpolatedRotation = _snapshots[0].rotation;
                     _interpolatedScale = _snapshots[0].scale;
+                    _wasPastNewest = false;
+                    return;
                 }
-                else
-                {
-                    var last = _snapshots[_snapshots.Count - 1];
-                    _interpolatedPosition = last.position;
-                    _interpolatedRotation = last.rotation;
-                    _interpolatedScale = last.scale;
 
-                    // Short bounded velocity extrapolation (up to 100ms) bridges a late or dropped
-                    // unreliable packet without stopping dead and lurching forward on the next one.
-                    bool segmentMoving = false, extrapolating = false;
-                    if (_snapshots.Count >= 2 && !last.cut)
-                    {
-                        var prev = _snapshots[_snapshots.Count - 2];
-                        long dtMs = last.timestamp - prev.timestamp;
-                        long extraMs = playbackTime - last.timestamp;
-                        segmentMoving = (last.position - prev.position).sqrMagnitude > MOVED_SQR;
-                        if (extraMs > 100 && extraMs <= 1000 && dtMs > 5 && dtMs <= 250)
-                            Shared.Sync.EntitySyncCounters.Holds++; // still moving, but the next sample is late
-                        if (dtMs > 5 && dtMs <= 250 && extraMs > 0 && extraMs <= 100)
-                        {
-                            Shared.Sync.EntitySyncCounters.Extrapolations++;
-                            float ratio = (float)extraMs / dtMs;
-                            Vector3 delta = last.position - prev.position;
-                            if (delta.sqrMagnitude < 4f)
-                            {
-                                _interpolatedPosition = last.position + delta * ratio;
-                                extrapolating = segmentMoving;
-                            }
-                        }
-                    }
-                    TrackPastNewest(now, last.position, last.timestamp, segmentMoving, extrapolating);
+                var last = _snapshots[_snapshots.Count - 1];
+                _interpolatedPosition = last.position;
+                _interpolatedRotation = last.rotation;
+                _interpolatedScale = last.scale;
+                if (last.cut)
+                    CrossCut(last.timestamp);
+
+                // A late sample is bridged by extrapolating the last segment, at most 1.5 measured intervals (and
+                // 100 ms) with the speed fading to zero (A-F2); a stop arrives as a resting sample and is not run past.
+                bool segmentMoving = false, extrapolating = false;
+                bool newBase = !hadModel || last.timestamp != _extrapBaseTs;
+                if (newBase)
+                {
+                    _extrapBase = last.position;
+                    _extrapVelocity = Vector3.zero;
+                    _extrapBaseTs = last.timestamp;
+                    _extrapCapMs = 0.0;
                 }
+                if (_snapshots.Count >= 2 && !last.cut)
+                {
+                    var prev = _snapshots[_snapshots.Count - 2];
+                    long dtMs = last.timestamp - prev.timestamp;
+                    long extraMs = playbackTime - last.timestamp;
+                    Vector3 delta = last.position - prev.position;
+                    segmentMoving = delta.sqrMagnitude > MOVED_SQR;
+                    if (extraMs > 100 && extraMs <= 1000 && dtMs > 5 && dtMs <= 250)
+                        Shared.Sync.EntitySyncCounters.Holds++; // still moving, but the next sample is late
+                    if (newBase && segmentMoving && delta.sqrMagnitude < 4f
+                        && Shared.Sync.MotionSmoothing.CanExtrapolate(dtMs, _intervalEmaMs))
+                    {
+                        _extrapVelocity = delta / dtMs;
+                        _extrapCapMs = Shared.Sync.MotionSmoothing.ExtrapolationCapMs(_intervalEmaMs > 0.0 ? _intervalEmaMs : dtMs);
+                    }
+                    if (_extrapCapMs > 0.0)
+                    {
+                        _interpolatedPosition = ExtrapolatedFromBase(playbackTime);
+                        extrapolating = extraMs > 0 && extraMs <= _extrapCapMs;
+                        if (extrapolating)
+                            Shared.Sync.EntitySyncCounters.Extrapolations++;
+                    }
+                }
+                if (hadModel && newBase && !_crossedCut)
+                    _errorOffset += oldModel - _interpolatedPosition;
+                _wasPastNewest = true;
+                TrackPastNewest(now, last.position, last.timestamp, segmentMoving, extrapolating);
             }
             else
             {
@@ -705,7 +877,29 @@ namespace Shared.OxySync
                 _interpolatedPosition = Vector3.Lerp(from.position, to.position, ft);
                 _interpolatedRotation = Quaternion.Slerp(from.rotation, to.rotation, ft);
                 _interpolatedScale = Vector3.Lerp(from.scale, to.scale, ft);
+                if (from.cut)
+                    CrossCut(from.timestamp);
+                if (hadModel && !_crossedCut)
+                    _errorOffset += oldModel - _interpolatedPosition;
+                _wasPastNewest = false;
             }
+        }
+
+        /// <summary>The extrapolation from the newest sample last played past, at <paramref name="playbackTime"/>.</summary>
+        private Vector3 ExtrapolatedFromBase(long playbackTime)
+        {
+            double travel = Shared.Sync.MotionSmoothing.ExtrapolationTravelMs(playbackTime - _extrapBaseTs, _extrapCapMs);
+            return _extrapBase + _extrapVelocity * (float)travel;
+        }
+
+        /// <summary>Playback reached a teleport cut: jump with it, dropping any error left from before.</summary>
+        private void CrossCut(long cutTimestamp)
+        {
+            if (cutTimestamp == _cutAppliedTs) return;
+            _cutAppliedTs = cutTimestamp;
+            _crossedCut = true;
+            _captureError = false;
+            _errorOffset = Vector3.zero;
         }
 
         /// <summary>

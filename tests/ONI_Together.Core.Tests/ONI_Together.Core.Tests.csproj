@@ -56,6 +56,7 @@
     <Compile Include="../../Shared/Sync/VisualSyncCounters.cs" Link="Production/VisualSyncCounters.cs" />
     <Compile Include="../../Shared/Sync/MotionStats.cs" Link="Production/MotionStats.cs" />
     <Compile Include="../../Shared/Sync/ClientMotionGuards.cs" Link="Production/ClientMotionGuards.cs" />
+    <Compile Include="../../Shared/Sync/MotionSmoothing.cs" Link="Production/MotionSmoothing.cs" />
     <Compile Include="../../Shared/Sync/CritterOrderPayload.cs" Link="Production/CritterOrderPayload.cs" />
     <Compile Include="../../Shared/Sync/CritterVisibilityRules.cs" Link="Production/CritterVisibilityRules.cs" />
     <Compile Include="../../Shared/Sync/EffectSyncRules.cs" Link="Production/EffectSyncRules.cs" />

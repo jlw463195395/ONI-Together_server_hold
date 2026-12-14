@@ -41,4 +41,23 @@
 - 不强行把状态机切回 standing（读档时停在 falling / entombed.stuck 的实体由参数转移自行回到 standing；falling 态的重力本就被拦），避免触发 EntombedChore 等退出回调。
 - RationalAi 里其余 Monitor 是否写 transform 没有逐个审计，改为看 `[MotionStats]` 的 `lw`：若实机 `lw>0`，再按 prefab 定位。
 
-**验证**：见 M2 提交后的门禁行（本节末尾补）。
+**验证**：8ka 门禁（HEAD a39a13f6）268/14/7 无新告警，549/549，AUDIT_ERRORS=0，协议 33；DLL SHA-256 `92417a25…4110`，7,883,264 B。
+
+## M3 停步、平滑、时间戳（A-F2、A-F3、A-F5 时间戳部分、B-F6）
+
+**已完成**
+- 主机停步样本（`NetworkTransform.ServerUpdate` + `Shared/Sync/MotionSmoothing.cs: StopSampleDetector`）：移动后连续 2 帧位置不变，就把位置 SyncVar 标脏补发一次（`MotionStats.StopSamplesSent`）；单帧无子 tick 不算停步。掉落物同样有停步样本。
+- 位置按采样时刻盖时间戳：`ServerUpdate` 记 `SampleTimestampUtcMs`（每帧读一次 UTC），`OxySyncManager` 第一轮（变换）改用 `OxySyncEntityPositionHandler.PositionSampleTimestamp()`；缺失、比 tick 新或老于 1 s 时回退 tick 时间戳。
+- 客机外推：上限 `min(100, 1.5×实测间隔)`，速度线性衰减到 0（最远走 cap/2）；最近一段间隔 >2× 实测间隔不外推；超过上限后停在外推终点，不再弹回 `last.position`。
+- 去掉快照实体的 `lerpSpeed=20` 指数跟随，直接画插值位置；只在不连续点（缓冲重置/resync/偏移重置、外推后新样本到达）记误差向量，τ=80 ms 衰减；误差 >snapThreshold(4) 才 Snap；跨传送切点直接跳且清误差（不再计入 Snaps）。
+- 静止后起步：新移动样本距上一个样本 >max(250 ms, 4×间隔) 时，补一个"上一位置 @ 新样本−1 个间隔"的点，起步不再一次滑过整段空档。
+- 静止心跳 1 s → 3 s，心跳只带位置，不再标脏 FlipX/FlipY；`_netNavType` 改 `ReliableImmediate`；`STALE_THRESHOLD` 改为 1.5×心跳（4.5 s），避免静止实体被当成过期而反复 resync。
+- 视觉事件 due 改用"实际播放延迟"（`PlaybackDelayMs`），与身体同一时间轴。
+- M4 的一部分已顺带落地（同一函数内，不拆）：播放延迟按 ≤5%（0.95–1.05×）追赶目标缓冲；抖动改为 2 s 窗口 P90（`JitterWindow`，长帧 >100 ms 不喂）；偏移 1 s 重置改为连续 5 个离群样本才重置；`CurrentBufferMs` 用每实体实测移动样本间隔（EMA）。
+
+**关键决定**
+- 停步判定用"连续 2 帧不动"而不是时间阈值：停步样本盖的是采样帧时间，客机最小缓冲 45 ms > 2 帧 + 1 tick，局域网下停步样本总能在播放越过最后一个移动样本前到达。
+- 误差捕获用"上一帧的外推模型在本帧播放时刻的值 − 新插值值"，保证画面连续，而不是比较两帧位置（那样会把正常位移当误差）。
+- 不加旧路径开关（FeatureFlags/Configuration 不属本分支）；靠 Core 测试和 `[MotionStats]` 验收。
+
+**混跑提示**：主机与客机须同版本（ModVersion 校验本就会拒绝不同版本）。若旧客机连新主机，静止实体 3 s 心跳会触发旧客机 2 s 过期 resync。
