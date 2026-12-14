@@ -104,6 +104,8 @@ public static class WorkProgressPatch
 		return workable is DefragmentationZone
 			|| workable is LiquidPumpingStation
 			|| workable is Edible
-			|| workable is Pickupable;
+			|| workable is Pickupable
+			// A repair errand's material storage is host only: its progress never resolved on a client (2026-12-15).
+			|| ONI_Together.Networking.Synchronization.StorageReconciler.IsHostOnlyHelper(workable.gameObject);
 	}
 }

@@ -13,6 +13,7 @@ internal static class SyncSweepTests
 		("sweep: stale fabricator needs are cleared only while not operational", StaleFabricatorNeeds),
 		("sweep: only a merged non-tank chunk in a suit is pushed", SuitMergedChunkPush),
 		("sweep: only the host flips the reef geyser phase", ReefGeyserPhaseRules),
+		("sweep: a planted decor plant is announced once it has spawned", PlantedDecorAnnounce),
 	};
 
 	private static void Expect(bool condition, string what)
@@ -90,5 +91,13 @@ internal static class SyncSweepTests
 		Expect(!BreathingGeyserPhaseRules.RefreshDue(now: 10f, dueAt: 25f, interval: 20f), "not due before the interval");
 		Expect(BreathingGeyserPhaseRules.RefreshDue(now: 25f, dueAt: 25f, interval: 20f), "due at the interval");
 		Expect(BreathingGeyserPhaseRules.RefreshDue(now: 1f, dueAt: 500f, interval: 20f), "a due time far ahead (clock restarted) is due at once");
+	}
+
+	private static void PlantedDecorAnnounce()
+	{
+		Expect(PlantedDecorRules.KeepWaiting(PlantedDecorLookup.NotThereYet), "not on the grid yet: look again next frame");
+		Expect(!PlantedDecorRules.KeepWaiting(PlantedDecorLookup.Announced), "announced: done");
+		Expect(!PlantedDecorRules.KeepWaiting(PlantedDecorLookup.AnnouncedElsewhere), "a crop is Growing.OnSpawn's: done");
+		Expect(PlantedDecorRules.MaxWaitFrames >= 2 && PlantedDecorRules.MaxWaitFrames <= 30, "the wait is at least the spawn frame and stays short");
 	}
 }

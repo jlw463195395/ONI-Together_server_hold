@@ -194,17 +194,64 @@ namespace ONI_Together.Patches.World.Plants
 					return;
 
 				// Crops with Growing are already broadcast by Growing.OnSpawn; broadcast non-Growing decor plants here.
+				if (TryBroadcastPlanted(__state) != Shared.Sync.PlantedDecorLookup.NotThereYet)
+					return;
+
+				// TryPlant only instantiates and activates the plant: it enters Grid.Objects in its own OnSpawn, after
+				// this postfix. Looking once, right here, never found it, so a wild decor plant (Mirth Leaf, Bluff
+				// Briar: no Growing) that a seed or a Pip planted was never announced: on 2026-12-15 the client had
+				// no LeafyPlant at two cells the host had one, got "already absent" for each of its 19 removals, and
+				// every AnimSync / SyncVar / ClientRpc for it missed the registry (~1,280 lookup failures).
+				try
+				{
+					if (Game.Instance != null)
+						Game.Instance.StartCoroutine(BroadcastWhenSpawned(__state));
+				}
+				catch (System.Exception ex)
+				{
+					ONI_Together.DebugTools.DebugConsole.LogWarning($"[PlantLifecycle] deferred decor plant announce failed to start: {ex.Message}");
+				}
+			}
+
+			private static Shared.Sync.PlantedDecorLookup TryBroadcastPlanted(State state)
+			{
 				ObjectLayer[] layers = { ObjectLayer.Plants, ObjectLayer.Building };
 				foreach (var layer in layers)
 				{
-					var obj = Grid.Objects[__state.Cell, (int)layer];
-					if (obj == null || obj.GetComponent<Growing>() != null || obj.GetComponent<EntityPreview>() != null)
+					var obj = Grid.Objects[state.Cell, (int)layer];
+					if (obj == null || obj.GetComponent<EntityPreview>() != null)
 						continue;
-					if (obj.TryGetComponent<KPrefabID>(out var kpid) && kpid != null && kpid.PrefabTag == __state.PlantId)
+					if (!obj.TryGetComponent<KPrefabID>(out var kpid) || kpid == null || kpid.PrefabTag != state.PlantId)
+						continue;
+					// A crop: Growing.OnSpawn announces it.
+					if (obj.GetComponent<Growing>() != null)
+						return Shared.Sync.PlantedDecorLookup.AnnouncedElsewhere;
+					PlantLifecycleSyncer.Instance?.BroadcastSpawn(obj, null);
+					return Shared.Sync.PlantedDecorLookup.Announced;
+				}
+				return Shared.Sync.PlantedDecorLookup.NotThereYet;
+			}
+
+			private static System.Collections.IEnumerator BroadcastWhenSpawned(State state)
+			{
+				for (int frame = 0; frame < Shared.Sync.PlantedDecorRules.MaxWaitFrames; frame++)
+				{
+					yield return null;
+					bool done;
+					try
 					{
-						PlantLifecycleSyncer.Instance?.BroadcastSpawn(obj, null);
-						return;
+						done = !MultiplayerSession.IsHostInSession
+							|| !PlantLifecycleSyncer.CanBroadcast
+							|| !Grid.IsValidCell(state.Cell)
+							|| !Shared.Sync.PlantedDecorRules.KeepWaiting(TryBroadcastPlanted(state));
 					}
+					catch (System.Exception ex)
+					{
+						ONI_Together.DebugTools.DebugConsole.LogWarning($"[PlantLifecycle] deferred decor plant announce failed: {ex.Message}");
+						done = true;
+					}
+					if (done)
+						yield break;
 				}
 			}
 		}

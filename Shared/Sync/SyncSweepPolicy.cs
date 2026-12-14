@@ -115,4 +115,27 @@ namespace Shared.Sync
 			return now >= dueAt || dueAt - now > interval;
 		}
 	}
+
+	/// <summary>What a look at the planted cell found (PlantableSeed.TryPlant, host).</summary>
+	public enum PlantedDecorLookup
+	{
+		/// <summary>The plant is not in Grid.Objects yet: it registers in its OnSpawn, after TryPlant returned.</summary>
+		NotThereYet = 0,
+		/// <summary>A decor plant (no Growing) was found and announced.</summary>
+		Announced = 1,
+		/// <summary>A crop: Growing.OnSpawn announces those.</summary>
+		AnnouncedElsewhere = 2,
+	}
+
+	/// <summary>Announcing a wild decor plant a seed or a Pip planted, once it has spawned.</summary>
+	public static class PlantedDecorRules
+	{
+		/// <summary>A plant spawns on the frame after TryPlant; a few more cover a late Start. Nothing planted: give up.</summary>
+		public const int MaxWaitFrames = 5;
+
+		public static bool KeepWaiting(PlantedDecorLookup found)
+		{
+			return found == PlantedDecorLookup.NotThereYet;
+		}
+	}
 }
