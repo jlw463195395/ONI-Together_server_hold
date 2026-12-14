@@ -200,7 +200,7 @@ namespace ONI_Together.Patches.KleiPatches
 				var st = new System.Diagnostics.StackTrace(skip + 1, false);
 				var sb = new StringBuilder();
 				int shown = 0;
-				for (int i = 0; i < st.FrameCount && shown < 14; i++)
+				for (int i = 0; i < st.FrameCount && shown < 18; i++)
 				{
 					MethodBase m = st.GetFrame(i)?.GetMethod();
 					if (m == null)
