@@ -86,6 +86,15 @@ internal static class Protocol30Wave3Tests
 		if (AttributeLevelDeltaPolicy.ShouldBroadcast(true, 2, 10f, 5.0f, 2, 18f, 5.5f))
 			throw new System.Exception("XP-only change inside cooldown window must wait");
 
+		if (!AttributeLevelDeltaPolicy.ShouldQueueTrailingFlush(true, 2, 10f, 5.0f, 2, 18f, 5.5f))
+			throw new System.Exception("Significant XP inside cooldown window must queue trailing flush");
+
+		if (AttributeLevelDeltaPolicy.ShouldQueueTrailingFlush(true, 2, 10f, 5.0f, 2, 12f, 5.5f))
+			throw new System.Exception("Sub-epsilon XP inside cooldown window must not queue trailing flush");
+
+		if (AttributeLevelDeltaPolicy.ShouldQueueTrailingFlush(true, 2, 10f, 5.0f, 2, 18f, 6.2f))
+			throw new System.Exception("XP after cooldown window should broadcast directly rather than queue");
+
 		if (AttributeLevelDeltaPolicy.ShouldBroadcast(true, 2, 10f, 5.0f, 2, 12f, 7.0f))
 			throw new System.Exception("Small XP delta below epsilon must not broadcast");
 

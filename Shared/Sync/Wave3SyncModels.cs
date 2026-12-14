@@ -101,6 +101,22 @@ namespace Shared.Sync
 				return false;
 			return Math.Abs(nextExp - prevExp) >= ExperienceEpsilon;
 		}
+
+		public static bool ShouldQueueTrailingFlush(
+			bool hasPrevious,
+			int prevLevel,
+			float prevExp,
+			float lastSendTime,
+			int nextLevel,
+			float nextExp,
+			float nowSeconds)
+		{
+			if (!hasPrevious || prevLevel != nextLevel)
+				return false;
+			if (nowSeconds - lastSendTime >= MinIntervalSeconds)
+				return false;
+			return Math.Abs(nextExp - prevExp) >= ExperienceEpsilon;
+		}
 	}
 
 	public static class BuildingVisualDeltaPolicy

@@ -433,6 +433,7 @@ namespace ONI_Together.DebugTools
 
 		private static string FindOpenBuildCells(string[] a)
 		{
+			int width = a.Length >= 3 ? Math.Max(1, int.Parse(a[2], CultureInfo.InvariantCulture)) : 2;
 			var hq = UnityEngine.Object.FindObjectsByType<Telepad>(FindObjectsInactive.Exclude, FindObjectsSortMode.None).FirstOrDefault();
 			if (hq == null) return "none";
 			int origin = Grid.PosToCell(hq.gameObject);
@@ -444,20 +445,25 @@ namespace ONI_Together.DebugTools
 				{
 					int c = Grid.XYToCell(ox + dx, oy + dy);
 					if (!Grid.IsValidCell(c)) continue;
-					int below = Grid.CellBelow(c);
-					int above = Grid.CellAbove(c);
-					int right = Grid.CellRight(c);
-					int aboveRight = Grid.CellAbove(right);
-					if (!Grid.IsValidCell(below) || !Grid.IsValidCell(above) || !Grid.IsValidCell(right) || !Grid.IsValidCell(aboveRight)) continue;
-					if (!Grid.Solid[below] || !Grid.Solid[Grid.CellRight(below)]) continue;
-					if (Grid.Solid[c] || Grid.Solid[above] || Grid.Solid[right] || Grid.Solid[aboveRight]) continue;
-					if (Grid.Objects[c, (int)ObjectLayer.Building] != null || Grid.Objects[above, (int)ObjectLayer.Building] != null) continue;
-					if (Grid.Objects[right, (int)ObjectLayer.Building] != null || Grid.Objects[aboveRight, (int)ObjectLayer.Building] != null) continue;
+					bool ok = true;
+					int minWx = width / 2 - width + 1;
+					int maxWx = minWx + width - 1;
+					for (int wx = minWx; wx <= maxWx && ok; wx++)
+					{
+						int cur = Grid.XYToCell(ox + dx + wx, oy + dy);
+						int below = Grid.CellBelow(cur);
+						int above = Grid.CellAbove(cur);
+						if (!Grid.IsValidCell(cur) || !Grid.IsValidCell(below) || !Grid.IsValidCell(above)) { ok = false; break; }
+						if (!Grid.Solid[below]) { ok = false; break; }
+						if (Grid.Solid[cur] || Grid.Solid[above]) { ok = false; break; }
+						if (Grid.Objects[cur, (int)ObjectLayer.Building] != null || Grid.Objects[above, (int)ObjectLayer.Building] != null) { ok = false; break; }
+					}
+					if (!ok) continue;
 					bool farEnough = true;
 					foreach (int prev in found)
 					{
 						Grid.CellToXY(prev, out int px, out int py);
-						if (Math.Abs(px - (ox + dx)) < 3 && Math.Abs(py - (oy + dy)) < 3) { farEnough = false; break; }
+						if (Math.Abs(px - (ox + dx)) < Math.Max(3, width) && Math.Abs(py - (oy + dy)) < 3) { farEnough = false; break; }
 					}
 					if (farEnough) found.Add(c);
 				}
@@ -491,7 +497,9 @@ namespace ONI_Together.DebugTools
 				DebugHandler.InstantBuildMode = prevInstant;
 			}
 			var built = Grid.Objects[cell, (int)def.ObjectLayer];
-			return built != null ? $"built {built.PrefabID().Name}#{built.GetExistingNetIdentity()?.NetId ?? 0}@{cell}" : $"not placed @{cell}";
+			return (built != null && string.Equals(built.PrefabID().Name, a[2], StringComparison.Ordinal))
+				? $"built {built.PrefabID().Name}#{built.GetExistingNetIdentity()?.NetId ?? 0}@{cell}"
+				: $"not placed @{cell}";
 		}
 
 		private static string InspectArtables()
@@ -535,17 +543,17 @@ namespace ONI_Together.DebugTools
 			{
 				var w = ClusterManager.Instance?.GetWorld(0);
 				if (w == null) return "no_world0";
-				int minX = w.WorldOffset.x + 4, maxX = w.WorldOffset.x + w.WorldSize.x - 5;
-				int minY = w.WorldOffset.y + 4, maxY = w.WorldOffset.y + w.WorldSize.y - 5;
+				int minX = w.WorldOffset.x + 12, maxX = w.WorldOffset.x + w.WorldSize.x - 13;
+				int minY = w.WorldOffset.y + 12, maxY = w.WorldOffset.y + w.WorldSize.y - 13;
 				for (int y = minY; y <= maxY; y += 2)
 				{
 					for (int x = minX; x <= maxX; x += 2)
 					{
 						int c = Grid.XYToCell(x, y);
-						if (Grid.IsValidCell(c) && !Grid.Revealed[c])
+						if (Grid.IsValidCell(c) && Grid.Visible[c] == 0 && !Grid.PreventFogOfWarReveal[c])
 						{
 							GridVisibility.Reveal(x, y, 4, 2f);
-							return $"revealed cell={c} ({x},{y}) now={Grid.Revealed[c]}";
+							return $"revealed cell={c} ({x},{y}) vis={Grid.Visible[c]} now={Grid.Revealed[c]}";
 						}
 					}
 				}
@@ -554,7 +562,7 @@ namespace ONI_Together.DebugTools
 			if (a.Length >= 4 && a[2] == "check")
 			{
 				int c = int.Parse(a[3], CultureInfo.InvariantCulture);
-				return $"cell={c} revealed={(Grid.IsValidCell(c) && Grid.Revealed[c])}";
+				return $"cell={c} vis={(Grid.IsValidCell(c) ? Grid.Visible[c] : 0)} revealed={(Grid.IsValidCell(c) && Grid.Revealed[c])}";
 			}
 			return "usage: p30 fog <reveal|check CELL>";
 		}

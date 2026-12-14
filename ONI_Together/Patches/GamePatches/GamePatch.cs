@@ -96,6 +96,7 @@ namespace ONI_Together.Patches.GamePatches
       if (MultiplayerSession.IsHost)
       {
         InstantiationBatcher.Update();
+        ONI_Together.Networking.Packets.World.AttributeLevelsSyncManager.HostUpdate();
         if (!CellDeltaSyncer.Enabled)
           WorldUpdateBatcher.Update();
       }

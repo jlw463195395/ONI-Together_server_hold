@@ -119,9 +119,55 @@ namespace ONI_Together.Networking.Packets.World
 			public float LastSendTime;
 		}
 
-		private static readonly Dictionary<long, CacheEntry> _cache = new Dictionary<long, CacheEntry>();
+		private struct PendingEntry
+		{
+			public AttributeLevels Levels;
+			public string AttributeId;
+		}
 
-		public static void ResetOnLevelLoad() => _cache.Clear();
+		private static readonly Dictionary<long, CacheEntry> _cache = new Dictionary<long, CacheEntry>();
+		private static readonly Dictionary<long, PendingEntry> _pending = new Dictionary<long, PendingEntry>();
+		private static readonly List<long> _flushKeysScratch = new List<long>();
+		private static float _flushTimer;
+
+		public static void ResetOnLevelLoad()
+		{
+			_cache.Clear();
+			_pending.Clear();
+			_flushKeysScratch.Clear();
+			_flushTimer = 0f;
+		}
+
+		public static void HostUpdate()
+		{
+			if (_pending.Count == 0 || !MultiplayerSession.IsHostInSession || !MultiplayerSession.SessionHasPlayers)
+				return;
+
+			_flushTimer += Time.unscaledDeltaTime;
+			if (_flushTimer < 0.25f)
+				return;
+			_flushTimer = 0f;
+
+			float now = Time.unscaledTime;
+			_flushKeysScratch.Clear();
+			foreach (var kvp in _pending)
+			{
+				if (!_cache.TryGetValue(kvp.Key, out var prev) || (now - prev.LastSendTime) >= AttributeLevelDeltaPolicy.MinIntervalSeconds)
+					_flushKeysScratch.Add(kvp.Key);
+			}
+
+			for (int i = 0; i < _flushKeysScratch.Count; i++)
+			{
+				long key = _flushKeysScratch[i];
+				if (!_pending.TryGetValue(key, out var item))
+					continue;
+				_pending.Remove(key);
+				if (item.Levels == null || item.Levels.gameObject == null || item.Levels.gameObject.IsNullOrDestroyed())
+					continue;
+				BroadcastSingleIfNeeded(item.Levels, item.AttributeId, force: false);
+			}
+			_flushKeysScratch.Clear();
+		}
 
 		private static long MakeKey(int netId, string attrId)
 		{
@@ -150,8 +196,17 @@ namespace ONI_Together.Networking.Packets.World
 
 			bool hasPrev = _cache.TryGetValue(key, out var prev);
 			if (!force && !AttributeLevelDeltaPolicy.ShouldBroadcast(hasPrev, prev.Level, prev.Experience, prev.LastSendTime, nextLevel, nextExp, now))
+			{
+				// Preserve trailing XP earned inside the 1s cooldown window (e.g. end of a chore or
+				// SetLevel followed by AddExperience) by flushing once the cooldown expires.
+				if (AttributeLevelDeltaPolicy.ShouldQueueTrailingFlush(hasPrev, prev.Level, prev.Experience, prev.LastSendTime, nextLevel, nextExp, now))
+				{
+					_pending[key] = new PendingEntry { Levels = levels, AttributeId = attributeId };
+				}
 				return;
+			}
 
+			_pending.Remove(key);
 			_cache[key] = new CacheEntry
 			{
 				Level = nextLevel,
