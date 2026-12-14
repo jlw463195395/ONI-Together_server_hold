@@ -109,6 +109,7 @@ namespace ONI_Together.DebugTools.SyncSnapshot
 						header["deferredDrops"] = DeferredDrops.Count;
 						header["detailRequested"] = _detail.Length;
 						header["clockSync"] = ClientClockSync.Describe();
+						header["motionStats"] = Shared.Sync.MotionStats.LastLine; // last 30 s [MotionStats] window (perf audit A-F13)
 						header["sleepLocatorsRemoved"] = ONI_Together.Patches.Duplicant.SleepChore_Cancel_LocatorPatch.Destroyed;
 						_capture = new SyncSnapshotCapture(header, _rows, _detail);
 						_stage = Stage.Capturing;

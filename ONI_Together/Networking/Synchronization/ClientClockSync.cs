@@ -37,12 +37,13 @@ namespace ONI_Together.Networking.Synchronization
 
 			var correction = ClientClockCorrection.Decide(hostCycle, hostCycleTime, clock.GetCycle(), clock.GetTimeSinceStartOfCycle());
 			LastLeadSeconds = ClientClockCorrection.Total(clock.GetCycle(), clock.GetTimeSinceStartOfCycle()) - ClientClockCorrection.Total(hostCycle, hostCycleTime);
+			Shared.Sync.MotionStats.RecordClockLead(LastLeadSeconds);
 			Hold.Apply(correction);
 			switch (correction.Kind)
 			{
 				case ClockCorrectionKind.SnapForward:
 				case ClockCorrectionKind.Nudge:
-					if (correction.Kind == ClockCorrectionKind.SnapForward) Snaps++;
+					if (correction.Kind == ClockCorrectionKind.SnapForward) { Snaps++; Shared.Sync.MotionStats.ClockSnaps++; }
 					GameClockPatch.allowAddTimeForSetTime = true;
 					try { clock.SetTime((float)correction.TargetTime); }
 					finally { GameClockPatch.allowAddTimeForSetTime = false; }
@@ -52,6 +53,7 @@ namespace ONI_Together.Networking.Synchronization
 					break;
 				case ClockCorrectionKind.Hold:
 					Holds++;
+					Shared.Sync.MotionStats.ClockHolds++;
 					break;
 			}
 		}
@@ -63,6 +65,7 @@ namespace ONI_Together.Networking.Synchronization
 		private static void Rewind(GameClock clock, int cycle, float timeOfDay)
 		{
 			Rewinds++;
+			Shared.Sync.MotionStats.ClockRewinds++;
 			if (Rewinds <= 5 || Rewinds % 100 == 0)
 				DebugConsole.LogWarning($"[ClientClockSync] Clock {LastLeadSeconds:0.##}s ahead of the host: rewound to cycle {cycle} at {timeOfDay:0.##}s (rewinds={Rewinds})");
 			clock.cycle = cycle;

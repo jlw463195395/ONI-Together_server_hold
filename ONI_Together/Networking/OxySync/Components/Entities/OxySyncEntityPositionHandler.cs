@@ -50,6 +50,7 @@ namespace ONI_Together.Networking.OxySync.Components
         private struct PendingVisual
         {
             public long Due;
+            public bool Timed;
             public System.Action Apply;
         }
         private readonly Queue<PendingVisual> _pendingVisuals = new Queue<PendingVisual>();
@@ -59,6 +60,30 @@ namespace ONI_Together.Networking.OxySync.Components
         private bool _shownFlipY;
 
         public bool HasPendingVisuals => _pendingVisuals.Count > 0;
+
+        protected override int MotionCategory => (int)SyncCategory;
+
+        private bool _countedInStats;
+        private long _viewCheckMs = long.MinValue;
+        private bool _inLocalView;
+
+        /// <summary>Client: in the local camera rect on the active world, rechecked every 250 ms (MotionStats only).</summary>
+        protected override bool IsInLocalView
+        {
+            get
+            {
+                long now = LocalTimeMs;
+                if (now - _viewCheckMs < 250) return _inLocalView;
+                _viewCheckMs = now;
+                _inLocalView = false;
+                if (!WorldStateSyncer.TryGetLocalViewport(out var viewport, 0)) return false;
+                int cell = Grid.PosToCell(transform.position);
+                if (!Grid.IsValidCell(cell) || ClusterManager.Instance == null || Grid.WorldIdx[cell] != ClusterManager.Instance.activeWorldId)
+                    return false;
+                _inLocalView = WorldStateSyncer.IsCellInRect(cell, viewport, 0);
+                return _inLocalView;
+            }
+        }
 
         public override void OnSpawn()
         {
@@ -101,10 +126,20 @@ namespace ONI_Together.Networking.OxySync.Components
             _lastPosition = transform.position;
             _shownFlipX = _netFlipX;
             _shownFlipY = _netFlipY;
+            if (!isServer)
+            {
+                _countedInStats = true;
+                MotionStats.Entities[(int)SyncCategory]++;
+            }
         }
 
         public override void OnCleanUp()
         {
+            if (_countedInStats)
+            {
+                _countedInStats = false;
+                MotionStats.Entities[(int)SyncCategory]--;
+            }
             EntitySyncCounters.VisualsDropped += _pendingVisuals.Count;
             _pendingVisuals.Clear();
             base.OnCleanUp();
@@ -145,6 +180,7 @@ namespace ONI_Together.Networking.OxySync.Components
                 MarkSyncVarAsDirty(FlipXHash);
                 MarkSyncVarAsDirty(FlipYHash);
                 _lastHeartbeatTime = now;
+                MotionStats.HeartbeatsSent++;
             }
         }
 
@@ -191,19 +227,22 @@ namespace ONI_Together.Networking.OxySync.Components
                 return;
             }
             long now = LocalTimeMs;
-            if (!isActiveAndEnabled || !TryGetPlaybackDue(hostTimestamp, out long due))
+            long due = now;
+            bool timed = isActiveAndEnabled && TryGetPlaybackDue(hostTimestamp, out due);
+            if (!timed)
                 due = now;
             if (due < _lastVisualDue) due = _lastVisualDue;
             if (due > now + MAX_VISUAL_DELAY_MS) due = now + MAX_VISUAL_DELAY_MS;
 
             if (due <= now && _pendingVisuals.Count == 0)
             {
+                if (timed) MotionStats.RecordSkew(now - due + EstimateBodyLagMs());
                 apply();
                 return;
             }
 
             _lastVisualDue = due;
-            _pendingVisuals.Enqueue(new PendingVisual { Due = due, Apply = apply });
+            _pendingVisuals.Enqueue(new PendingVisual { Due = due, Timed = timed, Apply = apply });
             EntitySyncCounters.VisualsDeferred++;
         }
 
@@ -215,6 +254,7 @@ namespace ONI_Together.Networking.OxySync.Components
             {
                 var visual = _pendingVisuals.Dequeue();
                 EntitySyncCounters.VisualsApplied++;
+                if (visual.Timed && !all) MotionStats.RecordSkew(now - visual.Due + EstimateBodyLagMs());
                 try
                 {
                     visual.Apply();
@@ -251,7 +291,11 @@ namespace ONI_Together.Networking.OxySync.Components
                 go.SetActive(true);
 
             if (worldPos.HasValue)
+            {
                 go.transform.SetPosition(worldPos.Value);
+                if (go.TryGetComponent<OxySyncEntityPositionHandler>(out var handler))
+                    handler.NoteAuthoritativeWrite();
+            }
 
             if (go.TryGetComponent<Baggable>(out var baggable) && baggable != null)
             {
@@ -280,6 +324,7 @@ namespace ONI_Together.Networking.OxySync.Components
             _netPosition = position;
             ResetSnapshots(position, _netRotation, _netScale);
             transform.SetPosition(position);
+            NoteAuthoritativeWrite();
             _lastAcceptedSnapshotTime = MonotonicClock.Seconds;
         }
 
@@ -384,6 +429,7 @@ namespace ONI_Together.Networking.OxySync.Components
         private void TargetRpcReceiveFullState(Vector3 position, bool flipX, bool flipY, NavType navType)
         {
             EntitySyncCounters.ResyncApplied++;
+            MotionStats.Resyncs[(int)SyncCategory]++;
             _unansweredRequests = 0;
             // The reply is the host's current state: whatever was still held back is older.
             FlushVisuals(all: true);
@@ -414,6 +460,7 @@ namespace ONI_Together.Networking.OxySync.Components
 
             if (navigator != null)
                 navigator.SetCurrentNavType(navType);
+            NoteAuthoritativeWrite();
 
             double now = MonotonicClock.Seconds;
             _lastAcceptedSnapshotTime = now;

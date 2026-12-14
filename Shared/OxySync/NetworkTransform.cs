@@ -89,6 +89,26 @@ namespace Shared.OxySync
         /// </summary>
         public static Func<int>? GetCurrentRttMs;
 
+        // --- motion stats (client, Shared.Sync.MotionStats): per event, no allocation ---
+        /// <summary>Index into MotionStats arrays (EntitySyncCategory).</summary>
+        protected virtual int MotionCategory => (int)Shared.Sync.EntitySyncCategory.Other;
+        /// <summary>Whether the entity is in the local camera view (only in-view entities feed the smoothness stats).</summary>
+        protected virtual bool IsInLocalView => true;
+        private bool _prevSampleMoved;
+        private long _lastMovingHostTs;
+        private bool _eventOpen, _eventExtrapolated, _eventHeld;
+        private long _eventStartMs, _eventSampleTs = long.MinValue;
+        private double _eventOvershoot;
+        private Vector3 _eventRestPos;
+        private bool _hasWritten;
+        private int _lastWriteFrame;
+        private Vector3 _lastWrittenPos;
+        private long _lastMoveMs;
+        private Vector3 _prevInterpolated;
+        private long _lastBufferMs = -1;
+        private const float MOVED_SQR = 1e-6f;
+        private const float LOCAL_WRITE_SQR = 1e-4f;
+
         public override void OnSpawn()
         {
             base.OnSpawn();
@@ -220,9 +240,14 @@ namespace Shared.OxySync
             bool cut = TeleportCutEnabled && _snapshots.Count > 0
                 && (_netPosition - _snapshots[_snapshots.Count - 1].position).sqrMagnitude > TeleportDistance * TeleportDistance;
             if (cut)
+            {
                 Shared.Sync.EntitySyncCounters.Teleports++;
+                Shared.Sync.MotionStats.Teleports[MotionCategory]++;
+            }
 
             long localNow = GetLocalTimeMs();
+            if (isPosition)
+                RecordSampleStats(hostTimestamp, localNow);
             double measuredOffset = localNow - hostTimestamp;
             if (!_hasClockOffset || Math.Abs(measuredOffset - _clockOffsetMs) > 1000.0)
             {
@@ -301,6 +326,133 @@ namespace Shared.OxySync
             return true;
         }
 
+        private bool _hasLastSample;
+        private Vector3 _lastSamplePos;
+
+        /// <summary>
+        /// Stats for an accepted position sample (_netPosition, before it joins the buffer): moving-sample rate and gaps,
+        /// and the end of an open "ran past the newest sample" event: the stream went on (underrun) or the entity
+        /// stopped there (stop, with how far the drawn body overshot).
+        /// </summary>
+        private void RecordSampleStats(long hostTimestamp, long localNow)
+        {
+            int c = MotionCategory;
+            Shared.Sync.MotionStats.Samples[c]++;
+            bool moved = _hasLastSample && (_netPosition - _lastSamplePos).sqrMagnitude > MOVED_SQR;
+            bool inView = IsInLocalView;
+            if (moved && inView)
+            {
+                Shared.Sync.MotionStats.RxMoving[c]++;
+                if (_prevSampleMoved && _lastMovingHostTs != 0 && hostTimestamp > _lastMovingHostTs)
+                    Shared.Sync.MotionStats.RecordGap(c, hostTimestamp - _lastMovingHostTs, SyncInterval * 1000.0);
+            }
+            if (_eventOpen)
+            {
+                if (moved)
+                {
+                    Shared.Sync.MotionStats.Underruns[c]++;
+                    Shared.Sync.MotionStats.UnderrunWaitMs[c] += localNow - _eventStartMs;
+                }
+                else
+                {
+                    Shared.Sync.MotionStats.RecordStop(c, _eventOvershoot);
+                }
+                _eventOpen = false;
+            }
+            else if (!moved && _prevSampleMoved && inView)
+            {
+                Shared.Sync.MotionStats.RecordStop(c, 0.0);
+            }
+            _lastMovingHostTs = moved ? hostTimestamp : 0;
+            _prevSampleMoved = moved;
+            _lastSamplePos = _netPosition;
+            _hasLastSample = true;
+        }
+
+        /// <summary>Playback ran past the newest sample (rest = its position): open or advance the event.</summary>
+        private void TrackPastNewest(long now, Vector3 rest, long newestTimestamp, bool segmentMoving, bool extrapolating)
+        {
+            int c = MotionCategory;
+            if (!_eventOpen)
+            {
+                if (!segmentMoving || newestTimestamp == _eventSampleTs || !IsInLocalView)
+                    return;
+                _eventOpen = true;
+                _eventExtrapolated = _eventHeld = false;
+                _eventStartMs = now;
+                _eventSampleTs = newestTimestamp;
+                _eventOvershoot = 0.0;
+                _eventRestPos = rest;
+            }
+            if (extrapolating && !_eventExtrapolated)
+            {
+                _eventExtrapolated = true;
+                Shared.Sync.MotionStats.Extrapolations[c]++;
+            }
+            long waited = now - _eventStartMs;
+            if (waited > 100 && !_eventHeld)
+            {
+                _eventHeld = true;
+                Shared.Sync.MotionStats.HoldEvents[c]++;
+            }
+            if (waited > 1000)
+            {
+                // No continuation within 1 s: the stream ended without a resting sample (old host, or no heartbeat).
+                Shared.Sync.MotionStats.RecordStop(c, _eventOvershoot);
+                _eventOpen = false;
+                _prevSampleMoved = false;
+            }
+        }
+
+        /// <summary>Per drawn frame: moving time, overshoot of an open event, local writes between our frames.</summary>
+        private void TrackDrawnFrame(long now, Vector3 drawn)
+        {
+            int c = MotionCategory;
+            if (_eventOpen)
+            {
+                double d = (drawn - _eventRestPos).magnitude;
+                if (d > _eventOvershoot) _eventOvershoot = d;
+            }
+            if (IsInLocalView)
+            {
+                if ((_interpolatedPosition - _prevInterpolated).sqrMagnitude > POSITION_EPSILON_SQR)
+                    _lastMoveMs = now;
+                if (now - _lastMoveMs <= 100)
+                    Shared.Sync.MotionStats.MovingSeconds[c] += UnityEngine.Time.unscaledDeltaTime;
+            }
+            _prevInterpolated = _interpolatedPosition;
+            _lastWrittenPos = drawn;
+            _lastWriteFrame = UnityEngine.Time.frameCount;
+            _hasWritten = true;
+        }
+
+        private Vector3 CurrentTargetPosition() => coordinateSpace == CoordinateSpace.Local ? target.localPosition : target.position;
+
+        /// <summary>The sync itself moved the transform outside ClientUpdate (resync reply, re-shown critter): not a local write.</summary>
+        protected void NoteAuthoritativeWrite()
+        {
+            if (target == null) return;
+            _lastWrittenPos = CurrentTargetPosition();
+            _lastWriteFrame = UnityEngine.Time.frameCount;
+            _hasWritten = true;
+        }
+
+        /// <summary>
+        /// How far (ms) the drawn body trails the interpolated playback position at the current speed of the stream
+        /// (0 when the entity is not moving): part of the visual-to-body skew in MotionStats.
+        /// </summary>
+        public double EstimateBodyLagMs()
+        {
+            if (_snapshots == null || _snapshots.Count < 2 || target == null) return 0.0;
+            var last = _snapshots[_snapshots.Count - 1];
+            var prev = _snapshots[_snapshots.Count - 2];
+            long dt = last.timestamp - prev.timestamp;
+            if (dt <= 0) return 0.0;
+            double speed = (last.position - prev.position).magnitude / dt; // cells per ms
+            if (speed < 1e-4) return 0.0;
+            return (_interpolatedPosition - CurrentTargetPosition()).magnitude / speed;
+        }
+
         private void LateUpdate()
         {
             Poll();
@@ -354,6 +506,13 @@ namespace Shared.OxySync
         [Client]
         protected virtual void ClientUpdate()
         {
+            if (syncPosition && _hasWritten && UnityEngine.Time.frameCount - _lastWriteFrame <= 1
+                && (CurrentTargetPosition() - _lastWrittenPos).sqrMagnitude > LOCAL_WRITE_SQR)
+            {
+                // Something moved the entity between two of our frames (FallMonitor and other local game code).
+                Shared.Sync.MotionStats.LocalWrites[MotionCategory]++;
+            }
+
             if (useSnapshotInterpolation)
             {
                 UpdateInterpolation();
@@ -374,6 +533,7 @@ namespace Shared.OxySync
                 if (dist > snapThreshold)
                 {
                     Shared.Sync.EntitySyncCounters.Snaps++;
+                    Shared.Sync.MotionStats.Snaps[MotionCategory]++;
                     ApplyTargetPosition(desired);
                 }
                 else if (interpolatePosition)
@@ -387,6 +547,7 @@ namespace Shared.OxySync
                 {
                     ApplyTargetPosition(desired);
                 }
+                TrackDrawnFrame(GetLocalTimeMs(), CurrentTargetPosition());
             }
 
             if (syncRotation)
@@ -475,6 +636,10 @@ namespace Shared.OxySync
             long playbackTime = now - bufferMs;
             Shared.Sync.EntitySyncCounters.BufferMsSum += bufferMs;
             Shared.Sync.EntitySyncCounters.BufferFrames++;
+            Shared.Sync.MotionStats.RecordBuffer(bufferMs);
+            if (_lastBufferMs >= 0 && Math.Abs(bufferMs - _lastBufferMs) > 10)
+                Shared.Sync.MotionStats.BufferSteps++;
+            _lastBufferMs = bufferMs;
 
             int index = -1;
             for (int i = 0; i < _snapshots.Count - 1; i++)
@@ -503,11 +668,13 @@ namespace Shared.OxySync
 
                     // Short bounded velocity extrapolation (up to 100ms) bridges a late or dropped
                     // unreliable packet without stopping dead and lurching forward on the next one.
+                    bool segmentMoving = false, extrapolating = false;
                     if (_snapshots.Count >= 2 && !last.cut)
                     {
                         var prev = _snapshots[_snapshots.Count - 2];
                         long dtMs = last.timestamp - prev.timestamp;
                         long extraMs = playbackTime - last.timestamp;
+                        segmentMoving = (last.position - prev.position).sqrMagnitude > MOVED_SQR;
                         if (extraMs > 100 && extraMs <= 1000 && dtMs > 5 && dtMs <= 250)
                             Shared.Sync.EntitySyncCounters.Holds++; // still moving, but the next sample is late
                         if (dtMs > 5 && dtMs <= 250 && extraMs > 0 && extraMs <= 100)
@@ -516,9 +683,13 @@ namespace Shared.OxySync
                             float ratio = (float)extraMs / dtMs;
                             Vector3 delta = last.position - prev.position;
                             if (delta.sqrMagnitude < 4f)
+                            {
                                 _interpolatedPosition = last.position + delta * ratio;
+                                extrapolating = segmentMoving;
+                            }
                         }
                     }
+                    TrackPastNewest(now, last.position, last.timestamp, segmentMoving, extrapolating);
                 }
             }
             else
@@ -605,6 +776,7 @@ namespace Shared.OxySync
         protected void TargetReceivePosition(Vector3 position, Quaternion rotation, Vector3 scale)
         {
             Shared.Sync.EntitySyncCounters.ResyncApplied++;
+            Shared.Sync.MotionStats.Resyncs[MotionCategory]++;
             _unansweredRequests = 0;
             _netPosition = position;
             _netRotation = rotation;
@@ -612,6 +784,7 @@ namespace Shared.OxySync
             ResetSnapshots(position, rotation, scale);
             _lastAcceptedSnapshotTime = MonotonicClock.Seconds;
             OnPositionReceived(position, rotation, scale);
+            NoteAuthoritativeWrite();
         }
 
         protected virtual void OnPositionReceived(Vector3 position, Quaternion rotation, Vector3 scale)
