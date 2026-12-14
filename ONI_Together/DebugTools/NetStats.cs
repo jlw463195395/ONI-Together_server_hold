@@ -59,6 +59,16 @@ namespace ONI_Together.DebugTools
 
         private static double Now => Clock.Elapsed.TotalSeconds;
 
+        /// <summary>perf/net M1: copies the per-type totals (since the last reset) for NetPerf's 30 s deltas.</summary>
+        public static void CopyTypeTotals(Dictionary<(int Id, int Inner, TrafficDirection Dir, TrafficChannel Channel), (long Msgs, long Bytes)> into)
+        {
+            lock (Gate)
+            {
+                foreach (var kv in Counters.Types)
+                    into[kv.Key] = (kv.Value.Messages, kv.Value.Bytes);
+            }
+        }
+
         /// <summary>Peer id of the packet currently being dispatched on the main thread.</summary>
         public static ulong CurrentRxPeer => Shared.Networking.ReceiveContext.CurrentRxPeer;
 
@@ -287,6 +297,7 @@ namespace ONI_Together.DebugTools
             report["cellResync"] = MultiplayerSession.IsHost ? CellDeltaSyncer.DescribeResync(10) : CellResyncClient.Describe();
             report["config"] = HighTickSettings.Describe();
             report["features"] = FeatureFlags.DescribeJson();
+            report["netPerf"] = NetPerf.Describe();
             return report;
         }
 

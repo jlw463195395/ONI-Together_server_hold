@@ -251,6 +251,7 @@ namespace ONI_Together.Networking.OxySync.Components
             {
                 return;
             }
+            bool sameSignature = sig == _lastSigHash && entries.Count == _lastSigCount && _statusBlob != null;
             _lastSigHash = sig;
             _lastSigCount = entries.Count;
             _lastFullEncodeTime = now;
@@ -286,6 +287,10 @@ namespace ONI_Together.Networking.OxySync.Components
             if (_statusBlob != null && _statusBlob.Length == len && BuffersEqual(_statusBlob, buf, len))
                 return;
 
+            if (sameSignature)
+                ONI_Together.DebugTools.NetPerf.StatusTextOnly++;
+            else
+                ONI_Together.DebugTools.NetPerf.StatusSigChange++;
             var next = new byte[len];
             Buffer.BlockCopy(buf, 0, next, 0, len);
             _statusBlob = next;

@@ -311,6 +311,8 @@ namespace ONI_Together.Networking.Components
 			if (now - syncState.LastSentTime < interval)
 				return;
 
+			if (syncState.HasObservedState && syncState.LastActivityKey == activityKey)
+				NetPerf.AnimSyncUnchanged += _visibleRecipients.Count;
 			syncState.HasObservedState = true;
 			syncState.LastActivityKey = activityKey;
 			SendSnapshotToVisibleClients(packet, syncer, now);
@@ -379,6 +381,7 @@ namespace ONI_Together.Networking.Components
 			_syncStates[syncer].LastSentTime = now;
 			sw.Stop();
 			SyncStats.RecordSync(SyncStats.AnimSync, _visibleRecipients.Count, _visibleRecipients.Count * 48, (float)sw.Elapsed.TotalMilliseconds);
+			NetPerf.RecordAnimSend(syncer.gameObject, AnimSendKind.AnimSync, _visibleRecipients.Count, 21);
 		}
 
 		private bool ShouldBackOffForSteamQueue()

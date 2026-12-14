@@ -762,7 +762,19 @@ namespace ONI_Together.Networking.Transport.Lan
             int processed = 0;
             long startTicks = System.Diagnostics.Stopwatch.GetTimestamp();
             double maxTicks = MaxDrainMsPerFrame * System.Diagnostics.Stopwatch.Frequency / 1000.0;
+            int backlog = _incomingPackets.Count;
+            try
+            {
+                DrainIncoming(ref processed, startTicks, maxTicks);
+            }
+            finally
+            {
+                NetPerf.RecordRxDrain(backlog, processed, processed >= MaxMessagesPerFrame && !_incomingPackets.IsEmpty);
+            }
+        }
 
+        private void DrainIncoming(ref int processed, long startTicks, double maxTicks)
+        {
             while (processed < MaxMessagesPerFrame && _incomingPackets.TryDequeue(out var received))
             {
                 processed++;

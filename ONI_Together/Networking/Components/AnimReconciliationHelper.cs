@@ -33,6 +33,7 @@ namespace ONI_Together.Networking.Components
 				if (kbac.currentAnim != animHash)
 				{
 					Shared.Sync.AnimSyncCounters.ReconcileOverrides++;
+					NetPerf.RecordAnimRx(kbac.gameObject, AnimRxKind.ReconcileRestart);
 					KAnimControllerBase_Patches.AllowAnims();
 					try
 					{
@@ -57,6 +58,8 @@ namespace ONI_Together.Networking.Components
 				if (Mathf.Abs(localElapsed - elapsedTime) > DriftThreshold)
 				{
 					Shared.Sync.AnimSyncCounters.ReconcileElapsedFixes++;
+					if (elapsedTime < localElapsed - 0.1f)
+						NetPerf.RecordAnimRx(kbac.gameObject, AnimRxKind.Rewind);
                     TrySetElapsedTime(kbac, elapsedTime);
 				}
             }

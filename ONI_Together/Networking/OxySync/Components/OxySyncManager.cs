@@ -445,6 +445,7 @@ namespace ONI_Together.Networking.OxySync.Components
 
         private void Update()
         {
+            ONI_Together.DebugTools.NetPerf.OnFrame();
             if (!MultiplayerSession.IsHost)
             {
                 if (MultiplayerSession.InActiveSession)
@@ -470,6 +471,8 @@ namespace ONI_Together.Networking.OxySync.Components
             ONI_Together.DebugTools.NetStats.RecordServerTick();
 
             long startTicks = Stopwatch.GetTimestamp();
+            long startAlloc = ONI_Together.DebugTools.NetPerf.ThreadAllocatedBytes();
+            _tickSubscribedVisits = 0;
             int totalChanges = 0;
             double now = MonotonicClock.Seconds;
             long tickTimestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -531,10 +534,46 @@ namespace ONI_Together.Networking.OxySync.Components
 
             DupeWorldInterest.Tick(now);
 
+            // perf/net M1: fractional milliseconds (the old long cast reported 0 for every sub-ms tick).
+            double tickMs = (Stopwatch.GetTimestamp() - startTicks) * StopwatchTicksToMs;
+            long endAlloc = startAlloc >= 0 ? ONI_Together.DebugTools.NetPerf.ThreadAllocatedBytes() : -1;
+            ONI_Together.DebugTools.NetPerf.RecordOxyTick(tickMs, endAlloc >= startAlloc && startAlloc >= 0 ? endAlloc - startAlloc : 0,
+                visited + _transformBehaviours.Count, _tickSubscribedVisits);
             if (totalChanges > 0)
+                SyncStats.RecordSync(SyncStats.OxySync, totalChanges, totalChanges * 16, (float)tickMs);
+        }
+
+        private int _tickSubscribedVisits;
+        private readonly Dictionary<(ulong Player, int Group), double> _lastFullStateAt = new();
+        private const double FullStateRepeatWindowSeconds = 60.0;
+
+        /// <summary>perf/net M1: players that receive a send to <paramref name="groupId"/> (the host excluded).</summary>
+        private static int RecipientCount(int groupId)
+        {
+            if (groupId == -1)
+                return MultiplayerSession.RemotePlayerCount;
+            var members = InterestGroupManager.GetGroupMembersDirect(groupId);
+            int n = members.Count;
+            if (n > 0 && members.Contains(MultiplayerSession.HostUserID))
+                n--;
+            return n;
+        }
+
+        /// <summary>perf/net M1: attributes one SyncVar send (single packet or batch) to its fields.</summary>
+        private static void RecordSyncVarSends(ISyncBehaviour behaviour, List<(int Hash, Variant Value)> updates, int recipients, ONI_Together.DebugTools.SyncSendReason reason)
+        {
+            if (!ONI_Together.DebugTools.NetPerf.Enabled || recipients <= 0 || updates.Count == 0)
+                return;
+            var type = behaviour.UnderlyingType;
+            int count = updates.Count;
+            for (int i = 0; i < count; i++)
             {
-                long elapsedMs = (long)((Stopwatch.GetTimestamp() - startTicks) * StopwatchTicksToMs);
-                SyncStats.RecordSync(SyncStats.OxySync, totalChanges, totalChanges * 16, elapsedMs);
+                var value = updates[i].Value;
+                int size = ONI_Together.DebugTools.NetPerf.VariantSize(in value);
+                // SyncVarPacket: id 4 + NetId 4 + BehaviourId 4 + FieldHash 4 + value + Timestamp 8;
+                // SyncVarBatchPacket: id 4 + NetId 4 + BehaviourId 4 + Timestamp 8 + Count 4 shared, then hash 4 + value per field.
+                int bytes = count == 1 ? 24 + size : 4 + size + 24 / count;
+                ONI_Together.DebugTools.NetPerf.RecordSyncVar(type, updates[i].Hash, bytes, recipients, reason);
             }
         }
 
@@ -685,6 +724,7 @@ namespace ONI_Together.Networking.OxySync.Components
             if (ShouldSuppressHostPickupableSync(behaviour))
                 return 0;
 
+            _tickSubscribedVisits++;
             behaviour.RefreshSyncVars();
 
             ulong manualDirty = behaviour.GetAndClearDirtyBits();
@@ -711,6 +751,7 @@ namespace ONI_Together.Networking.OxySync.Components
                 var sendMode = kvp.Key.Mode;
                 var updates = kvp.Value;
                 changesCount += updates.Count;
+                RecordSyncVarSends(behaviour, updates, RecipientCount(groupId), ONI_Together.DebugTools.SyncSendReason.Delta);
 
                 if (updates.Count == 1)
                 {
@@ -863,6 +904,16 @@ namespace ONI_Together.Networking.OxySync.Components
             if (!Instance._behavioursByGroup.TryGetValue(groupId, out var behavioursInGroup))
                 return;
 
+            double nowSec = MonotonicClock.Seconds;
+            var reason = ONI_Together.DebugTools.SyncSendReason.FullState;
+            if (Instance._lastFullStateAt.TryGetValue((playerId, groupId), out double lastFull) && nowSec - lastFull < FullStateRepeatWindowSeconds)
+            {
+                reason = ONI_Together.DebugTools.SyncSendReason.FullStateRepeat;
+                ONI_Together.DebugTools.NetPerf.FullStateRepeats++;
+            }
+            Instance._lastFullStateAt[(playerId, groupId)] = nowSec;
+            ONI_Together.DebugTools.NetPerf.FullStateGroups++;
+
             long timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             var updates = new List<(int Hash, Variant Value)>();
             foreach (var behaviour in behavioursInGroup)
@@ -894,6 +945,7 @@ namespace ONI_Together.Networking.OxySync.Components
                 }
 
                 if (updates.Count == 0) continue;
+                RecordSyncVarSends(behaviour, updates, 1, reason);
 
                 if (updates.Count == 1)
                 {
@@ -958,6 +1010,7 @@ namespace ONI_Together.Networking.OxySync.Components
                     var val = native != null ? native.ReadVariantAt(i) : VariantHelper.ObjectToVariant(field.GetValue());
                     updates.Add((field.Hash, val));
                 }
+                RecordSyncVarSends(behaviour, updates, 1, ONI_Together.DebugTools.SyncSendReason.CatchUp);
 
                 if (updates.Count == 1)
                 {

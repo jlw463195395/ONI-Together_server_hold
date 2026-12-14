@@ -117,6 +117,8 @@ namespace ONI_Together.DebugTools.SyncSnapshot
 			_header["utc"] = System.DateTime.UtcNow.ToString("o", Inv);
 			if (MultiplayerSession.IsHost)
 				_header["storageStepMarks"] = Networking.Synchronization.StorageReconciler.StepMarks;
+			if (!string.IsNullOrEmpty(NetPerf.LastLine))
+				_header["netPerf"] = NetPerf.LastLine.Replace('\t', ' ').Replace('\n', ' ');
 			foreach (var kv in _header) SyncSnapshotFormat.Header(_sb, kv.Key, kv.Value);
 			foreach (var view in Views)
 				SyncSnapshotFormat.View(_sb, view.Key, view.Value.OrderBy(g => g));

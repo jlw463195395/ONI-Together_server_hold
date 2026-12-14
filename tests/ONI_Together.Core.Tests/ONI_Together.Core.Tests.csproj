@@ -69,6 +69,7 @@
     <Compile Include="../../Shared/OxySync/BehaviourLookupIndex.cs" Link="Production/BehaviourLookupIndex.cs" />
     <Compile Include="../../Shared/SharedUniverse/*.cs" LinkBase="Production/SharedUniverse" />
     <Compile Include="../../Shared/Commands/*.cs" LinkBase="Production/Commands" />
+    <Compile Include="../../Shared/Perf/*.cs" LinkBase="Production/Perf" />
     <Compile Include="../../Shared/Rockets/*.cs" LinkBase="Production/Rockets" />
     <Compile Include="../../Shared/UI/TextInputFocusRules.cs" Link="Production/TextInputFocusRules.cs" />
   </ItemGroup>
