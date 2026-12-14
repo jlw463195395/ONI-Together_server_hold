@@ -359,48 +359,26 @@ namespace ONI_Together.Networking.Packets.Core
 
 			// Defensively clamp viewport rectangle to the active world's bounds so zoom-out mods
 			// never subscribe thousands of out-of-world chunks or produce inverted rects.
+			int wMinX = 0, wMinY = 0, wMaxX = Grid.WidthInCells - 1, wMaxY = Grid.HeightInCells - 1;
 			var world = ClusterManager.Instance != null ? ClusterManager.Instance.GetWorld(worldId) : null;
 			if (world != null)
 			{
-				int wMinX = world.WorldOffset.x;
-				int wMinY = world.WorldOffset.y;
-				int wMaxX = wMinX + world.WorldSize.x - 1;
-				int wMaxY = wMinY + world.WorldSize.y - 1;
-				minX = Mathf.Clamp(minX, wMinX, wMaxX);
-				minY = Mathf.Clamp(minY, wMinY, wMaxY);
-				maxX = Mathf.Clamp(maxX, wMinX, wMaxX);
-				maxY = Mathf.Clamp(maxY, wMinY, wMaxY);
+				wMinX = world.WorldOffset.x;
+				wMinY = world.WorldOffset.y;
+				wMaxX = wMinX + world.WorldSize.x - 1;
+				wMaxY = wMinY + world.WorldSize.y - 1;
 			}
-			else if (Grid.WidthInCells > 0 && Grid.HeightInCells > 0)
-			{
-				minX = Mathf.Clamp(minX, 0, Grid.WidthInCells - 1);
-				minY = Mathf.Clamp(minY, 0, Grid.HeightInCells - 1);
-				maxX = Mathf.Clamp(maxX, 0, Grid.WidthInCells - 1);
-				maxY = Mathf.Clamp(maxY, 0, Grid.HeightInCells - 1);
-			}
+			if (wMaxX < wMinX || wMaxY < wMinY)
+				return;
+			minX = Mathf.Clamp(minX, wMinX, wMaxX);
+			minY = Mathf.Clamp(minY, wMinY, wMaxY);
+			maxX = Mathf.Clamp(maxX, wMinX, wMaxX);
+			maxY = Mathf.Clamp(maxY, wMinY, wMaxY);
 
-			var newChunks = cursor.NextSubscribedChunks;
-			newChunks.Clear();
-			// ViewMax is the camera's top-right cell itself (inclusive); the rect is exclusive, so +1 keeps its chunk
-			// (the client's resync rule, OxySyncEntityPositionHandler.ShouldRequestPosition, uses the same rect).
-			foreach (var g in WorldChunkHelper.GetChunkGroupIdsInRect(worldId, minX, minY, maxX + 1, maxY + 1))
-				newChunks.Add(g);
-
-			foreach (var g in newChunks)
-				if (!cursor.SubscribedChunks.Contains(g))
-				{
-					InterestGroupManager.AddPlayerToGroup(playerId, g);
-					OxySyncManager.SendFullStateToPlayerForGroup(playerId, g);
-				}
-
-			foreach (var g in cursor.SubscribedChunks)
-				if (!newChunks.Contains(g))
-					InterestGroupManager.RemovePlayerFromGroup(playerId, g);
-
-			var prev = cursor.SubscribedChunks;
-			cursor.SubscribedChunks = newChunks;
-			cursor.NextSubscribedChunks = prev;
-			prev.Clear();
+			// perf/net M2: viewport + one chunk margin, 15 s retention, paced full state for new chunks only.
+			// ViewMax is the camera's top-right cell itself (inclusive; the client's resync rule,
+			// OxySyncEntityPositionHandler.ShouldRequestPosition, uses the same rect).
+			OxySyncManager.UpdatePlayerChunkSubscriptions(playerId, worldId, minX, minY, maxX, maxY, wMinX, wMinY, wMaxX, wMaxY);
 		}
 
 	}

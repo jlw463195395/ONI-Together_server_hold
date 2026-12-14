@@ -43,14 +43,18 @@ namespace ONI_Together.Patches.KleiPatches
 		static void Unlock() => LockAnimSending = false;
 		static void SendToViewingWorld(KAnimControllerBase instance, PlayAnimPacket packet)
 		{
+			var kind = packet.AnimHashes.Length > 1 ? AnimSendKind.PlayRange : packet.IsQueue ? AnimSendKind.Queue : AnimSendKind.Play;
+			int bytes = 33 + 4 * packet.AnimHashes.Length;
 			int worldId = instance.gameObject.GetMyWorldId();
 			if (worldId < 0 || worldId == byte.MaxValue)
 			{
 				PacketSender.SendToAllClients(packet);
+				NetPerf.RecordAnimSend(instance.gameObject, kind, MultiplayerSession.RemotePlayerCount, bytes);
 				return;
 			}
 
 			byte[] cachedBytes = null;
+			int recipients = 0;
 			foreach (var player in MultiplayerSession.ConnectedPlayers.Values)
 			{
 				if (player == null || player.PlayerId == MultiplayerSession.HostUserID || !player.ProtocolVerified || player.Connection == null || player.readyState != ONI_Together.Networking.States.ClientReadyState.Ready)
@@ -59,7 +63,9 @@ namespace ONI_Together.Patches.KleiPatches
 				if (activeWorld >= 0 && activeWorld != worldId)
 					continue;
 				PacketSender.SendPreSerializedToPlayer(player, packet, ref cachedBytes, PacketSendMode.Reliable);
+				recipients++;
 			}
+			NetPerf.RecordAnimSend(instance.gameObject, kind, recipients, bytes);
 		}
 
 		/// <summary>

@@ -95,6 +95,8 @@ namespace ONI_Together.Networking.Components
 
 				if (!stateChanged && !isHeartbeat)
 					return;
+				if (!stateChanged)
+					NetPerf.DupStateHeartbeats++;
 
 				lastSentState = state;
 				lastSentTargetCell = targetCell;

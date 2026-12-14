@@ -137,6 +137,11 @@ public class PlayAnimPacket : IPacket
 		if (kbac == null)
 			return; // destroyed while the anim was held back
 
+		// perf/net M1: the same anim restarted while it was still playing is a visible replay.
+		if (!IsQueue && AnimHashes.Length > 0 && kbac.currentAnim == AnimHashes[0] && kbac.GetElapsedTime() > 0.2f)
+			NetPerf.RecordAnimRx(kbac.gameObject, AnimRxKind.Replay);
+		NetPerf.RecordAnimRx(kbac.gameObject, AnimRxKind.Applied);
+
 		if (MultipleAnims)
 		{
 			KAnimControllerBase_Patches.AllowAnims();

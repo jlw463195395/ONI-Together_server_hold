@@ -46,6 +46,7 @@ tests = tests.Concat(SyncSnapshotTests.All).ToArray(); // own line: keeps merges
 tests = tests.Concat(SnapshotC366Tests.All).ToArray(); // own line, as above
 tests = tests.Concat(GameplayFixTests.All).ToArray(); // own line, as above
 tests = tests.Concat(PerfMotionTests.All).ToArray(); // own line, as above
+tests = tests.Concat(PerfNetTests.All).ToArray(); // own line, as above (perf/net)
 
 var failures = 0;
 foreach (var test in tests)
