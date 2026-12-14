@@ -286,7 +286,11 @@ static class SnapshotC366Tests
         client.Storages.Add(new SnapshotStorage { Holder = 50, HolderPrefab = "HydroponicFarm", Index = 0, Cell = 10, World = 4, Count = 2, Mass = 25f, Items = "Dirt#1:20.008;DirtyWater#2:4.883" });
         host.Storages.Add(new SnapshotStorage { Holder = 51, HolderPrefab = "HydroponicFarm", Index = 0, Cell = 11, World = 4, Count = 1, Mass = 9f, Items = "Dirt#3:9" });
         client.Storages.Add(new SnapshotStorage { Holder = 51, HolderPrefab = "HydroponicFarm", Index = 0, Cell = 11, World = 4, Count = 1, Mass = 9.5f, Items = "Dirt#3:9.5" });
+        // An empty chunk the host keeps for reuse is no difference.
+        host.Storages.Add(new SnapshotStorage { Holder = 52, HolderPrefab = "WashSink", Index = 0, Cell = 12, World = 0, Count = 2, Mass = 10f, Items = "DirtyWater#4:0;Water#5:10" });
+        client.Storages.Add(new SnapshotStorage { Holder = 52, HolderPrefab = "WashSink", Index = 0, Cell = 12, World = 0, Count = 1, Mass = 10f, Items = "Water#5:10" });
         var r = SyncSnapshotDiff.Compare(host, client);
+        Check.Equal(3, r.StoragesCompared);
         Check.Equal(1, r.Storages.Count); // 16.554 vs 20.008 crosses a step: the reconciliation should have fixed it
         Check.Equal("content", r.Storages[0].Kind);
         Check.Equal(1, r.StorageDrift.Count);

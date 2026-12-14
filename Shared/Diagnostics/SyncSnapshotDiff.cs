@@ -244,6 +244,14 @@ namespace Shared.Diagnostics
             return totals;
         }
 
+        /// <summary>The totals without prefabs that hold no mass (the dump rounds to grams).</summary>
+        public static SortedDictionary<string, double> WithoutEmpty(SortedDictionary<string, double> totals)
+        {
+            foreach (var key in totals.Where(t => t.Value <= 0).Select(t => t.Key).ToList())
+                totals.Remove(key);
+            return totals;
+        }
+
         private static string Describe(SortedDictionary<string, double> totals) =>
             totals.Count == 0 ? "(empty)" : string.Join(" ", totals.Select(t => t.Key + "=" + t.Value.ToString("0.###", CultureInfo.InvariantCulture)));
 
@@ -262,8 +270,10 @@ namespace Shared.Diagnostics
                     continue;
                 }
                 r.StoragesCompared++;
-                var ht = ItemTotals(h.Items);
-                var ct = ItemTotals(c.Items);
+                // Empty chunks a building keeps for reuse (KeepZeroMassObject) are not reconciled: a host "DirtyWater=0"
+                // the client never had is no difference (WashSink, pumps, vents, toilets in snapshot c366).
+                var ht = WithoutEmpty(ItemTotals(h.Items));
+                var ct = WithoutEmpty(ItemTotals(c.Items));
                 bool sameKeys = ht.Keys.SequenceEqual(ct.Keys);
                 bool differs = !sameKeys || ht.Any(t => EntityDiff.MassDiffers((float)t.Value, (float)ct[t.Key]));
                 if (!differs) continue;
