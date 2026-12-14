@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Offline sync snapshot diff: same report as the host writes (Shared/Diagnostics/SyncSnapshot*.cs). -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>oni-snapshot-diff</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Shared/Diagnostics/*.cs" LinkBase="Shared/Diagnostics" />
+    <Compile Include="../../Shared/Sync/CellDigest.cs" Link="Shared/Sync/CellDigest.cs" />
+    <Compile Include="../../Shared/Sync/EntityDigest.cs" Link="Shared/Sync/EntityDigest.cs" />
+    <Compile Include="../../Shared/Sync/StorageReconcile.cs" Link="Shared/Sync/StorageReconcile.cs" />
+  </ItemGroup>
+</Project>

@@ -64,7 +64,7 @@ namespace ONI_Together.DebugTools
 			return $"{path} live={file.entities.Count} registry={file.registry} unregistered={unregistered} journal={file.journal.Count} failed={failed}";
 		}
 
-		private static EntityRecord Describe(NetworkIdentity identity, Dictionary<int, NetworkIdentity> registry)
+		internal static EntityRecord Describe(NetworkIdentity identity, Dictionary<int, NetworkIdentity> registry)
 		{
 			var go = identity.gameObject;
 			if (go == null) return null;

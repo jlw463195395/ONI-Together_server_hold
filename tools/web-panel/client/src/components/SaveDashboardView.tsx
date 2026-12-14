@@ -37,6 +37,7 @@ import type {
 import { formatDateTime, formatDuration, formatKbps, formatMb, getDlcBadge } from '../utils/format';
 import { BackupsPanel } from './BackupsPanel';
 import { DiagnosticsWorkbench } from './DiagnosticsWorkbench';
+import { SyncSnapshotPanel } from './SyncSnapshotPanel';
 import { Modal } from './Modal';
 import { TelemetryCharts } from './TelemetryCharts';
 
@@ -729,15 +730,18 @@ export const SaveDashboardView: React.FC<SaveDashboardViewProps> = ({
 
       {/* TAB 2: Diagnostics Workbench */}
       {tab === 'diagnostics' && (
-        <DiagnosticsWorkbench
-          saveId={saveId}
-          isActive={isActive}
-          externalLevelFilter={diagLevelFilter}
-          externalTimeWindow={diagTimeWindow}
-          onClearExternalTimeWindow={() => setDiagTimeWindow(null)}
-          onStopServer={handleStop}
-          onToast={onToast}
-        />
+        <>
+          <DiagnosticsWorkbench
+            saveId={saveId}
+            isActive={isActive}
+            externalLevelFilter={diagLevelFilter}
+            externalTimeWindow={diagTimeWindow}
+            onClearExternalTimeWindow={() => setDiagTimeWindow(null)}
+            onStopServer={handleStop}
+            onToast={onToast}
+          />
+          <SyncSnapshotPanel isActive={isActive} onToast={onToast} />
+        </>
       )}
 
       {/* TAB 3: Backups & Entity Census */}

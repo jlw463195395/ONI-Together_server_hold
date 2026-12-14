@@ -10,6 +10,7 @@ import { after, describe, it } from 'node:test';
 import WebSocket from 'ws';
 import yauzl from 'yauzl';
 import { createPanelApp, type PanelAppInstance } from '../src/app.js';
+import { normalizeSnapshotList } from '../src/bridgeClient.js';
 import { hashPassword, verifyPassword } from '../src/config.js';
 import { SaveDatabase } from '../src/db.js';
 import { normalizeRawLogLines } from '../src/logNormalizer.js';
@@ -396,6 +397,43 @@ describe('Unit: ZIP path traversal & player_key.txt stripping', () => {
       fs.existsSync(path.join(outDir, 'SafeColony', 'oni_together_checkpoints', 'player_key.txt')),
       false,
     );
+  });
+});
+
+describe('Unit: sync snapshot list normalization', () => {
+  it('maps the bridge snapshot list, tolerating a missing status file', () => {
+    const list = normalizeSnapshotList({
+      ok: true,
+      root: 'D:/oni-dedicated/server/snapshots',
+      running: 'idle',
+      snapshots: [
+        {
+          tag: 'live1',
+          createdUtc: '2026-12-14T10:00:00Z',
+          summary: 'client=alice missingOnClient=2
+client=bob missingOnClient=0
+',
+          status: {
+            phase: 'Done',
+            result: 'ok',
+            clients: [
+              { id: '7', name: 'alice', ready: true, captured: true, uploaded: true, failed: null },
+              { id: '8', name: 'bob', ready: false, captured: false, uploaded: false, failed: 'no ready reply within 20 s' },
+            ],
+          },
+          files: [{ name: 'host.snap.gz', bytes: 1234 }],
+        },
+        { tag: 'old', createdUtc: '2026-12-13T10:00:00Z', files: [] },
+      ],
+    });
+    assert.equal(list.root, 'D:/oni-dedicated/server/snapshots');
+    assert.equal(list.snapshots.length, 2);
+    assert.deepEqual(list.snapshots[0].summary, ['client=alice missingOnClient=2', 'client=bob missingOnClient=0']);
+    assert.equal(list.snapshots[0].clients[1].failed, 'no ready reply within 20 s');
+    assert.equal(list.snapshots[0].clients[0].failed, null);
+    assert.equal(list.snapshots[0].files[0].bytes, 1234);
+    assert.equal(list.snapshots[1].phase, 'unknown');
+    assert.deepEqual(list.snapshots[1].summary, []);
   });
 });
 

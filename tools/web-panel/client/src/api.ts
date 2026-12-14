@@ -11,6 +11,7 @@ import type {
   SaveMeta,
   SaveServerSettings,
   SaveSummary,
+  SnapshotList,
   SupervisorStatus,
   SystemInfo,
   TelemetryPlayer,
@@ -92,6 +93,13 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ command }),
     }),
+
+  listSnapshots: () => req<SnapshotList>('/api/snapshots'),
+  startSnapshot: (payload: { tag?: string; rateKB?: number; hold?: boolean }) =>
+    req<{ ok: boolean; output: string; via: string }>('/api/snapshots', { method: 'POST', body: JSON.stringify(payload) }),
+  cancelSnapshot: () => req<{ ok: boolean; output: string; via: string }>('/api/snapshots/cancel', { method: 'POST' }),
+  snapshotReport: (tag: string) =>
+    req<{ tag: string; summary: string; report: string }>(`/api/snapshots/${encodeURIComponent(tag)}/report`),
 
   getCatalog: () => req<CatalogData>('/api/catalog'),
   refreshCatalog: () => req<CatalogData>('/api/catalog/refresh', { method: 'POST' }),

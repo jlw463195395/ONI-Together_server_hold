@@ -36,6 +36,61 @@ export interface BridgeCommandResult {
   error?: string;
 }
 
+/** One sync snapshot tag on the dedicated server (GET /api/bridge/snapshots). */
+export interface SnapshotSummary {
+  tag: string;
+  createdUtc: string;
+  phase: string;
+  result: string;
+  summary: string[];
+  clients: Array<{ id: string; name: string; ready: boolean; captured: boolean; uploaded: boolean; failed: string | null }>;
+  files: Array<{ name: string; bytes: number }>;
+}
+
+export interface SnapshotList {
+  root: string;
+  running: string;
+  snapshots: SnapshotSummary[];
+}
+
+/** Normalizes the bridge's snapshot list (tolerates missing status files and PascalCase keys). */
+export function normalizeSnapshotList(raw: Record<string, unknown>): SnapshotList {
+  const list = getProp<unknown[]>(raw, 'snapshots', 'Snapshots') || [];
+  const snapshots: SnapshotSummary[] = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const status = (getProp<Record<string, unknown>>(rec, 'status', 'Status') || {}) as Record<string, unknown>;
+    const clientsRaw = getProp<unknown[]>(status, 'clients', 'Clients') || [];
+    const filesRaw = getProp<unknown[]>(rec, 'files', 'Files') || [];
+    snapshots.push({
+      tag: str(rec, '', 'tag', 'Tag'),
+      createdUtc: str(rec, '', 'createdUtc', 'CreatedUtc'),
+      phase: str(status, 'unknown', 'phase', 'Phase'),
+      result: str(status, '', 'result', 'Result'),
+      summary: str(rec, '', 'summary', 'Summary')
+        .split('
+')
+        .map((l) => l.trim())
+        .filter((l) => l.length > 0),
+      clients: clientsRaw
+        .filter((c): c is Record<string, unknown> => Boolean(c) && typeof c === 'object')
+        .map((c) => ({
+          id: str(c, '', 'id', 'Id'),
+          name: str(c, '', 'name', 'Name'),
+          ready: bool(c, false, 'ready', 'Ready'),
+          captured: bool(c, false, 'captured', 'Captured'),
+          uploaded: bool(c, false, 'uploaded', 'Uploaded'),
+          failed: str(c, '', 'failed', 'Failed') || null,
+        })),
+      files: filesRaw
+        .filter((f): f is Record<string, unknown> => Boolean(f) && typeof f === 'object')
+        .map((f) => ({ name: str(f, '', 'name', 'Name'), bytes: num(f, 0, 'bytes', 'Bytes') })),
+    });
+  }
+  return { root: str(raw, '', 'root', 'Root'), running: str(raw, 'idle', 'running', 'Running'), snapshots };
+}
+
 function getProp<T>(obj: Record<string, unknown> | undefined | null, ...keys: string[]): T | undefined {
   if (!obj || typeof obj !== 'object') return undefined;
   for (const k of keys) {
@@ -739,6 +794,25 @@ export class EngineBridgeClient {
       command,
       output: str(raw, '', 'output', 'Output', 'reply', 'Reply', 'message', 'Message'),
       error: str(raw, '', 'error', 'Error') || undefined,
+    };
+  }
+
+  public async snapshots(timeoutMs = 8000): Promise<SnapshotList> {
+    const raw = await this.requestJson<Record<string, unknown>>('GET', '/api/bridge/snapshots', undefined, timeoutMs);
+    return normalizeSnapshotList(raw);
+  }
+
+  public async snapshotReport(tag: string, timeoutMs = 10000): Promise<{ tag: string; summary: string; report: string }> {
+    const raw = await this.requestJson<Record<string, unknown>>(
+      'GET',
+      `/api/bridge/snapshots/report?tag=${encodeURIComponent(tag)}`,
+      undefined,
+      timeoutMs,
+    );
+    return {
+      tag: str(raw, tag, 'tag', 'Tag'),
+      summary: str(raw, '', 'summary', 'Summary'),
+      report: str(raw, '', 'report', 'Report'),
     };
   }
 
