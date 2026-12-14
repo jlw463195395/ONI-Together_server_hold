@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
@@ -10,6 +11,8 @@ using ONI_Together.DebugTools;
 using ONI_Together.ServerMode;
 using Shared.Networking;
 using Shared.Profiling;
+using Shared.ServerMode;
+using Shared.Time;
 
 namespace ONI_Together.Networking.Transfer
 {
@@ -20,6 +23,11 @@ namespace ONI_Together.Networking.Transfer
 		private volatile bool _running;
 		private int _activeDownloads;
 		private readonly ConcurrentDictionary<ulong, PendingTransfer> _pending = new ConcurrentDictionary<ulong, PendingTransfer>();
+		private readonly DiagnosticLogRateLimiter<string> _acceptErrLimiter = new DiagnosticLogRateLimiter<string>(64);
+		private readonly DiagnosticLogRateLimiter<(byte Kind, string Ip)> _handlerErrLimiter = new DiagnosticLogRateLimiter<(byte, string)>(128);
+		private const byte HandlerErrMissing = 1;
+		private const byte HandlerErrBadToken = 2;
+		private const byte HandlerErrException = 3;
 
 		private const long PendingTransferTtlTicks = 120L * TimeSpan.TicksPerSecond;
 
@@ -132,7 +140,13 @@ namespace ONI_Together.Networking.Transfer
 				Token = token,
 				CreatedUtcTicks = System.DateTime.UtcNow.Ticks
 			};
-			DebugConsole.Log($"[TcpFileTransfer] Queued transfer '{fileName}' ({data.Length} bytes) for client {clientId}");
+			DebugConsole.Log(string.Format(
+				CultureInfo.InvariantCulture,
+				"[TcpFileTransfer] Queued transfer '{0}' ({1} bytes, {2:F1} KiB) for conn={3}",
+				fileName,
+				data.Length,
+				data.Length / 1024.0,
+				clientId));
 			return token;
 		}
 
@@ -142,12 +156,23 @@ namespace ONI_Together.Networking.Transfer
 			if (_pending.IsEmpty)
 				return;
 
-			long cutoff = System.DateTime.UtcNow.Ticks - PendingTransferTtlTicks;
+			long nowTicks = System.DateTime.UtcNow.Ticks;
+			long cutoff = nowTicks - PendingTransferTtlTicks;
 			foreach (var kv in _pending)
 			{
 				if (kv.Value != null && kv.Value.CreatedUtcTicks < cutoff)
 				{
-					_pending.TryRemove(kv.Key, out var _);
+					if (_pending.TryRemove(kv.Key, out var expired) && expired != null)
+					{
+						double ageSec = (nowTicks - expired.CreatedUtcTicks) / (double)TimeSpan.TicksPerSecond;
+						DebugConsole.LogWarning(string.Format(
+							CultureInfo.InvariantCulture,
+							"[TcpFileTransfer] Expired uncollected transfer '{0}' ({1} bytes) for conn={2} after {3:F1}s",
+							expired.FileName,
+							expired.Data?.Length ?? 0,
+							kv.Key,
+							ageSec));
+					}
 				}
 			}
 		}
@@ -200,15 +225,42 @@ namespace ONI_Together.Networking.Transfer
 				}
 				catch (Exception ex)
 				{
-					if (_running)
-						DebugConsole.LogError($"[TcpFileTransfer] Accept error: {ex.Message}", false);
+					if (_running && _acceptErrLimiter.ShouldEmit(ex.GetType().Name, MonotonicClock.Seconds, 5.0, out int suppressed))
+						DebugConsole.LogError($"[TcpFileTransfer] Accept error: {ex.GetType().Name}: {DedicatedHealthFormatter.SanitizeInline(ex.Message, 160)}{DiagnosticLogRateLimiter<int>.FormatSuppressedSuffix(suppressed)}", false);
 				}
+			}
+		}
+
+		private static string FormatRemoteEndPoint(TcpClient client, out string ipOnly)
+		{
+			ipOnly = "?";
+			try
+			{
+				if (client?.Client?.RemoteEndPoint is IPEndPoint ep)
+				{
+					ipOnly = ep.Address != null ? ep.Address.ToString() : "?";
+					return ep.ToString();
+				}
+				return client?.Client?.RemoteEndPoint?.ToString() ?? "?";
+			}
+			catch
+			{
+				return "?";
 			}
 		}
 
 		private void HandleClient(TcpClient client)
 		{
 			using var _ = Profiler.Scope();
+
+			string remoteEp = FormatRemoteEndPoint(client, out string remoteIp);
+			ulong clientId = 0;
+			string fileName = string.Empty;
+			int totalBytes = 0;
+			int offset = 0;
+			bool authenticated = false;
+			var handlerSw = Stopwatch.StartNew();
+			Stopwatch sendSw = null;
 
 			try
 			{
@@ -221,7 +273,7 @@ namespace ONI_Together.Networking.Transfer
 					PruneExpiredTransfers();
 
 					byte[] idBuffer = ReadExact(stream, 8);
-					ulong clientId = BitConverter.ToUInt64(idBuffer, 0);
+					clientId = BitConverter.ToUInt64(idBuffer, 0);
 
 					byte[] tokenLengthBuffer = ReadExact(stream, 4);
 					int tokenLength = BitConverter.ToInt32(tokenLengthBuffer, 0);
@@ -230,27 +282,32 @@ namespace ONI_Together.Networking.Transfer
 
 					string token = Encoding.UTF8.GetString(ReadExact(stream, tokenLength));
 
-					DebugConsole.Log($"[TcpFileTransfer] Client {clientId} connected for download");
-
 					PendingTransfer transfer;
 					if (!_pending.TryGetValue(clientId, out transfer))
 					{
-						DebugConsole.LogWarning($"[TcpFileTransfer] No pending transfer for client {clientId}");
+						if (_handlerErrLimiter.ShouldEmit((HandlerErrMissing, remoteIp), MonotonicClock.Seconds, 5.0, out int suppressed))
+							DebugConsole.LogWarning($"[TcpFileTransfer] No pending transfer for conn={clientId} ip={remoteEp}{DiagnosticLogRateLimiter<int>.FormatSuppressedSuffix(suppressed)}");
 						return;
 					}
 
 					if (!string.Equals(transfer.Token, token, StringComparison.Ordinal))
 					{
 						// Do not consume the real transfer when a peer guesses the id.
-						DebugConsole.LogWarning($"[TcpFileTransfer] Invalid transfer token for client {clientId}");
+						if (_handlerErrLimiter.ShouldEmit((HandlerErrBadToken, remoteIp), MonotonicClock.Seconds, 5.0, out int suppressed))
+							DebugConsole.LogWarning($"[TcpFileTransfer] Invalid transfer token for conn={clientId} ip={remoteEp}{DiagnosticLogRateLimiter<int>.FormatSuppressedSuffix(suppressed)}");
 						return;
 					}
 
+					authenticated = true;
+					fileName = transfer.FileName ?? string.Empty;
+					byte[] payload = transfer.Data ?? Array.Empty<byte>();
+					string safeFileName = DedicatedHealthFormatter.SanitizeInline(fileName, 120, "<unnamed>");
 					_pending.TryRemove(clientId, out var _removed);
+					DebugConsole.Log($"[TcpFileTransfer] Starting download '{safeFileName}' ({payload.Length} bytes) for conn={clientId} ip={remoteEp}");
 
-					byte[] fileNameBytes = Encoding.UTF8.GetBytes(transfer.FileName);
+					byte[] fileNameBytes = Encoding.UTF8.GetBytes(fileName);
 					byte[] fileNameLenBytes = BitConverter.GetBytes(fileNameBytes.Length);
-					byte[] fileSizeBytes = BitConverter.GetBytes(transfer.Data.Length);
+					byte[] fileSizeBytes = BitConverter.GetBytes(payload.Length);
 
 					stream.Write(fileNameLenBytes, 0, 4);
 					stream.Write(fileNameBytes, 0, fileNameBytes.Length);
@@ -259,33 +316,74 @@ namespace ONI_Together.Networking.Transfer
 					// P2-2: Pace chunk writes on dedicated servers so 3-5 MB hot-join save downloads
 					// never saturate a home uplink or spike online players' RTT (0 = unlimited for LAN).
 					// Share the server-wide cap across concurrent active downloads so coalesced joins stay within cap.
-					int serverCapBytesPerSec = MultiplayerSession.IsDedicatedServer
+					// Automatically exempt local LAN/loopback peers so gigabit LAN joins finish in <0.2s.
+					IPAddress remoteAddr = (client.Client?.RemoteEndPoint as IPEndPoint)?.Address;
+					bool isLanPeer = TcpTransferPacer.IsPrivateOrLoopbackAddress(remoteAddr);
+					int serverCapBytesPerSec = (MultiplayerSession.IsDedicatedServer && !isLanPeer)
 						? DedicatedServerConfig.Current.TcpTransferMaxBytesPerSecond
 						: 0;
-					int totalBytes = transfer.Data.Length;
-					int offset = 0;
+					totalBytes = payload.Length;
+					offset = 0;
 					int activeAtStart = Interlocked.Increment(ref _activeDownloads);
 					try
 					{
-						var sw = serverCapBytesPerSec > 0 ? Stopwatch.StartNew() : null;
+						sendSw = Stopwatch.StartNew();
 						while (offset < totalBytes && _running)
 						{
 							int activeNow = Math.Max(1, Volatile.Read(ref _activeDownloads));
 							int maxBytesPerSec = TcpTransferPacer.ComputePerClientCap(serverCapBytesPerSec, activeNow);
 							int chunk = TcpTransferPacer.ComputeChunkSize(maxBytesPerSec, totalBytes - offset);
-							stream.Write(transfer.Data, offset, chunk);
+							stream.Write(payload, offset, chunk);
 							offset += chunk;
 
-							if (sw != null && maxBytesPerSec > 0 && offset < totalBytes)
+							if (serverCapBytesPerSec > 0 && maxBytesPerSec > 0 && offset < totalBytes)
 							{
-								int sleepMs = TcpTransferPacer.ComputeSleepMilliseconds(offset, sw.Elapsed.TotalSeconds, maxBytesPerSec);
+								int sleepMs = TcpTransferPacer.ComputeSleepMilliseconds(offset, sendSw.Elapsed.TotalSeconds, maxBytesPerSec);
 								if (sleepMs > 0)
 									Thread.Sleep(sleepMs);
 							}
 						}
 						stream.Flush();
 
-						DebugConsole.Log($"[TcpFileTransfer] Sent '{transfer.FileName}' ({offset}/{totalBytes} bytes, cap={(serverCapBytesPerSec > 0 ? $"{serverCapBytesPerSec / 1024}KiB/s/{activeAtStart}x" : "unlimited")}) to client {clientId}");
+						double sendSec = Math.Max(0.0001, sendSw.Elapsed.TotalSeconds);
+						double kbps = DedicatedHealthFormatter.ComputeKBps(offset, sendSec);
+						double mbps = DedicatedHealthFormatter.ComputeMbps(offset, sendSec);
+						string capLabel = serverCapBytesPerSec <= 0
+							? (isLanPeer ? "unlimited-lan" : "unlimited")
+							: (serverCapBytesPerSec >= 1024
+								? string.Format(CultureInfo.InvariantCulture, "{0}KB/s/{1}x", serverCapBytesPerSec / 1024, activeAtStart)
+								: string.Format(CultureInfo.InvariantCulture, "{0}B/s/{1}x", serverCapBytesPerSec, activeAtStart));
+						if (offset < totalBytes)
+						{
+							DebugConsole.LogWarning(string.Format(
+								CultureInfo.InvariantCulture,
+								"[TcpFileTransfer] Incomplete send '{0}' conn={1} ip={2} bytes={3}/{4} duration={5:F2}s throughput={6:F1}KB/s ({7:F2}Mbps) cap={8}",
+								safeFileName,
+								clientId,
+								remoteEp,
+								offset,
+								totalBytes,
+								sendSec,
+								kbps,
+								mbps,
+								capLabel));
+						}
+						else
+						{
+							DebugConsole.Log(string.Format(
+								CultureInfo.InvariantCulture,
+								"[TcpFileTransfer] Sent '{0}' conn={1} ip={2} bytes={3}/{4} ({5:F1} KiB) duration={6:F2}s throughput={7:F1}KB/s ({8:F2}Mbps) cap={9}",
+								safeFileName,
+								clientId,
+								remoteEp,
+								offset,
+								totalBytes,
+								totalBytes / 1024.0,
+								sendSec,
+								kbps,
+								mbps,
+								capLabel));
+						}
 					}
 					finally
 					{
@@ -295,7 +393,28 @@ namespace ONI_Together.Networking.Transfer
 			}
 			catch (Exception ex)
 			{
-				DebugConsole.LogError($"[TcpFileTransfer] Handler error: {ex.Message}", false);
+				double elapsedSec = Math.Max(0.001, (sendSw != null && offset > 0 ? sendSw : handlerSw).Elapsed.TotalSeconds);
+				double kbps = offset > 0 ? DedicatedHealthFormatter.ComputeKBps(offset, elapsedSec) : 0.0;
+				var sockEx = ex as SocketException ?? ex.InnerException as SocketException;
+				string sockErr = sockEx != null ? sockEx.SocketErrorCode.ToString() : "None";
+				int suppressed = 0;
+				if (authenticated || _handlerErrLimiter.ShouldEmit((HandlerErrException, remoteIp), MonotonicClock.Seconds, 5.0, out suppressed))
+				{
+					DebugConsole.LogError(string.Format(
+						CultureInfo.InvariantCulture,
+						"[TcpFileTransfer] Transfer error: conn={0} ip={1} file='{2}' sent={3}/{4} duration={5:F2}s throughput={6:F1}KB/s socketErr={7} err={8}: {9}{10}",
+						clientId,
+						remoteEp,
+						DedicatedHealthFormatter.SanitizeInline(fileName, 120, ""),
+						offset,
+						totalBytes,
+						elapsedSec,
+						kbps,
+						sockErr,
+						ex.GetType().Name,
+						DedicatedHealthFormatter.SanitizeInline(ex.Message, 160),
+						DiagnosticLogRateLimiter<int>.FormatSuppressedSuffix(suppressed)), false);
+				}
 			}
 		}
 
@@ -331,6 +450,8 @@ namespace ONI_Together.Networking.Transfer
 
 			_listener = null;
 			_pending.Clear();
+			_acceptErrLimiter.Clear();
+			_handlerErrLimiter.Clear();
 			DebugConsole.Log("[TcpFileTransfer] Server stopped");
 		}
 	}

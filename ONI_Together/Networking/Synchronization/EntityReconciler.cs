@@ -4,6 +4,8 @@ using ONI_Together.Networking.Components;
 using ONI_Together.Networking.Packets.Tools.Build;
 using ONI_Together.Networking.Packets.World;
 using ONI_Together.Patches.World;
+using ONI_Together.ServerMode;
+using Shared.ServerMode;
 using Shared.Sync;
 using Shared.Time;
 using System.Collections.Generic;
@@ -31,14 +33,36 @@ namespace ONI_Together.Networking.Synchronization
 		private const int ChunksPerRequest = 4;
 
 		/// <summary>Host switch (TestHarness "recon off" measures the raw divergence).</summary>
-		internal static bool Enabled = true;
+		internal static bool Enabled
+		{
+			get => _enabled;
+			set
+			{
+				if (_enabled != value)
+				{
+					_enabled = value;
+					DebugConsole.Log($"[EntityReconciler] State changed: enabled={value}");
+				}
+			}
+		}
+		private static bool _enabled = true;
 
 		private static DigestSchedule _schedule;
 		private static int _scheduleCells;
 		private static double _nextDigest;
 		private static readonly List<int> Batch = new List<int>();
 		private static readonly ResyncPlanner Planner = new ResyncPlanner(ResyncCooldownSeconds, ChunksPerRequest);
+		private static readonly DiagnosticLogRateLimiter<ulong> HostResyncLogLimiter = new DiagnosticLogRateLimiter<ulong>(64);
+		private static readonly DiagnosticLogRateLimiter<int> ClientMismatchLogLimiter = new DiagnosticLogRateLimiter<int>(16);
+		private static readonly DiagnosticLogRateLimiter<int> ClientApplyLogLimiter = new DiagnosticLogRateLimiter<int>(256);
 		private static GameObject _runner;
+
+		internal static void ResetDiagnosticLimiters()
+		{
+			HostResyncLogLimiter.Clear();
+			ClientMismatchLogLimiter.Clear();
+			ClientApplyLogLimiter.Clear();
+		}
 
 		internal static int DigestsSent, DigestsChecked, Mismatches, Requests, StatesSent, StatesApplied, Built, Removed, Spawned, Moved;
 
@@ -66,7 +90,9 @@ namespace ONI_Together.Networking.Synchronization
 			if (_scheduleCells != Grid.CellCount)
 			{
 				_scheduleCells = Grid.CellCount;
-				_schedule = new DigestSchedule(EntityDigest.ChunkCount(Grid.WidthInCells, Grid.HeightInCells), SettleSeconds);
+				int chunkCount = EntityDigest.ChunkCount(Grid.WidthInCells, Grid.HeightInCells);
+				_schedule = new DigestSchedule(chunkCount, SettleSeconds);
+				DebugConsole.Log($"[EntityReconciler] Schedule initialized: grid={Grid.WidthInCells}x{Grid.HeightInCells} chunks={chunkCount} settle={SettleSeconds:F0}s interval={DigestIntervalSeconds:F0}s");
 			}
 			double now = MonotonicClock.Seconds;
 			if (!MultiplayerSession.SessionHasPlayers || now < _nextDigest) return;
@@ -97,19 +123,33 @@ namespace ONI_Together.Networking.Synchronization
 				Planner.Observe(packet.Chunks[i], match);
 			}
 			DigestsChecked++;
-			var request = Planner.Take(MonotonicClock.Seconds);
+			double now = MonotonicClock.Seconds;
+			var request = Planner.Take(now);
 			if (request.Count == 0) return;
 			Requests++;
+			if (ClientMismatchLogLimiter.ShouldEmit(0, now, 30.0, out int suppressed))
+				DebugConsole.Log($"[EntityReconciler] Mismatch detected: requesting {request.Count} chunk(s) [{string.Join(",", request)}] (mismatches={Mismatches}, requests={Requests}){DiagnosticLogRateLimiter<int>.FormatSuppressedSuffix(suppressed)}");
 			PacketSender.SendToHost(new EntityResyncRequestPacket { RequesterId = MultiplayerSession.LocalUserID, Chunks = request });
 		}
 
 		internal static void OnResyncRequest(EntityResyncRequestPacket packet)
 		{
-			if (!MultiplayerSession.IsHost || Grid.WidthInCells == 0) return;
-			foreach (int chunk in packet.Chunks.Take(ChunksPerRequest))
+			if (!MultiplayerSession.IsHost || Grid.WidthInCells == 0 || packet?.Chunks == null || packet.Chunks.Count == 0) return;
+			int chunksServed = System.Math.Min(packet.Chunks.Count, ChunksPerRequest);
+			int totalBuildings = 0;
+			int totalItems = 0;
+			for (int c = 0; c < chunksServed; c++)
 			{
-				PacketSender.SendToPlayer(packet.RequesterId, BuildState(chunk));
+				var state = BuildState(packet.Chunks[c]);
+				PacketSender.SendToPlayer(packet.RequesterId, state);
 				StatesSent++;
+				totalBuildings += state.Buildings.Count;
+				totalItems += state.Items.Count;
+			}
+			if (chunksServed > 0 && HostResyncLogLimiter.ShouldEmit(packet.RequesterId, MonotonicClock.Seconds, 15.0, out int suppressed))
+			{
+				string actor = DedicatedDiagnostics.FormatActor(packet.RequesterId);
+				DebugConsole.Log($"[EntityReconciler] Resync served: target={actor} chunks=[{string.Join(",", packet.Chunks.Take(chunksServed))}] buildings={totalBuildings} items={totalItems} totalStatesSent={StatesSent}{DiagnosticLogRateLimiter<int>.FormatSuppressedSuffix(suppressed)}");
 			}
 		}
 

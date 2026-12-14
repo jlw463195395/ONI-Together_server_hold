@@ -1,6 +1,8 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
 using ONI_Together.DebugTools;
 using ONI_Together.Networking;
 using ONI_Together.Networking.Components;
@@ -18,6 +20,7 @@ using ONI_Together.SharedUniverse;
 using Shared.Helpers;
 using Shared.Interfaces.Networking;
 using Shared.ServerMode;
+using Shared.SharedUniverse;
 using Shared.Time;
 
 namespace ONI_Together.ServerMode
@@ -37,6 +40,7 @@ namespace ONI_Together.ServerMode
             public string PlayerName = string.Empty;
             public JoinReplayBuffer Buffer = null!;
             public double CreatedAt;
+            public bool ExpiryLogged;
         }
 
         private static readonly List<Session> Sessions = new List<Session>();
@@ -113,7 +117,9 @@ namespace ONI_Together.ServerMode
                 CreatedAt = now,
             };
             Sessions.Add(session);
-            DebugConsole.Log($"[HotJoin] Opened replay session for conn={requesterId} name='{session.PlayerName}' (maxBytes={cfg.HotJoinMaxBufferBytes}, maxSec={cfg.HotJoinMaxSeconds}, active={Sessions.Count}).");
+            string shortKey = !string.IsNullOrEmpty(session.PlayerKey) ? PlayerKey.Abbreviate(session.PlayerKey) : "none";
+            string safeName = DedicatedHealthFormatter.SanitizeInline(session.PlayerName, 40, $"Player#{requesterId}");
+            DebugConsole.Log($"[HotJoin] Opened replay session for conn={requesterId} name='{safeName}' key={shortKey} (maxBytes={cfg.HotJoinMaxBufferBytes}, maxSec={cfg.HotJoinMaxSeconds}, active={Sessions.Count}).");
             return session;
         }
 
@@ -142,9 +148,20 @@ namespace ONI_Together.ServerMode
                 PlayerName = playerName?.Trim() ?? string.Empty,
                 Buffer = clonedBuffer,
                 CreatedAt = template.CreatedAt,
+                ExpiryLogged = clonedBuffer.IsInvalidated,
             };
             Sessions.Add(session);
-            DebugConsole.Log($"[HotJoin] Opened coalesced replay session for conn={requesterId} name='{session.PlayerName}' (clonedPackets={clonedBuffer.Count}, bytes={clonedBuffer.TotalBytes}, invalid={clonedBuffer.IsInvalidated}).");
+            string safeName = DedicatedHealthFormatter.SanitizeInline(session.PlayerName, 40, $"Player#{requesterId}");
+            DebugConsole.Log(string.Format(
+                CultureInfo.InvariantCulture,
+                "[HotJoin] Opened coalesced replay session for conn={0} name='{1}' (clonedPackets={2}, bytes={3}, ageSec={4:F2}, invalid={5}, active={6}).",
+                requesterId,
+                safeName,
+                clonedBuffer.Count,
+                clonedBuffer.TotalBytes,
+                Math.Max(0.0, now - template.CreatedAt),
+                clonedBuffer.IsInvalidated,
+                Sessions.Count));
             return session;
         }
 
@@ -186,13 +203,27 @@ namespace ONI_Together.ServerMode
             return true;
         }
 
-        public static void CancelSession(ulong clientId, string? playerKey = null, string? playerName = null)
+        public static void CancelSession(ulong clientId, string? playerKey = null, string? playerName = null, string? reason = null)
         {
             int idx = FindSessionIndex(clientId, playerKey, playerName);
             if (idx < 0)
                 return;
-            Sessions[idx].Buffer.Close();
+            var s = Sessions[idx];
+            double durationSec = Math.Max(0.0, MonotonicClock.Seconds - s.CreatedAt);
+            int bufferedPackets = s.Buffer.Count;
+            int bufferedBytes = s.Buffer.TotalBytes;
+            s.Buffer.Close();
             Sessions.RemoveAt(idx);
+            DebugConsole.Log(string.Format(
+                CultureInfo.InvariantCulture,
+                "[HotJoin] Cancelled session for conn={0} name='{1}' duration={2:F2}s bufferedPackets={3} bufferedBytes={4} reason={5} remaining={6}.",
+                s.InitialRequesterId,
+                s.PlayerName,
+                durationSec,
+                bufferedPackets,
+                bufferedBytes,
+                string.IsNullOrEmpty(reason) ? "cancelled" : reason,
+                Sessions.Count));
         }
 
         public static void InvalidateAll(string reason)
@@ -201,7 +232,10 @@ namespace ONI_Together.ServerMode
                 return;
 
             for (int i = 0; i < Sessions.Count; i++)
+            {
                 Sessions[i].Buffer.Invalidate(JoinReplayInvalidReason.WorldTransition, reason);
+                Sessions[i].ExpiryLogged = true;
+            }
 
             DebugConsole.Log($"[HotJoin] Invalidated {Sessions.Count} active replay session(s): {reason}");
         }
@@ -224,12 +258,34 @@ namespace ONI_Together.ServerMode
                 var s = Sessions[i];
                 if (s.Buffer.CheckExpiry(now))
                 {
+                    if (!s.ExpiryLogged && s.Buffer.InvalidReason == JoinReplayInvalidReason.Expired)
+                    {
+                        s.ExpiryLogged = true;
+                        string safeName = DedicatedHealthFormatter.SanitizeInline(s.PlayerName, 40, $"Player#{s.InitialRequesterId}");
+                        DebugConsole.LogWarning(string.Format(
+                            CultureInfo.InvariantCulture,
+                            "[HotJoin] Session expired for conn={0} name='{1}' duration={2:F2}s reason={3} detail='{4}' (will fall back on Ready).",
+                            s.InitialRequesterId,
+                            safeName,
+                            Math.Max(0.0, now - s.CreatedAt),
+                            s.Buffer.InvalidReason,
+                            DedicatedHealthFormatter.SanitizeInline(s.Buffer.InvalidDetail, 120)));
+                    }
+
                     // Keep invalidated session briefly until the client reconnects so Ready triggers clean fallback;
                     // drop truly abandoned sessions after 2x MaxAgeSeconds.
                     if (now - s.CreatedAt > s.Buffer.MaxAgeSeconds * 2.0 + 30.0)
                     {
+                        double ageSec = Math.Max(0.0, now - s.CreatedAt);
                         s.Buffer.Close();
                         Sessions.RemoveAt(i);
+                        DebugConsole.LogWarning(string.Format(
+                            CultureInfo.InvariantCulture,
+                            "[HotJoin] Evicted abandoned session for conn={0} name='{1}' age={2:F2}s remaining={3}.",
+                            s.InitialRequesterId,
+                            s.PlayerName,
+                            ageSec,
+                            Sessions.Count));
                     }
                 }
             }
@@ -294,9 +350,22 @@ namespace ONI_Together.ServerMode
                 var s = Sessions[i];
                 if (s.Buffer.IsInvalidated)
                     continue;
+                int prevCount = s.Buffer.Count;
+                int prevBytes = s.Buffer.TotalBytes;
                 if (!s.Buffer.TryEnqueue(serialized, packetId, isPriority, now))
                 {
-                    DebugConsole.LogWarning($"[HotJoin] Session for '{s.PlayerName}' invalidated ({s.Buffer.InvalidReason}: {s.Buffer.InvalidDetail}); will fall back to fresh snapshot on Ready.");
+                    s.ExpiryLogged = true;
+                    string safeName = DedicatedHealthFormatter.SanitizeInline(s.PlayerName, 40, $"Player#{s.InitialRequesterId}");
+                    DebugConsole.LogWarning(string.Format(
+                        CultureInfo.InvariantCulture,
+                        "[HotJoin] Session for conn={0} ('{1}') invalidated after {2:F2}s ({3}: {4}, bufferedPackets={5}, bufferedBytes={6}); will fall back to fresh snapshot on Ready.",
+                        s.InitialRequesterId,
+                        safeName,
+                        Math.Max(0.0, now - s.CreatedAt),
+                        s.Buffer.InvalidReason,
+                        DedicatedHealthFormatter.SanitizeInline(s.Buffer.InvalidDetail, 120),
+                        prevCount,
+                        prevBytes));
                 }
             }
         }
@@ -324,9 +393,17 @@ namespace ONI_Together.ServerMode
             Sessions.RemoveAt(idx);
 
             double now = MonotonicClock.Seconds;
+            double totalDurationSec = Math.Max(0.0, now - session.CreatedAt);
             if (!session.Buffer.TryDrainAll(now, out var entries))
             {
-                DebugConsole.LogWarning($"[HotJoin] Session for conn={clientId} ('{session.PlayerName}') invalid ({session.Buffer.InvalidReason}: {session.Buffer.InvalidDetail}); triggering standard fallback snapshot.");
+                DebugConsole.LogWarning(string.Format(
+                    CultureInfo.InvariantCulture,
+                    "[HotJoin] Session for conn={0} ('{1}') invalid after {2:F2}s ({3}: {4}); triggering standard fallback snapshot.",
+                    clientId,
+                    session.PlayerName,
+                    totalDurationSec,
+                    session.Buffer.InvalidReason,
+                    session.Buffer.InvalidDetail));
                 requiresFallbackSnapshot = true;
                 return true;
             }
@@ -335,10 +412,12 @@ namespace ONI_Together.ServerMode
                 return true;
 
             // Micro-barrier: briefly pause only for the synchronous ordered replay burst + catch-up queueing.
+            var barrierSw = Stopwatch.StartNew();
             MultiplayerPauseHold.Acquire(PauseHoldReason.SnapshotCapture, $"hot-join replay barrier for {clientId}");
             _isReplaying = true;
             int sentCount = 0;
             int failedCount = 0;
+            long replayedBytes = 0;
             try
             {
                 PacketSender.DispatchPendingBulkPackets();
@@ -349,9 +428,14 @@ namespace ONI_Together.ServerMode
                     // Always send replay bursts on the single ordered Reliable channel (Channel 0) so
                     // priority and non-priority mutations can never overtake each other across LiteNetLib channels.
                     if (PacketSender.SendRawReplayBytesToPlayer(clientId, entry.Payload, PacketSendMode.Reliable))
+                    {
                         sentCount++;
+                        replayedBytes += entry.Payload != null ? entry.Payload.Length : 0;
+                    }
                     else
+                    {
                         failedCount++;
+                    }
                 }
 
                 // Immediate state catch-up for ONLY the joining client.
@@ -373,7 +457,41 @@ namespace ONI_Together.ServerMode
                 MultiplayerPauseHold.Release(PauseHoldReason.SnapshotCapture, $"hot-join replay complete for {clientId}");
             }
 
-            DebugConsole.Log($"[HotJoin] Promoted conn={clientId} ('{player.PlayerName}') to Live: replayed={sentCount}, failed={failedCount}, fallback={requiresFallbackSnapshot}.");
+            double barrierMs = barrierSw.Elapsed.TotalMilliseconds;
+            DedicatedDiagnostics.GetPeerEndpointAndRtt(clientId, out string ip, out int rttMs, out _);
+            string safePlayerName = DedicatedHealthFormatter.SanitizeInline(player.PlayerName, 40, $"Player#{clientId}");
+            if (requiresFallbackSnapshot)
+            {
+                DebugConsole.LogWarning(string.Format(
+                    CultureInfo.InvariantCulture,
+                    "[HotJoin] Replay aborted for conn={0} ('{1}') ip={2} rttMs={3}: duration={4:F2}s barrierMs={5:F1} replayed={6}/{7} ({8:F1} KiB) failed={9} fallback=True.",
+                    clientId,
+                    safePlayerName,
+                    ip,
+                    rttMs,
+                    totalDurationSec,
+                    barrierMs,
+                    sentCount,
+                    entries.Count,
+                    replayedBytes / 1024.0,
+                    failedCount));
+            }
+            else
+            {
+                DebugConsole.Log(string.Format(
+                    CultureInfo.InvariantCulture,
+                    "[HotJoin] Promoted conn={0} ('{1}') ip={2} rttMs={3} to Live: duration={4:F2}s barrierMs={5:F1} replayed={6}/{7} ({8:F1} KiB) failed={9} fallback=False.",
+                    clientId,
+                    safePlayerName,
+                    ip,
+                    rttMs,
+                    totalDurationSec,
+                    barrierMs,
+                    sentCount,
+                    entries.Count,
+                    replayedBytes / 1024.0,
+                    failedCount));
+            }
             return true;
         }
 

@@ -31,7 +31,9 @@ namespace ONI_Together.ServerMode
         private const double IdleCheckIntervalSeconds = 1.0;
 
         private static readonly double ProcessBootMonotonicSec = MonotonicClock.Seconds;
+        private static readonly Shared.ServerMode.FrameTimeStats FrameStats = new Shared.ServerMode.FrameTimeStats(Shared.ServerMode.FrameTimeStats.DefaultCapacity);
         private static bool _autoBootTriggered;
+        private static bool _manualBootRequested;
         private static bool _shutdownCallbackRegistered;
         private static int _shutdownRequested;
         private static double _nextHeartbeatAt;
@@ -40,11 +42,60 @@ namespace ONI_Together.ServerMode
 
         public static bool IsShuttingDown => Volatile.Read(ref _shutdownRequested) != 0;
 
-        /// <summary>Called from MainMenu.OnSpawn Postfix to auto-load save and start LAN host.</summary>
+        public static long UptimeSeconds => Math.Max(0L, (long)(MonotonicClock.Seconds - ProcessBootMonotonicSec));
+
+        public static double SmoothedFps => Math.Round(_smoothedFps, 1);
+
+        public static Shared.ServerMode.FrameTimeSnapshot GetFrameTimeSnapshot() => FrameStats.GetSnapshot();
+
+        public static double Sim200msMs => FrameStats.Sim200msMs;
+
+        internal static void RecordSim200msDuration(double ms) => FrameStats.RecordSim200ms(ms);
+
+        internal static void MarkManualBootHandled()
+        {
+            _autoBootTriggered = true;
+            _manualBootRequested = true;
+        }
+
+        /// <summary>Ensures a persistent <see cref="DedicatedServerBehaviour"/> exists even in MainMenu standby mode.</summary>
+        internal static void EnsureBehaviour()
+        {
+            if (DedicatedServerBehaviour.Instance != null)
+                return;
+            try
+            {
+                var existing = UnityEngine.Object.FindFirstObjectByType<DedicatedServerBehaviour>();
+                if (existing != null)
+                    return;
+                var go = GameObject.Find("Multiplayer_Modules");
+                if (go == null)
+                {
+                    go = new GameObject("DedicatedServer_Lifecycle");
+                    UnityEngine.Object.DontDestroyOnLoad(go);
+                }
+                go.AddComponent<DedicatedServerBehaviour>();
+            }
+            catch (Exception ex)
+            {
+                DebugConsole.LogWarning($"[DedicatedBootstrap] Could not ensure DedicatedServerBehaviour: {ex.Message}");
+            }
+        }
+
+        /// <summary>Called from MainMenu.OnSpawn Postfix to auto-load save and start LAN host (or enter MainMenu standby with Web Bridge active).</summary>
         internal static void OnMainMenuSpawned()
         {
             if (!DedicatedServerConfig.IsDedicatedProcess)
                 return;
+
+            DedicatedLogBuffer.InstallIfDedicated();
+            EnsureBehaviour();
+
+            var cfg = DedicatedServerConfig.LoadOrCreate(createIfMissing: true);
+            DedicatedServerConfig.ApplyToModConfiguration();
+            EnsureShutdownCallbackRegistered();
+            DedicatedWebBridge.OnMainMenuEntered();
+            DedicatedWebBridge.EnsureStarted();
 
             // Respect TestHarness auto-launch when explicitly configured.
             if (TestHarness.Enabled && !string.IsNullOrEmpty(TestHarness.Auto))
@@ -54,13 +105,10 @@ namespace ONI_Together.ServerMode
             if (_autoBootTriggered || IsShuttingDown)
                 return;
 
-            var cfg = DedicatedServerConfig.LoadOrCreate(createIfMissing: true);
-            DedicatedServerConfig.ApplyToModConfiguration();
-            EnsureShutdownCallbackRegistered();
-
             if (!cfg.AutoStartHost && string.IsNullOrEmpty(cfg.SavePath) && !cfg.AutoLoadLatestSave)
             {
-                DebugConsole.Log("[DedicatedBootstrap] AutoStartHost & AutoLoadLatestSave disabled; waiting at MainMenu.");
+                DebugConsole.Log("[DedicatedBootstrap] AutoStartHost & AutoLoadLatestSave disabled; waiting at MainMenu (Web Bridge & control channel active).");
+                WriteStatusHeartbeat("main_menu");
                 return;
             }
 
@@ -74,9 +122,14 @@ namespace ONI_Together.ServerMode
             if (!MultiplayerSession.IsDedicatedServer)
                 return;
 
+            DedicatedLogBuffer.InstallIfDedicated();
+            EnsureBehaviour();
+
             var cfg = DedicatedServerConfig.LoadOrCreate(createIfMissing: true);
             DedicatedServerConfig.ApplyToRuntimeServices();
             EnsureShutdownCallbackRegistered();
+            DedicatedWebBridge.OnHostSessionStarted();
+            DedicatedWebBridge.EnsureStarted();
 
             if (cfg.EnableHeadlessPatches)
             {
@@ -87,6 +140,7 @@ namespace ONI_Together.ServerMode
             DedicatedBackupScheduler.ResetForNewWorld();
             WorldTimelineService.OnDedicatedServerStarted();
             GameSpeedSyncer.ReevaluateDedicatedSpeed();
+            DedicatedDiagnostics.OnHostSessionStarted();
             WriteStatusHeartbeat("running");
         }
 
@@ -138,7 +192,7 @@ namespace ONI_Together.ServerMode
             // Give MainMenu / DLC / ModManager two seconds to settle cleanly before scene switch.
             yield return new WaitForSecondsRealtime(1.5f);
 
-            if (IsShuttingDown)
+            if (IsShuttingDown || _manualBootRequested || NewUniverseFlow.Running)
                 yield break;
 
             var cfg = DedicatedServerConfig.LoadOrCreate(createIfMissing: true);
@@ -210,6 +264,15 @@ namespace ONI_Together.ServerMode
         {
             try
             {
+                DedicatedWebBridge.Shutdown();
+            }
+            catch (Exception ex)
+            {
+                DebugConsole.LogWarning($"[DedicatedBootstrap] DedicatedWebBridge.Shutdown failed: {ex.Message}");
+            }
+
+            try
+            {
                 if (MultiplayerSession.InActiveSession || MultiplayerSession.IsHost)
                     NetworkConfig.Stop();
             }
@@ -218,6 +281,7 @@ namespace ONI_Together.ServerMode
                 DebugConsole.LogWarning($"[DedicatedBootstrap] NetworkConfig.Stop during shutdown failed: {ex.Message}");
             }
 
+            DedicatedDiagnostics.ResetOnShutdown();
             WriteStatusHeartbeat("stopped");
 
             try
@@ -238,13 +302,23 @@ namespace ONI_Together.ServerMode
             if (!DedicatedServerConfig.IsDedicatedProcess)
                 return;
 
+            DedicatedLogBuffer.InstallIfDedicated();
+            DedicatedWebBridge.EnsureStarted();
+
             float dt = Time.unscaledDeltaTime;
-            if (dt > 0.0001f && dt < 2.0f)
+            if (dt > 0.0001f && dt <= 60.0f)
             {
-                float instFps = 1.0f / dt;
-                _smoothedFps = _smoothedFps <= 0.1f ? instFps : (_smoothedFps * 0.9f + instFps * 0.1f);
+                double frameMs = dt * 1000.0;
+                DedicatedDiagnostics.RecordFrameMs(frameMs);
+                if (dt < 2.0f)
+                {
+                    float instFps = 1.0f / dt;
+                    _smoothedFps = _smoothedFps <= 0.1f ? instFps : (_smoothedFps * 0.9f + instFps * 0.1f);
+                    FrameStats.RecordFrameMs(frameMs);
+                }
             }
 
+            DedicatedWebBridge.DrainPendingRequests();
             DedicatedCommandHandler.PollControlChannel();
 
             if (IsShuttingDown)
@@ -263,11 +337,15 @@ namespace ONI_Together.ServerMode
             if (now >= _nextHeartbeatAt)
             {
                 _nextHeartbeatAt = now + HeartbeatIntervalSeconds;
-                string state = Utils.IsInGame() && MultiplayerSession.IsHostInSession
-                    ? "running"
-                    : (Utils.IsInMenu() ? "main_menu" : "loading");
+                string state = NewUniverseFlow.Running
+                    ? "worldgen"
+                    : (Utils.IsInGame() && MultiplayerSession.IsHostInSession
+                        ? "running"
+                        : (Utils.IsInMenu() ? "main_menu" : "loading"));
                 WriteStatusHeartbeat(state);
             }
+
+            DedicatedDiagnostics.TickHealthSummaryIfDue(now);
         }
 
         public static string BuildStatusSummary()
@@ -542,6 +620,21 @@ namespace ONI_Together.ServerMode
 
     internal sealed class DedicatedServerBehaviour : MonoBehaviour
     {
+        public static DedicatedServerBehaviour? Instance { get; private set; }
+
+        private void Awake()
+        {
+            Instance = this;
+            if (DedicatedServerConfig.HasDedicatedLaunchFlag)
+                DedicatedLogBuffer.InstallIfDedicated();
+        }
+
+        private void OnDestroy()
+        {
+            if (Instance == this)
+                Instance = null;
+        }
+
         private void Update()
         {
             try
@@ -552,6 +645,27 @@ namespace ONI_Together.ServerMode
             {
                 DebugConsole.LogWarning($"[DedicatedBootstrap] Behaviour update failed: {ex.Message}");
             }
+        }
+    }
+
+    [HarmonyPatch(typeof(Game), "UnsafeSim200ms", new[] { typeof(float) })]
+    internal static class Game_UnsafeSim200ms_TelemetryPatch
+    {
+        private static void Prefix(float dt, out long __state)
+        {
+            // Game.SimEveryTick invokes UnsafeSim200ms(0f) on every non-sim frame and while paused;
+            // only measure actual 200ms simulation ticks (dt > 0f).
+            __state = (dt > 0f && DedicatedServerConfig.IsDedicatedProcess)
+                ? System.Diagnostics.Stopwatch.GetTimestamp()
+                : 0L;
+        }
+
+        private static void Postfix(long __state)
+        {
+            if (__state == 0L)
+                return;
+            double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - __state) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            DedicatedServerBootstrap.RecordSim200msDuration(ms);
         }
     }
 

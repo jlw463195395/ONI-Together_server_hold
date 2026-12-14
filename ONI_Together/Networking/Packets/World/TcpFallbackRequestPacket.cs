@@ -1,6 +1,7 @@
 using System.IO;
 using ONI_Together.DebugTools;
 using ONI_Together.Networking.Packets.Architecture;
+using ONI_Together.ServerMode;
 using Shared.Profiling;
 
 namespace ONI_Together.Networking.Packets.World
@@ -30,8 +31,11 @@ namespace ONI_Together.Networking.Packets.World
 			if (!MultiplayerSession.IsHost)
 				return;
 
-			DebugConsole.Log($"[TcpFallback] Client {Requester} requested UDP fallback for save transfer");
-			SaveFileRequestPacket.SendSaveFileViaUdp(Requester);
+			ulong requester = NetStats.CurrentRxPeer != 0 ? NetStats.CurrentRxPeer : Requester;
+			DedicatedDiagnostics.GetPeerEndpointAndRtt(requester, out string ip, out int rttMs);
+			string actor = DedicatedDiagnostics.FormatActor(requester);
+			DebugConsole.LogWarning($"[TcpFallback] Client {actor} ip={ip} rttMs={rttMs} requested UDP fallback for save transfer");
+			SaveFileRequestPacket.SendSaveFileViaUdp(requester);
 		}
 	}
 }

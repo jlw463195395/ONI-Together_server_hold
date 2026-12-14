@@ -42,7 +42,9 @@ namespace ONI_Together.Patches.World
                 if (__instance.GetComponent<MinionBrain>() != null)
                 {
                     var goIdentity = go.GetExistingNetIdentity();
-                    int removedItemNetId = (goIdentity != null) ? goIdentity.NetId : 0;
+                    int removedItemNetId = (__instance.items == null || __instance.items.Count == 0)
+                        ? 0
+                        : ((goIdentity != null) ? goIdentity.NetId : 0);
                     PacketSender.SendToAllClients(new DuplicantCarryItemPacket
                     {
                         NetId = storageIdentity.NetId,
@@ -70,34 +72,54 @@ namespace ONI_Together.Patches.World
             }
         }
 
-        // Edible.StopConsuming is called when a dupe finishes eating food.
-        // The food GameObject is destroyed directly, bypassing Storage.Remove,
-        // so we need a separate patch to clean up the carried item proxy.
-        // However, I believe doing it in StartConsuming makes sense since they are removing it from their back
+        // Edible.StartConsuming / StopConsuming: split food portions (such as 0.25-unit Berry Sludge)
+        // have no NetworkIdentity when picked up (StorageStorePatch sends PickupableNetId=0), and are
+        // deleted directly when consumed without always calling Storage.Remove. NEVER call GetNetIdentity()
+        // here (which minted a bogus random NetId that failed to match the client's "{dupe}_0_CarriedItem" proxy!).
+        private static void BroadcastClearCarriedFood(Edible edible, WorkerBase workerOverride = null)
+        {
+            if (!MultiplayerSession.IsHost || !MultiplayerSession.InActiveSession || edible == null)
+                return;
+
+            var worker = workerOverride ?? edible.worker;
+            if (worker == null)
+                return;
+
+            var dupeStorage = worker.GetComponent<Storage>();
+            if (dupeStorage == null)
+                return;
+
+            var storageIdentity = dupeStorage.GetExistingNetIdentity();
+            if (storageIdentity == null || storageIdentity.NetId == 0)
+                return;
+
+            var goIdentity = edible.gameObject.GetExistingNetIdentity();
+            int consumedItemNetId = (goIdentity != null) ? goIdentity.NetId : 0;
+            PacketSender.SendToAllClients(new DuplicantCarryItemPacket
+            {
+                NetId = storageIdentity.NetId,
+                PickupableNetId = consumedItemNetId,
+                IsCarrying = false
+            });
+        }
+
         [HarmonyPatch(typeof(Edible), nameof(Edible.StartConsuming))]
         public static class EdibleStopConsumingPatch
         {
             public static void Postfix(Edible __instance)
             {
                 using var _ = Profiler.Scope();
+                BroadcastClearCarriedFood(__instance);
+            }
+        }
 
-                if (!MultiplayerSession.IsHost || !MultiplayerSession.InActiveSession) return;
-                if (__instance == null || __instance.worker == null) return;
-
-                var dupeStorage = __instance.worker.GetComponent<Storage>();
-                if (dupeStorage == null) return;
-
-                var storageIdentity = dupeStorage.GetNetIdentity();
-                if (storageIdentity == null || storageIdentity.NetId == 0) return;
-
-                var goIdentity = __instance.gameObject.GetNetIdentity();
-                int consumedItemNetId = (goIdentity != null) ? goIdentity.NetId : 0;
-                PacketSender.SendToAllClients(new DuplicantCarryItemPacket
-                {
-                    NetId = storageIdentity.NetId,
-                    PickupableNetId = consumedItemNetId,
-                    IsCarrying = false
-                });
+        [HarmonyPatch(typeof(Edible), nameof(Edible.StopConsuming))]
+        public static class EdibleFinishConsumingPatch
+        {
+            public static void Prefix(Edible __instance, WorkerBase worker)
+            {
+                using var _ = Profiler.Scope();
+                BroadcastClearCarriedFood(__instance, worker);
             }
         }
 

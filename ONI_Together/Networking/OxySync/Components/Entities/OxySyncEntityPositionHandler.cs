@@ -319,6 +319,19 @@ namespace ONI_Together.Networking.OxySync.Components
             ShowFlip(flipX, flipY);
             ResetSnapshots(position, _netRotation, _netScale);
 
+            if (!isServer && !gameObject.activeSelf && !_isMinion)
+            {
+                bool hasBaggable = TryGetComponent<Baggable>(out var baggable);
+                if (TryGetComponent<CreatureBrain>(out _) || hasBaggable)
+                {
+                    gameObject.SetActive(true);
+                    if (TryGetComponent<KCollider2D>(out var collider))
+                        collider.MarkDirty(force: true);
+                    if (hasBaggable && baggable != null)
+                        baggable.SetVisible(true);
+                }
+            }
+
             transform.SetPosition(position);
             if (facing != null)
             {

@@ -25,6 +25,11 @@
     <Compile Include="../../Shared/ServerMode/SpeedGovernanceModel.cs" Link="Production/SpeedGovernanceModel.cs" />
     <Compile Include="../../Shared/ServerMode/JoinReplayBuffer.cs" Link="Production/JoinReplayBuffer.cs" />
     <Compile Include="../../Shared/ServerMode/DedicatedCommandParser.cs" Link="Production/DedicatedCommandParser.cs" />
+    <Compile Include="../../Shared/ServerMode/DedicatedLogRingBuffer.cs" Link="Production/DedicatedLogRingBuffer.cs" />
+    <Compile Include="../../Shared/ServerMode/FrameTimeStats.cs" Link="Production/FrameTimeStats.cs" />
+    <Compile Include="../../Shared/ServerMode/DedicatedBridgeHelpers.cs" Link="Production/DedicatedBridgeHelpers.cs" />
+    <Compile Include="../../Shared/ServerMode/DiagnosticLogRateLimiter.cs" Link="Production/DiagnosticLogRateLimiter.cs" />
+    <Compile Include="../../Shared/ServerMode/DedicatedHealthFormatter.cs" Link="Production/DedicatedHealthFormatter.cs" />
     <Compile Include="../../Shared/ServerMode/WorkshopModSyncRules.cs" Link="Production/WorkshopModSyncRules.cs" />
     <Compile Include="../../Shared/Diagnostics/EntityRecord.cs" Link="Production/EntityRecord.cs" />
     <Compile Include="../../Shared/Diagnostics/EntityDiff.cs" Link="Production/EntityDiff.cs" />

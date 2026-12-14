@@ -33,7 +33,9 @@ namespace ONI_Together.Patches.OxySync
                 return StatusItemsSyncer.StatusRecieverType.ROBOT;
 			if (prefabId != null && prefabId.HasTag(GameTags.BaseMinion))
                 return StatusItemsSyncer.StatusRecieverType.DUPLICANT;
-			if (prefabId != null && prefabId.HasTag(GameTags.Creature))
+			if (prefabId != null && (prefabId.HasTag(GameTags.Creature) || prefabId.HasTag(GameTags.Plant)))
+                return StatusItemsSyncer.StatusRecieverType.CREATURE;
+            if (go.GetComponent<Growing>() != null || go.GetComponent<WiltCondition>() != null)
                 return StatusItemsSyncer.StatusRecieverType.CREATURE;
             if (go.GetComponent<Building>() != null)
                 return StatusItemsSyncer.StatusRecieverType.BUILDING;

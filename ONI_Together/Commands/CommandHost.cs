@@ -2,7 +2,9 @@ using System.Collections.Generic;
 using System.Text;
 using ONI_Together.DebugTools;
 using ONI_Together.Networking;
+using ONI_Together.ServerMode;
 using Shared.Commands;
+using Shared.ServerMode;
 using Shared.Time;
 using UnityEngine;
 
@@ -48,6 +50,9 @@ namespace ONI_Together.Commands
 		private static double _nextGapCheck;
 		private static readonly List<CommandEnvelope> _released = new List<CommandEnvelope>();
 		private static readonly List<(ulong Player, uint First, uint Last)> _lost = new List<(ulong Player, uint First, uint Last)>();
+		private static readonly DiagnosticLogRateLimiter<(ulong Player, PlayerCommandKind Kind, CommandReason Reason)> _refusalLogLimiter =
+			new DiagnosticLogRateLimiter<(ulong, PlayerCommandKind, CommandReason)>(256);
+		private static readonly DiagnosticLogRateLimiter<ulong> _staleLogLimiter = new DiagnosticLogRateLimiter<ulong>(64);
 
 		public static long Received, Results, Accepted, Partial, Rejected, Duplicates, Reanswered, Stale, Overflows, LostAnswered, Malformed, ForwardedCells, RefusedCells;
 
@@ -130,7 +135,11 @@ namespace ONI_Together.Commands
 					break;
 				case SequenceVerdict.Stale:
 					Stale++;
-					DebugConsole.LogWarning($"[Commands] Dropped {envelope} from {envelope.PlayerId}: an earlier session");
+					if (_staleLogLimiter.ShouldEmit(envelope.PlayerId, MonotonicClock.Seconds, 5.0, out int suppressed))
+					{
+						string actor = DedicatedDiagnostics.FormatActor(envelope.PlayerId);
+						DebugConsole.LogWarning($"[Commands] Rejected actor={actor} cmd={envelope} reason=stale_session{DiagnosticLogRateLimiter<int>.FormatSuppressedSuffix(suppressed)}");
+					}
 					break;
 				case SequenceVerdict.Overflow:
 					Overflows++;
@@ -154,6 +163,8 @@ namespace ONI_Together.Commands
 			_refused.Clear();
 			_refusedOrder.Clear();
 			_obstacles.Clear();
+			_refusalLogLimiter.Clear();
+			_staleLogLimiter.Clear();
 		}
 
 		private static void Enqueue(CommandEnvelope command)
@@ -174,6 +185,8 @@ namespace ONI_Together.Commands
 					_queues.Clear();
 					_refused.Clear();
 					_refusedOrder.Clear();
+					_refusalLogLimiter.Clear();
+					_staleLogLimiter.Clear();
 					_wasHost = false;
 				}
 				return;
@@ -189,7 +202,7 @@ namespace ONI_Together.Commands
 				if (_sequencer.ExpireGaps(now, _released, _lost) > 0 || _lost.Count > 0)
 				{
 					foreach (var gap in _lost)
-						DebugConsole.LogWarning($"[Commands] Player {gap.Player}: commands #{gap.First}..#{gap.Last} never arrived; moving on");
+						DebugConsole.LogWarning($"[Commands] Rejected actor={DedicatedDiagnostics.FormatActor(gap.Player)} cmds=#{gap.First}..#{gap.Last} reason=gap_timeout");
 					foreach (var command in _released)
 						Enqueue(command);
 				}
@@ -405,11 +418,16 @@ namespace ONI_Together.Commands
 
 		private static void NoteRefusal(CommandEnvelope envelope, CommandResult result)
 		{
-			string line = $"{System.DateTime.UtcNow:HH:mm:ss} p{envelope.PlayerId} {envelope} {result.Describe()}";
+			string actor = DedicatedDiagnostics.FormatActor(envelope.PlayerId);
+			string reasonDesc = result.Describe();
+			string line = $"{System.DateTime.UtcNow:HH:mm:ss} {actor} {envelope} {reasonDesc}";
 			_lastRefusals.Add(line);
 			if (_lastRefusals.Count > 12)
 				_lastRefusals.RemoveAt(0);
-			DebugConsole.Log("[Commands] " + line);
+			if (_refusalLogLimiter.ShouldEmit((envelope.PlayerId, envelope.Kind, result.Reason), MonotonicClock.Seconds, 2.0, out int suppressed))
+			{
+				DebugConsole.Log($"[Commands] Rejected actor={actor} cmd={envelope} status={result.Status} reason={reasonDesc} rejectedCells={result.RejectedCount}/{result.EntryCount}{DiagnosticLogRateLimiter<int>.FormatSuppressedSuffix(suppressed)}");
+			}
 		}
 
 		public static string Describe()

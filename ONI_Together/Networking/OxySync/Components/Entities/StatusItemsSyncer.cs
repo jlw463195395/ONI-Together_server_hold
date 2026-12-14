@@ -9,6 +9,7 @@ using Shared.Profiling;
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Reflection;
 using System.Text;
 
 namespace ONI_Together.Networking.OxySync.Components
@@ -49,6 +50,18 @@ namespace ONI_Together.Networking.OxySync.Components
         private static readonly HashSet<StatusItemsSyncer> _activeInstances = new HashSet<StatusItemsSyncer>();
         private static readonly HashSet<StatusItemsSyncer> _duplicantInstances = new HashSet<StatusItemsSyncer>();
         private static readonly List<StatusItemsSyncer> _ownershipSnapshot = new List<StatusItemsSyncer>();
+
+        // Vanilla ONI constructs all 94 CreatureStatusItems (including Growing, ReadyForHarvest, WiltingDomestic),
+        // all 11 RobotStatusItems, and 34 Building/Duplicant/MiscStatusItems directly via `new StatusItem(...)` on
+        // fields without calling ResourceSet.Add(), so ResourceSet.TryGet(id) returns null for all of them.
+        private static Db _cachedDb;
+        private static Dictionary<string, StatusItem> _duplicantStatusIndex;
+        private static Dictionary<string, StatusItem> _creatureStatusIndex;
+        private static Dictionary<string, StatusItem> _buildingStatusIndex;
+        private static Dictionary<string, StatusItem> _miscStatusIndex;
+        private static Dictionary<string, StatusItem> _robotStatusIndex;
+
+        internal bool HasAppliedSync => _lastAppliedEntries != null;
 
         static StatusItemsSyncer()
         {
@@ -332,6 +345,27 @@ namespace ONI_Together.Networking.OxySync.Components
             return result;
         }
 
+        internal void PruneStaleLocalStatusItems()
+        {
+            if (_selectable == null || _selectable.IsNullOrDestroyed())
+                return;
+            var group = _selectable.GetStatusItemGroup();
+            if (group == null)
+                return;
+
+            _staleLocalScratch.Clear();
+            foreach (var existing in group)
+            {
+                string id = existing.item?.Id;
+                if (id == PrintablesStatusId)
+                    continue;
+                if (string.IsNullOrEmpty(id) || !id.StartsWith(SyncedPrefix, StringComparison.Ordinal))
+                    _staleLocalScratch.Add(existing.id);
+            }
+            for (int i = 0; i < _staleLocalScratch.Count; i++)
+                group.RemoveStatusItem(_staleLocalScratch[i], immediate: true);
+        }
+
         private void Apply(List<StatusItemEntry> entries)
         {
             using var _ = Profiler.Scope();
@@ -347,17 +381,7 @@ namespace ONI_Together.Networking.OxySync.Components
 
             // 1. Remove any non-synced local status items (except per-world printing pod availability)
             // so host-authoritative status items never duplicate local state machine alerts.
-            _staleLocalScratch.Clear();
-            foreach (var existing in group)
-            {
-                string id = existing.item?.Id;
-                if (id == PrintablesStatusId)
-                    continue;
-                if (string.IsNullOrEmpty(id) || !id.StartsWith(SyncedPrefix, StringComparison.Ordinal))
-                    _staleLocalScratch.Add(existing.id);
-            }
-            for (int i = 0; i < _staleLocalScratch.Count; i++)
-                group.RemoveStatusItem(_staleLocalScratch[i], immediate: true);
+            PruneStaleLocalStatusItems();
 
             // 2. Build desired map keyed by ItemId (disambiguating rare duplicate ids).
             _desiredScratch.Clear();
@@ -478,26 +502,115 @@ namespace ONI_Together.Networking.OxySync.Components
             }
 
             var effect = Db.Get().effects.TryGet(entry.ItemId);
-            return effect != null ? BuildFromEffect(entry, effect) : null;
+            if (effect != null)
+                return BuildFromEffect(entry, effect);
+
+            // Fallback for custom/modded or non-ResourceSet status items so host status lines are never silently dropped.
+            if (!string.IsNullOrEmpty(entry.DisplayName))
+            {
+                return new StatusItem(
+                    SyncedPrefix + entry.ItemId,
+                    entry.DisplayName,
+                    entry.Tooltip ?? string.Empty,
+                    string.Empty,
+                    StatusItem.IconType.Info,
+                    NotificationType.Neutral,
+                    false,
+                    OverlayModes.None.ID,
+                    129022,
+                    false
+                );
+            }
+
+            return null;
         }
 
         private StatusItem ResolveOriginal(string itemId)
         {
-            StatusItem preferred = recieverType switch
+            return ResolveOriginalFromAllDbs(recieverType, itemId);
+        }
+
+        internal static StatusItem ResolveOriginalFromAllDbs(StatusRecieverType receiverType, string itemId)
+        {
+            if (string.IsNullOrEmpty(itemId))
+                return null;
+
+            EnsureStatusItemIndices();
+
+            Dictionary<string, StatusItem> preferred = receiverType switch
             {
-                StatusRecieverType.DUPLICANT => Db.Get().DuplicantStatusItems.TryGet(itemId),
-                StatusRecieverType.CREATURE => Db.Get().CreatureStatusItems.TryGet(itemId),
-                StatusRecieverType.BUILDING => Db.Get().BuildingStatusItems.TryGet(itemId),
-                StatusRecieverType.ROBOT => Db.Get().RobotStatusItems.TryGet(itemId),
-                _ => Db.Get().MiscStatusItems.TryGet(itemId),
+                StatusRecieverType.DUPLICANT => _duplicantStatusIndex,
+                StatusRecieverType.CREATURE => _creatureStatusIndex,
+                StatusRecieverType.BUILDING => _buildingStatusIndex,
+                StatusRecieverType.ROBOT => _robotStatusIndex,
+                _ => _miscStatusIndex,
             };
 
-            return preferred
-                ?? Db.Get().MiscStatusItems.TryGet(itemId)
-                ?? Db.Get().BuildingStatusItems.TryGet(itemId)
-                ?? Db.Get().CreatureStatusItems.TryGet(itemId)
-                ?? Db.Get().DuplicantStatusItems.TryGet(itemId)
-                ?? Db.Get().RobotStatusItems.TryGet(itemId);
+            if (TryLookup(preferred, itemId, out var found)) return found;
+            if (TryLookup(_miscStatusIndex, itemId, out found)) return found;
+            if (TryLookup(_buildingStatusIndex, itemId, out found)) return found;
+            if (TryLookup(_creatureStatusIndex, itemId, out found)) return found;
+            if (TryLookup(_duplicantStatusIndex, itemId, out found)) return found;
+            if (TryLookup(_robotStatusIndex, itemId, out found)) return found;
+
+            var db = Db.Get();
+            if (db == null)
+                return null;
+            return db.MiscStatusItems?.TryGet(itemId)
+                ?? db.BuildingStatusItems?.TryGet(itemId)
+                ?? db.CreatureStatusItems?.TryGet(itemId)
+                ?? db.DuplicantStatusItems?.TryGet(itemId)
+                ?? db.RobotStatusItems?.TryGet(itemId);
+        }
+
+        private static bool TryLookup(Dictionary<string, StatusItem> index, string itemId, out StatusItem item)
+        {
+            if (index != null && index.TryGetValue(itemId, out item) && item != null)
+                return true;
+            item = null;
+            return false;
+        }
+
+        private static void EnsureStatusItemIndices()
+        {
+            var db = Db.Get();
+            if (db == null || ReferenceEquals(_cachedDb, db))
+                return;
+
+            _duplicantStatusIndex = BuildStatusItemIndex(db.DuplicantStatusItems);
+            _creatureStatusIndex = BuildStatusItemIndex(db.CreatureStatusItems);
+            _buildingStatusIndex = BuildStatusItemIndex(db.BuildingStatusItems);
+            _miscStatusIndex = BuildStatusItemIndex(db.MiscStatusItems);
+            _robotStatusIndex = BuildStatusItemIndex(db.RobotStatusItems);
+            _cachedDb = db;
+        }
+
+        private static Dictionary<string, StatusItem> BuildStatusItemIndex(ResourceSet<StatusItem> statusSet)
+        {
+            var dict = new Dictionary<string, StatusItem>(64, StringComparer.Ordinal);
+            if (statusSet == null)
+                return dict;
+
+            if (statusSet.resources != null)
+            {
+                for (int i = 0; i < statusSet.resources.Count; i++)
+                {
+                    var item = statusSet.resources[i];
+                    if (item != null && !string.IsNullOrEmpty(item.Id) && !dict.ContainsKey(item.Id))
+                        dict[item.Id] = item;
+                }
+            }
+
+            var fields = statusSet.GetType().GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            for (int i = 0; i < fields.Length; i++)
+            {
+                if (!typeof(StatusItem).IsAssignableFrom(fields[i].FieldType))
+                    continue;
+                if (fields[i].GetValue(statusSet) is StatusItem item && !string.IsNullOrEmpty(item.Id) && !dict.ContainsKey(item.Id))
+                    dict[item.Id] = item;
+            }
+
+            return dict;
         }
 
         private static StatusItem BuildFromEffect(StatusItemEntry entry, Effect effect)

@@ -1,0 +1,36 @@
+{
+  "name": "oni-together-web-panel",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Web Control Panel & Modern Chinese Mission Control UI for ONI Together Dedicated Server",
+  "scripts": {
+    "build:server": "tsc -p tsconfig.json",
+    "build:client": "npm --prefix client run build",
+    "build": "npm run build:server && npm run build:client",
+    "typecheck:server": "tsc -p tsconfig.json --noEmit",
+    "typecheck:client": "npm --prefix client run typecheck",
+    "typecheck": "npm run typecheck:server && npm run typecheck:client",
+    "start": "node server/dist/src/index.js",
+    "dev:server": "tsx watch server/src/index.ts",
+    "dev:client": "npm --prefix client run dev",
+    "test": "npm run build:server && node --test server/dist/tests/*.test.js"
+  },
+  "dependencies": {
+    "busboy": "^1.6.0",
+    "express": "^4.21.2",
+    "ws": "^8.18.1",
+    "yauzl": "^3.2.0",
+    "yazl": "^3.3.1"
+  },
+  "devDependencies": {
+    "@types/busboy": "^1.5.4",
+    "@types/express": "^4.17.21",
+    "@types/node": "^24.0.0",
+    "@types/ws": "^8.18.1",
+    "@types/yauzl": "^3.4.0",
+    "@types/yazl": "^3.3.1",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2"
+  }
+}

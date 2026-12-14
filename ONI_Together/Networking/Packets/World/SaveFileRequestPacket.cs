@@ -9,9 +9,12 @@ using Steamworks;
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using Shared.Profiling;
 using Shared.ServerMode;
+using Shared.Time;
 using ONI_Together.Menus;
 using ONI_Together.ServerMode;
 using ONI_Together.SharedUniverse;
@@ -28,6 +31,7 @@ namespace ONI_Together.Networking.Packets.World
 		private static int _snapshotGeneration;
 		private static bool _activeSnapshotUsesHotJoin;
 		private static bool _activeSnapshotHoldsJoiningLock;
+		private static double _activeSnapshotStartedAt;
 		private static ulong _activeSnapshotPrimaryRequesterId;
 		private static string _activeSnapshotPrimaryPlayerKey = string.Empty;
 		private static JoinReplayManager.Session _activeSnapshotReplayTemplate;
@@ -43,6 +47,7 @@ namespace ONI_Together.Networking.Packets.World
 			_snapshotInProgress = false;
 			_activeSnapshotUsesHotJoin = false;
 			_activeSnapshotHoldsJoiningLock = false;
+			_activeSnapshotStartedAt = 0.0;
 			_activeSnapshotPrimaryRequesterId = 0;
 			_activeSnapshotPrimaryPlayerKey = string.Empty;
 			_activeSnapshotReplayTemplate = null;
@@ -137,6 +142,7 @@ namespace ONI_Together.Networking.Packets.World
 			_snapshotInProgress = true;
 			_activeSnapshotUsesHotJoin = useHotJoin;
 			_activeSnapshotHoldsJoiningLock = holdJoiningLock;
+			_activeSnapshotStartedAt = MonotonicClock.Seconds;
 			_activeSnapshotPrimaryRequesterId = requester;
 			_activeSnapshotPrimaryPlayerKey = playerKey ?? string.Empty;
 			_activeSnapshotReplayTemplate = null;
@@ -197,12 +203,14 @@ namespace ONI_Together.Networking.Packets.World
 			var batch = new List<ulong>(_coalescedRequesters);
 			bool heldJoining = _activeSnapshotHoldsJoiningLock;
 			bool usedHotJoin = _activeSnapshotUsesHotJoin;
+			double captureSec = _activeSnapshotStartedAt > 0.0 ? Math.Max(0.0, MonotonicClock.Seconds - _activeSnapshotStartedAt) : 0.0;
 			_coalescedRequesters.Clear();
 			_activeSnapshotPrimaryRequesterId = 0;
 			_activeSnapshotPrimaryPlayerKey = string.Empty;
 			_activeSnapshotReplayTemplate = null;
 			_activeSnapshotUsesHotJoin = false;
 			_activeSnapshotHoldsJoiningLock = false;
+			_activeSnapshotStartedAt = 0.0;
 			_snapshotInProgress = false;
 
 			if (!MultiplayerSession.IsHost || data == null || data.Length == 0)
@@ -240,6 +248,16 @@ namespace ONI_Together.Networking.Packets.World
 						JoinReplayManager.CancelSession(reqId);
 				}
 			}
+
+			DebugConsole.Log(string.Format(
+				CultureInfo.InvariantCulture,
+				"[SaveFileRequest] Snapshot '{0}' ({1:F1} KiB) captured in {2:F2}s mode={3} targets={4} delivered={5}",
+				fileName,
+				data.Length / 1024.0,
+				captureSec,
+				usedHotJoin ? "hot-join" : (heldJoining ? "standard-pause" : "empty-direct"),
+				batch.Count,
+				delivered));
 
 			if (delivered == 0 && heldJoining)
 				ReleaseFailedJoinLock("no connected joiner received snapshot");
@@ -285,6 +303,7 @@ namespace ONI_Together.Networking.Packets.World
 			_activeSnapshotReplayTemplate = null;
 			_activeSnapshotUsesHotJoin = false;
 			_activeSnapshotHoldsJoiningLock = false;
+			_activeSnapshotStartedAt = 0.0;
 			_snapshotInProgress = false;
 
 			DebugConsole.LogError($"[SaveFileRequest] Failed to capture/compress save file: {ex}");
@@ -336,8 +355,13 @@ namespace ONI_Together.Networking.Packets.World
 				// triggering a second full-world save freeze; fall back to a fresh save otherwise.
 				string fileName = null;
 				byte[] data = null;
+				bool reusedPending = false;
 				var tcpServer = GetTcpTransferServer();
-				if (tcpServer == null || !tcpServer.TryTakePendingTransfer(requester, out fileName, out data))
+				if (tcpServer != null && tcpServer.TryTakePendingTransfer(requester, out fileName, out data))
+				{
+					reusedPending = true;
+				}
+				else
 				{
 					tcpServer?.CancelTransfer(requester);
 
@@ -373,7 +397,13 @@ namespace ONI_Together.Networking.Packets.World
 					}
 				}
 
-				DebugConsole.Log($"[SaveFileRequest] Starting UDP fallback transfer for '{fileName}' to {requester}");
+				DebugConsole.Log(string.Format(
+					CultureInfo.InvariantCulture,
+					"[SaveFileRequest] Starting UDP fallback transfer for '{0}' ({1:F1} KiB, source={2}) to conn={3}",
+					fileName,
+					(data?.Length ?? 0) / 1024.0,
+					reusedPending ? "cached-tcp" : "fresh-save",
+					requester));
 				CoroutineRunner.RunOne(StreamChunks(data, fileName, requester));
 			}
 			catch (Exception ex)
@@ -467,8 +497,9 @@ namespace ONI_Together.Networking.Packets.World
                 return false;
             }
 
+            DedicatedDiagnostics.GetPeerEndpointAndRtt(requester, out string peerIp, out int peerRttMs);
             DebugConsole.Log(
-                $"[SaveFileRequest] Initiated TCP transfer for '{fileName}' to {requester} on port {server.Port}.");
+                $"[SaveFileRequest] Initiated TCP transfer for '{fileName}' ({data.Length} bytes) to conn={requester} ip={peerIp} rttMs={peerRttMs} on port {server.Port}.");
             return true;
         }
 
@@ -484,6 +515,7 @@ namespace ONI_Together.Networking.Packets.World
 			// 2 chunks * 256KB = 512KB per frame. At 60FPS -> ~30MB/s theoretical max.
 			int chunksPerFrame = 2;
 			int chunksSentThisFrame = 0;
+			var streamSw = Stopwatch.StartNew();
 
 			DebugConsole.Log($"[SaveFileRequest] Starting SECURE transfer of '{fileName}' ({Utils.FormatBytes(data.Length)}) to {steamID} in {totalChunks} chunks.");
 
@@ -497,7 +529,17 @@ namespace ONI_Together.Networking.Packets.World
 			{
 				if (!MultiplayerSession.IsHost || !MultiplayerSession.ConnectedPlayers.ContainsKey(steamID))
 				{
-					DebugConsole.LogWarning($"[SaveFileRequest] Aborting transfer '{transferId}' to {steamID}: host stopped or client disconnected.");
+					double abortSec = Math.Max(0.001, streamSw.Elapsed.TotalSeconds);
+					double abortKbps = DedicatedHealthFormatter.ComputeKBps(offset, abortSec);
+					DebugConsole.LogWarning(string.Format(
+						CultureInfo.InvariantCulture,
+						"[SaveFileRequest] Aborting UDP transfer '{0}' to conn={1}: host stopped or client disconnected (sent={2}/{3}, duration={4:F2}s, throughput={5:F1}KB/s).",
+						transferId,
+						steamID,
+						offset,
+						data.Length,
+						abortSec,
+						abortKbps));
 					SaveFileTransferManager.ForgetPlayer(steamID);
 					yield break;
 				}
@@ -544,7 +586,18 @@ namespace ONI_Together.Networking.Packets.World
 					consecutiveSendFailures++;
 					if (consecutiveSendFailures >= maxConsecutiveSendFailures)
 					{
-						DebugConsole.LogWarning($"[SaveFileRequest] Aborting transfer '{transferId}' to {steamID} after {consecutiveSendFailures} consecutive send failures.");
+						double abortSec = Math.Max(0.001, streamSw.Elapsed.TotalSeconds);
+						double abortKbps = DedicatedHealthFormatter.ComputeKBps(offset, abortSec);
+						DebugConsole.LogWarning(string.Format(
+							CultureInfo.InvariantCulture,
+							"[SaveFileRequest] Aborting UDP transfer '{0}' to conn={1} after {2} consecutive send failures (sent={3}/{4}, duration={5:F2}s, throughput={6:F1}KB/s).",
+							transferId,
+							steamID,
+							consecutiveSendFailures,
+							offset,
+							data.Length,
+							abortSec,
+							abortKbps));
 						SaveFileTransferManager.ForgetPlayer(steamID);
 						yield break;
 					}
@@ -554,7 +607,17 @@ namespace ONI_Together.Networking.Packets.World
 				}
 			}
 
-			DebugConsole.Log($"[SaveFileRequest] SECURE transfer complete. Sent {totalChunks} chunks to {steamID}. Client will validate integrity.");
+			double totalSec = Math.Max(0.001, streamSw.Elapsed.TotalSeconds);
+			double totalKbps = DedicatedHealthFormatter.ComputeKBps(data.Length, totalSec);
+			DebugConsole.Log(string.Format(
+				CultureInfo.InvariantCulture,
+				"[SaveFileRequest] SECURE UDP transfer complete for '{0}' to conn={1}: chunks={2} bytes={3} duration={4:F2}s throughput={5:F1}KB/s.",
+				fileName,
+				steamID,
+				totalChunks,
+				data.Length,
+				totalSec,
+				totalKbps));
 		}
 
     }

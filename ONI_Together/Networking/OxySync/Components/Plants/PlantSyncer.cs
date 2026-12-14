@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using KSerialization;
 using ONI_Together.Misc;
 using ONI_Together.Networking.OxySync.Packets;
+using ONI_Together.SharedUniverse;
 using Shared.Helpers;
 using Shared.OxySync;
 using Shared.OxySync.Attributes;
@@ -31,6 +32,7 @@ namespace ONI_Together.Networking.OxySync.Components
         private bool _hasBroadcastWilt;
         private bool _lastBroadcastWilting;
         private int _lastBroadcastWiltMask = WiltConditionMask.AllHealthyMask;
+        private float _healthyWhileWiltingSec;
         private const float VISUAL_CHECK_INTERVAL = 1.0f;
         private readonly List<int> _wiltKeyScratch = new List<int>(8);
 
@@ -83,6 +85,21 @@ namespace ONI_Together.Networking.OxySync.Components
         public static void ResetOnLevelLoad()
         {
             ActiveSyncers.Clear();
+        }
+
+        internal static int CountWiltingPlants(out int totalTracked)
+        {
+            totalTracked = 0;
+            int wilting = 0;
+            foreach (var syncer in ActiveSyncers)
+            {
+                if (syncer == null || syncer.IsNullOrDestroyed())
+                    continue;
+                totalTracked++;
+                if (syncer._wilt != null && syncer._wilt.IsWilting())
+                    wilting++;
+            }
+            return wilting;
         }
 
         public static void SendWiltingJoinSnapshot(ulong clientId)
@@ -146,6 +163,26 @@ namespace ONI_Together.Networking.OxySync.Components
                     return;
                 bool nowWilt = _wilt.IsWilting();
                 int nowMask = WiltConditionMask.Encode(_wilt.WiltConditions);
+                bool simPaused = (SpeedControlScreen.Instance != null && SpeedControlScreen.Instance.IsPaused)
+                    || (WorldTimelineService.HasAnyPausedWorld && WorldTimelineService.IsGameObjectPaused(gameObject));
+                if (nowWilt && !WiltConditionMask.HasAnyWiltCause(nowMask) && !_wilt.goingToWilt)
+                {
+                    if (!simPaused)
+                    {
+                        _healthyWhileWiltingSec += VISUAL_CHECK_INTERVAL;
+                        if (WiltConditionMask.ShouldSelfHealStuckWilt(nowWilt, nowMask, _wilt.goingToWilt, _healthyWhileWiltingSec, _wilt.RecoveryDelay))
+                        {
+                            _healthyWhileWiltingSec = 0f;
+                            _wilt.DoRecover();
+                            nowWilt = _wilt.IsWilting();
+                            DebugTools.DebugConsole.Log($"[PlantSyncer] Self-healed stuck wilting plant '{gameObject.name}' (all conditions healthy, orphaned recovery timer).");
+                        }
+                    }
+                }
+                else
+                {
+                    _healthyWhileWiltingSec = 0f;
+                }
                 if (nowWilt || nowMask != WiltConditionMask.AllHealthyMask)
                     _hasEverBeenWilted = true;
                 bool wasWilting = _hasBroadcastWilt && (_lastBroadcastWilting || _lastBroadcastWiltMask != WiltConditionMask.AllHealthyMask);
@@ -249,6 +286,8 @@ namespace ONI_Together.Networking.OxySync.Components
                         this.GetSMI<FertilizationMonitor.Instance>()?.UpdateFertilization(0.2f);
                     }
                 }
+                if (isClient && TryGetComponent<StatusItemsSyncer>(out var statusSyncer) && statusSyncer.HasAppliedSync)
+                    statusSyncer.PruneStaleLocalStatusItems();
             }
             finally
             {

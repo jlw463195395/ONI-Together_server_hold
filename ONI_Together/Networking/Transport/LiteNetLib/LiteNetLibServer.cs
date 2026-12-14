@@ -12,10 +12,13 @@ using ONI_Together.ServerMode;
 using ONI_Together.UI;
 using Shared;
 using Shared.Profiling;
+using Shared.ServerMode;
+using Shared.SharedUniverse;
 using Shared.Time;
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading;
@@ -33,6 +36,8 @@ namespace ONI_Together.Networking.Transport.Lan
         private readonly Dictionary<int, ulong> _clientIdByPeerId = new Dictionary<int, ulong>();
         private readonly ConcurrentQueue<(ulong clientId, NetPeer peer, byte[] data, bool reliable)> _incomingPackets = new ConcurrentQueue<(ulong, NetPeer, byte[], bool)>();
         private readonly ConcurrentQueue<ServerNetEvent> _serverEvents = new ConcurrentQueue<ServerNetEvent>();
+        private readonly DiagnosticLogRateLimiter<(string Ip, string Reason)> _rejectLogLimiter = new DiagnosticLogRateLimiter<(string, string)>(128);
+        private readonly DiagnosticLogRateLimiter<(string Ip, SocketError Error)> _netErrorLogLimiter = new DiagnosticLogRateLimiter<(string, SocketError)>(128);
         private int _cachedMaxRemotePeers = 16;
 
         private enum ServerNetEventKind : byte
@@ -42,6 +47,7 @@ namespace ONI_Together.Networking.Transport.Lan
             DataReceived,
             DiscoveryRequest,
             NetworkError,
+            ConnectionRejected,
         }
 
         private struct ServerNetEvent
@@ -54,6 +60,12 @@ namespace ONI_Together.Networking.Transport.Lan
             public DisconnectInfo DisconnectInfo;
             public IPEndPoint EndPoint;
             public SocketError SocketError;
+            public string RejectReason;
+            public int SuppressedCount;
+            public string PeerEndpointText;
+            public int PeerRttMs;
+            public double PeerLossPct;
+            public bool HasPeerMetrics;
         }
 
         public static NetManager ServerInstance => _server;
@@ -173,7 +185,7 @@ namespace ONI_Together.Networking.Transport.Lan
                 {
                     var expired = _loadingClients[i];
                     DebugConsole.LogWarning($"[LiteNetLibServer] Timed out waiting for loading client '{expired.PlayerName}' to reconnect ({timeoutSeconds:F0}s).");
-                    JoinReplayManager.CancelSession(expired.ClientId, null, expired.PlayerName);
+                    JoinReplayManager.CancelSession(expired.ClientId, null, expired.PlayerName, "loading-timeout");
                     _loadingClients.RemoveAt(i);
                     removedAny = true;
                 }
@@ -325,14 +337,24 @@ namespace ONI_Together.Networking.Transport.Lan
         {
             MoonoDedicatedBridge.WakeFrameSleep();
             var server = _server;
+            IPEndPoint remoteEp = null;
+            try
+            {
+                if (request.RemoteEndPoint != null)
+                    remoteEp = new IPEndPoint(request.RemoteEndPoint.Address, request.RemoteEndPoint.Port);
+            }
+            catch { }
+
             if (server == null)
             {
                 request.Reject();
+                EnqueueConnectionRejected(remoteEp, "server_stopped");
                 return;
             }
             int maxRemotePeers = Volatile.Read(ref _cachedMaxRemotePeers);
             if (server.ConnectedPeersCount < maxRemotePeers)
             {
+                string rejectReason = "invalid_key";
                 try
                 {
                     string key = request.Data.GetString();
@@ -342,14 +364,34 @@ namespace ONI_Together.Networking.Transport.Lan
                         return;
                     }
                 }
-                catch { }
+                catch
+                {
+                    rejectReason = "malformed_request";
+                }
 
                 request.Reject();
+                EnqueueConnectionRejected(remoteEp, rejectReason);
             }
             else
             {
                 request.Reject();
+                EnqueueConnectionRejected(remoteEp, "server_full");
             }
+        }
+
+        private void EnqueueConnectionRejected(IPEndPoint remoteEp, string reason)
+        {
+            // Rate-limit BEFORE enqueuing so UDP connection floods cannot grow _serverEvents.
+            string ipKey = remoteEp?.Address?.ToString() ?? "?";
+            if (!_rejectLogLimiter.ShouldEmit((ipKey, reason), MonotonicClock.Seconds, 10.0, out int suppressed))
+                return;
+            _serverEvents.Enqueue(new ServerNetEvent
+            {
+                Kind = ServerNetEventKind.ConnectionRejected,
+                EndPoint = remoteEp,
+                RejectReason = reason,
+                SuppressedCount = suppressed,
+            });
         }
 
         // Runs on LiteNetLib's receive thread (UnsyncedEvents = true).
@@ -457,7 +499,8 @@ namespace ONI_Together.Networking.Transport.Lan
             if (!ClientList.Contains(clientId))
                 ClientList.Add(clientId);
 
-            DebugConsole.Log("[LiteNetLibServer] Remote client connected: " + clientId + " (" + peer.Address + ":" + peer.Port + ")");
+            DedicatedDiagnostics.ExtractNetPeerMetrics(peer, out string ip, out int rttMs);
+            DebugConsole.Log($"[LiteNetLibServer] Peer connected: conn={clientId} peerId={peer.Id} ip={ip} rttMs={rttMs} peers={ConnectedClientCount}/{Volatile.Read(ref _cachedMaxRemotePeers)}");
         }
 
         private bool IsClientPendingLoad(ulong clientId, MultiplayerPlayer player)
@@ -476,15 +519,20 @@ namespace ONI_Together.Networking.Transport.Lan
         private void OnPeerDisconnected(NetPeer peer, DisconnectInfo disconnectInfo)
         {
             MoonoDedicatedBridge.WakeFrameSleep();
+            DedicatedDiagnostics.ExtractNetPeerMetrics(peer, out string ip, out int rttMs, out double lossPct);
             _serverEvents.Enqueue(new ServerNetEvent
             {
                 Kind = ServerNetEventKind.PeerDisconnected,
                 Peer = peer,
                 DisconnectInfo = disconnectInfo,
+                PeerEndpointText = ip,
+                PeerRttMs = rttMs,
+                PeerLossPct = lossPct,
+                HasPeerMetrics = peer != null,
             });
         }
 
-        private void HandlePeerDisconnectedMainThread(NetPeer peer, DisconnectInfo disconnectInfo)
+        private void HandlePeerDisconnectedMainThread(NetPeer peer, DisconnectInfo disconnectInfo, bool hasSnapshottedMetrics, string snapIp, int snapRttMs, double snapLossPct)
         {
             using var _ = Profiler.Scope();
             if (peer == null)
@@ -511,6 +559,20 @@ namespace ONI_Together.Networking.Transport.Lan
             _tcpTransfer?.CancelTransfer(clientId);
             PacketSender.ForgetConnection(peer);
 
+            string ip;
+            int rttMs;
+            double lossPct;
+            if (hasSnapshottedMetrics && !string.IsNullOrEmpty(snapIp))
+            {
+                ip = snapIp;
+                rttMs = snapRttMs;
+                lossPct = snapLossPct;
+            }
+            else
+            {
+                DedicatedDiagnostics.ExtractNetPeerMetrics(peer, out ip, out rttMs, out lossPct);
+            }
+
             string disconnectedName = null;
             ONI_Together.SharedUniverse.PlayerIdentityService.TryGetPlayerKey(clientId, out string disconnectedKey);
             bool wasLoading = false;
@@ -520,12 +582,38 @@ namespace ONI_Together.Networking.Transport.Lan
                 wasLoading = IsClientPendingLoad(clientId, player);
                 player.Connection = null;
                 MultiplayerSession.RemoveConnectedPlayer(clientId);
-                DebugConsole.Log($"[LiteNetLibServer] Player {clientId} ({disconnectedName}) disconnected. Reason: {disconnectInfo.Reason} loading={wasLoading}");
             }
+
+            string actor = DedicatedDiagnostics.FormatActor(clientId, disconnectedName, disconnectedKey);
+            string disconnectMsg = string.Format(
+                CultureInfo.InvariantCulture,
+                "[LiteNetLibServer] Peer disconnected: actor={0} ip={1} reason={2} socketErr={3} rttMs={4} lossPct={5:F2} loading={6} remaining={7}",
+                actor,
+                ip,
+                disconnectInfo.Reason,
+                disconnectInfo.SocketErrorCode,
+                rttMs,
+                lossPct,
+                wasLoading,
+                MultiplayerSession.RemotePlayerCount);
+
+            bool unexpectedDrop = !wasLoading && (
+                disconnectInfo.Reason == DisconnectReason.Timeout
+                || disconnectInfo.Reason == DisconnectReason.ConnectionFailed
+                || disconnectInfo.Reason == DisconnectReason.HostUnreachable
+                || disconnectInfo.Reason == DisconnectReason.NetworkUnreachable
+                || disconnectInfo.Reason == DisconnectReason.UnknownHost
+                || disconnectInfo.Reason == DisconnectReason.ConnectionRejected
+                || disconnectInfo.Reason == DisconnectReason.InvalidProtocol
+                || disconnectInfo.Reason == DisconnectReason.PeerNotFound);
+            if (unexpectedDrop)
+                DebugConsole.LogWarning(disconnectMsg);
+            else
+                DebugConsole.Log(disconnectMsg);
 
             if (!wasLoading && clientId != MultiplayerSession.HostUserID && !ONI_Together.ServerMode.QuickCheckpointService.IsReloading)
             {
-                JoinReplayManager.CancelSession(clientId, disconnectedKey, disconnectedName);
+                JoinReplayManager.CancelSession(clientId, disconnectedKey, disconnectedName, $"disconnect:{disconnectInfo.Reason}");
                 Utils.PauseSimOnPlayerLeft(disconnectedName, disconnectedKey);
             }
 
@@ -554,11 +642,27 @@ namespace ONI_Together.Networking.Transport.Lan
         // Runs on LiteNetLib's receive thread (UnsyncedEvents = true).
         private void OnNetworkError(IPEndPoint endPoint, SocketError socketError)
         {
+            // Rate-limit BEFORE enqueuing (keyed by IP, not ephemeral port) so ICMP/socket error bursts cannot grow _serverEvents.
+            IPEndPoint copiedEp = null;
+            string ipKey = "?";
+            try
+            {
+                if (endPoint != null && endPoint.Address != null)
+                {
+                    copiedEp = new IPEndPoint(endPoint.Address, endPoint.Port);
+                    ipKey = endPoint.Address.ToString();
+                }
+            }
+            catch { }
+
+            if (!_netErrorLogLimiter.ShouldEmit((ipKey, socketError), MonotonicClock.Seconds, 5.0, out int suppressed))
+                return;
             _serverEvents.Enqueue(new ServerNetEvent
             {
                 Kind = ServerNetEventKind.NetworkError,
-                EndPoint = endPoint,
+                EndPoint = copiedEp,
                 SocketError = socketError,
+                SuppressedCount = suppressed,
             });
         }
 
@@ -580,14 +684,24 @@ namespace ONI_Together.Networking.Transport.Lan
                         }
                         break;
                     case ServerNetEventKind.PeerDisconnected:
-                        HandlePeerDisconnectedMainThread(ev.Peer, ev.DisconnectInfo);
+                        HandlePeerDisconnectedMainThread(ev.Peer, ev.DisconnectInfo, ev.HasPeerMetrics, ev.PeerEndpointText, ev.PeerRttMs, ev.PeerLossPct);
                         break;
                     case ServerNetEventKind.DiscoveryRequest:
                         HandleDiscoveryRequestMainThread(ev.EndPoint);
                         break;
                     case ServerNetEventKind.NetworkError:
-                        DebugConsole.LogWarning("[LiteNetLibServer] Network error from " + ev.EndPoint + ": " + ev.SocketError);
+                    {
+                        string ep = ev.EndPoint != null ? ev.EndPoint.ToString() : "?";
+                        DebugConsole.LogWarning($"[LiteNetLibServer] Network error: ip={ep} socketErr={ev.SocketError}{DiagnosticLogRateLimiter<int>.FormatSuppressedSuffix(ev.SuppressedCount)}");
                         break;
+                    }
+                    case ServerNetEventKind.ConnectionRejected:
+                    {
+                        string ep = ev.EndPoint != null ? ev.EndPoint.ToString() : "?";
+                        string reason = ev.RejectReason ?? "rejected";
+                        DebugConsole.LogWarning($"[LiteNetLibServer] Connection rejected: ip={ep} reason={reason} peers={ConnectedClientCount}/{Volatile.Read(ref _cachedMaxRemotePeers)}{DiagnosticLogRateLimiter<int>.FormatSuppressedSuffix(ev.SuppressedCount)}");
+                        break;
+                    }
                 }
             }
         }
@@ -610,6 +724,8 @@ namespace ONI_Together.Networking.Transport.Lan
             _clientIdByPeerId.Clear();
             ClientList.Clear();
             _loadingClients.Clear();
+            _rejectLogLimiter.Clear();
+            _netErrorLogLimiter.Clear();
 
             while (_serverEvents.TryDequeue(out var _)) { }
             while (_incomingPackets.TryDequeue(out var _)) { }
@@ -696,6 +812,8 @@ namespace ONI_Together.Networking.Transport.Lan
 
             if (_peersByClientId.TryGetValue(clientId, out var peer))
             {
+                DedicatedDiagnostics.ExtractNetPeerMetrics(peer, out string ip, out int rttMs);
+                string actor = DedicatedDiagnostics.FormatActor(clientId);
                 peer.Disconnect();
                 _peersByClientId.Remove(clientId);
                 _clientIdByPeerId.Remove(peer.Id);
@@ -708,7 +826,7 @@ namespace ONI_Together.Networking.Transport.Lan
                 _tcpTransfer?.CancelTransfer(clientId);
                 PacketSender.ForgetConnection(peer);
                 MultiplayerSession.RemoveConnectedPlayer(clientId);
-                DebugConsole.Log("[LiteNetLibServer] Kicked client: " + clientId);
+                DebugConsole.Log($"[LiteNetLibServer] Kicked client: actor={actor} ip={ip} rttMs={rttMs}");
             }
         }
 

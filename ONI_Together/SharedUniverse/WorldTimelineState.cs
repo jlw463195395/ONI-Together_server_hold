@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using KSerialization;
 using ONI_Together.DebugTools;
 using ONI_Together.Networking;
+using ONI_Together.ServerMode;
 using Shared.SharedUniverse;
 using Shared.Time;
 using UnityEngine;
@@ -300,6 +301,7 @@ namespace ONI_Together.SharedUniverse
 					WorldTimelineService.RebuildFastLookupFromModel(state.Model, true);
 					WorldTimelineService.SyncNativeConduitFreezeState();
 					state.MarkDirty();
+					DebugConsole.Log($"[WorldTimeline] Reconnected player {DedicatedDiagnostics.FormatActor(connectionId, null, playerKey)} converted {stillFrozen.Count} offline-frozen world(s) [{string.Join(",", stillFrozen)}] to Player pause.");
 					if (MultiplayerSession.IsDedicatedServer)
 						WorldTimelineService.SendToast(connectionId, "你的星球当前处于暂停保护状态，按空格键即可恢复运行。");
 				}
@@ -347,6 +349,11 @@ namespace ONI_Together.SharedUniverse
 			{
 				var (worldId, shift) = resumed[i];
 				WorldTimelineService.ApplyTimeShiftToWorld(worldId, shift);
+			}
+
+			if (enabledChanged || autoGlobalChanged)
+			{
+				DebugConsole.Log($"[WorldTimeline] Client timeline state changed: enabled={_clientEnabled} autoGlobalPaused={WorldTimelineService.AutoGlobalPauseFromAllWorlds} pausedWorlds=[{string.Join(",", Model.GetPausedWorldIds())}]");
 			}
 
 			if (enabledChanged || autoGlobalChanged || secondaryClaimsChanged || pauseOrCycleChanged || resumed.Count > 0)

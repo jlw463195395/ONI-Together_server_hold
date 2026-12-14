@@ -282,7 +282,9 @@ namespace ONI_Together.SharedUniverse
 		// ---- texts ---------------------------------------------------------------------------------
 
 		private static string ScaleLabel(UniverseScale scale) =>
-			scale == UniverseScale.Large ? (string)HOST.SCALE_LARGE : (string)HOST.SCALE_STANDARD;
+			scale == UniverseScale.Large ? (string)HOST.SCALE_LARGE
+			: scale == UniverseScale.Medium24 ? (string)HOST.SCALE_MEDIUM24
+			: (string)HOST.SCALE_STANDARD;
 
 		private static string StyleLabel(UniverseStartStyle style)
 		{

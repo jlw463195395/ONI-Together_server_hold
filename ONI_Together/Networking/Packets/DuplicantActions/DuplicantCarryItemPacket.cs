@@ -161,8 +161,16 @@ namespace ONI_Together.Networking.Packets.DuplicantActions
 			{
 				Object.Destroy(proxy.gameObject);
 			}
+			else if (PickupableNetId != 0)
+			{
+				// Fallback: split items (e.g. food portions) are picked up with PickupableNetId=0 and may later
+				// acquire a NetId before put-down; clear any unmatched zero-id carry proxy on this duplicant.
+				var zeroProxy = netIdentity.transform.Find($"{NetId}_0{PROXY_NAME_SUFFIX}");
+				if (zeroProxy != null)
+					Object.Destroy(zeroProxy.gameObject);
+			}
 
-			// If PickupableNetId is 0 (unknown item), clean up any proxy on this dupe
+			// If PickupableNetId is 0 (unknown item or empty dupe storage), clean up any proxy on this dupe
 			if (PickupableNetId == 0)
 				CleanupExistingProxy(netIdentity.transform);
 

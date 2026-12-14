@@ -59,15 +59,9 @@ namespace ONI_Together.Networking.Components
         {
             if (string.IsNullOrEmpty(entry.ItemId)) return null;
 
-            StatusItem original = recieverType switch
-            {
-                StatusRecieverType.DUPLICANT => Db.Get().DuplicantStatusItems.TryGet(entry.ItemId),
-                StatusRecieverType.CREATURE => Db.Get().CreatureStatusItems.TryGet(entry.ItemId),
-                StatusRecieverType.MISC => Db.Get().MiscStatusItems.TryGet(entry.ItemId),
-                StatusRecieverType.BUILDING => Db.Get().BuildingStatusItems.TryGet(entry.ItemId),
-                StatusRecieverType.ROBOT => Db.Get().RobotStatusItems.TryGet(entry.ItemId),
-                _ => Db.Get().DuplicantStatusItems.TryGet(entry.ItemId),
-            };
+            StatusItem original = ONI_Together.Networking.OxySync.Components.StatusItemsSyncer.ResolveOriginalFromAllDbs(
+                (ONI_Together.Networking.OxySync.Components.StatusItemsSyncer.StatusRecieverType)recieverType,
+                entry.ItemId);
 
             if (original != null)
             {

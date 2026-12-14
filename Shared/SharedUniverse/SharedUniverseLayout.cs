@@ -65,7 +65,13 @@ namespace Shared.SharedUniverse
 
         public static string ClusterIdFor(int homes) => "clusters/" + ClusterFileNameFor(homes);
 
-        // ---- Scale (Standard 16 / Large 32) x Start Style (Moonlet / Classic) presets --------------
+        // ---- Scale (Standard 16 / Medium 24 Classic / Large 32) x Start Style presets --------------
+
+        public const int Medium24HomeCount = 8;
+        public const int Medium24SharedWorldCount = 16;
+        public const int Medium24WorldPlacementCount = Medium24HomeCount + Medium24SharedWorldCount;
+        public const string Medium24ClassicClusterFileName = ClusterFileName + "24Classic";
+        public const string Medium24ClassicClusterId = "clusters/" + Medium24ClassicClusterFileName;
 
         public const int LargeHomeCount = 12;
         public const int LargeSharedWorldCount = 20;
@@ -76,6 +82,7 @@ namespace Shared.SharedUniverse
             (UniverseScale.Standard, UniverseStartStyle.Moonlet),
             (UniverseScale.Standard, UniverseStartStyle.Classic),
             (UniverseScale.Standard, UniverseStartStyle.Mixed),
+            (UniverseScale.Medium24, UniverseStartStyle.Classic),
             (UniverseScale.Large, UniverseStartStyle.Moonlet),
             (UniverseScale.Large, UniverseStartStyle.Classic),
             (UniverseScale.Large, UniverseStartStyle.Mixed),
@@ -104,12 +111,16 @@ namespace Shared.SharedUniverse
             return _homeCountsByClusterId.TryGetValue(id, out int normalized) ? normalized : 0;
         }
 
-        public static int HomeCountFor(UniverseScale scale) => scale == UniverseScale.Large ? LargeHomeCount : DefaultHomeCount;
-        public static int SharedWorldCountFor(UniverseScale scale) => scale == UniverseScale.Large ? LargeSharedWorldCount : SharedWorldCount;
+        public static int HomeCountFor(UniverseScale scale) =>
+            scale == UniverseScale.Large ? LargeHomeCount : (scale == UniverseScale.Medium24 ? Medium24HomeCount : DefaultHomeCount);
+        public static int SharedWorldCountFor(UniverseScale scale) =>
+            scale == UniverseScale.Large ? LargeSharedWorldCount : (scale == UniverseScale.Medium24 ? Medium24SharedWorldCount : SharedWorldCount);
         public static int WorldPlacementCountFor(UniverseScale scale) => HomeCountFor(scale) + SharedWorldCountFor(scale);
 
         public static string ClusterFileNameFor(UniverseScale scale, UniverseStartStyle style)
         {
+            if (scale == UniverseScale.Medium24)
+                return Medium24ClassicClusterFileName;
             if (scale == UniverseScale.Standard)
             {
                 if (style == UniverseStartStyle.Classic) return ClusterFileName + "Classic";
@@ -125,6 +136,8 @@ namespace Shared.SharedUniverse
 
         public static string NameStringKeyFor(UniverseScale scale, UniverseStartStyle style)
         {
+            if (scale == UniverseScale.Medium24)
+                return "STRINGS.CLUSTER_NAMES.ONITOGETHER_SHAREDUNIVERSE_24_CLASSIC.NAME";
             if (scale == UniverseScale.Standard)
             {
                 if (style == UniverseStartStyle.Classic) return "STRINGS.CLUSTER_NAMES.ONITOGETHER_SHAREDUNIVERSE_CLASSIC.NAME";
@@ -138,6 +151,8 @@ namespace Shared.SharedUniverse
 
         public static string DescriptionStringKeyFor(UniverseScale scale, UniverseStartStyle style)
         {
+            if (scale == UniverseScale.Medium24)
+                return "STRINGS.CLUSTER_NAMES.ONITOGETHER_SHAREDUNIVERSE_24_CLASSIC.DESCRIPTION";
             if (scale == UniverseScale.Standard)
             {
                 if (style == UniverseStartStyle.Classic) return "STRINGS.CLUSTER_NAMES.ONITOGETHER_SHAREDUNIVERSE_CLASSIC.DESCRIPTION";
@@ -170,6 +185,8 @@ namespace Shared.SharedUniverse
 
         public static IReadOnlyList<string> HomeWorldsFor(UniverseScale scale, UniverseStartStyle style)
         {
+            if (scale == UniverseScale.Medium24)
+                return Medium24ClassicHomeWorlds;
             if (style == UniverseStartStyle.Classic)
                 return scale == UniverseScale.Large ? LargeClassicHomeWorlds : ClassicHomeWorlds;
             if (style == UniverseStartStyle.Mixed)
@@ -194,13 +211,24 @@ namespace Shared.SharedUniverse
             var needed = new HashSet<string>(StringComparer.Ordinal) { "EXPANSION1_ID" };
             foreach (string home in HomeWorldsFor(scale, style))
                 needed.Add(DlcIdOfWorld(home));
-            if (scale == UniverseScale.Large)
+            if (scale == UniverseScale.Large || scale == UniverseScale.Medium24)
                 needed.Add("DLC2_ID"); // MiniShatteredGeoAsteroid shared world
             var ordered = new List<string>();
             foreach (string dlc in RequiredDlcIds)
                 if (needed.Contains(dlc))
                     ordered.Add(dlc);
             return ordered;
+        }
+
+        /// <summary>DLC required by any shared-universe preset or H2..H6 variant cluster id.</summary>
+        public static IReadOnlyList<string> RequiredDlcIdsFor(string? clusterId)
+        {
+            if (TryParsePreset(clusterId, out var scale, out var style))
+                return RequiredDlcIdsFor(scale, style);
+            int homes = HomeCountOf(clusterId);
+            if (IsSupportedHomeCount(homes))
+                return RequiredDlcIdsFor(homes);
+            return RequiredDlcIds;
         }
 
         /// <summary>The homes of a variant, in placement order (the first is the start world).</summary>
@@ -283,6 +311,19 @@ namespace Shared.SharedUniverse
             "dlc4::worlds/PrehistoricClassicAsteroid",
             "dlc5::worlds/AquaticClassicAsteroid",
             "dlc2::worlds/CeresClassicAsteroid",
+        };
+
+        /// <summary>Eight claimable Classic 240x380 homes (Medium24 + Classic preset).</summary>
+        public static readonly IReadOnlyList<string> Medium24ClassicHomeWorlds = new[]
+        {
+            "expansion1::worlds/VanillaSandstoneDefault",
+            "expansion1::worlds/VanillaForestDefault",
+            "expansion1::worlds/VanillaSwampDefault",
+            "dlc4::worlds/PrehistoricClassicAsteroid",
+            "dlc5::worlds/AquaticClassicAsteroid",
+            "dlc2::worlds/CeresClassicAsteroid",
+            "expansion1::worlds/VanillaArboria",
+            "expansion1::worlds/VanillaAridio",
         };
 
         /// <summary>Twelve claimable Classic 240x380 homes (Large + Classic preset).</summary>
@@ -419,6 +460,7 @@ namespace Shared.SharedUniverse
     {
         Standard = 0,
         Large = 1,
+        Medium24 = 2,
     }
 
     public enum UniverseStartStyle : byte

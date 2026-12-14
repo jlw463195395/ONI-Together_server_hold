@@ -3,13 +3,18 @@ using System.IO;
 using ONI_Together.DebugTools;
 using ONI_Together.Networking;
 using ONI_Together.Networking.Packets.Architecture;
+using ONI_Together.ServerMode;
 using Shared.Commands;
+using Shared.ServerMode;
+using Shared.Time;
 
 namespace ONI_Together.Commands
 {
 	/// <summary>Client -> host: one player command (<see cref="CommandEnvelope"/>).</summary>
 	public class PlayerCommandPacket : IPacket
 	{
+		private static readonly DiagnosticLogRateLimiter<ulong> MalformedLogLimiter = new DiagnosticLogRateLimiter<ulong>(64);
+
 		public CommandEnvelope Envelope = new CommandEnvelope();
 
 		public void Serialize(BinaryWriter writer)
@@ -26,7 +31,12 @@ namespace ONI_Together.Commands
 			catch (System.Exception ex)
 			{
 				Envelope = null;
-				DebugConsole.LogWarning($"[Commands] Dropped malformed command: {ex.Message}");
+				ulong peerId = NetStats.CurrentRxPeer;
+				if (MalformedLogLimiter.ShouldEmit(peerId, MonotonicClock.Seconds, 5.0, out int suppressed))
+				{
+					string actor = DedicatedDiagnostics.FormatActor(peerId);
+					DebugConsole.LogWarning($"[Commands] Rejected actor={actor} cmd=<malformed> reason=malformed detail='{DedicatedHealthFormatter.SanitizeInline(ex.Message, 120)}'{DiagnosticLogRateLimiter<int>.FormatSuppressedSuffix(suppressed)}");
+				}
 			}
 		}
 

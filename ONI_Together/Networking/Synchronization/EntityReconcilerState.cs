@@ -5,7 +5,9 @@ using ONI_Together.Networking.Components;
 using ONI_Together.Networking.Packets.Tools.Build;
 using ONI_Together.Networking.Packets.World;
 using ONI_Together.Patches.World;
+using Shared.ServerMode;
 using Shared.Sync;
+using Shared.Time;
 using System.Collections.Generic;
 using System.Linq;
 using UnityEngine;
@@ -175,10 +177,18 @@ namespace ONI_Together.Networking.Synchronization
 			}
 
 			Built += built; Removed += removed; Spawned += spawned; Moved += moved;
-			if (built + removed + spawned + moved > 0 && DebugConsole.VerboseEnabled)
+			if (built + removed + spawned + moved > 0)
 			{
-				EntityDigest.ChunkXY(state.Chunk, width, out int cx, out int cy); // same x,y as the overlay's "wN chunk x,y"
-				DebugConsole.LogVerbose($"[EntityReconciler] chunk {state.Chunk} ({cx},{cy}): built {built}, removed {removed} ({string.Join(",", removedNames.Take(6))}), spawned {spawned}, moved {moved}");
+				if (DebugConsole.VerboseEnabled)
+				{
+					EntityDigest.ChunkXY(state.Chunk, width, out int cx, out int cy); // same x,y as the overlay's "wN chunk x,y"
+					DebugConsole.LogVerbose($"[EntityReconciler] chunk {state.Chunk} ({cx},{cy}): built {built}, removed {removed} ({string.Join(",", removedNames.Take(6))}), spawned {spawned}, moved {moved}");
+				}
+				else if (ClientApplyLogLimiter.ShouldEmit(state.Chunk, MonotonicClock.Seconds, 30.0, out int suppressed))
+				{
+					EntityDigest.ChunkXY(state.Chunk, width, out int cx, out int cy);
+					DebugConsole.Log($"[EntityReconciler] Reconciled chunk {state.Chunk} ({cx},{cy}): built={built} removed={removed} ({string.Join(",", removedNames.Take(6))}) spawned={spawned} moved={moved}{DiagnosticLogRateLimiter<int>.FormatSuppressedSuffix(suppressed)}");
+				}
 			}
 		}
 	}
@@ -192,6 +202,7 @@ namespace ONI_Together.Networking.Synchronization
 		private static void GameSpawned()
 		{
 			EntityReconciler.EnsureRunner();
+			EntityReconciler.ResetDiagnosticLimiters();
 			StorageReconciler.Reset();
 			CritterRemovalSync.Reset();
 			DuplicantDeathSync.EnsureRunner();

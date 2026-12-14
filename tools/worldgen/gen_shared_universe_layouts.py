@@ -8,6 +8,7 @@ Shipped layouts:
 - Legacy / standard moonlet 2-6 homes (OniTogetherSharedUniverse.yaml for 6 homes, OniTogetherSharedUniverseH2..H5.yaml
   for 2-5 homes, kept for existing saves and tests).
 - Standard Classic (OniTogetherSharedUniverseClassic.yaml): 6 Classic 240x380 homes + 10 shared worlds = 16 worlds.
+- 24-World Classic (OniTogetherSharedUniverse24Classic.yaml): 8 Classic 240x380 homes + 16 shared worlds = 24 worlds.
 - Large Moonlet (OniTogetherSharedUniverseLarge.yaml): 12 Moonlet homes + 20 shared worlds = 32 worlds.
 - Large Classic (OniTogetherSharedUniverseLargeClassic.yaml): 12 Classic 240x380 homes + 20 shared worlds = 32 worlds.
 
@@ -67,13 +68,16 @@ STANDARD_MIXED_HOMES = [
     CLASSIC_HOMES[5],  # CeresClassicAsteroid (Classic)
 ]
 
+# Medium 24-World Classic (8 homes): 6 core Classic 240x380 themes + 2 extra Classic 240x380 homes.
+MEDIUM24_CLASSIC_HOMES = CLASSIC_HOMES + EXTRA_CLASSIC_HOMES[:2]
+
 # Large Mixed (12 homes): all 6 Classic 240x380 themes + all 6 Spaced Out 160x274 moonlet themes.
 LARGE_MIXED_HOMES = CLASSIC_HOMES + HOMES
 
 DLC_ORDER = ["EXPANSION1_ID", "DLC2_ID", "DLC4_ID", "DLC5_ID"]  # SharedUniverseLayout.RequiredDlcIds
 DEFAULT_HOMES = 6
 COUNTS = [2, 3, 4, 5, 6]  # SharedUniverseLayout.SupportedHomeCounts
-WORDS = {2: "Two", 3: "Three", 4: "Four", 5: "Five", 6: "Six", 12: "Twelve"}
+WORDS = {2: "Two", 3: "Three", 4: "Four", 5: "Five", 6: "Six", 8: "Eight", 12: "Twelve"}
 BASE = "OniTogetherSharedUniverse"
 
 SHARED = """# --- Shared worlds between the homes (early/mid rockets) ---------------------------------------
@@ -140,6 +144,103 @@ poiPlacements:
   allowedRings:
     min: 11
     max: 13
+"""
+
+# Sixteen vanilla-used non-home worlds for Medium 24-World (8 homes + 16 shared) universes, spaced across rings 6-14 (numRings: 15).
+MEDIUM24_SHARED = """# --- Shared worlds between the homes (early/mid rockets, 13 inner/mid) -------------------------
+- world: expansion1::worlds/IdealLandingSite # first rocket destination
+  buffer: 2
+  allowedRings:
+    min: 6
+    max: 8
+- world: expansion1::worlds/MetalHeavyLandingSite # metal-rich
+  buffer: 2
+  allowedRings:
+    min: 6
+    max: 8
+- world: expansion1::worlds/WarpOilySwamp # oil
+  buffer: 2
+  allowedRings:
+    min: 6
+    max: 9
+- world: expansion1::worlds/MarshyMoonlet # isoresin
+  buffer: 2
+  allowedRings:
+    min: 6
+    max: 9
+- world: expansion1::worlds/WaterMoonlet # water, graphite
+  buffer: 2
+  allowedRings:
+    min: 7
+    max: 9
+- world: expansion1::worlds/MooMoonlet # gassy moos
+  buffer: 2
+  allowedRings:
+    min: 7
+    max: 10
+- world: expansion1::worlds/SwampyLandingSite # uranium, metal
+  buffer: 2
+  allowedRings:
+    min: 7
+    max: 10
+- world: expansion1::worlds/MiniBadlands # iron, granite, oil
+  buffer: 2
+  allowedRings:
+    min: 8
+    max: 10
+- world: expansion1::worlds/MiniFlipped # inverted magma-capped resource asteroid
+  buffer: 2
+  allowedRings:
+    min: 8
+    max: 11
+- world: expansion1::worlds/MiniForestFrozen # frozen forest resources
+  buffer: 2
+  allowedRings:
+    min: 8
+    max: 11
+- world: expansion1::worlds/MiniMetallicSwampy # cobalt, gold, polluted water
+  buffer: 2
+  allowedRings:
+    min: 9
+    max: 11
+- world: expansion1::worlds/MiniRadioactiveOcean # uranium, salt water
+  buffer: 2
+  allowedRings:
+    min: 9
+    max: 12
+- world: dlc2::worlds/MiniShatteredGeoAsteroid # geothermal / Frosty resources
+  buffer: 2
+  allowedRings:
+    min: 9
+    max: 12
+# --- Outer worlds (late rockets) ---------------------------------------------------------------
+- world: expansion1::worlds/TundraMoonlet # ice; temporal tear opener
+  buffer: 3
+  allowedRings:
+    min: 10
+    max: 13
+- world: expansion1::worlds/RegolithMoonlet # regolith, meteors
+  buffer: 3
+  allowedRings:
+    min: 10
+    max: 13
+- world: expansion1::worlds/NiobiumMoonlet # rarest metal, farthest out
+  buffer: 3
+  allowedRings:
+    min: 12
+    max: 14
+
+# POIs keep 3 free hexes around each other; one that finds no room is skipped with a warning
+# unless `guarantee` is set (then only worlds and their 2-hex surroundings are avoided).
+poiPlacements:
+- pois:
+    - TemporalTear
+  numToSpawn: 1
+  avoidClumping: false
+  guarantee: true
+  allowedRings:
+    min: 12
+    max: 14
 """
 
 # Twenty vanilla-used non-home worlds for Large (32-world) universes, spaced across rings 7-17 (numRings: 18).
@@ -325,6 +426,72 @@ OUTER_POIS = """- pois:
     max: 13
 """
 
+MEDIUM24_OUTER_POIS = """- pois:
+    - HarvestableSpacePOI_OrganicMassField
+  numToSpawn: 3
+  canSpawnDuplicates: true
+  allowedRings:
+    min: 3
+    max: 9
+- pois:
+    - HarvestableSpacePOI_RockyAsteroidField
+    - HarvestableSpacePOI_InterstellarIceField
+    - HarvestableSpacePOI_InterstellarOcean
+    - HarvestableSpacePOI_CarbonAsteroidField
+    - HarvestableSpacePOI_MetallicAsteroidField
+    - HarvestableSpacePOI_SatelliteField
+    - HarvestableSpacePOI_IceAsteroidField
+    - HarvestableSpacePOI_OxidizedAsteroidField
+    - HarvestableSpacePOI_SaltyAsteroidField
+    - HarvestableSpacePOI_OxygenRichAsteroidField
+  numToSpawn: 9
+  canSpawnDuplicates: true
+  allowedRings:
+    min: 6
+    max: 11
+- pois:
+    - HarvestableSpacePOI_GildedAsteroidField
+    - HarvestableSpacePOI_GlimmeringAsteroidField
+    - HarvestableSpacePOI_HeliumCloud
+    - HarvestableSpacePOI_OilyAsteroidField
+    - HarvestableSpacePOI_FrozenOreField
+    - HarvestableSpacePOI_GasGiantCloud
+    - HarvestableSpacePOI_ChlorineCloud
+    - HarvestableSpacePOI_RadioactiveGasCloud
+    - HarvestableSpacePOI_RadioactiveAsteroidField
+  numToSpawn: 9
+  allowedRings:
+    min: 10
+    max: 14
+- pois:
+    - ArtifactSpacePOI_GravitasSpaceStation1
+    - ArtifactSpacePOI_GravitasSpaceStation4
+    - ArtifactSpacePOI_GravitasSpaceStation6
+  numToSpawn: 2
+  avoidClumping: true
+  allowedRings:
+    min: 3
+    max: 8
+- pois:
+    - ArtifactSpacePOI_GravitasSpaceStation2
+    - ArtifactSpacePOI_GravitasSpaceStation3
+    - ArtifactSpacePOI_GravitasSpaceStation5
+    - ArtifactSpacePOI_GravitasSpaceStation7
+    - ArtifactSpacePOI_GravitasSpaceStation8
+  numToSpawn: 4
+  avoidClumping: true
+  allowedRings:
+    min: 8
+    max: 14
+- pois:
+    - ArtifactSpacePOI_RussellsTeapot
+  numToSpawn: 1
+  avoidClumping: true
+  allowedRings:
+    min: 12
+    max: 14
+"""
+
 LARGE_OUTER_POIS = """- pois:
     - HarvestableSpacePOI_OrganicMassField
   numToSpawn: 4
@@ -454,14 +621,17 @@ def render(n):
     return text + "\n".join(ore) + "\n" + OUTER_POIS
 
 
-def render_preset(fname, str_key, coord_prefix, menu_order, title, style_desc, homes, large):
+def render_preset(fname, str_key, coord_prefix, menu_order, title, style_desc, homes, tier):
     n = len(homes)
-    dlcs = [d for d in DLC_ORDER if d == "EXPANSION1_ID" or any(h[1] == d for h in homes) or (large and d == "DLC2_ID")]
-    num_rings = 18 if large else 14
-    home_buffer = 2 if large else 3
+    large = tier == "large"
+    medium24 = tier == "medium24"
+    dlcs = [d for d in DLC_ORDER if d == "EXPANSION1_ID" or any(h[1] == d for h in homes) or ((large or medium24) and d == "DLC2_ID")]
+    num_rings = 18 if large else (15 if medium24 else 14)
+    home_buffer = 2 if (large or medium24) else 3
     home_max_ring = 6 if large else 5
-    shared_block = LARGE_SHARED if large else SHARED
-    outer_pois = LARGE_OUTER_POIS if large else OUTER_POIS
+    shared_block = LARGE_SHARED if large else (MEDIUM24_SHARED if medium24 else SHARED)
+    outer_pois = LARGE_OUTER_POIS if large else (MEDIUM24_OUTER_POIS if medium24 else OUTER_POIS)
+    shared_count_label = "20" if large else ("16" if medium24 else "10")
     ore_pois = []
     for (_w, _d, poi) in homes:
         if poi not in ore_pois:
@@ -470,7 +640,7 @@ def render_preset(fname, str_key, coord_prefix, menu_order, title, style_desc, h
     out = []
     out.append(f"# ONI Together Shared Universe ({title}) - authored for the ONI Together mod.")
     out.append("# Generated by tools/worldgen/gen_shared_universe_layouts.py: edit the script, not this file.")
-    out.append(f"# {WORDS[n]} claimable {style_desc} around a shared starmap of {'20' if large else '10'} resource worlds.")
+    out.append(f"# {WORDS[n]} claimable {style_desc} around a shared starmap of {shared_count_label} resource worlds.")
     out.append("# Worlds and POIs are referenced by their game ids only; no game file content is copied here.")
     out.append(f"# Cluster id: \"clusters/{fname}\". Keep in sync with Shared/SharedUniverse/SharedUniverseLayout.cs.")
     out.append(f"name: STRINGS.CLUSTER_NAMES.{str_key}.NAME")
@@ -495,7 +665,7 @@ def render_preset(fname, str_key, coord_prefix, menu_order, title, style_desc, h
     text = "\n".join(out) + "\n" + shared_block
     ore = ["# Biome ore fields near the homes.", "- pois:"]
     ore += [f"    - {poi}" for poi in ore_pois]
-    ore += [f"  numToSpawn: {min(n, 6)}", "  allowedRings:", "    min: 3", f"    max: {8 if large else 7}"]
+    ore += [f"  numToSpawn: {min(n, len(ore_pois), 6)}", "  allowedRings:", "    min: 3", f"    max: {8 if large else 7}"]
     return text + "\n".join(ore) + "\n" + outer_pois
 
 
@@ -508,7 +678,7 @@ EXTRA_PRESETS = [
         "Standard Classic, 16 worlds",
         "classic 240x380 start asteroids",
         CLASSIC_HOMES,
-        False,
+        "standard",
     ),
     (
         "OniTogetherSharedUniverseMixed",
@@ -518,7 +688,7 @@ EXTRA_PRESETS = [
         "Standard Mixed, 16 worlds",
         "mixed classic 240x380 and Spaced Out 160x274 start asteroids",
         STANDARD_MIXED_HOMES,
-        False,
+        "standard",
     ),
     (
         "OniTogetherSharedUniverseLarge",
@@ -528,7 +698,7 @@ EXTRA_PRESETS = [
         "Large Moonlet, 32 worlds",
         "Spaced Out starting moonlets",
         HOMES + EXTRA_MOONLET_HOMES,
-        True,
+        "large",
     ),
     (
         "OniTogetherSharedUniverseLargeClassic",
@@ -538,7 +708,7 @@ EXTRA_PRESETS = [
         "Large Classic, 32 worlds",
         "classic 240x380 start asteroids",
         CLASSIC_HOMES + EXTRA_CLASSIC_HOMES,
-        True,
+        "large",
     ),
     (
         "OniTogetherSharedUniverseLargeMixed",
@@ -548,7 +718,17 @@ EXTRA_PRESETS = [
         "Large Mixed, 32 worlds",
         "mixed classic 240x380 and Spaced Out 160x274 start asteroids",
         LARGE_MIXED_HOMES,
-        True,
+        "large",
+    ),
+    (
+        "OniTogetherSharedUniverse24Classic",
+        "ONITOGETHER_SHAREDUNIVERSE_24_CLASSIC",
+        "ONITSU24C-C",
+        96,
+        "Medium 24-World Classic, 24 worlds",
+        "classic 240x380 start asteroids",
+        MEDIUM24_CLASSIC_HOMES,
+        "medium24",
     ),
 ]
 

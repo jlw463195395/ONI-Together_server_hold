@@ -1056,6 +1056,7 @@ namespace ONI_Together
 					public static LocString HOMES_UNAVAILABLE = "{0} homes need DLC that is not active: {1}";
 					public static LocString SCALE = "Universe scale";
 					public static LocString SCALE_STANDARD = "Standard (16 worlds · 6 homes)";
+					public static LocString SCALE_MEDIUM24 = "Medium Classic (24 worlds · 8 homes)";
 					public static LocString SCALE_LARGE = "Large (32 worlds · 12 homes)";
 					public static LocString STYLE = "Home start style";
 					public static LocString STYLE_MOONLET = "Spaced Out Moonlets";
@@ -1138,6 +1139,7 @@ namespace ONI_Together
 					public static LocString NAME_LARGE = "ONI Together Shared Universe (Large, 32 worlds)";
 					public static LocString NAME_LARGE_CLASSIC = "ONI Together Shared Universe (Large Classic, 32 worlds)";
 					public static LocString NAME_LARGE_MIXED = "ONI Together Shared Universe (Large Mixed, 32 worlds)";
+					public static LocString NAME_24_CLASSIC = "ONI Together Shared Universe (24-World Classic, 8 homes)";
 					public static LocString STYLE_TAG_CLASSIC = "Classic";
 					public static LocString STYLE_TAG_MOONLET = "Moonlet";
 					public static LocString DESCRIPTION = "Multiplayer universe for ONI Together: {0} starting moonlets for players to claim ({1}) and shared outer worlds. Requires {2}.\nBest started from the Multiplayer menu (Host shared universe).";

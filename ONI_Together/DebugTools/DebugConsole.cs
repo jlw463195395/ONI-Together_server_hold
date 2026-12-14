@@ -65,7 +65,10 @@ namespace ONI_Together.DebugTools
         {
             using var _ = Profiler.Scope();
 
-            Debug.Log($"[ONI_Together] {message}");
+            ONI_Together.ServerMode.DedicatedLogBuffer.RecordFromConsole("info", message);
+            ONI_Together.ServerMode.DedicatedLogBuffer.BeginUnityEchoSuppress();
+            try { Debug.Log($"[ONI_Together] {message}"); }
+            finally { ONI_Together.ServerMode.DedicatedLogBuffer.EndUnityEchoSuppress(); }
             EnsureInstance();
             _instance.AddLog(message, "", LogType.Log);
         }
@@ -74,7 +77,10 @@ namespace ONI_Together.DebugTools
         {
             using var _ = Profiler.Scope();
 
-            Debug.LogWarning($"[ONI_Together] {message}");
+            ONI_Together.ServerMode.DedicatedLogBuffer.RecordFromConsole("warn", message);
+            ONI_Together.ServerMode.DedicatedLogBuffer.BeginUnityEchoSuppress();
+            try { Debug.LogWarning($"[ONI_Together] {message}"); }
+            finally { ONI_Together.ServerMode.DedicatedLogBuffer.EndUnityEchoSuppress(); }
             EnsureInstance();
             _instance.AddLog(message, "", LogType.Warning);
         }
@@ -83,12 +89,18 @@ namespace ONI_Together.DebugTools
         {
             using var _ = Profiler.Scope();
 
-            if (trigger_error_screen)
-                Debug.LogError($"[ONI_Together] {message}");
-			else //put it in the log file but don't trigger the error screen
-				Debug.LogWarning($"-[ERROR] [ONI_Together] {message}");
+            ONI_Together.ServerMode.DedicatedLogBuffer.RecordFromConsole("error", message);
+            ONI_Together.ServerMode.DedicatedLogBuffer.BeginUnityEchoSuppress();
+            try
+            {
+                if (trigger_error_screen)
+                    Debug.LogError($"[ONI_Together] {message}");
+                else //put it in the log file but don't trigger the error screen
+                    Debug.LogWarning($"-[ERROR] [ONI_Together] {message}");
+            }
+            finally { ONI_Together.ServerMode.DedicatedLogBuffer.EndUnityEchoSuppress(); }
 
-			EnsureInstance();
+            EnsureInstance();
             _instance.AddLog(message, "", LogType.Error);
         }
 
@@ -101,16 +113,28 @@ namespace ONI_Together.DebugTools
         {
             using var _ = Profiler.Scope();
 
-            Debug.LogException(ex);
+            ONI_Together.ServerMode.DedicatedLogBuffer.RecordFromConsole("exception", ex != null ? $"{ex.GetType().Name}: {ex.Message}\n{ex.StackTrace}" : "Exception");
+            ONI_Together.ServerMode.DedicatedLogBuffer.BeginUnityEchoSuppress();
+            try
+            {
+                if (ex != null)
+                    Debug.LogException(ex);
+                else
+                    Debug.LogError("[ONI_Together] Exception");
+            }
+            finally { ONI_Together.ServerMode.DedicatedLogBuffer.EndUnityEchoSuppress(); }
             EnsureInstance();
-            _instance.AddLog(ex.Message, ex.StackTrace, LogType.Exception);
+            _instance.AddLog(ex != null ? ex.Message : "Exception", ex != null ? ex.StackTrace : "", LogType.Exception);
         }
 
         public static void LogAssert(string message)
         {
             using var _ = Profiler.Scope();
 
-            Debug.Log($"[ONI_Together/Assert] {message}");
+            ONI_Together.ServerMode.DedicatedLogBuffer.RecordFromConsole("error", "[Assert] " + message);
+            ONI_Together.ServerMode.DedicatedLogBuffer.BeginUnityEchoSuppress();
+            try { Debug.Log($"[ONI_Together/Assert] {message}"); }
+            finally { ONI_Together.ServerMode.DedicatedLogBuffer.EndUnityEchoSuppress(); }
             EnsureInstance();
             _instance.AddLog(message, "", LogType.Assert);
         }
@@ -119,7 +143,10 @@ namespace ONI_Together.DebugTools
         {
             using var _ = Profiler.Scope();
 
-            Debug.Log($"[ONI_Together] {message}");
+            ONI_Together.ServerMode.DedicatedLogBuffer.RecordFromConsole("info", message);
+            ONI_Together.ServerMode.DedicatedLogBuffer.BeginUnityEchoSuppress();
+            try { Debug.Log($"[ONI_Together] {message}"); }
+            finally { ONI_Together.ServerMode.DedicatedLogBuffer.EndUnityEchoSuppress(); }
             EnsureInstance();
             _instance.AddLog(message, "", LogType.Success);
         }
@@ -135,7 +162,10 @@ namespace ONI_Together.DebugTools
         {
             using var _ = Profiler.Scope();
 
-            Debug.Log($"[ONI_Together] {message}");
+            ONI_Together.ServerMode.DedicatedLogBuffer.RecordFromConsole("debug", message);
+            ONI_Together.ServerMode.DedicatedLogBuffer.BeginUnityEchoSuppress();
+            try { Debug.Log($"[ONI_Together] {message}"); }
+            finally { ONI_Together.ServerMode.DedicatedLogBuffer.EndUnityEchoSuppress(); }
             EnsureInstance();
             _instance.AddLog(message, "", LogType.NonImportant);
         }

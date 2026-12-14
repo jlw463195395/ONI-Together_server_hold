@@ -1,0 +1,12 @@
+node_modules/
+client/node_modules/
+client/dist/
+server/dist/
+data/
+*.log
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+initial_password.txt
+.env
+.env.local

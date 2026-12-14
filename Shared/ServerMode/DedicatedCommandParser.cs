@@ -21,6 +21,7 @@ namespace Shared.ServerMode
         Resync = 10,
         Op = 11,
         Stop = 12,
+        Broadcast = 13,
     }
 
     public enum CommandAuthority
@@ -48,6 +49,7 @@ namespace Shared.ServerMode
         public bool SpeedAuto { get; set; }
         public string? TargetQuery { get; set; }
         public string? OpAction { get; set; } // add | remove | list
+        public string? Message { get; set; }
     }
 
     /// <summary>
@@ -200,7 +202,7 @@ namespace Shared.ServerMode
                     parsed.IsSensitive = true;
                     if (args.Length == 0)
                     {
-                        parsed.ParseError = "用法: /op <add|remove|list> [key|玩家名]";
+                        parsed.ParseError = "用法: /op <add|remove|list> [key|玩家名] 或 /op <key|玩家名>";
                         return parsed;
                     }
                     string sub = args[0].ToLowerInvariant();
@@ -218,9 +220,36 @@ namespace Shared.ServerMode
                     }
                     else
                     {
-                        parsed.ParseError = "用法: /op <add|remove|list> [key|玩家名]";
+                        // Shorthand: /op <key|name> -> add
+                        parsed.OpAction = "add";
+                        parsed.TargetQuery = string.Join(" ", args);
                     }
                     return parsed;
+
+                case "deop":
+                    parsed.Kind = DedicatedCommandKind.Op;
+                    parsed.RequiresAdmin = true;
+                    parsed.IsSensitive = true;
+                    parsed.OpAction = "remove";
+                    if (args.Length == 0)
+                        parsed.ParseError = "用法: /deop <key|玩家名>";
+                    else
+                        parsed.TargetQuery = string.Join(" ", args);
+                    return parsed;
+
+                case "broadcast":
+                case "say":
+                {
+                    parsed.Kind = DedicatedCommandKind.Broadcast;
+                    parsed.RequiresAdmin = true;
+                    parsed.IsSensitive = false;
+                    string remainder = ExtractRemainderAfterFirstToken(trimmed);
+                    if (string.IsNullOrWhiteSpace(remainder))
+                        parsed.ParseError = "用法: /broadcast <公告消息>";
+                    else
+                        parsed.Message = remainder;
+                    return parsed;
+                }
 
                 case "stop":
                 case "shutdown":
@@ -290,7 +319,7 @@ namespace Shared.ServerMode
         {
             if (!includeAdmin)
                 return "可用命令: /help, /status";
-            return "可用命令: /help, /status, /save, /backup [tag], /pause [all|worldId], /unpause [all|worldId], /speed [1|2|3|auto], /kick <名|ID>, /resync [名|all], /op <add|remove|list> [key|名], /stop";
+            return "可用命令: /help, /status, /save, /backup [tag], /pause [all|world <id>|w<id>], /unpause [all|world <id>|w<id>], /speed [1|2|3|auto], /broadcast <消息>, /kick <名|ID>, /resync [名|all], /op <add|remove|list|key>, /deop <key|名>, /stop";
         }
 
         private static void ParseWorldOrAllArg(ParsedDedicatedCommand parsed, string[] args)
@@ -306,13 +335,51 @@ namespace Shared.ServerMode
                 parsed.TargetAll = true;
                 return;
             }
-            if ((arg.StartsWith("w", StringComparison.OrdinalIgnoreCase) && int.TryParse(arg.Substring(1), NumberStyles.Integer, CultureInfo.InvariantCulture, out int wPrefixed) && wPrefixed >= 0)
-                || (int.TryParse(arg, NumberStyles.Integer, CultureInfo.InvariantCulture, out wPrefixed) && wPrefixed >= 0))
+            if (arg.Equals("world", StringComparison.OrdinalIgnoreCase))
             {
-                parsed.WorldId = wPrefixed;
+                if (args.Length >= 2 && TryParseWorldIdToken(args[1], out int explicitWorldId))
+                {
+                    parsed.WorldId = explicitWorldId;
+                    return;
+                }
+                parsed.ParseError = $"用法: /{parsed.CommandName} [all|world <id>|w<id>]";
                 return;
             }
-            parsed.ParseError = $"用法: /{parsed.CommandName} [all|worldId]";
+            if (TryParseWorldIdToken(arg, out int directWorldId))
+            {
+                parsed.WorldId = directWorldId;
+                return;
+            }
+            parsed.ParseError = $"用法: /{parsed.CommandName} [all|world <id>|w<id>]";
+        }
+
+        private static bool TryParseWorldIdToken(string? raw, out int worldId)
+        {
+            worldId = -1;
+            if (string.IsNullOrWhiteSpace(raw))
+                return false;
+            string arg = raw!.Trim();
+            if (arg.StartsWith("w", StringComparison.OrdinalIgnoreCase)
+                && int.TryParse(arg.Substring(1), NumberStyles.Integer, CultureInfo.InvariantCulture, out int wPrefixed)
+                && wPrefixed >= 0)
+            {
+                worldId = wPrefixed;
+                return true;
+            }
+            if (int.TryParse(arg, NumberStyles.Integer, CultureInfo.InvariantCulture, out int direct) && direct >= 0)
+            {
+                worldId = direct;
+                return true;
+            }
+            return false;
+        }
+
+        private static string ExtractRemainderAfterFirstToken(string trimmed)
+        {
+            int idx = 0;
+            while (idx < trimmed.Length && !char.IsWhiteSpace(trimmed[idx]))
+                idx++;
+            return idx < trimmed.Length ? trimmed.Substring(idx).Trim() : string.Empty;
         }
 
         private static string[] SplitTokens(string text)

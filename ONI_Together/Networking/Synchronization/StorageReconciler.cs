@@ -2,6 +2,8 @@ using ONI_Together.DebugTools;
 using ONI_Together.Misc;
 using ONI_Together.Networking.Components;
 using ONI_Together.Networking.Packets.World;
+using ONI_Together.ServerMode;
+using Shared.ServerMode;
 using Shared.Sync;
 using Shared.Time;
 using System.Collections.Generic;
@@ -38,7 +40,14 @@ namespace ONI_Together.Networking.Synchronization
 		internal static bool Enabled
 		{
 			get => _enabled && FeatureFlags.StorageReconcile;
-			set => _enabled = value;
+			set
+			{
+				if (_enabled != value)
+				{
+					_enabled = value;
+					DebugConsole.Log($"[StorageReconciler] State changed: enabled={value}");
+				}
+			}
 		}
 		private static bool _enabled = true;
 
@@ -68,9 +77,27 @@ namespace ONI_Together.Networking.Synchronization
 		private static readonly Dictionary<int, int> UnresolvedChunkFails = new Dictionary<int, int>();
 		private static readonly Dictionary<int, double> UnresolvedChunkBackoffUntil = new Dictionary<int, double>();
 		private static readonly Dictionary<(int Chunk, int HolderNetId), double> LastBackoffWarnAt = new Dictionary<(int, int), double>();
+		private static readonly DiagnosticLogRateLimiter<ulong> HostResyncLogLimiter = new DiagnosticLogRateLimiter<ulong>(64);
+		private static readonly DiagnosticLogRateLimiter<int> BackoffExpireLogLimiter = new DiagnosticLogRateLimiter<int>(256);
+		private static readonly DiagnosticLogRateLimiter<int> ClientApplyLogLimiter = new DiagnosticLogRateLimiter<int>(256);
 		private const double UnresolvedChunkBackoffSeconds = 60.0;
 		private const double BackoffWarnThrottleSeconds = 300.0;
 		private static double _lastDigestAt = -1000.0;
+
+		internal static int ActiveBackoffCount => CountActiveBackoffs(MonotonicClock.Seconds);
+
+		internal static int CountActiveBackoffs(double nowSeconds)
+		{
+			if (UnresolvedChunkBackoffUntil.Count == 0)
+				return 0;
+			int active = 0;
+			foreach (var kv in UnresolvedChunkBackoffUntil)
+			{
+				if (kv.Value > nowSeconds)
+					active++;
+			}
+			return active;
+		}
 
 		private sealed class ChunkBatchState
 		{
@@ -196,11 +223,23 @@ namespace ONI_Together.Networking.Synchronization
 
 		internal static void OnResyncRequest(StorageResyncRequestPacket packet)
 		{
-			if (!MultiplayerSession.IsHost || Grid.WidthInCells == 0) return;
-			foreach (int chunk in packet.Chunks.Take(ChunksPerRequest))
+			if (!MultiplayerSession.IsHost || Grid.WidthInCells == 0 || packet?.Chunks == null || packet.Chunks.Count == 0) return;
+			int chunksServed = System.Math.Min(packet.Chunks.Count, ChunksPerRequest);
+			int totalStorages = 0;
+			int totalItems = 0;
+			for (int c = 0; c < chunksServed; c++)
 			{
-				PacketSender.SendToPlayer(packet.RequesterId, BuildState(chunk));
+				var state = BuildState(packet.Chunks[c]);
+				PacketSender.SendToPlayer(packet.RequesterId, state);
 				StatesSent++;
+				totalStorages += state.Storages.Count;
+				for (int i = 0; i < state.Storages.Count; i++)
+					totalItems += state.Storages[i].Items != null ? state.Storages[i].Items.Count : 0;
+			}
+			if (chunksServed > 0 && HostResyncLogLimiter.ShouldEmit(packet.RequesterId, MonotonicClock.Seconds, 15.0, out int suppressed))
+			{
+				string actor = DedicatedDiagnostics.FormatActor(packet.RequesterId);
+				DebugConsole.Log($"[StorageReconciler] Resync served: target={actor} chunks=[{string.Join(",", packet.Chunks.Take(chunksServed))}] storages={totalStorages} items={totalItems} totalStatesSent={StatesSent}{DiagnosticLogRateLimiter<int>.FormatSuppressedSuffix(suppressed)}");
 			}
 		}
 
@@ -245,7 +284,8 @@ namespace ONI_Together.Networking.Synchronization
 				if (match)
 				{
 					UnresolvedChunkFails.Remove(chunk);
-					UnresolvedChunkBackoffUntil.Remove(chunk);
+					if (UnresolvedChunkBackoffUntil.Remove(chunk))
+						DebugConsole.Log($"[StorageReconciler] Chunk {chunk} recovered from backoff (activeBackoffs={UnresolvedChunkBackoffUntil.Count}).");
 				}
 				else
 				{
@@ -256,6 +296,8 @@ namespace ONI_Together.Networking.Synchronization
 							continue;
 						UnresolvedChunkBackoffUntil.Remove(chunk);
 						UnresolvedChunkFails.Remove(chunk);
+						if (BackoffExpireLogLimiter.ShouldEmit(chunk, now, 60.0, out int suppressed))
+							DebugConsole.Log($"[StorageReconciler] Chunk {chunk} backoff expired, retrying resync (activeBackoffs={UnresolvedChunkBackoffUntil.Count}){DiagnosticLogRateLimiter<int>.FormatSuppressedSuffix(suppressed)}.");
 					}
 				}
 				Planner.Observe(chunk, match);
@@ -317,7 +359,7 @@ namespace ONI_Together.Networking.Synchronization
 					if (LastBackoffWarnAt.Count > 256)
 						LastBackoffWarnAt.Clear();
 					LastBackoffWarnAt[warnKey] = now;
-					DebugConsole.LogWarning($"[StorageReconciler] Backing off chunk {batch.Chunk} for {UnresolvedChunkBackoffSeconds:F0}s: unresolved holder NetId={batch.LastUnresolvedHolder}:{batch.LastUnresolvedIndex}");
+					DebugConsole.LogWarning($"[StorageReconciler] Backing off chunk {batch.Chunk} for {UnresolvedChunkBackoffSeconds:F0}s: unresolved holder NetId={batch.LastUnresolvedHolder}:{batch.LastUnresolvedIndex} (fails={nextFails}, unresolved={batch.UnresolvedCount}, activeBackoffs={UnresolvedChunkBackoffUntil.Count})");
 				}
 			}
 		}
@@ -493,8 +535,18 @@ namespace ONI_Together.Networking.Synchronization
 			if (appliedAnyChange && !storage.IsNullOrDestroyed())
 				BuildingMeterVisualSyncManager.RefreshStorageBackedMeters(storage.gameObject);
 			Spawned += spawned; Removed += removed; Moved += moved; Adopted += adopted;
-			if (spawned + removed + moved + adopted > 0 && DebugConsole.VerboseEnabled)
-				DebugConsole.LogVerbose($"[StorageReconciler] {EntityDump.PrefabOf(storage.gameObject)} {storage.gameObject.GetExistingNetIdentity()?.NetId}: spawned {spawned}, removed {removed}, moved {moved}, adopted {adopted} (host {host.Count}, local {localItems.Count})");
+			if (spawned + removed + moved + adopted > 0)
+			{
+				int holderId = storage.gameObject.GetExistingNetIdentity()?.NetId ?? 0;
+				if (DebugConsole.VerboseEnabled)
+				{
+					DebugConsole.LogVerbose($"[StorageReconciler] {EntityDump.PrefabOf(storage.gameObject)} {holderId}: spawned {spawned}, removed {removed}, moved {moved}, adopted {adopted} (host {host.Count}, local {localItems.Count})");
+				}
+				else if (ClientApplyLogLimiter.ShouldEmit(holderId, MonotonicClock.Seconds, 30.0, out int suppressed))
+				{
+					DebugConsole.Log($"[StorageReconciler] Reconciled {EntityDump.PrefabOf(storage.gameObject)}#{holderId}: spawned={spawned} removed={removed} moved={moved} adopted={adopted} updated={updated} (host={host.Count}, local={localItems.Count}){DiagnosticLogRateLimiter<int>.FormatSuppressedSuffix(suppressed)}");
+				}
+			}
 			return true;
 		}
 
@@ -637,6 +689,9 @@ namespace ONI_Together.Networking.Synchronization
 			UnresolvedChunkFails.Clear();
 			UnresolvedChunkBackoffUntil.Clear();
 			LastBackoffWarnAt.Clear();
+			HostResyncLogLimiter.Clear();
+			BackoffExpireLogLimiter.Clear();
+			ClientApplyLogLimiter.Clear();
 			_lastDigestAt = -1000.0;
 		}
 

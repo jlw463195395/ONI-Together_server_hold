@@ -11,6 +11,7 @@ using ONI_Together.Patches;
 using ONI_Together.ServerMode;
 using Shared.ServerMode;
 using Shared.SharedUniverse;
+using Shared.Time;
 using UnityEngine;
 
 namespace ONI_Together.SharedUniverse
@@ -57,6 +58,8 @@ namespace ONI_Together.SharedUniverse
 		private static bool _coldBootAppliedForCurrentLoad;
 		private static bool _isHotReloadTransition;
 		private static int _currentTargetFrameRate;
+		private static readonly DiagnosticLogRateLimiter<(ulong Peer, WorldPauseOpKind Op, int WorldId)> _opRefusalLogLimiter =
+			new DiagnosticLogRateLimiter<(ulong, WorldPauseOpKind, int)>(128);
 
 		public static bool HasAnyPausedWorld => _hasAnyPausedWorld && MultiplayerSession.InActiveSession;
 
@@ -106,6 +109,7 @@ namespace ONI_Together.SharedUniverse
 			_manualGlobalPauseByOp = false;
 			_manualGlobalPauseByClient = false;
 			_coldBootAppliedForCurrentLoad = false;
+			_opRefusalLogLimiter.Clear();
 			WorldTimelineSimPatches.ClearStaticBuffers();
 		}
 
@@ -315,6 +319,24 @@ namespace ONI_Together.SharedUniverse
 			return false;
 		}
 
+		private static GameObject SafeGetSmiGameObject(StateMachine.Instance smi)
+		{
+			if (smi == null)
+				return null;
+			try
+			{
+				var master = smi.GetMaster();
+				if (master == null || master.isNull)
+					return null;
+				var go = smi.gameObject;
+				return go != null ? go : null;
+			}
+			catch
+			{
+				return null;
+			}
+		}
+
 		public static bool IsStateMachinePaused(StateMachine.Instance smi)
 		{
 			if (!HasAnyPausedWorld || smi == null)
@@ -322,7 +344,7 @@ namespace ONI_Together.SharedUniverse
 			if (smi is ClusterMapMeteorShower.Instance meteor)
 				return IsWorldPaused(meteor.DestinationWorldID);
 
-			var go = smi.gameObject;
+			var go = SafeGetSmiGameObject(smi);
 			if (go == null)
 				return false;
 			int wid = TryResolveGameObjectWorldId(go);
@@ -341,7 +363,8 @@ namespace ONI_Together.SharedUniverse
 			{
 				if (smi is ClusterMapMeteorShower.Instance meteor)
 					return meteor.DestinationWorldID;
-				return smi.gameObject != null ? TryResolveGameObjectWorldId(smi.gameObject) : -1;
+				var smiGo = SafeGetSmiGameObject(smi);
+				return smiGo != null ? TryResolveGameObjectWorldId(smiGo) : -1;
 			}
 			if (obj is AmountInstance ai)
 				return ai.gameObject != null ? TryResolveGameObjectWorldId(ai.gameObject) : -1;
@@ -398,12 +421,19 @@ namespace ONI_Together.SharedUniverse
 		{
 			if (entry.details == null)
 				return -1;
-			int wid = TryResolveWorldId(entry.details.callbackData);
-			if (wid >= 0)
-				return wid;
-			var cb = entry.details.callback;
-			if (cb != null && cb.Target != null)
-				return TryResolveClosureWorldId(cb.Target);
+			try
+			{
+				int wid = TryResolveWorldId(entry.details.callbackData);
+				if (wid >= 0)
+					return wid;
+				var cb = entry.details.callback;
+				if (cb != null && cb.Target != null)
+					return TryResolveClosureWorldId(cb.Target);
+			}
+			catch
+			{
+				return -1;
+			}
 			return -1;
 		}
 
@@ -880,12 +910,21 @@ namespace ONI_Together.SharedUniverse
 							var temp = new List<KeyValuePair<double, SchedulerEntry>>(scheduler.entries.Count);
 							while (scheduler.entries.Count > 0)
 								temp.Add(scheduler.entries.Dequeue());
+							int resolveErrors = 0;
 							for (int i = 0; i < temp.Count; i++)
 							{
 								var kv = temp[i];
 								double key = kv.Key;
 								var entry = kv.Value;
-								int entryWid = TryResolveSchedulerEntryWorldId(entry);
+								int entryWid = -1;
+								try
+								{
+									entryWid = TryResolveSchedulerEntryWorldId(entry);
+								}
+								catch
+								{
+									resolveErrors++;
+								}
 								if (entryWid >= 0 && targetWorlds.Contains(entryWid))
 								{
 									key += schedDelta;
@@ -894,6 +933,8 @@ namespace ONI_Together.SharedUniverse
 								}
 								scheduler.entries.Enqueue(key, entry);
 							}
+							if (resolveErrors > 0)
+								DebugConsole.LogWarning($"[WorldTimeline] Skipped world-resolve for {resolveErrors} scheduler entries on w{worldId} (all {temp.Count} entries safely preserved).");
 						}
 					}
 				}
@@ -1035,13 +1076,18 @@ namespace ONI_Together.SharedUniverse
 				case WorldPauseOpKind.ToggleGlobalPause:
 				{
 					if (!isHost)
+					{
+						if (_opRefusalLogLimiter.ShouldEmit((requesterConnId, op, -1), MonotonicClock.Seconds, 5.0, out int sup))
+							DebugConsole.LogWarning($"[WorldTimeline] Refused op={op} actor={DedicatedDiagnostics.FormatActor(requesterConnId, requesterName, requesterKey)} reason=not_host{DiagnosticLogRateLimiter<int>.FormatSuppressedSuffix(sup)}");
 						return "only host can toggle global pause";
+					}
 					var speed = SpeedControlScreen.Instance;
 					if (speed != null && speed.IsPaused && _autoGlobalPauseFromAllWorlds)
 					{
 						SendToast(requesterConnId, "所有星球均已暂停，请先按空格恢复本星或点击「恢复我全部星球」。");
 						return "all worlds paused";
 					}
+					bool wasPaused = speed != null && speed.IsPaused;
 					_autoGlobalPauseFromAllWorlds = false;
 					if (speed != null)
 					{
@@ -1053,6 +1099,8 @@ namespace ONI_Together.SharedUniverse
 						}
 						finally { SuppressSpacebarIntercept = false; }
 					}
+					bool nowPaused = speed != null && speed.IsPaused;
+					DebugConsole.Log($"[WorldTimeline] Global pause toggled by={DedicatedDiagnostics.FormatActor(requesterConnId, requesterName, requesterKey)}: {wasPaused} -> {nowPaused}");
 					state.BroadcastNow();
 					WorldTimelineUi.MarkDirty();
 					return "global toggled";
@@ -1065,12 +1113,15 @@ namespace ONI_Together.SharedUniverse
 					bool ok = model.SecondaryClaims.TryClaim(requesterKey, worldId, IsClaimableHomeWorld(worldId), w.IsModuleInterior, out string reason);
 					if (!ok)
 					{
+						if (_opRefusalLogLimiter.ShouldEmit((requesterConnId, op, worldId), MonotonicClock.Seconds, 5.0, out int sup))
+							DebugConsole.Log($"[WorldTimeline] Secondary claim refused: actor={DedicatedDiagnostics.FormatActor(requesterConnId, requesterName, requesterKey)} w{worldId} reason={reason}{DiagnosticLogRateLimiter<int>.FormatSuppressedSuffix(sup)}");
 						SendToast(requesterConnId, $"无法认领分星：{reason}");
 						return $"claim refused: {reason}";
 					}
 					PerPlayerOwnership.NotifyOwnershipChanged();
 					state.BroadcastNow();
 					WorldTimelineUi.MarkDirty();
+					DebugConsole.Log($"[WorldTimeline] Secondary world claimed: w{worldId} ({PodMailState.WorldName(worldId)}) by={DedicatedDiagnostics.FormatActor(requesterConnId, requesterName, requesterKey)}");
 					OxySyncChat.AddSystemMessage($"{requesterName} 认领了分星 {PodMailState.WorldName(worldId)}。");
 					return $"claimed secondary w{worldId}";
 				}
@@ -1078,12 +1129,16 @@ namespace ONI_Together.SharedUniverse
 				{
 					if (!model.SecondaryClaims.Release(requesterKey, worldId, isHost, out _))
 					{
+						if (_opRefusalLogLimiter.ShouldEmit((requesterConnId, op, worldId), MonotonicClock.Seconds, 5.0, out int sup))
+							DebugConsole.Log($"[WorldTimeline] Secondary release refused: actor={DedicatedDiagnostics.FormatActor(requesterConnId, requesterName, requesterKey)} w{worldId} reason=not_owner{DiagnosticLogRateLimiter<int>.FormatSuppressedSuffix(sup)}");
 						SendToast(requesterConnId, "无法放弃此分星（非你所有）。");
 						return "release refused";
 					}
 					// If it was paused, unfreeze it cleanly when released.
+					bool unfrozen = false;
 					if (model.ResumeWorld(worldId, WorldPauseReason.Player | WorldPauseReason.Offline | WorldPauseReason.Host, now, out double shift))
 					{
+						unfrozen = true;
 						RebuildFastLookupFromModel(model, true);
 						SyncNativeConduitFreezeState(worldId);
 						ApplyTimeShiftToWorld(worldId, shift);
@@ -1095,6 +1150,7 @@ namespace ONI_Together.SharedUniverse
 					PerPlayerOwnership.NotifyOwnershipChanged();
 					state.BroadcastNow();
 					WorldTimelineUi.MarkDirty();
+					DebugConsole.Log($"[WorldTimeline] Secondary world released: w{worldId} ({PodMailState.WorldName(worldId)}) by={DedicatedDiagnostics.FormatActor(requesterConnId, requesterName, requesterKey)} unfrozen={unfrozen}");
 					OxySyncChat.AddSystemMessage($"{requesterName} 放弃了分星 {PodMailState.WorldName(worldId)}。");
 					return $"released secondary w{worldId}";
 				}
@@ -1104,6 +1160,8 @@ namespace ONI_Together.SharedUniverse
 					var owned = GetOwnedWorldIds(requesterKey);
 					if (owned.Count == 0)
 					{
+						if (_opRefusalLogLimiter.ShouldEmit((requesterConnId, op, -1), MonotonicClock.Seconds, 5.0, out int sup))
+							DebugConsole.Log($"[WorldTimeline] Refused op={op} actor={DedicatedDiagnostics.FormatActor(requesterConnId, requesterName, requesterKey)} reason=no_owned_worlds{DiagnosticLogRateLimiter<int>.FormatSuppressedSuffix(sup)}");
 						SendToast(requesterConnId, "你尚未认领任何星球。");
 						return "no owned worlds";
 					}
@@ -1115,6 +1173,8 @@ namespace ONI_Together.SharedUniverse
 							changed++;
 					}
 					AfterHostPauseMutation(state, model);
+					if (changed > 0)
+						DebugConsole.Log($"[WorldTimeline] Batch transition op={op} by={DedicatedDiagnostics.FormatActor(requesterConnId, requesterName, requesterKey)} changed={changed}/{owned.Count} worlds=[{string.Join(",", owned)}] autoGlobal={_autoGlobalPauseFromAllWorlds}");
 					SendToast(requesterConnId, doPause ? $"已暂停你的全部 {owned.Count} 颗星球。" : $"已恢复你的全部 {owned.Count} 颗星球。");
 					return $"{op} changed={changed}/{owned.Count}";
 				}
@@ -1126,6 +1186,8 @@ namespace ONI_Together.SharedUniverse
 					string owner = PerPlayerOwnership.OwnerOfWorld(resolvedWorld);
 					if (!WorldTimelineModel.CanControlWorldPause(requesterKey, owner, isHost))
 					{
+						if (_opRefusalLogLimiter.ShouldEmit((requesterConnId, op, resolvedWorld), MonotonicClock.Seconds, 5.0, out int sup))
+							DebugConsole.Log($"[WorldTimeline] Pause op refused: actor={DedicatedDiagnostics.FormatActor(requesterConnId, requesterName, requesterKey)} op={op} w{resolvedWorld} owner={(string.IsNullOrEmpty(owner) ? "unowned" : PlayerKey.Abbreviate(owner))} reason=not_owner{DiagnosticLogRateLimiter<int>.FormatSuppressedSuffix(sup)}");
 						SendToast(requesterConnId, "只能暂停/恢复自己所属的星球。");
 						return $"forbidden w{resolvedWorld}";
 					}
@@ -1134,7 +1196,7 @@ namespace ONI_Together.SharedUniverse
 					var reasonFlag = isHost && !string.Equals(requesterKey, owner, StringComparison.Ordinal)
 						? WorldPauseReason.Host
 						: WorldPauseReason.Player;
-					ApplySingleWorldPauseHost(model, resolvedWorld, targetPaused, reasonFlag, now);
+					bool changed = ApplySingleWorldPauseHost(model, resolvedWorld, targetPaused, reasonFlag, now);
 					AfterHostPauseMutation(state, model);
 
 					string wName = PodMailState.WorldName(resolvedWorld);
@@ -1142,7 +1204,8 @@ namespace ONI_Together.SharedUniverse
 						? $"已暂停星球「{wName}」（其他星球与全局时钟继续运行）"
 						: $"已恢复星球「{wName}」运行";
 					SendToast(requesterConnId, msg);
-					DebugConsole.Log($"[WorldTimeline] {requesterName} set w{resolvedWorld} paused={targetPaused} (allPaused={_autoGlobalPauseFromAllWorlds})");
+					if (changed)
+						DebugConsole.Log($"[WorldTimeline] State transition w{resolvedWorld} ({wName}): paused {currentlyPaused} -> {targetPaused} by={DedicatedDiagnostics.FormatActor(requesterConnId, requesterName, requesterKey)} flag={reasonFlag} autoGlobal={_autoGlobalPauseFromAllWorlds}");
 					return $"w{resolvedWorld} paused={targetPaused}";
 				}
 				default:
@@ -1282,6 +1345,7 @@ namespace ONI_Together.SharedUniverse
 			if (!MultiplayerSession.IsHost)
 				return;
 
+			bool prev = _manualGlobalPauseByOp;
 			_manualGlobalPauseByOp = paused;
 			var speed = SpeedControlScreen.Instance;
 			var state = WorldTimelineState.Instance;
@@ -1301,6 +1365,8 @@ namespace ONI_Together.SharedUniverse
 				ApplyDedicatedFrameRate(DedicatedServerConfig.Current.IdleFrameRate, wakeSleep: false);
 				GameSpeedSyncer.Instance?.ApplyHostSpeed(GameSpeedSyncer.SpeedState.Paused);
 				state?.BroadcastNow();
+				if (prev != paused)
+					DebugConsole.Log($"[WorldTimeline] Manual global pause by OP: {prev} -> true (speedPaused={speed?.IsPaused ?? false}, targetFps={_currentTargetFrameRate})");
 				return;
 			}
 
@@ -1323,6 +1389,8 @@ namespace ONI_Together.SharedUniverse
 				ApplyDedicatedFrameRate(DedicatedServerConfig.Current.ActiveFrameRate, wakeSleep: true);
 				GameSpeedSyncer.ReevaluateDedicatedSpeed(forceBroadcast: true);
 			}
+			if (prev != paused)
+				DebugConsole.Log($"[WorldTimeline] Manual global pause by OP: {prev} -> false (speedPaused={speed?.IsPaused ?? false}, autoGlobal={_autoGlobalPauseFromAllWorlds}, targetFps={_currentTargetFrameRate})");
 		}
 
 		/// <summary>OP <c>/unpause all</c>: clears pause flags on all paused worlds.</summary>
@@ -1341,7 +1409,10 @@ namespace ONI_Together.SharedUniverse
 					resumed++;
 			}
 			if (resumed > 0)
+			{
 				AfterHostPauseMutation(state, state.Model);
+				DebugConsole.Log($"[WorldTimeline] OP resumed all paused worlds: resumed={resumed}/{pausedIds.Count} worlds=[{string.Join(",", pausedIds)}]");
+			}
 			return resumed;
 		}
 
@@ -1376,11 +1447,14 @@ namespace ONI_Together.SharedUniverse
 				return;
 
 			int clamped = Math.Max(1, targetFps);
+			int prev = _currentTargetFrameRate;
 			if (_currentTargetFrameRate != clamped || Application.targetFrameRate != clamped)
 			{
 				QualitySettings.vSyncCount = 0;
 				Application.targetFrameRate = clamped;
 				_currentTargetFrameRate = clamped;
+				if (prev != clamped)
+					DebugConsole.Log($"[WorldTimeline] Dedicated targetFps changed: {prev} -> {clamped} (wakeSleep={wakeSleep}, autoGlobalPaused={_autoGlobalPauseFromAllWorlds}, manualOpPause={_manualGlobalPauseByOp})");
 			}
 			if (wakeSleep)
 				MoonoDedicatedBridge.WakeFrameSleep();

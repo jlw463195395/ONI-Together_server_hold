@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 
 namespace Shared.SharedUniverse
@@ -28,6 +29,20 @@ namespace Shared.SharedUniverse
         public bool Interactive;
         /// <summary>Maximum players of the lobby (host included); 0 keeps the configured size.</summary>
         public int LobbySize;
+        /// <summary>Optional job identifier assigned by headless callers (e.g. DedicatedWebBridge).</summary>
+        public string? JobId;
+        /// <summary>Game mode preset ("Survival" or "NoSweat"); null defaults to Survival.</summary>
+        public string? GameMode;
+        /// <summary>Optional full ONI coordinate string parsed before applying explicit overrides.</summary>
+        public string? Coordinate;
+        /// <summary>Optional explicit quality setting overrides (settingId -&gt; levelId).</summary>
+        public Dictionary<string, string>? QualitySettings;
+        /// <summary>Optional explicit story trait overrides (storyId -&gt; "Guaranteed"|"Disabled"); overrides legacy coarse StoryTraits when provided.</summary>
+        public Dictionary<string, string>? StorySettings;
+        /// <summary>Optional explicit mixing setting overrides (mixingId -&gt; levelId).</summary>
+        public Dictionary<string, string>? MixingSettings;
+        /// <summary>Optional Shared Universe mod setting overrides applied prior to worldgen.</summary>
+        public SharedUniverseSettingsOverrides? SharedUniverseOverrides;
 
         public static bool TryParse(string? auto, out NewUniverseRequest request, out string error)
         {
@@ -116,5 +131,44 @@ namespace Shared.SharedUniverse
     {
         Lan = 0,
         Steam = 1,
+    }
+
+    /// <summary>Optional Shared Universe mod setting overrides applied during headless world creation.</summary>
+    public sealed class SharedUniverseSettingsOverrides
+    {
+        public bool? PerWorldImmigration;
+        public bool? PerPlayerResearch;
+        public bool? PerPlayerSchedules;
+        public bool? PerWorldPause;
+        public bool? PodMail;
+        public float? PodMailTransitCycles;
+
+        public bool HasAny =>
+            PerWorldImmigration.HasValue
+            || PerPlayerResearch.HasValue
+            || PerPlayerSchedules.HasValue
+            || PerWorldPause.HasValue
+            || PodMail.HasValue
+            || PodMailTransitCycles.HasValue;
+    }
+
+    /// <summary>Thread-safe progress snapshot for <c>NewUniverseFlow</c> polled by the Dedicated Web Bridge.</summary>
+    public sealed class NewUniverseStatusSnapshot
+    {
+        public string JobId = string.Empty;
+        public bool Running;
+        public string Step = "idle";
+        public double Percent;
+        public int Seed;
+        public int Attempt;
+        public int MaxAttempts;
+        public double ElapsedSec;
+        public string Coordinate = string.Empty;
+        public string SavePath = string.Empty;
+        public string LastReport = string.Empty;
+        public string? Error;
+        public bool Completed;
+
+        public NewUniverseStatusSnapshot Clone() => (NewUniverseStatusSnapshot)MemberwiseClone();
     }
 }

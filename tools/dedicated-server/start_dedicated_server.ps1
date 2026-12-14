@@ -196,21 +196,31 @@ try {
             $uptime = ((Get-Date) - $startedAt).TotalSeconds
 
             if ($HeartbeatTimeoutSec -gt 0 -and $uptime -ge $StartupGraceSec) {
-                if (Test-Path -LiteralPath $statusFile) {
-                    $ageSec = ((Get-Date).ToUniversalTime() - (Get-Item -LiteralPath $statusFile).LastWriteTimeUtc).TotalSeconds
-                    if ($ageSec -gt $HeartbeatTimeoutSec) {
-                        $ageRounded = [Math]::Round($ageSec)
-                        Write-WatchdogLog "Heartbeat stale (${ageRounded}s > ${HeartbeatTimeoutSec}s); attempting graceful /stop then restart."
-                        $hangDetected = $true
-                        Send-GracefulStopCommand -Proc $proc
-                        break
+                try {
+                    if (Test-Path -LiteralPath $statusFile) {
+                        $fi = Get-Item -LiteralPath $statusFile -ErrorAction Stop
+                        $ageSec = ((Get-Date).ToUniversalTime() - $fi.LastWriteTimeUtc).TotalSeconds
+                        if ($ageSec -gt $HeartbeatTimeoutSec) {
+                            $ageRounded = [Math]::Round($ageSec)
+                            Write-WatchdogLog "Heartbeat stale (${ageRounded}s > ${HeartbeatTimeoutSec}s); attempting graceful /stop then restart."
+                            $hangDetected = $true
+                            Send-GracefulStopCommand -Proc $proc
+                            break
+                        }
+                    }
+                    else {
+                        # Guard against 1ms atomic File.Move gap: only treat as missing after consecutive misses
+                        Start-Sleep -Milliseconds 300
+                        if (-not (Test-Path -LiteralPath $statusFile)) {
+                            Write-WatchdogLog "Heartbeat '$statusFile' still missing after ${StartupGraceSec}s; restarting."
+                            $hangDetected = $true
+                            Send-GracefulStopCommand -Proc $proc
+                            break
+                        }
                     }
                 }
-                else {
-                    Write-WatchdogLog "Heartbeat '$statusFile' still missing after ${StartupGraceSec}s; restarting."
-                    $hangDetected = $true
-                    Send-GracefulStopCommand -Proc $proc
-                    break
+                catch {
+                    Write-WatchdogLog "Transient heartbeat stat error (ignored): $($_.Exception.Message)"
                 }
             }
         }

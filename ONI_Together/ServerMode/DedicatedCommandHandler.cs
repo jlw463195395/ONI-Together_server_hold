@@ -33,12 +33,17 @@ namespace ONI_Together.ServerMode
         private static bool _controlChannelInitialized;
         private static System.DateTime _processStartUtc;
         private static readonly HashSet<ulong> PendingKickPeers = new HashSet<ulong>();
+        private static readonly DiagnosticLogRateLimiter<(ulong PeerId, DedicatedCommandKind Kind, string Reason)> RejectLogLimiter = new DiagnosticLogRateLimiter<(ulong, DedicatedCommandKind, string)>(128);
 
         public static bool HasPendingKicks => PendingKickPeers.Count > 0;
 
         public static bool IsPeerPendingKick(ulong peerId) => peerId != 0 && PendingKickPeers.Contains(peerId);
 
-        public static void ClearPendingKicks() => PendingKickPeers.Clear();
+        public static void ClearPendingKicks()
+        {
+            PendingKickPeers.Clear();
+            RejectLogLimiter.Clear();
+        }
 
         public static void ClearPendingKick(ulong peerId)
         {
@@ -204,16 +209,26 @@ namespace ONI_Together.ServerMode
                 isLocalListenHost,
                 DedicatedServerConfig.Current.AdminPlayerKeys);
 
+            string actor = isConsole ? "Console" : (string.IsNullOrWhiteSpace(senderName) ? $"Player#{senderPeerId}" : senderName!.Trim());
+            string actorTag = isConsole ? actor : DedicatedDiagnostics.FormatActor(senderPeerId, actor, senderKey);
+
             if (parsed.Kind == DedicatedCommandKind.Unknown)
+            {
+                LogCommandRejection(senderPeerId, DedicatedCommandKind.Unknown, actorTag, input, "unknown_command", isWarning: false);
                 return parsed.ParseError ?? "未知命令，输入 /help 查看可用命令。";
+            }
 
             if (!DedicatedCommandParser.IsAuthorized(parsed, authority))
+            {
+                LogCommandRejection(senderPeerId, parsed.Kind, actorTag, "/" + parsed.CommandName, $"unauthorized(authority={authority})", isWarning: true);
                 return $"权限不足：命令 '/{parsed.CommandName}' 仅限服务器管理员 (OP) 执行。";
+            }
 
             if (!string.IsNullOrEmpty(parsed.ParseError))
+            {
+                LogCommandRejection(senderPeerId, parsed.Kind, actorTag, "/" + parsed.CommandName, "parse_error", isWarning: false, detail: parsed.ParseError);
                 return parsed.ParseError!;
-
-            string actor = isConsole ? "Console" : (string.IsNullOrWhiteSpace(senderName) ? $"Player#{senderPeerId}" : senderName!.Trim());
+            }
 
             switch (parsed.Kind)
             {
@@ -230,6 +245,12 @@ namespace ONI_Together.ServerMode
                     {
                         broadcastPublic = true;
                         publicNotice = $"[Server] {actor} 手动保存了存档：{msg}";
+                        if (!isConsole)
+                            DebugConsole.Log($"[DedicatedCmd] Executed actor={actorTag} cmd='/save' result=ok");
+                    }
+                    else
+                    {
+                        LogCommandRejection(senderPeerId, DedicatedCommandKind.Save, actorTag, "/save", "save_failed", isWarning: true, detail: msg);
                     }
                     return msg;
                 }
@@ -241,53 +262,98 @@ namespace ONI_Together.ServerMode
                     {
                         broadcastPublic = true;
                         publicNotice = $"[Server] {actor} 创建了服务器备份：{msg}";
+                        if (!isConsole)
+                            DebugConsole.Log($"[DedicatedCmd] Executed actor={actorTag} cmd='/backup' tag='{DedicatedHealthFormatter.SanitizeInline(parsed.Tag, 32, "")}' result=ok");
+                    }
+                    else
+                    {
+                        LogCommandRejection(senderPeerId, DedicatedCommandKind.Backup, actorTag, "/backup", "backup_failed", isWarning: true, detail: msg);
                     }
                     return msg;
                 }
 
                 case DedicatedCommandKind.Pause:
-                    return HandlePause(parsed, actor, out broadcastPublic, out publicNotice);
+                    return HandlePause(parsed, senderPeerId, actor, actorTag, isConsole, out broadcastPublic, out publicNotice);
 
                 case DedicatedCommandKind.Unpause:
-                    return HandleUnpause(parsed, actor, out broadcastPublic, out publicNotice);
+                    return HandleUnpause(parsed, senderPeerId, actor, actorTag, isConsole, out broadcastPublic, out publicNotice);
 
                 case DedicatedCommandKind.Speed:
-                    return HandleSpeed(parsed, actor, out broadcastPublic, out publicNotice);
+                    return HandleSpeed(parsed, senderPeerId, actor, actorTag, isConsole, out broadcastPublic, out publicNotice);
 
                 case DedicatedCommandKind.Kick:
-                    return HandleKick(parsed, actor, out broadcastPublic, out publicNotice);
+                    return HandleKick(parsed, senderPeerId, actor, actorTag, isConsole, out broadcastPublic, out publicNotice);
 
                 case DedicatedCommandKind.Resync:
-                    return HandleResync(parsed, actor, out broadcastPublic, out publicNotice);
+                    return HandleResync(parsed, senderPeerId, actor, actorTag, isConsole, out broadcastPublic, out publicNotice);
 
                 case DedicatedCommandKind.Op:
-                    return HandleOp(parsed);
+                    return HandleOp(parsed, senderPeerId, actorTag, isConsole);
+
+                case DedicatedCommandKind.Broadcast:
+                {
+                    string notice = $"[Server] {parsed.Message}";
+                    BroadcastSystemNotice(notice);
+                    if (!isConsole)
+                        DebugConsole.Log($"[DedicatedCmd] Executed actor={actorTag} cmd='/broadcast'");
+                    return $"已广播全服公告: {parsed.Message}";
+                }
 
                 case DedicatedCommandKind.Stop:
                 {
                     broadcastPublic = true;
                     publicNotice = $"[Server] 管理员 {actor} 正在安全保存并关闭服务器...";
+                    DebugConsole.Log($"[DedicatedCmd] Executed actor={actorTag} cmd='/stop'");
                     DedicatedServerBootstrap.RequestGracefulShutdown($"command-stop-by-{actor}");
                     return "已启动安全停服流程（保存 -> 等待后台写盘 -> 断开连接 -> 退出）。";
                 }
 
                 default:
+                    LogCommandRejection(senderPeerId, parsed.Kind, actorTag, input, "unknown_command", isWarning: false);
                     return "未知命令。";
             }
         }
 
-        private static string HandlePause(ParsedDedicatedCommand parsed, string actor, out bool broadcastPublic, out string? publicNotice)
+        private static void LogCommandRejection(ulong senderPeerId, DedicatedCommandKind kind, string actorTag, string rawCmd, string reason, bool isWarning, string? detail = null)
+        {
+            if (!RejectLogLimiter.ShouldEmit((senderPeerId, kind, reason), MonotonicClock.Seconds, 5.0, out int suppressed))
+                return;
+
+            string safeCmd = DedicatedHealthFormatter.SanitizeInline(rawCmd, maxLength: 80, fallback: "<empty>");
+            string detailPart = string.IsNullOrWhiteSpace(detail)
+                ? string.Empty
+                : $" detail='{DedicatedHealthFormatter.SanitizeInline(detail, maxLength: 120)}'";
+            string msg = $"[DedicatedCmd] Rejected actor={actorTag} cmd='{safeCmd}' reason={reason}{detailPart}{DiagnosticLogRateLimiter<int>.FormatSuppressedSuffix(suppressed)}";
+            if (isWarning)
+                DebugConsole.LogWarning(msg);
+            else
+                DebugConsole.Log(msg);
+        }
+
+        private static string HandlePause(ParsedDedicatedCommand parsed, ulong senderPeerId, string actor, string actorTag, bool isConsole, out bool broadcastPublic, out string? publicNotice)
         {
             broadcastPublic = false;
             publicNotice = null;
+
+            if (!Utils.IsInGame() || !MultiplayerSession.IsHostInSession)
+            {
+                LogCommandRejection(senderPeerId, DedicatedCommandKind.Pause, actorTag, "/pause", "not_in_game", isWarning: false);
+                return "当前未在运行中的联机存档内，无法执行暂停。";
+            }
 
             if (parsed.WorldId.HasValue)
             {
                 int wid = parsed.WorldId.Value;
                 if (WorldTimelineState.Instance == null || !WorldTimelineState.Instance.IsEnabled)
+                {
+                    LogCommandRejection(senderPeerId, DedicatedCommandKind.Pause, actorTag, $"/pause world {wid}", "per_world_pause_disabled", isWarning: false);
                     return "当前未启用分星暂停模式，请使用 /pause 进行全服总暂停。";
+                }
                 if (ClusterManager.Instance?.GetWorld(wid) == null)
+                {
+                    LogCommandRejection(senderPeerId, DedicatedCommandKind.Pause, actorTag, $"/pause world {wid}", "world_not_found", isWarning: false);
                     return $"星球 w{wid} 不存在。";
+                }
 
                 string res = WorldTimelineService.ExecuteHostOp(
                     MultiplayerSession.HostUserID,
@@ -298,27 +364,43 @@ namespace ONI_Together.ServerMode
                     isHost: true);
                 broadcastPublic = true;
                 publicNotice = $"[Server] {actor} 暂停了星球 w{wid} ({PodMailState.WorldName(wid)})。";
+                if (!isConsole)
+                    DebugConsole.Log($"[DedicatedCmd] Executed actor={actorTag} cmd='/pause world {wid}' result={res}");
                 return $"已暂停星球 w{wid}: {res}";
             }
 
             WorldTimelineService.SetManualGlobalPauseByOp(true);
             broadcastPublic = true;
             publicNotice = $"[Server] 管理员 {actor} 开启了全服总暂停。";
+            if (!isConsole)
+                DebugConsole.Log($"[DedicatedCmd] Executed actor={actorTag} cmd='/pause'");
             return "已开启全服总暂停。";
         }
 
-        private static string HandleUnpause(ParsedDedicatedCommand parsed, string actor, out bool broadcastPublic, out string? publicNotice)
+        private static string HandleUnpause(ParsedDedicatedCommand parsed, ulong senderPeerId, string actor, string actorTag, bool isConsole, out bool broadcastPublic, out string? publicNotice)
         {
             broadcastPublic = false;
             publicNotice = null;
+
+            if (!Utils.IsInGame() || !MultiplayerSession.IsHostInSession)
+            {
+                LogCommandRejection(senderPeerId, DedicatedCommandKind.Unpause, actorTag, "/unpause", "not_in_game", isWarning: false);
+                return "当前未在运行中的联机存档内，无法执行恢复。";
+            }
 
             if (parsed.WorldId.HasValue)
             {
                 int wid = parsed.WorldId.Value;
                 if (WorldTimelineState.Instance == null || !WorldTimelineState.Instance.IsEnabled)
+                {
+                    LogCommandRejection(senderPeerId, DedicatedCommandKind.Unpause, actorTag, $"/unpause world {wid}", "per_world_pause_disabled", isWarning: false);
                     return "当前未启用分星暂停模式，请使用 /unpause 解除全服总暂停。";
+                }
                 if (ClusterManager.Instance?.GetWorld(wid) == null)
+                {
+                    LogCommandRejection(senderPeerId, DedicatedCommandKind.Unpause, actorTag, $"/unpause world {wid}", "world_not_found", isWarning: false);
                     return $"星球 w{wid} 不存在。";
+                }
 
                 string res = WorldTimelineService.ExecuteHostOp(
                     MultiplayerSession.HostUserID,
@@ -329,6 +411,8 @@ namespace ONI_Together.ServerMode
                     isHost: true);
                 broadcastPublic = true;
                 publicNotice = $"[Server] {actor} 恢复了星球 w{wid} ({PodMailState.WorldName(wid)})。";
+                if (!isConsole)
+                    DebugConsole.Log($"[DedicatedCmd] Executed actor={actorTag} cmd='/unpause world {wid}' result={res}");
                 return $"已恢复星球 w{wid}: {res}";
             }
 
@@ -339,19 +423,27 @@ namespace ONI_Together.ServerMode
                 WorldTimelineService.SetManualGlobalPauseByOp(false);
                 broadcastPublic = true;
                 publicNotice = $"[Server] 管理员 {actor} 恢复了全部星球与全服运行。";
+                if (!isConsole)
+                    DebugConsole.Log($"[DedicatedCmd] Executed actor={actorTag} cmd='/unpause all' resumed={resumed}");
                 return $"已解除全服暂停并恢复 {resumed} 颗已暂停星球。";
             }
 
             WorldTimelineService.SetManualGlobalPauseByOp(false);
             if (WorldTimelineService.AutoGlobalPauseFromAllWorlds)
+            {
+                if (!isConsole)
+                    DebugConsole.Log($"[DedicatedCmd] Executed actor={actorTag} cmd='/unpause' note=auto_global_pause_still_active");
                 return "已解除管理员手动全服暂停（当前所有已认领星球仍处于暂停/离线冻结状态，按空格恢复单星或执行 /unpause all）。";
+            }
 
             broadcastPublic = true;
             publicNotice = $"[Server] 管理员 {actor} 解除了全服总暂停。";
+            if (!isConsole)
+                DebugConsole.Log($"[DedicatedCmd] Executed actor={actorTag} cmd='/unpause'");
             return "已解除全服总暂停。";
         }
 
-        private static string HandleSpeed(ParsedDedicatedCommand parsed, string actor, out bool broadcastPublic, out string? publicNotice)
+        private static string HandleSpeed(ParsedDedicatedCommand parsed, ulong senderPeerId, string actor, string actorTag, bool isConsole, out bool broadcastPublic, out string? publicNotice)
         {
             broadcastPublic = false;
             publicNotice = null;
@@ -366,12 +458,20 @@ namespace ONI_Together.ServerMode
                 return $"速度策略={GameSpeedSyncer.Governance.Policy}, 当前={d.EffectiveSpeed + 1}x, OP覆盖={ov}, 限速者={limiter}";
             }
 
+            if (!Utils.IsInGame() || !MultiplayerSession.IsHostInSession)
+            {
+                LogCommandRejection(senderPeerId, DedicatedCommandKind.Speed, actorTag, "/speed", "not_in_game", isWarning: false);
+                return "当前未在运行中的联机存档内，无法调整速度。";
+            }
+
             if (parsed.SpeedAuto)
             {
                 GameSpeedSyncer.Governance.SetOpOverride(null);
                 var decision = GameSpeedSyncer.ReevaluateDedicatedSpeed();
                 broadcastPublic = true;
                 publicNotice = $"[Server] {actor} 已将速度恢复为自动协商（当前 {decision.EffectiveSpeed + 1}x）。";
+                if (!isConsole)
+                    DebugConsole.Log($"[DedicatedCmd] Executed actor={actorTag} cmd='/speed auto' effective={decision.EffectiveSpeed + 1}x");
                 return $"已恢复自动速度治理（当前 {decision.EffectiveSpeed + 1}x）。";
             }
 
@@ -380,22 +480,30 @@ namespace ONI_Together.ServerMode
             var forced = GameSpeedSyncer.ReevaluateDedicatedSpeed();
             broadcastPublic = true;
             publicNotice = $"[Server] {actor} 将服务器速度设为 {forced.EffectiveSpeed + 1}x（OP 覆盖）。";
+            if (!isConsole)
+                DebugConsole.Log($"[DedicatedCmd] Executed actor={actorTag} cmd='/speed {spd + 1}' effective={forced.EffectiveSpeed + 1}x");
             return $"已将服务器速度设为 {forced.EffectiveSpeed + 1}x（输入 /speed auto 解除覆盖）。";
         }
 
-        private static string HandleKick(ParsedDedicatedCommand parsed, string actor, out bool broadcastPublic, out string? publicNotice)
+        private static string HandleKick(ParsedDedicatedCommand parsed, ulong senderPeerId, string actor, string actorTag, bool isConsole, out bool broadcastPublic, out string? publicNotice)
         {
             broadcastPublic = false;
             publicNotice = null;
 
             if (!TryFindRemotePlayer(parsed.TargetQuery, out ulong targetId, out string targetName))
+            {
+                LogCommandRejection(senderPeerId, DedicatedCommandKind.Kick, actorTag, $"/kick {parsed.TargetQuery}", "player_not_found", isWarning: false);
                 return $"未找到在线玩家 '{parsed.TargetQuery}'。";
+            }
 
             if (PendingKickPeers.Contains(targetId))
+            {
+                LogCommandRejection(senderPeerId, DedicatedCommandKind.Kick, actorTag, $"/kick {parsed.TargetQuery}", "already_kicking", isWarning: false);
                 return $"玩家 {targetName} (conn={targetId}) 正在移出中。";
+            }
 
             PlayerIdentityService.TryGetPlayerKey(targetId, out string kickedKey);
-            JoinReplayManager.CancelSession(targetId, kickedKey, targetName);
+            JoinReplayManager.CancelSession(targetId, kickedKey, targetName, "kicked");
             WorldTimelineService.SendToast(targetId, $"你已被管理员 {actor} 移出服务器。");
 
             // P2-3: Block further inputs/commands from this peer immediately while deferring the
@@ -419,6 +527,8 @@ namespace ONI_Together.ServerMode
 
             broadcastPublic = true;
             publicNotice = $"[Server] 玩家 {targetName} 已被管理员 {actor} 移出服务器。";
+            if (!isConsole)
+                DebugConsole.Log($"[DedicatedCmd] Executed actor={actorTag} cmd='/kick' target={DedicatedDiagnostics.FormatActor(targetId, targetName, kickedKey)}");
             return $"已踢出玩家 {targetName} (conn={targetId})。";
         }
 
@@ -452,33 +562,49 @@ namespace ONI_Together.ServerMode
             MultiplayerSession.RefreshAllPlayerCursors();
         }
 
-        private static string HandleResync(ParsedDedicatedCommand parsed, string actor, out bool broadcastPublic, out string? publicNotice)
+        private static string HandleResync(ParsedDedicatedCommand parsed, ulong senderPeerId, string actor, string actorTag, bool isConsole, out bool broadcastPublic, out string? publicNotice)
         {
             broadcastPublic = false;
             publicNotice = null;
 
+            if (!Utils.IsInGame() || !MultiplayerSession.IsHostInSession)
+            {
+                LogCommandRejection(senderPeerId, DedicatedCommandKind.Resync, actorTag, "/resync", "not_in_game", isWarning: false);
+                return "当前未在运行中的联机存档内，无法执行重同步。";
+            }
+
             if (parsed.TargetAll)
             {
                 if (!MultiplayerSession.HasRemotePlayers)
+                {
+                    LogCommandRejection(senderPeerId, DedicatedCommandKind.Resync, actorTag, "/resync all", "no_remote_players", isWarning: false);
                     return "当前没有在线玩家需要同步。";
+                }
                 GameServerHardSync.PerformHardSync(consumeDailyUse: false);
                 broadcastPublic = true;
                 publicNotice = $"[Server] 管理员 {actor} 发起了全服强制重同步。";
+                if (!isConsole)
+                    DebugConsole.Log($"[DedicatedCmd] Executed actor={actorTag} cmd='/resync all'");
                 return "已发起全服 HardSync 重同步。";
             }
 
             if (!TryFindRemotePlayer(parsed.TargetQuery, out ulong targetId, out string targetName))
+            {
+                LogCommandRejection(senderPeerId, DedicatedCommandKind.Resync, actorTag, $"/resync {parsed.TargetQuery}", "player_not_found", isWarning: false);
                 return $"未找到在线玩家 '{parsed.TargetQuery}'。";
+            }
 
             OxySyncManager.SendDirtyCatchUpToPlayer(targetId);
             WorldTimelineState.OnClientReady(targetId);
             ConduitFlowSyncer.ForceRefreshForPlayer(targetId);
             CellDeltaSyncer.ForceViewportCatchUpForPlayer(targetId);
             WorldTimelineService.SendToast(targetId, $"管理员 {actor} 已向你推送增量重同步数据。");
+            if (!isConsole)
+                DebugConsole.Log($"[DedicatedCmd] Executed actor={actorTag} cmd='/resync' target={DedicatedDiagnostics.FormatActor(targetId, targetName)}");
             return $"已向玩家 {targetName} (conn={targetId}) 推送即时重同步（实体/管道/视野区块/时间线）。";
         }
 
-        private static string HandleOp(ParsedDedicatedCommand parsed)
+        private static string HandleOp(ParsedDedicatedCommand parsed, ulong senderPeerId, string actorTag, bool isConsole)
         {
             var cfg = DedicatedServerConfig.Current;
             switch (parsed.OpAction)
@@ -492,10 +618,15 @@ namespace ONI_Together.ServerMode
                 {
                     string key = ResolvePlayerKeyOrLiteral(parsed.TargetQuery, out string? resolvedName);
                     if (string.IsNullOrWhiteSpace(key))
+                    {
+                        LogCommandRejection(senderPeerId, DedicatedCommandKind.Op, actorTag, "/op add", "invalid_op_target", isWarning: false);
                         return "无效的玩家 Key 或名称。";
+                    }
                     bool added = cfg.AddAdminKey(key);
                     DedicatedServerConfig.Save();
                     string who = string.IsNullOrEmpty(resolvedName) ? key : $"{resolvedName} ({key})";
+                    if (!isConsole)
+                        DebugConsole.Log($"[DedicatedCmd] Executed actor={actorTag} cmd='/op add' target={PlayerKey.Abbreviate(key)} added={added}");
                     return added ? $"已添加 OP: {who}" : $"该玩家已是 OP: {who}";
                 }
 
@@ -503,14 +634,20 @@ namespace ONI_Together.ServerMode
                 {
                     string key = ResolvePlayerKeyOrLiteral(parsed.TargetQuery, out string? resolvedName);
                     if (string.IsNullOrWhiteSpace(key))
+                    {
+                        LogCommandRejection(senderPeerId, DedicatedCommandKind.Op, actorTag, "/op remove", "invalid_op_target", isWarning: false);
                         return "无效的玩家 Key 或名称。";
+                    }
                     bool removed = cfg.RemoveAdminKey(key);
                     DedicatedServerConfig.Save();
                     string who = string.IsNullOrEmpty(resolvedName) ? key : $"{resolvedName} ({key})";
+                    if (!isConsole)
+                        DebugConsole.Log($"[DedicatedCmd] Executed actor={actorTag} cmd='/op remove' target={PlayerKey.Abbreviate(key)} removed={removed}");
                     return removed ? $"已移除 OP: {who}" : $"OP 列表中未找到: {who}";
                 }
 
                 default:
+                    LogCommandRejection(senderPeerId, DedicatedCommandKind.Op, actorTag, "/op", "invalid_op_action", isWarning: false);
                     return "用法: /op <add|remove|list> [key|玩家名]";
             }
         }

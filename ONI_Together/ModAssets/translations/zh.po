@@ -852,6 +852,11 @@ msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.NAME_LARGE_MIXED"
 msgid "ONI Together Shared Universe (Large Mixed, 32 worlds)"
 msgstr "ONI Together 共享宇宙（大宇宙 · 经典+小卫星混合）"
 
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.NAME_24_CLASSIC
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.NAME_24_CLASSIC"
+msgid "ONI Together Shared Universe (24-World Classic, 8 homes)"
+msgstr "ONI Together 共享宇宙（24星经典 · 8颗母星）"
+
 #. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.STYLE_TAG_CLASSIC
 msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.STYLE_TAG_CLASSIC"
 msgid "Classic"
@@ -1282,6 +1287,11 @@ msgstr "宇宙规模"
 msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.SCALE_STANDARD"
 msgid "Standard (16 worlds · 6 homes)"
 msgstr "标准（16 颗星 · 6 母星）"
+
+#. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.SCALE_MEDIUM24
+msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.SCALE_MEDIUM24"
+msgid "Medium Classic (24 worlds · 8 homes)"
+msgstr "中宇宙·经典（24 颗星 · 8 母星）"
 
 #. ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.SCALE_LARGE
 msgctxt "ONI_Together.STRINGS.UI.SHARED_UNIVERSE.HOST.SCALE_LARGE"

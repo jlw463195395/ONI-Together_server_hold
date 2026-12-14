@@ -75,5 +75,18 @@ namespace Shared.Sync
 		{
 			return isWilting || HasAnyWiltCause(mask) || hasEverBeenWilted;
 		}
+
+		/// <summary>
+		/// Detects a plant whose <c>WiltCondition.wilting</c> flag is stuck true even though every registered
+		/// condition is healthy and <c>goingToWilt</c> is false (e.g. if its recovery scheduler callback was
+		/// orphaned while <c>recoverSchedulerHandler.IsValid</c> remained true).
+		/// </summary>
+		public static bool ShouldSelfHealStuckWilt(bool isWilting, int mask, bool goingToWilt, float healthyDurationSec, float recoveryDelaySec)
+		{
+			if (!isWilting || goingToWilt || HasAnyWiltCause(mask))
+				return false;
+			float threshold = (recoveryDelaySec > 5f ? recoveryDelaySec : 5f) + 5f;
+			return healthyDurationSec >= threshold;
+		}
 	}
 }

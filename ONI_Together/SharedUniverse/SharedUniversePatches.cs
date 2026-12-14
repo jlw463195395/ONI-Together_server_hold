@@ -49,7 +49,11 @@ namespace ONI_Together.SharedUniverse
 					if (preset.Scale == UniverseScale.Standard && preset.Style == UniverseStartStyle.Moonlet)
 						continue; // already registered above as DefaultHomeCount
 					string name;
-					if (preset.Scale == UniverseScale.Large)
+					if (preset.Scale == UniverseScale.Medium24)
+					{
+						name = (string)ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.NAME_24_CLASSIC;
+					}
+					else if (preset.Scale == UniverseScale.Large)
 					{
 						name = preset.Style == UniverseStartStyle.Classic ? (string)ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.NAME_LARGE_CLASSIC
 							: preset.Style == UniverseStartStyle.Mixed ? (string)ONI_Together.STRINGS.UI.SHARED_UNIVERSE.CLUSTER.NAME_LARGE_MIXED

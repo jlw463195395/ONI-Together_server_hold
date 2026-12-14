@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Net;
+using Shared.Networking;
 using Shared.Sync;
 
 static class Protocol30Wave2Tests
@@ -9,6 +11,8 @@ static class Protocol30Wave2Tests
         ("P30-W2: WiltConditionMask encodes all 15 conditions with exact polarity and preserves plant subsets", WiltMaskRoundTripAndSubset),
         ("P30-W2: WiltConditionMask handles null, empty, and out-of-range keys safely", WiltMaskBoundaryGuards),
         ("P30-W2: WiltConditionMask join snapshot includes recovered plants that previously wilted", WiltJoinSnapshotIncludesRecovered),
+        ("P30-W2: WiltConditionMask detects stuck wilting plants with orphaned recovery timer", WiltStuckSelfHealPredicate),
+        ("P30-W2: TcpTransferPacer exempts RFC1918/loopback LAN peers and keeps WAN/Tailscale paced", TcpLanExemptionClassification),
         ("P30-W2: OperationalStateModel gates HasReceivedState before overriding local save/spawn values", OperationalHasReceivedStateGate),
         ("P30-W2: OperationalStateModel computes exact event diffs without steady-state storms", OperationalDiffEdgeDetection),
         ("P30-W2: OperationalStateModel only writes PoweredFlag when building has EnergyConsumer/flag", OperationalPoweredFlagGuard),
@@ -91,6 +95,44 @@ static class Protocol30Wave2Tests
             throw new Exception("Plant with any failing wilt condition bit must be sent in wilt join snapshot");
         if (!WiltConditionMask.ShouldSendJoinSnapshot(isWilting: false, WiltConditionMask.AllHealthyMask, hasEverBeenWilted: true))
             throw new Exception("Previously-wilted plant that recovered must still be sent in wilt join snapshot so hot-join saves recover");
+    }
+
+    private static void WiltStuckSelfHealPredicate()
+    {
+        if (WiltConditionMask.ShouldSelfHealStuckWilt(isWilting: false, WiltConditionMask.AllHealthyMask, goingToWilt: false, healthyDurationSec: 30f, recoveryDelaySec: 5f))
+            throw new Exception("Healthy non-wilting plant must not trigger self-heal");
+        if (WiltConditionMask.ShouldSelfHealStuckWilt(isWilting: true, WiltConditionMask.AllHealthyMask & ~(1 << 6), goingToWilt: false, healthyDurationSec: 30f, recoveryDelaySec: 5f))
+            throw new Exception("Plant with active irrigation wilt cause must not trigger self-heal");
+        if (WiltConditionMask.ShouldSelfHealStuckWilt(isWilting: true, WiltConditionMask.AllHealthyMask, goingToWilt: true, healthyDurationSec: 30f, recoveryDelaySec: 5f))
+            throw new Exception("Plant with goingToWilt=true must not trigger self-heal");
+        if (WiltConditionMask.ShouldSelfHealStuckWilt(isWilting: true, WiltConditionMask.AllHealthyMask, goingToWilt: false, healthyDurationSec: 9f, recoveryDelaySec: 5f))
+            throw new Exception("Plant inside normal RecoveryDelay + 5s grace window must not trigger self-heal yet");
+        if (!WiltConditionMask.ShouldSelfHealStuckWilt(isWilting: true, WiltConditionMask.AllHealthyMask, goingToWilt: false, healthyDurationSec: 10f, recoveryDelaySec: 5f))
+            throw new Exception("Plant stuck wilting with all conditions healthy past RecoveryDelay + 5s must self-heal");
+    }
+
+    private static void TcpLanExemptionClassification()
+    {
+        if (!TcpTransferPacer.IsPrivateOrLoopbackAddress(IPAddress.Parse("127.0.0.1")))
+            throw new Exception("Loopback IPv4 must be LAN-exempt");
+        if (!TcpTransferPacer.IsPrivateOrLoopbackAddress(IPAddress.Parse("192.168.0.105")))
+            throw new Exception("192.168.x.x must be LAN-exempt");
+        if (!TcpTransferPacer.IsPrivateOrLoopbackAddress(IPAddress.Parse("10.0.0.12")))
+            throw new Exception("10.x.x.x must be LAN-exempt");
+        if (!TcpTransferPacer.IsPrivateOrLoopbackAddress(IPAddress.Parse("172.16.4.5")))
+            throw new Exception("172.16.x.x must be LAN-exempt");
+        if (!TcpTransferPacer.IsPrivateOrLoopbackAddress(IPAddress.Parse("::ffff:192.168.0.105")))
+            throw new Exception("IPv4-mapped IPv6 LAN address must be LAN-exempt");
+        if (!TcpTransferPacer.IsPrivateOrLoopbackAddress(IPAddress.IPv6Loopback))
+            throw new Exception("::1 must be LAN-exempt");
+        if (TcpTransferPacer.IsPrivateOrLoopbackAddress(IPAddress.Parse("27.18.161.20")))
+            throw new Exception("Public WAN IP must stay paced");
+        if (TcpTransferPacer.IsPrivateOrLoopbackAddress(IPAddress.Parse("100.76.148.124")))
+            throw new Exception("Tailscale CGNAT 100.64.0.0/10 must stay paced");
+        if (TcpTransferPacer.IsPrivateOrLoopbackAddress(IPAddress.Parse("172.32.0.1")))
+            throw new Exception("172.32.x.x is public and must stay paced");
+        if (TcpTransferPacer.IsPrivateOrLoopbackAddress(null))
+            throw new Exception("Null IP must return false");
     }
 
     private static void OperationalHasReceivedStateGate()

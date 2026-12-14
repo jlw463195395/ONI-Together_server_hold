@@ -113,7 +113,9 @@ namespace ONI_Together.Networking.Packets.Core
 			}
 
 			ReadyManager.SetPlayerReadyState(player, Status);
-			DebugConsole.Log($"[ClientReadyStatusPacket] {SenderId} marked as {Status}");
+			ONI_Together.ServerMode.DedicatedDiagnostics.GetPeerEndpointAndRtt(SenderId, out string peerIp, out int peerRttMs);
+			string actor = ONI_Together.ServerMode.DedicatedDiagnostics.FormatActor(SenderId, player.PlayerName);
+			DebugConsole.Log($"[ClientReadyStatusPacket] actor={actor} status={Status} ip={peerIp} rttMs={peerRttMs}");
 
 			bool consumedLoadingReconnect = false;
 			if (Status == ClientReadyState.Ready)

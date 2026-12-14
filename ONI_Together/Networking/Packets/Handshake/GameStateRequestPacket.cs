@@ -1,12 +1,16 @@
 ﻿using ONI_Together.DebugTools;
 using ONI_Together.Misc;
 using ONI_Together.Networking.Packets.Architecture;
+using ONI_Together.ServerMode;
 using ONI_Together.SharedUniverse;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using Shared.Profiling;
+using Shared.ServerMode;
+using Shared.SharedUniverse;
+using Shared.Time;
 using UnityEngine;
 
 namespace ONI_Together.Networking.Packets.Handshake
@@ -21,6 +25,8 @@ namespace ONI_Together.Networking.Packets.Handshake
 
 		private const int MaxDlcCount = 128;
 		private const int MaxModCount = 4096;
+		private static readonly DiagnosticLogRateLimiter<(ulong PeerId, string Reason)> HandshakeRejectLogLimiter =
+			new DiagnosticLogRateLimiter<(ulong, string)>(64);
 
 		public ulong ClientId;
 		public HashSet<string> ActiveDlcIds = [];
@@ -148,15 +154,27 @@ namespace ONI_Together.Networking.Packets.Handshake
 		{
 			using var _ = Profiler.Scope();
 
+			ulong metricPeerId = NetStats.CurrentRxPeer != 0 ? NetStats.CurrentRxPeer : ClientId;
+			DedicatedDiagnostics.GetPeerEndpointAndRtt(metricPeerId, out string ip, out int rttMs);
+			string safeName = DedicatedHealthFormatter.SanitizeInline(PlayerName, 40, $"Player#{ClientId}");
+			string shortKey = !string.IsNullOrWhiteSpace(PlayerKey) ? Shared.SharedUniverse.PlayerKey.Abbreviate(PlayerKey) : "none";
+			string safeMod = DedicatedHealthFormatter.SanitizeInline(ModVersion, 32, "unknown");
+
 			if (!IsProtocolCompatible(out string reason))
 			{
-				DebugConsole.LogWarning($"[GameStateRequestPacket] Rejecting client {ClientId}: {reason}");
+				string safeReason = DedicatedHealthFormatter.SanitizeInline(reason, 160, "incompatible");
+				if (HandshakeRejectLogLimiter.ShouldEmit((metricPeerId, safeReason), MonotonicClock.Seconds, 2.0, out int suppressed))
+					DebugConsole.LogWarning($"[Handshake] Rejected conn={ClientId} name='{safeName}' key={shortKey} ip={ip} rttMs={rttMs} clientProto={ProtocolVersion} clientMod='{safeMod}' reason='{safeReason}'{DiagnosticLogRateLimiter<int>.FormatSuppressedSuffix(suppressed)}");
 				RejectClient(reason);
 				return;
 			}
 
 			MarkClientAsProtocolVerified();
 			PlayerIdentityService.OnClientHandshake(ClientId, PlayerKey, PlayerName);
+			string boundKey = PlayerIdentityService.TryGetPlayerKey(ClientId, out string resolved) && !string.IsNullOrEmpty(resolved)
+				? Shared.SharedUniverse.PlayerKey.Abbreviate(resolved)
+				: shortKey;
+			DebugConsole.Log($"[Handshake] Accepted conn={ClientId} name='{safeName}' key={boundKey} ip={ip} rttMs={rttMs} proto={ProtocolVersion} mod='{safeMod}' dlcs={ActiveDlcIds?.Count ?? 0} mods={ActiveModIds?.Count ?? 0}");
 			CreateStateResponse();
 		}
 

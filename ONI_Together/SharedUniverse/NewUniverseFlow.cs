@@ -5,9 +5,12 @@ using Klei.CustomSettings;
 using ONI_Together.DebugTools;
 using ONI_Together.Misc;
 using ONI_Together.Networking;
+using ONI_Together.ServerMode;
 using ProcGen;
 using ProcGenGame;
+using Shared.ServerMode;
 using Shared.SharedUniverse;
+using Shared.Time;
 using UnityEngine;
 
 namespace ONI_Together.SharedUniverse
@@ -46,6 +49,32 @@ namespace ONI_Together.SharedUniverse
 		/// <summary>The last report line (TestHarness <c>hostui</c>, the host dialog).</summary>
 		public static string LastReport { get; private set; } = string.Empty;
 
+		private static readonly object StatusLock = new object();
+		private static readonly NewUniverseStatusSnapshot Status = new NewUniverseStatusSnapshot { MaxAttempts = MaxSeedAttempts };
+		private static double _statusStartedMonotonicSec;
+
+		/// <summary>Thread-safe progress snapshot polled by <c>DedicatedWebBridge</c>.</summary>
+		public static NewUniverseStatusSnapshot GetStatusSnapshot()
+		{
+			lock (StatusLock)
+			{
+				var copy = Status.Clone();
+				if (copy.Running && _statusStartedMonotonicSec > 0.0)
+					copy.ElapsedSec = System.Math.Round(System.Math.Max(0.0, MonotonicClock.Seconds - _statusStartedMonotonicSec), 2);
+				return copy;
+			}
+		}
+
+		private static void UpdateStatus(System.Action<NewUniverseStatusSnapshot> mutator)
+		{
+			lock (StatusLock)
+			{
+				mutator(Status);
+				if (_statusStartedMonotonicSec > 0.0)
+					Status.ElapsedSec = System.Math.Round(System.Math.Max(0.0, MonotonicClock.Seconds - _statusStartedMonotonicSec), 2);
+			}
+		}
+
 		private const float WorldGenTimeoutSeconds = 1800f;
 		private const float StepTimeoutSeconds = 180f;
 		/// <summary>Loading the generated worlds into the game scene can take minutes on a slow machine.</summary>
@@ -64,7 +93,29 @@ namespace ONI_Together.SharedUniverse
 				return;
 			}
 			Running = true;
-			System.Action<string> tracked = line => { LastReport = line; report(line); };
+			_statusStartedMonotonicSec = MonotonicClock.Seconds;
+			UpdateStatus(s =>
+			{
+				s.JobId = request.JobId ?? string.Empty;
+				s.Running = true;
+				s.Step = "settings";
+				s.Percent = 1.0;
+				s.Seed = request.Seed;
+				s.Attempt = 1;
+				s.MaxAttempts = MaxSeedAttempts;
+				s.ElapsedSec = 0.0;
+				s.Coordinate = request.Coordinate ?? string.Empty;
+				s.SavePath = string.Empty;
+				s.LastReport = string.Empty;
+				s.Error = null;
+				s.Completed = false;
+			});
+			System.Action<string> tracked = line =>
+			{
+				LastReport = line;
+				UpdateStatus(s => s.LastReport = line);
+				report(line);
+			};
 			SharedUniverseRunner.Ensure().StartCoroutine(Run(request, tracked));
 		}
 
@@ -82,11 +133,17 @@ namespace ONI_Together.SharedUniverse
 			while (true)
 			{
 				step = "settings";
+				UpdateStatus(s => { s.Step = "settings"; s.Percent = 2.0; s.Seed = seed; s.Attempt = attempt; });
 				bool fixedSeed = false;
-				error = Guard(() => ApplySettings(request, seed, report, out fixedSeed));
+				int appliedSeed = seed;
+				string appliedCoord = string.Empty;
+				error = Guard(() => ApplySettings(request, seed, attempt, report, out fixedSeed, out appliedSeed, out appliedCoord));
 				if (error != null) { Fail(report, step, error); yield break; }
+				seed = appliedSeed;
+				UpdateStatus(s => { s.Seed = appliedSeed; s.Coordinate = appliedCoord; });
 
 				step = "worldgen";
+				UpdateStatus(s => { s.Step = "worldgen"; s.Percent = 5.0; });
 				float attemptStarted = Time.realtimeSinceStartup;
 				error = Guard(() => StartWorldGen());
 				if (error != null) { Fail(report, step, error); yield break; }
@@ -98,6 +155,9 @@ namespace ONI_Together.SharedUniverse
 				{
 					genError = Guard(() => WorldGenErrors());
 					if (genError != null) break;
+					float wgPct = ReadWorldGenFraction();
+					if (wgPct >= 0f)
+						UpdateStatus(s => s.Percent = System.Math.Round(5.0 + System.Math.Max(0.0, System.Math.Min(1.0, wgPct)) * 75.0, 1));
 					if (Time.realtimeSinceStartup > deadline) { Fail(report, step, $"no game scene after {WorldGenTimeoutSeconds:F0} s"); yield break; }
 					if (Time.realtimeSinceStartup > nextProgress)
 					{
@@ -113,6 +173,7 @@ namespace ONI_Together.SharedUniverse
 
 				// Back to the main menu the way the error dialog's OK does (OfflineWorldGen.OnConfirmExit loads the frontend).
 				step = "worldgen retry";
+				UpdateStatus(s => { s.Step = "worldgen_retry"; s.Percent = 5.0; });
 				MainMenu oldMenu = MainMenu.Instance;
 				bool confirmed = false;
 				float confirmAfter = Time.realtimeSinceStartup + 3f; // a moment for the worldgen thread to wind down, as a player would take
@@ -137,6 +198,7 @@ namespace ONI_Together.SharedUniverse
 			report($"auto new: worldgen done after {Time.realtimeSinceStartup - started:F0} s (seed {seed}, attempt {attempt}), loading the game");
 
 			step = "starting duplicants";
+			UpdateStatus(s => { s.Step = "starting_duplicants"; s.Percent = 82.0; });
 			MinionSelectScreen screen = null;
 			deadline = Time.realtimeSinceStartup + LoadTimeoutSeconds;
 			while (true)
@@ -153,7 +215,7 @@ namespace ONI_Together.SharedUniverse
 			{
 				// Host dialog: name the colony right away (the player may embark at any moment), then the player rolls the crew
 				// and presses Embark themselves. A name the game refuses is not fatal: the player can still name it on the screen.
-				error = Guard(() => screen != null && !(Game.Instance != null && Game.Instance.baseAlreadyCreated) ? NameColony(screen, request) : null);
+				error = Guard(() => screen != null && !(Game.Instance != null && Game.Instance.baseAlreadyCreated) ? NameColony(screen, request, seed) : null);
 				if (error != null) report($"auto new: colony name not applied ({error}); the player names the colony");
 				report($"auto new: waiting for the player to choose the starting crew and embark (colony '{SaveGame.Instance?.BaseName}')");
 				while (Game.Instance == null || !Game.Instance.baseAlreadyCreated)
@@ -166,12 +228,13 @@ namespace ONI_Together.SharedUniverse
 			else
 			{
 				yield return new WaitForSecondsRealtime(2f); // as long as a player would look at the cards
-				error = Guard(() => screen != null ? Embark(screen, request, out crew) : "the duplicant screen closed");
+				error = Guard(() => screen != null ? Embark(screen, request, seed, out crew) : "the duplicant screen closed");
 				if (error != null) { Fail(report, step, error); yield break; }
 			}
 			report($"auto new: embarked with {crew}, colony '{SaveGame.Instance?.BaseName}', save {SaveLoader.GetActiveSaveFilePath()}");
 
 			step = "new base";
+			UpdateStatus(s => { s.Step = "new_base"; s.Percent = 86.0; });
 			deadline = Time.realtimeSinceStartup + StepTimeoutSeconds;
 			while (Game.Instance == null || !Game.Instance.baseAlreadyCreated)
 			{
@@ -180,6 +243,7 @@ namespace ONI_Together.SharedUniverse
 			}
 
 			step = "initial save";
+			UpdateStatus(s => { s.Step = "initial_save"; s.Percent = 90.0; });
 			WattsonMessage wattson = null;
 			deadline = Time.realtimeSinceStartup + StepTimeoutSeconds;
 			while (true)
@@ -198,6 +262,7 @@ namespace ONI_Together.SharedUniverse
 				yield return new WaitForSecondsRealtime(0.5f);
 				savePath = SaveLoader.GetActiveSaveFilePath();
 			}
+			UpdateStatus(s => s.SavePath = savePath ?? string.Empty);
 			if (request.Interactive)
 			{
 				// The player closes the welcome message (it pauses the game and resumes it on close; hosting before that
@@ -221,16 +286,19 @@ namespace ONI_Together.SharedUniverse
 			// listen-mode run of the merge, the start world went to steam:<id> and the host then hosted as guid:<...>,
 			// homeless (its own "claim first" printed a second colony).
 			step = "transport";
+			UpdateStatus(s => { s.Step = "transport"; s.Percent = 94.0; });
 			error = Guard(() => request.Transport == HostTransport.Steam ? UseSteamTransport(request) : UseLanTransport(request));
 			if (error != null) { Fail(report, step, error); yield break; }
 
 			step = "host home";
+			UpdateStatus(s => { s.Step = "host_home"; s.Percent = 96.0; });
 			string home = null;
 			error = Guard(() => { home = HomeClaimService.EnsureListenHostHome("new universe"); return null; });
 			if (error != null) { Fail(report, step, error); yield break; }
 			report($"auto new: host home {home ?? (SharedUniverseSettings.IsDedicatedServer ? "none (dedicated server)" : "unchanged")}");
 
 			step = "host";
+			UpdateStatus(s => { s.Step = "host"; s.Percent = 98.0; });
 			error = Guard(() => { NetworkConfig.StartServer(); return null; });
 			if (error != null) { Fail(report, step, error); yield break; }
 			deadline = Time.realtimeSinceStartup + 60f;
@@ -240,10 +308,28 @@ namespace ONI_Together.SharedUniverse
 				yield return new WaitForSecondsRealtime(0.5f);
 			}
 
+			// Guarantee headless canvas skip, rolling backups, offline freeze, and 12 FPS idle sleep engage immediately on dedicated servers.
+			if (DedicatedServerConfig.IsDedicatedProcess || MultiplayerSession.IsDedicatedServer)
+			{
+				error = Guard(() => { DedicatedServerBootstrap.OnHostSessionStarted(); return null; });
+				if (error != null)
+					DebugConsole.LogWarning($"[NewUniverseFlow] Post-host DedicatedServerBootstrap.OnHostSessionStarted warning: {error}");
+			}
+
 			string summary = null;
 			Guard(() => { summary = Summary(); return null; });
 			report($"auto new: hosting {Where(request)} after {Time.realtimeSinceStartup - started:F0} s; seedAttempts={attempt} save={savePath} {summary}");
 			Running = false;
+			UpdateStatus(s =>
+			{
+				s.Running = false;
+				s.Step = "completed";
+				s.Percent = 100.0;
+				s.SavePath = savePath ?? string.Empty;
+				s.Coordinate = CustomGameSettings.Instance?.GetSettingsCoordinate() ?? s.Coordinate;
+				s.Error = null;
+				s.Completed = true;
+			});
 		}
 
 		private static string Where(NewUniverseRequest request) => request.Transport == HostTransport.Steam ? "a Steam lobby" : $"{request.Ip}:{request.Port}";
@@ -260,6 +346,16 @@ namespace ONI_Together.SharedUniverse
 			if (Running)
 				return;
 			Running = true;
+			_statusStartedMonotonicSec = MonotonicClock.Seconds;
+			UpdateStatus(s =>
+			{
+				s.JobId = string.Empty;
+				s.Running = true;
+				s.Step = "vanilla_embark";
+				s.Percent = 80.0;
+				s.Error = null;
+				s.Completed = false;
+			});
 			SharedUniverseRunner.Ensure().StartCoroutine(RunHostAfterEmbark(line => { LastReport = line; DebugConsole.Log("[SharedUniverse] " + line); }));
 		}
 
@@ -287,46 +383,307 @@ namespace ONI_Together.SharedUniverse
 			if (error != null) { Fail(report, "host", error); yield break; }
 			report($"vanilla new game: hosting on {(NetworkConfig.IsSteamConfig() ? "Steam" : "LAN")}; host home {home ?? (SharedUniverseSettings.IsDedicatedServer ? "none (dedicated server)" : "unchanged")}; save {SaveLoader.GetActiveSaveFilePath()}");
 			Running = false;
+			UpdateStatus(s =>
+			{
+				s.Running = false;
+				s.Step = "completed";
+				s.Percent = 100.0;
+				s.SavePath = SaveLoader.GetActiveSaveFilePath() ?? string.Empty;
+				s.Coordinate = CustomGameSettings.Instance?.GetSettingsCoordinate() ?? s.Coordinate;
+				s.Error = null;
+				s.Completed = true;
+			});
 		}
 
-		private static string ApplySettings(NewUniverseRequest request, int requestedSeed, System.Action<string> report, out bool fixedSeed)
+		private static string ApplySettings(
+			NewUniverseRequest request,
+			int requestedSeed,
+			int attempt,
+			System.Action<string> report,
+			out bool fixedSeed,
+			out int resolvedSeed,
+			out string resolvedCoordinate)
 		{
 			fixedSeed = false;
+			resolvedSeed = requestedSeed;
+			resolvedCoordinate = string.Empty;
 			if (MainMenu.Instance == null) return "not on the main menu";
 			var settings = CustomGameSettings.Instance;
 			if (settings == null) return "no CustomGameSettings";
 			if (ScreenPrefabs.Instance == null || ScreenPrefabs.Instance.WorldGenScreen == null) return "no WorldGenScreen prefab";
 
+			ApplySharedUniverseOverrides(request.SharedUniverseOverrides);
+
 			WorldGen.WaitForPendingLoadSettings(); // Global starts the load asynchronously at boot
 			settings.LoadClusters();
-			ClusterLayout layout = SettingsCache.clusterLayouts.GetClusterData(request.ClusterId);
+
+			bool hasCoord = false;
+			string coordPrefix = string.Empty;
+			int coordSeed = 0;
+			string coordQualityCode = "0";
+			string coordStoryCode = "0";
+			string coordMixingCode = "0";
+			bool hasCoordStory = false;
+			bool hasCoordMixing = false;
+			if (!string.IsNullOrWhiteSpace(request.Coordinate))
+			{
+				if (!DedicatedBridgeHelpers.TryParseCoordinateParts(
+					request.Coordinate,
+					out coordPrefix,
+					out coordSeed,
+					out coordQualityCode,
+					out coordStoryCode,
+					out coordMixingCode,
+					out hasCoordStory,
+					out hasCoordMixing))
+				{
+					return $"invalid settings coordinate '{request.Coordinate}'";
+				}
+				hasCoord = true;
+			}
+
+			string effectiveClusterId = request.ClusterId;
+			if (string.IsNullOrWhiteSpace(effectiveClusterId) && hasCoord && !string.IsNullOrWhiteSpace(coordPrefix))
+				effectiveClusterId = FindClusterIdByCoordinatePrefix(coordPrefix);
+			if (string.IsNullOrWhiteSpace(effectiveClusterId))
+				effectiveClusterId = SharedUniverseLayout.ClusterId;
+
+			ClusterLayout layout = SettingsCache.clusterLayouts.GetClusterData(effectiveClusterId);
 			if (layout == null)
 			{
 				// Same fallback as SaveLoaderPatch: load the worldgen settings synchronously once.
 				WorldGen.LoadSettings();
 				settings.LoadClusters();
-				layout = SettingsCache.clusterLayouts.GetClusterData(request.ClusterId);
+				if (string.IsNullOrWhiteSpace(request.ClusterId) && hasCoord && !string.IsNullOrWhiteSpace(coordPrefix))
+					effectiveClusterId = FindClusterIdByCoordinatePrefix(coordPrefix) ?? effectiveClusterId;
+				layout = SettingsCache.clusterLayouts.GetClusterData(effectiveClusterId);
 			}
 			if (layout == null)
-				return $"cluster '{request.ClusterId}' is not loaded (requires {string.Join(", ", RequiredDlcStatus(request.ClusterId))})";
+				return $"cluster '{effectiveClusterId}' is not loaded (requires {string.Join(", ", RequiredDlcStatus(effectiveClusterId))})";
 
-			settings.SetSurvivalDefaults();
+			bool isNoSweat = DedicatedBridgeHelpers.IsNoSweatGameMode(request.GameMode);
+			if (isNoSweat)
+				settings.SetNosweatDefaults();
+			else
+				settings.SetSurvivalDefaults();
+
+			// Always start mixing from a clean baseline so earlier worldgen runs never leak stale mixing choices.
+			settings.DisableAllMixing();
+
+			// Parse optional coordinate before explicit overrides so explicit parameters always take precedence.
+			if (hasCoord)
+			{
+				if (!string.IsNullOrEmpty(coordQualityCode))
+					settings.ParseAndApplySettingsCode(coordQualityCode);
+				if (hasCoordStory)
+					settings.ParseAndApplyStoryTraitSettingsCode(coordStoryCode);
+				if (hasCoordMixing)
+					settings.ParseAndApplyMixingSettingsCode(coordMixingCode);
+			}
+
 			DestinationSelectPanel.ChosenClusterCategorySetting = (int)layout.clusterCategory;
-			settings.SetQualitySetting(CustomGameSettingConfigs.ClusterLayout, request.ClusterId);
+			settings.SetQualitySetting(CustomGameSettingConfigs.ClusterLayout, effectiveClusterId);
 			fixedSeed = layout.fixedCoordinate != -1;
-			int seed = fixedSeed ? layout.fixedCoordinate : requestedSeed;
+			int candidateSeed = requestedSeed;
+			if (attempt == 1 && candidateSeed < 0 && hasCoord)
+				candidateSeed = coordSeed;
+			if (candidateSeed < 0)
+				candidateSeed = 0;
+			int seed = fixedSeed ? layout.fixedCoordinate : candidateSeed;
+			resolvedSeed = seed;
 			settings.SetQualitySetting(CustomGameSettingConfigs.WorldgenSeed, seed.ToString(System.Globalization.CultureInfo.InvariantCulture));
+
+			if (request.QualitySettings != null && request.QualitySettings.Count > 0)
+			{
+				string qErr = ApplyExplicitQualitySettings(settings, request.QualitySettings);
+				if (qErr != null) return qErr;
+			}
+
 			// Saves must stay in the (redirected) local save folder, not Steam cloud.
 			settings.SetQualitySetting(CustomGameSettingConfigs.SaveToCloud, "Disabled");
-			string stories = ApplyStoryTraits(settings, seed, out string storyError);
-			if (storyError != null) return storyError;
+
+			string stories;
+			if (request.StorySettings != null)
+			{
+				stories = ApplyExplicitStorySettings(settings, request.StorySettings, clearExistingFirst: !hasCoordStory, out string storyError);
+				if (storyError != null) return storyError;
+			}
+			else if (hasCoordStory)
+			{
+				var actualStories = settings.GetCurrentStories();
+				stories = $"{actualStories.Count}[coord:{StoryTraitSelection.Describe(actualStories)}]";
+			}
+			else
+			{
+				stories = ApplyStoryTraits(settings, seed, out string storyError);
+				if (storyError != null) return storyError;
+			}
+
+			if (request.MixingSettings != null)
+			{
+				string mixErr = ApplyExplicitMixingSettings(settings, request.MixingSettings, clearExistingFirst: !hasCoordMixing);
+				if (mixErr != null) return mixErr;
+			}
+			else if (!hasCoordMixing)
+			{
+				// Match CustomGameSettings.OnPrefabInit default: enable subscribed DLC mixing (e.g. DLC3 Bionic),
+				// then RemoveInvalidMixingSettings() disables DLCs already required by the cluster.
+				foreach (var kv in settings.MixingSettings)
+				{
+					if (kv.Value is DlcMixingSettingConfig dlcMix && DlcManager.IsContentSubscribed(dlcMix.id))
+						settings.SetMixingSetting(dlcMix, DlcMixingSettingConfig.EnabledLevelId);
+				}
+			}
+
 			settings.RemoveInvalidMixingSettings();
 
 			string cluster = settings.GetCurrentQualitySetting(CustomGameSettingConfigs.ClusterLayout)?.id;
-			if (cluster != request.ClusterId) return $"cluster setting is '{cluster}' after selecting '{request.ClusterId}'";
+			if (cluster != effectiveClusterId) return $"cluster setting is '{cluster}' after selecting '{effectiveClusterId}'";
 			int actualSeed = settings.GetCurrentWorldgenSeed();
 			if (actualSeed != seed) return $"seed setting is {actualSeed} after selecting {seed}";
-			report($"auto new: settings cluster={cluster} seed={actualSeed} coordinate={settings.GetSettingsCoordinate()} stories={stories} worlds={layout.worldPlacements?.Count} {SharedUniverseSettings.Describe()}");
+			resolvedCoordinate = settings.GetSettingsCoordinate() ?? string.Empty;
+			report($"auto new: settings cluster={cluster} mode={(isNoSweat ? "NoSweat" : "Survival")} seed={actualSeed} coordinate={resolvedCoordinate} stories={stories} worlds={layout.worldPlacements?.Count} {SharedUniverseSettings.Describe()}");
+			return null;
+		}
+
+		private static string FindClusterIdByCoordinatePrefix(string prefix)
+		{
+			if (string.IsNullOrWhiteSpace(prefix) || SettingsCache.clusterLayouts?.clusterCache == null)
+				return null;
+			foreach (var kv in SettingsCache.clusterLayouts.clusterCache)
+			{
+				if (kv.Value != null && string.Equals(kv.Value.GetCoordinatePrefix(), prefix, System.StringComparison.OrdinalIgnoreCase))
+					return kv.Key;
+			}
+			return null;
+		}
+
+		private static void ApplySharedUniverseOverrides(SharedUniverseSettingsOverrides overrides)
+		{
+			if (overrides == null || !overrides.HasAny)
+				return;
+			var cfg = Configuration.Instance;
+			if (cfg?.Host?.Server == null)
+				return;
+			var server = cfg.Host.Server;
+			if (overrides.PerWorldImmigration.HasValue) server.PerWorldImmigration = overrides.PerWorldImmigration.Value;
+			if (overrides.PerPlayerResearch.HasValue) server.PerPlayerResearch = overrides.PerPlayerResearch.Value;
+			if (overrides.PerPlayerSchedules.HasValue) server.PerPlayerSchedules = overrides.PerPlayerSchedules.Value;
+			if (overrides.PerWorldPause.HasValue) server.PerWorldPause = overrides.PerWorldPause.Value;
+			if (overrides.PodMail.HasValue) server.PodMail = overrides.PodMail.Value;
+			if (overrides.PodMailTransitCycles.HasValue) server.PodMailTransitCycles = PodMailRules.ClampTransitCycles(overrides.PodMailTransitCycles.Value);
+			cfg.Save();
+		}
+
+		private static string ApplyExplicitQualitySettings(CustomGameSettings settings, Dictionary<string, string> overrides)
+		{
+			foreach (var kv in overrides)
+			{
+				if (string.IsNullOrWhiteSpace(kv.Key) || string.IsNullOrWhiteSpace(kv.Value))
+					continue;
+				if (string.Equals(kv.Key, CustomGameSettingConfigs.ClusterLayout.id, System.StringComparison.OrdinalIgnoreCase)
+					|| string.Equals(kv.Key, CustomGameSettingConfigs.WorldgenSeed.id, System.StringComparison.OrdinalIgnoreCase)
+					|| string.Equals(kv.Key, CustomGameSettingConfigs.SaveToCloud.id, System.StringComparison.OrdinalIgnoreCase))
+				{
+					continue;
+				}
+				if (!TryFindSettingConfig(settings.QualitySettings, kv.Key, out var config))
+					return $"unknown quality setting '{kv.Key}'";
+				string levelId = ResolveLevelId(config, kv.Value);
+				if (levelId == null)
+					return $"invalid level '{kv.Value}' for quality setting '{config.id}'";
+				settings.SetQualitySetting(config, levelId);
+			}
+			return null;
+		}
+
+		private static string ApplyExplicitStorySettings(CustomGameSettings settings, Dictionary<string, string> overrides, bool clearExistingFirst, out string error)
+		{
+			error = null;
+			if (clearExistingFirst)
+				settings.DisableAllStories();
+			foreach (var kv in overrides)
+			{
+				if (string.IsNullOrWhiteSpace(kv.Key))
+					continue;
+				if (!TryFindSettingConfig(settings.StorySettings, kv.Key, out var config))
+				{
+					error = $"unknown story setting '{kv.Key}'";
+					return null;
+				}
+				if (!DedicatedBridgeHelpers.TryNormalizeStoryLevel(kv.Value, out string normalized))
+				{
+					error = $"invalid story level '{kv.Value}' for '{config.id}' (expected Guaranteed or Disabled/Off)";
+					return null;
+				}
+				bool guaranteed = string.Equals(normalized, CustomGameSettings.STORY_GUARANTEED_LEVEL, System.StringComparison.OrdinalIgnoreCase);
+				settings.SetStorySetting(config, guaranteed);
+			}
+			var actual = settings.GetCurrentStories();
+			return $"{actual.Count}[explicit:{StoryTraitSelection.Describe(actual)}]";
+		}
+
+		private static string ApplyExplicitMixingSettings(CustomGameSettings settings, Dictionary<string, string> overrides, bool clearExistingFirst)
+		{
+			if (clearExistingFirst)
+				settings.DisableAllMixing();
+			foreach (var kv in overrides)
+			{
+				if (string.IsNullOrWhiteSpace(kv.Key) || string.IsNullOrWhiteSpace(kv.Value))
+					continue;
+				if (!TryFindSettingConfig(settings.MixingSettings, kv.Key, out var config))
+					return $"unknown mixing setting '{kv.Key}'";
+				string levelId = ResolveLevelId(config, kv.Value);
+				if (levelId == null)
+					return $"invalid level '{kv.Value}' for mixing setting '{config.id}'";
+				settings.SetMixingSetting(config, levelId);
+			}
+			return null;
+		}
+
+		private static bool TryFindSettingConfig(Dictionary<string, SettingConfig> map, string key, out SettingConfig config)
+		{
+			config = null;
+			if (map == null || string.IsNullOrWhiteSpace(key))
+				return false;
+			if (map.TryGetValue(key, out config))
+				return true;
+			foreach (var kv in map)
+			{
+				if (string.Equals(kv.Key, key, System.StringComparison.OrdinalIgnoreCase))
+				{
+					config = kv.Value;
+					return true;
+				}
+			}
+			return false;
+		}
+
+		private static string ResolveLevelId(SettingConfig config, string rawValue)
+		{
+			if (config == null || string.IsNullOrWhiteSpace(rawValue))
+				return null;
+			var levels = config.GetLevels();
+			if (levels == null)
+				return null;
+			string normalized = DedicatedBridgeHelpers.NormalizeMixingLevelAlias(rawValue);
+			for (int i = 0; i < levels.Count; i++)
+			{
+				if (string.Equals(levels[i].id, normalized, System.StringComparison.OrdinalIgnoreCase))
+					return levels[i].id;
+			}
+			// Fallback alias between "Disabled" and "Off" (e.g. DemoliorDifficulty uses "Off").
+			string alt = string.Equals(normalized, "Disabled", System.StringComparison.OrdinalIgnoreCase)
+				? "Off"
+				: (string.Equals(normalized, "Off", System.StringComparison.OrdinalIgnoreCase) ? "Disabled" : null);
+			if (alt != null)
+			{
+				for (int i = 0; i < levels.Count; i++)
+				{
+					if (string.Equals(levels[i].id, alt, System.StringComparison.OrdinalIgnoreCase))
+						return levels[i].id;
+				}
+			}
 			return null;
 		}
 
@@ -385,11 +742,24 @@ namespace ONI_Together.SharedUniverse
 			return "worldgen error: " + string.Join(" | ", texts);
 		}
 
+		private static float ReadWorldGenFraction()
+		{
+			try
+			{
+				var screen = WorldGenScreen.Instance;
+				var worldGen = screen != null ? screen.GetComponent<OfflineWorldGen>() : null;
+				return worldGen != null ? worldGen.currentPercent : -1f;
+			}
+			catch
+			{
+				return -1f;
+			}
+		}
+
 		private static string WorldGenProgress()
 		{
-			var screen = WorldGenScreen.Instance;
-			var worldGen = screen != null ? screen.GetComponent<OfflineWorldGen>() : null;
-			return worldGen != null ? $"{worldGen.currentPercent * 100f:F0}%" : "?";
+			float pct = ReadWorldGenFraction();
+			return pct >= 0f ? $"{pct * 100f:F0}%" : "?";
 		}
 
 		private static bool CrewReady(MinionSelectScreen screen)
@@ -403,10 +773,10 @@ namespace ONI_Together.SharedUniverse
 			return true;
 		}
 
-		private static string Embark(MinionSelectScreen screen, NewUniverseRequest request, out string crew)
+		private static string Embark(MinionSelectScreen screen, NewUniverseRequest request, int resolvedSeed, out string crew)
 		{
 			crew = null;
-			string error = NameColony(screen, request);
+			string error = NameColony(screen, request, resolvedSeed);
 			if (error != null) return error;
 			var names = new List<string>();
 			foreach (var container in screen.containers)
@@ -418,12 +788,15 @@ namespace ONI_Together.SharedUniverse
 		}
 
 		/// <summary>The requested colony name; without one ONI's rolled name, or "Shared Universe &lt;seed&gt;" when that folder exists.</summary>
-		private static string NameColony(MinionSelectScreen screen, NewUniverseRequest request)
+		private static string NameColony(MinionSelectScreen screen, NewUniverseRequest request, int resolvedSeed)
 		{
 			// BaseNaming rolls a name on spawn but leaves the save path unset when that name's folder exists.
 			string colonyName = request.ColonyName;
 			if (string.IsNullOrEmpty(colonyName) && string.IsNullOrEmpty(SaveLoader.GetActiveSaveFilePath()))
-				colonyName = "Shared Universe " + request.Seed.ToString(System.Globalization.CultureInfo.InvariantCulture);
+			{
+				int displaySeed = resolvedSeed >= 0 ? resolvedSeed : (CustomGameSettings.Instance?.GetCurrentWorldgenSeed() ?? 0);
+				colonyName = "Shared Universe " + displaySeed.ToString(System.Globalization.CultureInfo.InvariantCulture);
+			}
 			return string.IsNullOrEmpty(colonyName) ? null : ApplyColonyName(screen, colonyName);
 		}
 
@@ -484,13 +857,20 @@ namespace ONI_Together.SharedUniverse
 			if (!SharedUniverseLayout.IsSharedUniverseCluster(clusterId))
 				yield return "its DLC";
 			else
-				foreach (string dlc in SharedUniverseLayout.RequiredDlcIdsFor(SharedUniverseLayout.HomeCountOf(clusterId)))
+				foreach (string dlc in SharedUniverseLayout.RequiredDlcIdsFor(clusterId))
 					yield return $"{dlc}={(DlcManager.IsContentSubscribed(dlc) ? "on" : "OFF")}";
 		}
 
 		private static void Fail(System.Action<string> report, string step, string error)
 		{
 			Running = false;
+			UpdateStatus(s =>
+			{
+				s.Running = false;
+				s.Step = "failed";
+				s.Error = $"{step}: {error}";
+				s.Completed = false;
+			});
 			report($"auto new FAILED at {step}: {error}");
 		}
 
@@ -498,6 +878,13 @@ namespace ONI_Together.SharedUniverse
 		private static void Cancel(System.Action<string> report, string why)
 		{
 			Running = false;
+			UpdateStatus(s =>
+			{
+				s.Running = false;
+				s.Step = "cancelled";
+				s.Error = why;
+				s.Completed = false;
+			});
 			report($"auto new cancelled: {why}");
 		}
 
