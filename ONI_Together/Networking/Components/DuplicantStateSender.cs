@@ -20,6 +20,11 @@ namespace ONI_Together.Networking.Components
 		[MyCmpGet]
 		private Navigator navigator;
 
+		// perf/net M8 (B-F7): a state that did not change is re-sent every third 1 s tick (3 s), not every second;
+		// changes still go out within 200 ms.
+		private const int HeartbeatEvery = 3;
+		private int _heartbeatTick;
+
 		private DuplicantActionState lastSentState;
 		private int lastSentTargetCell;
 		private string lastSentAnimName;
@@ -50,7 +55,7 @@ namespace ONI_Together.Networking.Components
 		{
 			using var _ = Profiler.Scope();
 
-			UpdateState(true);
+			UpdateState(++_heartbeatTick % HeartbeatEvery == 0);
 		}
 		public void Render200ms(float dt)
 		{
@@ -129,7 +134,7 @@ namespace ONI_Together.Networking.Components
 					AnimSpeed = animSpeed
 				};
 
-				PacketSender.SendToAllClients(packet, sendType: PacketSendMode.Unreliable);
+				SendToViewingWorld(packet);
 			}
 			catch (System.Exception)
 			{
@@ -138,6 +143,28 @@ namespace ONI_Together.Networking.Components
 		}
 
 		private string lastSentHeldSymbol;
+
+		/// <summary>perf/net M8: clients looking at another world do not need it (a world switch gets the next one
+		/// within 3 s, anims come with PlayAnimInterest's snapshot right away).</summary>
+		private void SendToViewingWorld(DuplicantStatePacket packet)
+		{
+			int worldId = gameObject.GetMyWorldId();
+			if (worldId < 0 || worldId == byte.MaxValue)
+			{
+				PacketSender.SendToAllClients(packet, sendType: PacketSendMode.Unreliable);
+				return;
+			}
+			byte[] cachedBytes = null;
+			foreach (var player in MultiplayerSession.ConnectedPlayers.Values)
+			{
+				if (player == null || player.PlayerId == MultiplayerSession.HostUserID || player.Connection == null || !PacketSender.CanBroadcastTo(player, packet))
+					continue;
+				int activeWorld = ONI_Together.Networking.Synchronization.WorldViewRegistry.GetActiveWorld(player.PlayerId);
+				if (activeWorld >= 0 && activeWorld != worldId)
+					continue;
+				PacketSender.SendPreSerializedToPlayer(player, packet, ref cachedBytes, PacketSendMode.Unreliable);
+			}
+		}
 
 		private string DetermineHeldItemSymbol()
 		{

@@ -4,7 +4,7 @@ using Shared.Perf;
 /// <summary>perf/net: pure logic behind the bandwidth / jitter work (Shared/Perf).</summary>
 static partial class PerfNetTests
 {
-    public static (string Name, System.Action Run)[] All => M1.Concat(M2).Concat(M3).Concat(M4).Concat(M5).Concat(M7).ToArray();
+    public static (string Name, System.Action Run)[] All => M1.Concat(M2).Concat(M3).Concat(M4).Concat(M5).Concat(M7).Concat(M8).ToArray();
 
     static readonly System.Collections.Generic.List<(string Name, System.Action Run)> M1 = new()
     {
@@ -434,5 +434,26 @@ static partial class PerfNetTests
         Check.Equal(true, HostSavePolicy.ShouldSkipAutoCheckpoint(1299.9, 1000));
         Check.Equal(false, HostSavePolicy.ShouldSkipAutoCheckpoint(10, -1e9)); // never saved
         Check.Equal(false, HostSavePolicy.ShouldSkipAutoCheckpoint(10, 50));   // clock went backwards
+    }
+
+    static readonly System.Collections.Generic.List<(string Name, System.Action Run)> M8 = new()
+    {
+        ("perf m8: a storage alternating spawn / remove three times within 60 s backs off", FlipBackoff),
+    };
+
+    static void FlipBackoff()
+    {
+        var f = new FlipTracker<int>();
+        Check.Equal(false, f.Observe(7, 1, 0));
+        Check.Equal(false, f.Observe(7, 1, 1));   // same direction: no flip
+        Check.Equal(false, f.Observe(7, -1, 2));
+        Check.Equal(true, f.Observe(7, 1, 3));    // spawn, remove, spawn
+        Check.Equal(0, f.Count);                  // starts over
+        Check.Equal(false, f.Observe(8, 1, 0));
+        Check.Equal(false, f.Observe(8, -1, 30));
+        Check.Equal(false, f.Observe(8, 1, 61));  // window expired: counting restarts
+        Check.Equal(false, f.Observe(8, -1, 62));
+        Check.Equal(true, f.Observe(8, 1, 63));
+        Check.Equal(false, f.Observe(9, 0, 0));   // no change: ignored
     }
 }

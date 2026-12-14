@@ -46,6 +46,8 @@ namespace ONI_Together.DebugTools
         public static long FullStatePacedBytes, FullStateDeferredFrames, SyncFramesMerged, SyncFrameMsgsSaved;
         // M7: automatic quick checkpoints skipped because another save ran within 5 minutes.
         public static long CheckpointsSkipped;
+        // M8: duplicate symbol override operations not sent; client storage flip back-offs.
+        public static long SymbolOverridesDeduped, StorageFlipBackoffs;
         private static bool _gcModeApplied;
 
         private static readonly LatencyHistogram OxyTick = new LatencyHistogram(0.05, 2000);
@@ -241,6 +243,7 @@ namespace ONI_Together.DebugTools
             AnimRx.Clear();
             StatusTextOnly = StatusSigChange = AnimSyncUnchanged = DupStateHeartbeats = FullStateGroups = FullStateRepeats = FullStateSkipped = 0;
             FullStatePacedBytes = FullStateDeferredFrames = SyncFramesMerged = SyncFrameMsgsSaved = 0;
+            SymbolOverridesDeduped = 0;
             OxyTick.Reset();
             Frames.Reset();
             _oxyAlloc = _oxyVisited = _oxySubscribed = _oxyTicks = 0;
@@ -311,6 +314,12 @@ namespace ONI_Together.DebugTools
               .Append(" rel=").Append(NetPerfFormat.Percent(txRel, txMsgs)).Append('%');
             sb.Append(" rx=").Append(NetPerfFormat.ByteRate(rxBytes, seconds)).Append(' ').Append(NetPerfFormat.MsgRate(rxMsgs, seconds))
               .Append(" rel=").Append(NetPerfFormat.Percent(rxRel, rxMsgs)).Append('%');
+            // Transport level (UDP payload incl. LiteNetLib headers, acks, merges, resends; last second): the gap to
+            // tx is overhead, not an unknown packet type (the audit's "~94 KB/s unattributed").
+            double wireOut = 0;
+            try { wireOut = host ? (NetworkConfig.TransportServer?.OutgoingBandwidth ?? 0) : (NetworkConfig.TransportClient?.IncomingBandwidth ?? 0); }
+            catch { }
+            sb.Append(host ? " wireOut=" : " wireIn=").Append(NetPerfFormat.ByteRate((long)wireOut, 1.0));
             if (host)
                 sb.Append(" perClient=").Append(NetPerfFormat.ByteRate(txBytes / peers, seconds)).Append(' ').Append(NetPerfFormat.MsgRate(txMsgs / peers, seconds));
             sb.Append(" | types:");
@@ -332,7 +341,8 @@ namespace ONI_Together.DebugTools
                   .Append(" paced=").Append(NetPerfFormat.ByteRate(FullStatePacedBytes, seconds))
                   .Append(" deferredFrames=").Append(FullStateDeferredFrames)
                   .Append(" merged=").Append(NetPerfFormat.MsgRate(SyncFramesMerged, seconds))
-                  .Append(" msgsSaved=").Append(NetPerfFormat.MsgRate(SyncFrameMsgsSaved, seconds));
+                  .Append(" msgsSaved=").Append(NetPerfFormat.MsgRate(SyncFrameMsgsSaved, seconds))
+                  .Append(" symDedup=").Append(NetPerfFormat.MsgRate(SymbolOverridesDeduped, seconds));
                 double ticks = Math.Max(1, _oxyTicks);
                 sb.Append(" | oxy: ticks=").Append(NetPerfFormat.MsgRate(_oxyTicks, seconds))
                   .Append(" p50=").Append(NetPerfFormat.Ms(OxyTick.Percentile(0.5)))
@@ -346,6 +356,7 @@ namespace ONI_Together.DebugTools
                 sb.Append(" | rxq: backlogMax=").Append(_rxBacklogMax).Append(" capFrames=").Append(_rxCapFrames)
                   .Append(" perFrame=").Append(_rxFrames > 0 ? (_rxMsgs / (double)_rxFrames).ToString("0.0") : "0");
                 sb.Append(" | anim: ").Append(NetPerfFormat.Rows<(int, AnimRxKind)>(AnimRx.Top(8, byBytes: false), seconds));
+                sb.Append(" | storageFlipBackoffs=").Append(StorageFlipBackoffs);
             }
             sb.Append(" | frame: p50=").Append(NetPerfFormat.Ms(Frames.Percentile(0.5)))
               .Append(" p99=").Append(NetPerfFormat.Ms(Frames.Percentile(0.99)))
@@ -371,6 +382,7 @@ namespace ONI_Together.DebugTools
                 ["rxBytesPerSec"] = Math.Round(NetPerfFormat.PerSecond(rxBytes, seconds), 1),
                 ["rxMsgsPerSec"] = Math.Round(NetPerfFormat.PerSecond(rxMsgs, seconds), 1),
                 ["perClientBytesPerSec"] = Math.Round(NetPerfFormat.PerSecond(txBytes / peers, seconds), 1),
+                ["wireBytesPerSec"] = Math.Round(wireOut, 1),
                 ["perClientMsgsPerSec"] = Math.Round(NetPerfFormat.PerSecond(txMsgs / peers, seconds), 1),
                 ["types"] = Rows(typeRows, seconds),
                 ["syncVarTop"] = KeyedRows(SyncVars.Top(12), seconds),

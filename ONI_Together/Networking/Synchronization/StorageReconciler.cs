@@ -76,6 +76,39 @@ namespace ONI_Together.Networking.Synchronization
 		private static readonly Queue<Pending> Queue = new Queue<Pending>();
 		private static readonly Dictionary<int, int> UnresolvedChunkFails = new Dictionary<int, int>();
 		private static readonly Dictionary<int, double> UnresolvedChunkBackoffUntil = new Dictionary<int, double>();
+		// perf/net M8 (B-F11): flow buffers whose corrections keep flipping between spawn and remove.
+		private static readonly Shared.Perf.FlipTracker<int> FlowBufferFlips = new Shared.Perf.FlipTracker<int> { WindowSeconds = 60.0, Threshold = 3 };
+		private const double FlowBufferFlipBackoffSeconds = 120.0;
+		private static readonly DiagnosticLogRateLimiter<int> FlipBackoffLogLimiter = new DiagnosticLogRateLimiter<int>(256);
+
+		/// <summary>Pumps, vents, toilets and converters refill and drain their buffers every tick on both sides.</summary>
+		private static bool IsFlowBuffer(GameObject go)
+		{
+			return go.GetComponent<Pump>() != null || go.GetComponent<Vent>() != null
+				|| go.GetComponent<FlushToilet>() != null || go.GetComponent<Toilet>() != null
+				|| go.GetComponent<ElementConverter>() != null || go.GetComponent<ConduitConsumer>() != null
+				|| go.GetComponent<ColdBreather>() != null;
+		}
+
+		private static void ObserveFlowBufferFlip(Storage storage, int spawned, int removed)
+		{
+			if ((spawned > 0) == (removed > 0) || storage == null || storage.IsNullOrDestroyed())
+				return;
+			var go = storage.gameObject;
+			if (!IsFlowBuffer(go))
+				return;
+			int holderId = go.GetExistingNetIdentity()?.NetId ?? 0;
+			if (holderId == 0)
+				return;
+			double now = MonotonicClock.Seconds;
+			if (!FlowBufferFlips.Observe(holderId, spawned > 0 ? 1 : -1, now))
+				return;
+			int chunk = EntityDigest.ChunkOf(Grid.PosToCell(go), Grid.WidthInCells);
+			UnresolvedChunkBackoffUntil[chunk] = now + FlowBufferFlipBackoffSeconds;
+			ONI_Together.DebugTools.NetPerf.StorageFlipBackoffs++;
+			if (FlipBackoffLogLimiter.ShouldEmit(chunk, now, 30.0, out int suppressed))
+				DebugConsole.Log($"[StorageReconciler] {EntityDump.PrefabOf(go)}#{holderId} keeps flipping spawn/remove: chunk {chunk} backs off {FlowBufferFlipBackoffSeconds:F0}s{DiagnosticLogRateLimiter<int>.FormatSuppressedSuffix(suppressed)}");
+		}
 		private static readonly Dictionary<(int Chunk, int HolderNetId), double> LastBackoffWarnAt = new Dictionary<(int, int), double>();
 		private static readonly DiagnosticLogRateLimiter<ulong> HostResyncLogLimiter = new DiagnosticLogRateLimiter<ulong>(64);
 		private static readonly DiagnosticLogRateLimiter<int> BackoffExpireLogLimiter = new DiagnosticLogRateLimiter<int>(256);
@@ -572,6 +605,7 @@ namespace ONI_Together.Networking.Synchronization
 			if (appliedAnyChange && !storage.IsNullOrDestroyed())
 				BuildingMeterVisualSyncManager.RefreshStorageBackedMeters(storage.gameObject);
 			Spawned += spawned; Removed += removed; Moved += moved; Adopted += adopted;
+			ObserveFlowBufferFlip(storage, spawned, removed);
 			if (spawned + removed + moved + adopted > 0)
 			{
 				int holderId = storage.gameObject.GetExistingNetIdentity()?.NetId ?? 0;
@@ -726,6 +760,7 @@ namespace ONI_Together.Networking.Synchronization
 			Planner.Clear();
 			UnresolvedChunkFails.Clear();
 			UnresolvedChunkBackoffUntil.Clear();
+			FlowBufferFlips.Clear();
 			LastBackoffWarnAt.Clear();
 			HostResyncLogLimiter.Clear();
 			BackoffExpireLogLimiter.Clear();
