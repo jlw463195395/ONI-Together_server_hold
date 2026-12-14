@@ -17,6 +17,7 @@ internal static class UtilitySyncAuditTests
 		("command link never re-keys a cell guess to a removed building's NetId (bug #6)", LinkRefusesUnprovenCellGuess),
 		("command link moves a NetId only onto the identified object", LinkIdentifiedObjectRules),
 		("command link has no target without an object or a host NetId", LinkNoTargetRules),
+		("travel tube entrance joules stay on the host's side of the launch threshold", TubeEntranceJoulesRules),
 	};
 
 	private static void UtilityPathCellValidityRules()
@@ -215,5 +216,34 @@ internal static class UtilitySyncAuditTests
 			CommandLinkRules.Decide(LinkTargetSource.Identified, 0, 9, 0, false, true), "object without a NetId");
 		ExpectLink(LinkDecision.NoTarget,
 			CommandLinkRules.Decide(LinkTargetSource.CellGuess, 0, 9, 9, false, true), "guess without a NetId");
+	}
+
+	private static void TubeEntranceJoulesRules()
+	{
+		const float cap = 40000f, perLaunch = 10000f;
+		// Ordinary values pass through unchanged.
+		if (UtilitySyncPolicy.TubeEntranceJoulesFor(0.5f, cap, perLaunch, true) != 20000f)
+			throw new Exception("half charge must be 20 kJ");
+		if (UtilitySyncPolicy.TubeEntranceJoulesFor(0f, cap, perLaunch, false) != 0f)
+			throw new Exception("empty must be 0 J");
+		if (UtilitySyncPolicy.TubeEntranceJoulesFor(1f, cap, perLaunch, true) != cap)
+			throw new Exception("full must be the capacity");
+		// Exactly one launch left on the host is "no launch power" (joules > perLaunch is false): stays there.
+		float atThreshold = UtilitySyncPolicy.TubeEntranceJoulesFor(0.25f, cap, perLaunch, false);
+		if (atThreshold > perLaunch)
+			throw new Exception("host without launch power must not read as ready");
+		// The host is just above the threshold but the ratio rounds onto it: still ready here.
+		float justAbove = UtilitySyncPolicy.TubeEntranceJoulesFor(0.25f, cap, perLaunch, true);
+		if (!(justAbove > perLaunch) || justAbove > perLaunch + 1f)
+			throw new Exception("host with launch power must read as ready, within a joule");
+		// The host is just below it but the ratio rounds above: not ready here.
+		float justBelow = UtilitySyncPolicy.TubeEntranceJoulesFor(0.2500001f, cap, perLaunch, false);
+		if (justBelow > perLaunch)
+			throw new Exception("host without launch power must not read as ready after rounding");
+		// Out-of-range ratios are clamped; a building without a launch cost is left alone.
+		if (UtilitySyncPolicy.TubeEntranceJoulesFor(2f, cap, perLaunch, true) != cap)
+			throw new Exception("ratio above 1 must clamp");
+		if (UtilitySyncPolicy.TubeEntranceJoulesFor(0.5f, cap, 0f, false) != 20000f)
+			throw new Exception("no launch cost: plain ratio");
 	}
 }

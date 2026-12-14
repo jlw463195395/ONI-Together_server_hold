@@ -133,7 +133,11 @@ namespace ONI_Together.Networking.Packets.World
 						{
 							float ratio = BuildingVisualDeltaPolicy.Clamp01(Value);
 							float cap = entrance.TotalCapacity > 0f ? entrance.TotalCapacity : 40000f;
-							TubeEntranceAvailableJoulesField?.SetValue(entrance, ratio * cap);
+							// Flag is the host's HasLaunchPower (joules > one launch). ratio * cap can land on the other side
+							// of that threshold by a float rounding step, and the entrance's state machine (ready / notready)
+							// follows the local HasLaunchPower: keep the joules on the host's side of it.
+							float joules = UtilitySyncPolicy.TubeEntranceJoulesFor(ratio, cap, entrance.UsageJoules, Flag);
+							TubeEntranceAvailableJoulesField?.SetValue(entrance, joules);
 							if (entrance.smi != null && TubeEntranceMeterField?.GetValue(entrance) != null)
 								TubeEntranceUpdateChargeMethod?.Invoke(entrance, null);
 							if (TubeEntranceEnergyConsumerField?.GetValue(entrance) is EnergyConsumerSelfSustaining consumer && consumer != null)
@@ -771,7 +775,9 @@ namespace ONI_Together.Networking.Packets.World
 		{
 			private static void Prefix(KAnimGraphTileVisualizer __instance)
 			{
-				if (__instance == null || __instance.connectionSource != KAnimGraphTileVisualizer.ConnectionSource.Tube)
+				// Runs for every wire, pipe and tube segment that spawns (tens of thousands on a load): the reference
+				// test and one field read are all the others pay (no UnityEngine.Object == null, which goes native).
+				if (__instance is null || __instance.connectionSource != KAnimGraphTileVisualizer.ConnectionSource.Tube)
 					return;
 				if ((__instance.Connections & UtilityConnections.Down) == 0)
 					return;

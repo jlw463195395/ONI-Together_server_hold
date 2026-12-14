@@ -790,16 +790,22 @@ namespace ONI_Together.Commands
 					byte haveConn = (byte)mgr.GetConnections(item.Cell, is_physical_building: false);
 					if (wantConn == haveConn)
 						continue;
-					mgr.SetConnections((UtilityConnections)wantConn, item.Cell, is_physical_building: false);
+					// The host has a site or a building here and this client has nothing (the replay could not place
+					// it): connection bits on an empty cell are orphans that also leak into the neighbours' visual
+					// grid (the "no landing" tube above an entrance, bug #1). The object brings its connections when
+					// it arrives (BuildCompletePacket / entity resync).
 					var go = Grid.Objects[item.Cell, (int)def.TileLayer];
-					if (go != null && go.TryGetComponent<KAnimGraphTileVisualizer>(out var vis))
-					{
-						// Never write visualGrid bits (which include unbuilt ghost connections) into
-						// physicalGrid on a completed utility building; Refresh() updates its sprite cleanly.
-						if (!vis.isPhysicalBuilding)
-							vis.UpdateConnections((UtilityConnections)wantConn);
-						vis.Refresh();
-					}
+					if (go == null || !go.TryGetComponent<KAnimGraphTileVisualizer>(out var vis) || vis == null)
+						continue;
+					// As BaseUtilityBuildTool.BuildPath does for a finished segment: UpdateConnections writes the visual
+					// grid, and for a physical building the physical grid masked to the neighbours that are built
+					// (UtilityNetworkManager.SetConnections: connections & GetNeighboursAsConnections(physicalNodes)), so a
+					// connection towards a blueprint or an empty cell never becomes physical. Skipping it for finished
+					// segments left this client's circuit / pipe network different from the host's whenever the host
+					// joined or did not join two built segments (the edge could neither be added nor removed here).
+					vis.UpdateConnections((UtilityConnections)wantConn);
+					// Refresh() reads the grid back into the visualizer, so no ghost bit stays in its saved connections.
+					vis.Refresh();
 				}
 			}
 		}

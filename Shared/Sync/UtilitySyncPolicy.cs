@@ -98,6 +98,26 @@ namespace Shared.Sync
 		}
 
 		/// <summary>
+		/// Client: the stored joules for a synced charge ratio. <c>TravelTubeEntrance.HasLaunchPower</c> is
+		/// <c>availableJoules &gt; joulesPerLaunch</c> and drives the entrance's ready / notready states, so the value is
+		/// kept on the side of that threshold the host reported even when <c>ratio * capacity</c> rounds across it.
+		/// </summary>
+		public static float TubeEntranceJoulesFor(float ratio, float capacity, float joulesPerLaunch, bool hostHasLaunchPower)
+		{
+			float joules = BuildingVisualDeltaPolicy.Clamp01(ratio) * capacity;
+			if (joulesPerLaunch <= 0f)
+				return joules;
+			if (hostHasLaunchPower && !(joules > joulesPerLaunch))
+			{
+				float step = joulesPerLaunch * 1e-6f;
+				return joulesPerLaunch + (step > 1e-3f ? step : 1e-3f);
+			}
+			if (!hostHasLaunchPower && joules > joulesPerLaunch)
+				return joulesPerLaunch;
+			return joules;
+		}
+
+		/// <summary>
 		/// <c>EmptyConduitWorkable.OnCleanUp</c> and <c>EmptySolidConduitWorkable.OnCleanUp</c>
 		/// unconditionally invoke <c>CancelEmptying()</c> even on conduits being deconstructed that
 		/// were never marked for emptying. Only broadcast a cancellation when an active empty-pipe
