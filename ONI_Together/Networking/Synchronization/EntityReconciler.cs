@@ -97,6 +97,7 @@ namespace ONI_Together.Networking.Synchronization
 			double now = MonotonicClock.Seconds;
 			if (!MultiplayerSession.SessionHasPlayers || now < _nextDigest) return;
 			_nextDigest = now + DigestIntervalSeconds;
+			StorageReconciler.HostWatchSteps(_schedule);
 			_schedule.Next(ChunksPerDigest, now, Batch);
 			var digests = Compute(Batch);
 			var packet = new EntityDigestPacket { GridWidth = Grid.WidthInCells };

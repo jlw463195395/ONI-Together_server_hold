@@ -258,4 +258,54 @@ namespace Shared.Sync
             return !hasSentState || (now - lastSentTime >= minInterval);
         }
     }
+
+    /// <summary>
+    /// Host: which storages changed their digest contribution (an item's coarse mass step) since the last scan.
+    /// Consumption and production change masses in place (a farm eating fertilizer, a distillery's output, a geyser's
+    /// buffer) without Storage.Store/Remove, so nothing marked their chunk and only the map walk (a quarter of each
+    /// 48-chunk digest, about 9 minutes per pass on a 124x26-chunk universe) found them: snapshot c366 had all 69
+    /// hydroponic farms 0.3-3.5 kg off on both clients. A changed storage's chunk is digested right away instead
+    /// (<see cref="DigestSchedule.MarkUrgent"/>); the client then asks for it as for any mismatching chunk.
+    /// </summary>
+    public sealed class StorageStepWatch<TKey>
+    {
+        private readonly Dictionary<TKey, ulong> _last = new Dictionary<TKey, ulong>();
+        private readonly HashSet<TKey> _seen = new HashSet<TKey>();
+
+        public int Tracked => _last.Count;
+        public long Changes { get; private set; }
+
+        /// <summary>Starts a scan over every storage.</summary>
+        public void Begin() => _seen.Clear();
+
+        /// <summary>
+        /// A storage's current signature (XOR of its <see cref="StorageDigest.Item"/> entries). True when it differs
+        /// from the previous scan; a storage seen for the first time counts as unchanged (its chunk had a Store event).
+        /// </summary>
+        public bool Observe(TKey key, ulong signature)
+        {
+            _seen.Add(key);
+            bool known = _last.TryGetValue(key, out var previous);
+            _last[key] = signature;
+            if (!known || previous == signature) return false;
+            Changes++;
+            return true;
+        }
+
+        /// <summary>Ends a scan: storages that were not seen are forgotten.</summary>
+        public void End()
+        {
+            if (_seen.Count == _last.Count) return;
+            var gone = new List<TKey>();
+            foreach (var key in _last.Keys)
+                if (!_seen.Contains(key)) gone.Add(key);
+            foreach (var key in gone) _last.Remove(key);
+        }
+
+        public void Clear()
+        {
+            _last.Clear();
+            _seen.Clear();
+        }
+    }
 }

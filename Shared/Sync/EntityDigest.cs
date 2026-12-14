@@ -103,11 +103,23 @@ namespace Shared.Sync
             _settleSeconds = settleSeconds;
         }
 
-        public int Pending => _changedAt.Count;
+        public int Pending => _changedAt.Count + _urgent.Count;
+
+        private readonly SortedSet<int> _urgent = new SortedSet<int>();
 
         public void MarkChanged(int chunk, double now)
         {
             if (chunk >= 0 && chunk < _chunkCount) _changedAt[chunk] = now;
+        }
+
+        /// <summary>
+        /// A chunk whose digest is known to have changed already (a stored mass crossed a step): it goes into the next
+        /// batch without the settle delay. <see cref="MarkChanged"/> restarts the settle time on every call, so a chunk
+        /// with a pump or a farm storing and consuming all the time never settled and waited for the map walk.
+        /// </summary>
+        public void MarkUrgent(int chunk)
+        {
+            if (chunk >= 0 && chunk < _chunkCount) _urgent.Add(chunk);
         }
 
         /// <summary>Fills <paramref name="into"/> with at most <paramref name="budget"/> distinct chunks.</summary>
@@ -115,10 +127,17 @@ namespace Shared.Sync
         {
             into.Clear();
             _due.Clear();
+            int changedBudget = budget - budget / 4; // a quarter always walks the whole map
+            while (_urgent.Count > 0 && into.Count < changedBudget)
+            {
+                int chunk = _urgent.Min;
+                _urgent.Remove(chunk);
+                _changedAt.Remove(chunk);
+                into.Add(chunk);
+            }
             foreach (var entry in _changedAt)
                 if (now - entry.Value >= _settleSeconds) _due.Add(entry.Key);
             _due.Sort();
-            int changedBudget = budget - budget / 4; // a quarter always walks the whole map
             foreach (int chunk in _due)
             {
                 if (into.Count >= changedBudget) break;
