@@ -112,6 +112,9 @@ namespace ONI_Together.Commands
 		/// <summary>The client's object for this entry, to link to the host's NetId (null when the kind creates none).</summary>
 		public virtual UnityEngine.GameObject FindLocal(int cell, byte[] header, byte[] data) => null;
 
+		/// <summary>Whether <paramref name="local"/> is the same kind of object as the host's in <paramref name="hostState"/> (core blob).</summary>
+		public virtual bool CanLink(UnityEngine.GameObject local, byte[] hostState) => true;
+
 		public virtual void ApplyOnHost(HostApplyContext context)
 		{
 			var payload = context.Payload;

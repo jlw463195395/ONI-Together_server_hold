@@ -33,6 +33,7 @@ namespace ONI_Together.Commands
 			public byte[] Header;
 			public byte[] Data;
 			public int NetId;
+			public byte[] HostState;
 			public int Frame;
 			public int Tries;
 		}
@@ -255,7 +256,7 @@ namespace ONI_Together.Commands
 					if (outcome.Result == CellResult.Matched)
 					{
 						if (outcome.NetId != 0 && cellHandler != null)
-							QueueLink(cellHandler, outcome.Cell, sent.Payload.Header, own.Data, outcome.NetId);
+							QueueLink(cellHandler, outcome.Cell, sent.Payload.Header, own.Data, outcome.NetId, own.Predicted);
 						continue;
 					}
 					if (_table.HasNewerTouching(outcome.Cell, result.Sequence, result.Kind, sent.Part))
@@ -267,7 +268,7 @@ namespace ONI_Together.Commands
 					{
 						batch.Add(new ConvergeItem { Cell = outcome.Cell, Data = own.Data, State = outcome.State, Extra = outcome.Extra, NetId = outcome.NetId });
 						if (outcome.NetId != 0 && cellHandler != null)
-							QueueLink(cellHandler, outcome.Cell, sent.Payload.Header, own.Data, outcome.NetId);
+							QueueLink(cellHandler, outcome.Cell, sent.Payload.Header, own.Data, outcome.NetId, outcome.State);
 						continue;
 					}
 					try
@@ -275,7 +276,7 @@ namespace ONI_Together.Commands
 						handler.Converge(outcome.Cell, sent.Payload.Header, own.Data, outcome.State, outcome.Extra, outcome.NetId);
 						Converged++;
 						if (outcome.NetId != 0 && cellHandler != null)
-							QueueLink(cellHandler, outcome.Cell, sent.Payload.Header, own.Data, outcome.NetId);
+							QueueLink(cellHandler, outcome.Cell, sent.Payload.Header, own.Data, outcome.NetId, outcome.State);
 					}
 					catch (System.Exception ex)
 					{
@@ -322,7 +323,7 @@ namespace ONI_Together.Commands
 					{
 						batch.Add(new ConvergeItem { Cell = entry.Cell, Data = entry.Data, State = entry.State, Extra = entry.Extra, NetId = entry.NetId });
 						if (entry.NetId != 0 && cellHandler != null)
-							QueueLink(cellHandler, entry.Cell, packet.Header, entry.Data, entry.NetId);
+							QueueLink(cellHandler, entry.Cell, packet.Header, entry.Data, entry.NetId, entry.State);
 						continue;
 					}
 					try
@@ -330,7 +331,7 @@ namespace ONI_Together.Commands
 						handler.Converge(entry.Cell, packet.Header, entry.Data, entry.State, entry.Extra, entry.NetId);
 						Replicated++;
 						if (entry.NetId != 0 && cellHandler != null)
-							QueueLink(cellHandler, entry.Cell, packet.Header, entry.Data, entry.NetId);
+							QueueLink(cellHandler, entry.Cell, packet.Header, entry.Data, entry.NetId, entry.State);
 					}
 					catch (System.Exception ex)
 					{
@@ -360,10 +361,12 @@ namespace ONI_Together.Commands
 			}
 		}
 
-		private static void QueueLink(CellCommandHandler handler, int cell, byte[] header, byte[] data, int netId)
+		private static void QueueLink(CellCommandHandler handler, int cell, byte[] header, byte[] data, int netId, byte[] hostState)
 		{
-			_links.Add(new Link { Handler = handler, Cell = cell, Header = header, Data = data, NetId = netId, Frame = Time.frameCount });
+			_links.Add(new Link { Handler = handler, Cell = cell, Header = header, Data = data, NetId = netId, HostState = hostState, Frame = Time.frameCount });
 		}
+
+		public static long LinkKindMismatches;
 
 		/// <summary>
 		/// Gives each local object of an applied entry the host object's NetId. Objects created this frame register
@@ -387,6 +390,17 @@ namespace ONI_Together.Commands
 					_links.RemoveAt(i--);
 					continue;
 				}
+				// The host's NetId is of the kind it has in the cell (site or finished building); giving it to the other
+				// kind here misdirected the host's construction work and orphaned the real building (BuildLinkRules).
+				if (identity.NetId != link.NetId && !link.Handler.CanLink(go, link.HostState))
+				{
+					if (++link.Tries < 10)
+						continue;
+					LinkKindMismatches++;
+					DebugConsole.Log($"[Commands] Not linking {go.name} at {link.Cell} to host NetId {link.NetId}: the host has a different kind of object there");
+					_links.RemoveAt(i--);
+					continue;
+				}
 				if (identity.NetId != link.NetId)
 				{
 					DebugConsole.Log($"[Commands] Linking {go.name} at {link.Cell}: NetId {identity.NetId} -> host {link.NetId}");
@@ -403,7 +417,7 @@ namespace ONI_Together.Commands
 			var sb = new StringBuilder();
 			sb.Append($"client enabled={Enabled} ").Append(_table.Describe(MonotonicClock.Seconds));
 			sb.Append($" batch={(_open != null ? _open.Batch.Count : 0)} closed={_closed.Count} converged={Converged} convergeSkipped={ConvergeSkipped} convergeFailed={ConvergeFailed}");
-			sb.Append($" replicated={Replicated} replicaSkipped={ReplicaSkipped} linked={Linked} relinked={Relinked} linkMisses={LinkMisses} pendingLinks={_links.Count}");
+			sb.Append($" replicated={Replicated} replicaSkipped={ReplicaSkipped} linked={Linked} relinked={Relinked} linkMisses={LinkMisses} linkKindMismatches={LinkKindMismatches} pendingLinks={_links.Count}");
 			if (_table.Rejections.Count > 0)
 			{
 				sb.Append(" | last rejections:");
@@ -460,6 +474,7 @@ namespace ONI_Together.Commands
 				["linked"] = Linked,
 				["relinked"] = Relinked,
 				["linkMisses"] = LinkMisses,
+				["linkKindMismatches"] = LinkKindMismatches,
 				["lastRejections"] = rejections,
 			};
 		}

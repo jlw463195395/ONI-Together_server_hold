@@ -306,6 +306,14 @@ namespace ONI_Together.Commands
 			return 0;
 		}
 
+		/// <summary>Core byte 0 is 1 for a construction site, 2 for a finished building (<see cref="Shared.Sync.BuildLinkRules"/>).</summary>
+		internal static bool CanLinkKind(GameObject local, byte[] hostState)
+		{
+			if (local == null || hostState == null || hostState.Length == 0)
+				return true;
+			return Shared.Sync.BuildLinkRules.KindMatches(hostState[0], local.GetComponent<Constructable>() != null);
+		}
+
 		internal static bool IsBridgeRule(BuildLocationRule rule) =>
 			rule == BuildLocationRule.WireBridge
 			|| rule == BuildLocationRule.HighWattBridgeTile
@@ -495,6 +503,8 @@ namespace ONI_Together.Commands
 			return found;
 		}
 
+		public override bool CanLink(GameObject local, byte[] hostState) => SitePlacer.CanLinkKind(local, hostState);
+
 		public override void Converge(int cell, byte[] header, byte[] data, byte[] state, byte[] extra, int netId)
 		{
 			if (!TryOrder(data, out var order, out var def))
@@ -513,7 +523,8 @@ namespace ONI_Together.Commands
 						found.DeleteObject(); // an instant build the host refused
 					break;
 				case 1:
-					if (have == 0)
+					// have == 2: the host's site replaces the finished building (another material); place it here too.
+					if (have == 0 || (have == 2 && def.ReplacementLayer != ObjectLayer.NumLayers))
 					{
 						order.Instant = false;
 						SitePlacer.Place(def, cell, order, out _, out _);
@@ -684,6 +695,8 @@ namespace ONI_Together.Commands
 			return found;
 		}
 
+		public override bool CanLink(GameObject local, byte[] hostState) => SitePlacer.CanLinkKind(local, hostState);
+
 		public override void Converge(int cell, byte[] header, byte[] data, byte[] state, byte[] extra, int netId)
 		{
 			ConvergeBatch(header, new List<ConvergeItem> { new ConvergeItem { Cell = cell, Data = data, State = state, Extra = extra, NetId = netId } });
@@ -723,7 +736,9 @@ namespace ONI_Together.Commands
 					if (replay.Count == 0 || replay[replay.Count - 1] != item.Cell)
 						replay.Add(item.Cell);
 
-					if ((want == 1 && have == 0) || (want == 2 && have == 0) || (item.State.Length > 1 && wantConn != haveConn))
+					// want 1 / have 2: the host has a replacement site over the finished conduit this client still shows.
+					if ((want == 1 && have == 0) || (want == 1 && have == 2 && def.ReplacementLayer != ObjectLayer.NumLayers)
+						|| (want == 2 && have == 0) || (item.State.Length > 1 && wantConn != haveConn))
 						needsReplay = true;
 				}
 			}
