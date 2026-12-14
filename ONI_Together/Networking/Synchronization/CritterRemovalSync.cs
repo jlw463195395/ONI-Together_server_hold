@@ -69,7 +69,9 @@ namespace ONI_Together.Networking.Synchronization
 				try
 				{
 					int netId = packet.NetIds[i];
-					if (netId == 0 || !NetworkIdentityRegistry.TryGet(netId, out var identity) || identity == null)
+					// Usually already gone here: the death the host synced (DuplicantDeathSync) ran its own course on this
+					// client, which destroyed the corpse before the host's removal arrived. Counted in Missing, not as a registry failure.
+					if (netId == 0 || !NetworkIdentityRegistry.Exists(netId) || !NetworkIdentityRegistry.TryGet(netId, out var identity) || identity == null)
 					{
 						Missing++;
 						continue;

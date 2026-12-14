@@ -119,7 +119,10 @@ namespace ONI_Together.Networking.Packets.DuplicantActions
 
 			// If a dupe picked up a wrangled living critter, hide the real critter on clients
 			// while the carry proxy is shown on the dupe's back (instead of destroying it).
+			// Exists first: an ordinary item is destroyed on clients when carried (the proxy shows it), so its NetId is
+			// usually gone; only a living critter is still here (this lookup was most DuplicantCarryItemPacket failures).
 			if (PickupableNetId != 0 &&
+				NetworkIdentityRegistry.Exists(PickupableNetId) &&
 				NetworkIdentityRegistry.TryGet(PickupableNetId, out var carriedIdentity) &&
 				carriedIdentity != null &&
 				IsLivingCritter(carriedIdentity.gameObject))
@@ -176,7 +179,10 @@ namespace ONI_Together.Networking.Packets.DuplicantActions
 				CleanupExistingProxy(netIdentity.transform);
 
 			// Restore a carried living critter right at the dupe's position when put down/delivered.
+			// Exists first: an ordinary item is destroyed on clients when carried (the proxy shows it), so its NetId is
+			// usually gone; only a living critter is still here (this lookup was most DuplicantCarryItemPacket failures).
 			if (PickupableNetId != 0 &&
+				NetworkIdentityRegistry.Exists(PickupableNetId) &&
 				NetworkIdentityRegistry.TryGet(PickupableNetId, out var carriedIdentity) &&
 				carriedIdentity != null &&
 				IsLivingCritter(carriedIdentity.gameObject))
