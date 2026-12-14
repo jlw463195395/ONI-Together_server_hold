@@ -150,6 +150,7 @@ namespace ONI_Together.Networking.OxySync.Components
 
         public override void ApplySyncVar(int fieldHash, object value, long timestamp)
         {
+            Vector3 prevNetPos = _netPosition;
             _applyingTimestamp = timestamp;
             try
             {
@@ -158,6 +159,12 @@ namespace ONI_Together.Networking.OxySync.Components
             finally
             {
                 _applyingTimestamp = 0;
+            }
+
+            if (fieldHash == NetPositionHash && !isServer && !_isMinion)
+            {
+                float movedSqr = (_netPosition - prevNetPos).sqrMagnitude;
+                EnsureClientCritterVisible(_netPosition, movedSqr);
             }
 
             if (fieldHash == FlipXHash || fieldHash == FlipYHash)
@@ -225,24 +232,96 @@ namespace ONI_Together.Networking.OxySync.Components
             _shownFlipY = flipY;
         }
 
+        internal static bool IsLivingCritter(GameObject go)
+        {
+            return go != null
+                && !go.IsNullOrDestroyed()
+                && go.GetComponent<MinionIdentity>() == null
+                && (go.TryGetComponent<CreatureBrain>(out _)
+                    || go.TryGetComponent<Baggable>(out _)
+                    || go.HasTag(GameTags.Creature));
+        }
+
+        internal static void RestoreLivingCritterVisual(GameObject go, Vector3? worldPos = null, bool freeWrangled = false)
+        {
+            if (!IsLivingCritter(go))
+                return;
+
+            if (!go.activeSelf)
+                go.SetActive(true);
+
+            if (worldPos.HasValue)
+                go.transform.SetPosition(worldPos.Value);
+
+            if (go.TryGetComponent<Baggable>(out var baggable) && baggable != null)
+            {
+                if (freeWrangled && (baggable.wrangled || go.HasTag(GameTags.Creatures.Bagged)))
+                    baggable.Free();
+                baggable.SetVisible(true);
+            }
+
+            if (go.TryGetComponent<KAnimControllerBase>(out var animCtrl) && animCtrl != null)
+            {
+                if (!animCtrl.enabled)
+                    animCtrl.enabled = true;
+                if (freeWrangled && animCtrl is KBatchedAnimController batched)
+                    batched.SetSceneLayer(Grid.SceneLayer.Creatures);
+            }
+
+            if (go.TryGetComponent<KSelectable>(out var selectable) && selectable != null && !selectable.enabled)
+                selectable.enabled = true;
+
+            if (go.TryGetComponent<KCollider2D>(out var collider) && collider != null)
+                collider.MarkDirty(force: true);
+        }
+
+        internal void SnapToAuthoritativePosition(Vector3 position)
+        {
+            _netPosition = position;
+            ResetSnapshots(position, _netRotation, _netScale);
+            transform.SetPosition(position);
+            _lastAcceptedSnapshotTime = MonotonicClock.Seconds;
+        }
+
+        private void EnsureClientCritterVisible(Vector3 authoritativePos, float movedDistSqr)
+        {
+            if (isServer || _isMinion)
+                return;
+
+            bool isCritter = IsLivingCritter(gameObject);
+            if (!isCritter)
+                return;
+
+            bool animEnabled = kbac == null || kbac.enabled;
+            bool selectableEnabled = !TryGetComponent<KSelectable>(out var selectable) || selectable == null || selectable.enabled;
+            bool needsRestore = CritterVisibilityRules.NeedsClientCritterVisibilityRestore(
+                isServer,
+                _isMinion,
+                isCritter,
+                gameObject.activeSelf,
+                animEnabled,
+                selectableEnabled);
+
+            bool hasBaggable = TryGetComponent<Baggable>(out var baggable) && baggable != null;
+            bool shouldFree = hasBaggable && CritterVisibilityRules.ShouldAutoFreeWrangledCritter(
+                baggable.wrangled || gameObject.HasTag(GameTags.Creatures.Bagged),
+                movedDistSqr);
+
+            if (!needsRestore && !shouldFree)
+                return;
+
+            bool wasInactive = !gameObject.activeSelf;
+            RestoreLivingCritterVisual(gameObject, authoritativePos, freeWrangled: shouldFree || needsRestore);
+            if (wasInactive)
+                ResetSnapshots(authoritativePos, _netRotation, _netScale);
+        }
+
         protected override void OnNetPositionChanged(Vector3 previousPosition, Vector3 newPosition)
         {
             // Safety net: if a living critter was hidden while carried or stored in a trap/container
-            // and the host resumes broadcasting its position, reactivate it on the client.
-            if (isServer || gameObject.activeSelf || _isMinion)
-                return;
-
-            bool hasBaggable = TryGetComponent<Baggable>(out var baggable);
-            if (!TryGetComponent<CreatureBrain>(out _) && !hasBaggable)
-                return;
-
-            gameObject.SetActive(true);
-            transform.SetPosition(newPosition);
-            if (TryGetComponent<KCollider2D>(out var collider))
-                collider.MarkDirty(force: true);
-            ResetSnapshots(newPosition, _netRotation, _netScale);
-            if (hasBaggable && baggable != null)
-                baggable.SetVisible(true);
+            // (including activeSelf==true with disabled KAnimControllerBase/KSelectable) and the host
+            // resumes broadcasting its position, restore its full visibility on the client.
+            EnsureClientCritterVisible(newPosition, (newPosition - previousPosition).sqrMagnitude);
         }
 
         [Client]
@@ -312,6 +391,7 @@ namespace ONI_Together.Networking.OxySync.Components
 
             // Keep cached sync fields and snapshot buffer in sync so ClientUpdate
             // does not snap the entity right back to the stale pre-resync position.
+            Vector3 prevPos = _netPosition;
             _netPosition = position;
             _netFlipX = flipX;
             _netFlipY = flipY;
@@ -319,18 +399,7 @@ namespace ONI_Together.Networking.OxySync.Components
             ShowFlip(flipX, flipY);
             ResetSnapshots(position, _netRotation, _netScale);
 
-            if (!isServer && !gameObject.activeSelf && !_isMinion)
-            {
-                bool hasBaggable = TryGetComponent<Baggable>(out var baggable);
-                if (TryGetComponent<CreatureBrain>(out _) || hasBaggable)
-                {
-                    gameObject.SetActive(true);
-                    if (TryGetComponent<KCollider2D>(out var collider))
-                        collider.MarkDirty(force: true);
-                    if (hasBaggable && baggable != null)
-                        baggable.SetVisible(true);
-                }
-            }
+            EnsureClientCritterVisible(position, (position - prevPos).sqrMagnitude);
 
             transform.SetPosition(position);
             if (facing != null)

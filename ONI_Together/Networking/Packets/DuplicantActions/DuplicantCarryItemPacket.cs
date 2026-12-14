@@ -8,16 +8,16 @@ using UnityEngine;
 
 namespace ONI_Together.Networking.Packets.DuplicantActions
 {
-	public class DuplicantCarryItemPacket : IPacket, IBulkablePacket
+	// Immediate (non-bulkable) so pick-up / put-down ordering stays strictly FIFO relative to
+	// immediate StorageItemPacket and SpawnPrefabPacket (prevents delayed carry-start packets from
+	// re-hiding a critter that was already released at a nearby CritterDropOff).
+	public class DuplicantCarryItemPacket : IPacket
 	{
 		public int NetId;
 		public int PickupableNetId;
 		public string AnimFileName;
 		public int ItemPrefabHash;
 		public bool IsCarrying;
-
-		public int MaxPackSize => 500;
-		public uint IntervalMs => 50;
 
 		public void Serialize(BinaryWriter writer)
 		{
@@ -170,7 +170,8 @@ namespace ONI_Together.Networking.Packets.DuplicantActions
 					Object.Destroy(zeroProxy.gameObject);
 			}
 
-			// If PickupableNetId is 0 (unknown item or empty dupe storage), clean up any proxy on this dupe
+			// Always sweep carry proxies when PickupableNetId is 0, or when putting down a critter whose NetId
+			// was preserved even though the dupe's storage became empty.
 			if (PickupableNetId == 0)
 				CleanupExistingProxy(netIdentity.transform);
 
@@ -180,12 +181,11 @@ namespace ONI_Together.Networking.Packets.DuplicantActions
 				carriedIdentity != null &&
 				IsLivingCritter(carriedIdentity.gameObject))
 			{
-				carriedIdentity.gameObject.SetActive(true);
-				carriedIdentity.transform.SetPosition(netIdentity.transform.position);
-				if (carriedIdentity.TryGetComponent<KCollider2D>(out var collider))
-					collider.MarkDirty(force: true);
-				if (carriedIdentity.TryGetComponent<Baggable>(out var baggable) && baggable != null)
-					baggable.SetVisible(true);
+				CleanupExistingProxy(netIdentity.transform);
+				ONI_Together.Networking.OxySync.Components.OxySyncEntityPositionHandler.RestoreLivingCritterVisual(
+					carriedIdentity.gameObject,
+					netIdentity.transform.position,
+					freeWrangled: false);
 			}
 		}
 

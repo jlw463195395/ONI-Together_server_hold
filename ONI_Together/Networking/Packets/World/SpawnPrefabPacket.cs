@@ -132,7 +132,7 @@ public class SpawnPrefabPacket : IPacket
                 // the game sets its mass and temperature in between
                 if (existing.TryGetComponent<KPrefabID>(out var prefabId) && prefabId.PrefabTag.GetHashCode() == Hash)
                 {
-                    // Host released a living critter from a trap / cargo bay / storage via MakeWorldActive.
+                    // Host released a living critter from a trap / cargo bay / drop-off / storage via MakeWorldActive.
                     if (existing.GetComponent<CreatureBrain>() != null || existing.HasTag(GameTags.Creature))
                     {
                         if (existing.TryGetComponent<Pickupable>(out var creaturePickup)
@@ -141,8 +141,12 @@ public class SpawnPrefabPacket : IPacket
                         {
                             creaturePickup.storage.Drop(existing.gameObject, do_disease_transfer: false);
                         }
-                        if (!existing.gameObject.activeSelf && IsActive)
-                            existing.gameObject.SetActive(true);
+                        if (IsActive)
+                        {
+                            OxySyncEntityPositionHandler.RestoreLivingCritterVisual(existing.gameObject, Position, freeWrangled: true);
+                            if (existing.TryGetComponent<OxySyncEntityPositionHandler>(out var posHandler) && posHandler != null)
+                                posHandler.SnapToAuthoritativePosition(Position);
+                        }
                         return;
                     }
                     ApplyPrimaryData(existing.gameObject, addDisease: false);

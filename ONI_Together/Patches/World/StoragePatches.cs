@@ -42,9 +42,10 @@ namespace ONI_Together.Patches.World
                 if (__instance.GetComponent<MinionBrain>() != null)
                 {
                     var goIdentity = go.GetExistingNetIdentity();
-                    int removedItemNetId = (__instance.items == null || __instance.items.Count == 0)
-                        ? 0
-                        : ((goIdentity != null) ? goIdentity.NetId : 0);
+                    bool isLivingCritter = go.GetComponent<CreatureBrain>() != null || go.GetComponent<Baggable>() != null;
+                    int goNetId = (goIdentity != null) ? goIdentity.NetId : 0;
+                    int remaining = __instance.items != null ? __instance.items.Count : 0;
+                    int removedItemNetId = Shared.Sync.CritterVisibilityRules.ResolveDupeRemovedCarryNetId(isLivingCritter, goNetId, remaining);
                     PacketSender.SendToAllClients(new DuplicantCarryItemPacket
                     {
                         NetId = storageIdentity.NetId,

@@ -236,12 +236,10 @@ namespace ONI_Together.Networking.Packets.World
             {
                 if (storage.TryGetComponent<CreatureDeliveryPoint>(out _))
                 {
-                    pickupable.gameObject.SetActive(true);
-                    pickupable.transform.SetPosition(storage.transform.position);
-                    if (pickupable.TryGetComponent<KCollider2D>(out var collider))
-                        collider.MarkDirty(force: true);
-                    if (hasBaggable && baggable != null)
-                        baggable.SetVisible(true);
+                    ONI_Together.Networking.OxySync.Components.OxySyncEntityPositionHandler.RestoreLivingCritterVisual(
+                        pickupable.gameObject,
+                        storage.transform.position,
+                        freeWrangled: true);
                 }
                 else
                 {

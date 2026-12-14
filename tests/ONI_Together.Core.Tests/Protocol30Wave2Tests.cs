@@ -16,6 +16,7 @@ static class Protocol30Wave2Tests
         ("P30-W2: OperationalStateModel gates HasReceivedState before overriding local save/spawn values", OperationalHasReceivedStateGate),
         ("P30-W2: OperationalStateModel computes exact event diffs without steady-state storms", OperationalDiffEdgeDetection),
         ("P30-W2: OperationalStateModel only writes PoweredFlag when building has EnergyConsumer/flag", OperationalPoweredFlagGuard),
+        ("P30-W2: CritterVisibilityRules restores hidden activeSelf=true critters, suppresses hidden-in-storage host sync, and preserves critter carry NetId", CritterVisibilityAndCarryRules),
     };
 
     private static void WiltMaskRoundTripAndSubset()
@@ -171,5 +172,44 @@ static class Protocol30Wave2Tests
             throw new Exception("Non-electrical buildings must not receive synthetic PoweredFlag entries");
         if (!OperationalStateModel.ShouldWritePoweredFlag(hasEnergyConsumerOrFlag: true))
             throw new Exception("Electrical buildings must update PoweredFlag from host state");
+    }
+
+    private static void CritterVisibilityAndCarryRules()
+    {
+        // Host suppresses transform sync ONLY for critters hidden inside a dupe/trap storage.
+        if (!CritterVisibilityRules.ShouldSuppressHostCritterTransformSync(true, inStorage: true, isActive: true, animEnabled: false))
+            throw new Exception("Critter hidden in dupe storage (animEnabled=false) must suppress host transform sync");
+        if (!CritterVisibilityRules.ShouldSuppressHostCritterTransformSync(true, inStorage: true, isActive: false, animEnabled: true))
+            throw new Exception("Inactive critter in storage must suppress host transform sync");
+        if (CritterVisibilityRules.ShouldSuppressHostCritterTransformSync(true, inStorage: true, isActive: true, animEnabled: true))
+            throw new Exception("Visible critter inside EggIncubator must NOT suppress host transform sync");
+        if (CritterVisibilityRules.ShouldSuppressHostCritterTransformSync(true, inStorage: false, isActive: true, animEnabled: true))
+            throw new Exception("Free critter in world must NOT suppress host transform sync");
+
+        // Client restores whenever activeSelf OR animEnabled OR selectableEnabled is false (even when activeSelf==true!).
+        if (!CritterVisibilityRules.NeedsClientCritterVisibilityRestore(false, false, true, isActive: true, animEnabled: false, selectableEnabled: true))
+            throw new Exception("Active critter with disabled KAnimControllerBase must trigger client visibility restore");
+        if (!CritterVisibilityRules.NeedsClientCritterVisibilityRestore(false, false, true, isActive: true, animEnabled: true, selectableEnabled: false))
+            throw new Exception("Active critter with disabled KSelectable must trigger client visibility restore");
+        if (!CritterVisibilityRules.NeedsClientCritterVisibilityRestore(false, false, true, isActive: false, animEnabled: true, selectableEnabled: true))
+            throw new Exception("Inactive critter must trigger client visibility restore");
+        if (CritterVisibilityRules.NeedsClientCritterVisibilityRestore(false, false, true, isActive: true, animEnabled: true, selectableEnabled: true))
+            throw new Exception("Fully visible critter should not trigger restore");
+        if (CritterVisibilityRules.NeedsClientCritterVisibilityRestore(true, false, true, isActive: false, animEnabled: false, selectableEnabled: false))
+            throw new Exception("Host must never run client visibility restore");
+
+        // Walking critter auto-frees stale wrangled state; stationary incubator baby stays wrangled.
+        if (CritterVisibilityRules.ShouldAutoFreeWrangledCritter(true, 0.01f))
+            throw new Exception("Stationary wrangled critter must not auto-free");
+        if (!CritterVisibilityRules.ShouldAutoFreeWrangledCritter(true, 0.5f))
+            throw new Exception("Moving wrangled critter must auto-free stale wrangled visual");
+
+        // Dupe storage removal preserves living critter NetId even when storage empties, while food sends 0.
+        if (CritterVisibilityRules.ResolveDupeRemovedCarryNetId(isLivingCritter: true, itemNetId: 2049823697, remainingItemCount: 0) != 2049823697)
+            throw new Exception("Living critter removed from empty dupe storage must keep its real NetId");
+        if (CritterVisibilityRules.ResolveDupeRemovedCarryNetId(isLivingCritter: false, itemNetId: 12345, remainingItemCount: 0) != 0)
+            throw new Exception("Non-critter item emptying dupe storage must send NetId=0 to clear carry proxy");
+        if (CritterVisibilityRules.ResolveDupeRemovedCarryNetId(isLivingCritter: false, itemNetId: 12345, remainingItemCount: 1) != 12345)
+            throw new Exception("Non-critter item with remaining carried items must keep its itemNetId");
     }
 }

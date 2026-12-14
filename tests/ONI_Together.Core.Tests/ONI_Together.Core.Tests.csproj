@@ -52,6 +52,7 @@
     <Compile Include="../../Shared/Sync/AdaptiveBandwidthGovernor.cs" Link="Production/AdaptiveBandwidthGovernor.cs" />
     <Compile Include="../../Shared/Sync/VisualSyncCounters.cs" Link="Production/VisualSyncCounters.cs" />
     <Compile Include="../../Shared/Sync/CritterOrderPayload.cs" Link="Production/CritterOrderPayload.cs" />
+    <Compile Include="../../Shared/Sync/CritterVisibilityRules.cs" Link="Production/CritterVisibilityRules.cs" />
     <Compile Include="../../Shared/Sync/ReceptacleSyncRules.cs" Link="Production/ReceptacleSyncRules.cs" />
     <Compile Include="../../Shared/Sync/RemoteProgressInterpolator.cs" Link="Production/RemoteProgressInterpolator.cs" />
     <Compile Include="../../Shared/Sync/WiltConditionMask.cs" Link="Production/WiltConditionMask.cs" />

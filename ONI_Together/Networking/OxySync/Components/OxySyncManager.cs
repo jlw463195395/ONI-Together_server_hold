@@ -546,9 +546,17 @@ namespace ONI_Together.Networking.OxySync.Components
             if (!go.TryGetComponent<Pickupable>(out var pickupable))
                 return false;
             if (go.GetComponent<MinionIdentity>() != null
-                || go.GetComponent<CreatureBrain>() != null
                 || go.GetComponent<Building>() != null)
                 return false;
+            if (go.GetComponent<CreatureBrain>() != null || go.GetComponent<Baggable>() != null)
+            {
+                bool animEnabled = !go.TryGetComponent<KAnimControllerBase>(out var kbac) || kbac == null || kbac.enabled;
+                return Shared.Sync.CritterVisibilityRules.ShouldSuppressHostCritterTransformSync(
+                    isLivingCritter: true,
+                    inStorage: pickupable.storage != null,
+                    isActive: go.activeSelf,
+                    animEnabled: animEnabled);
+            }
             // Clients destroy carried Pickupables inside duplicant storages (visualized via DuplicantCarryItemPacket)
             // and never spawn unannounced internal splits; skip SyncVar spam for both.
             if (pickupable.storage != null && pickupable.storage.GetComponent<MinionIdentity>() != null)
