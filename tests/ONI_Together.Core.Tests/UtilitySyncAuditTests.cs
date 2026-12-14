@@ -6,7 +6,7 @@ internal static class UtilitySyncAuditTests
 	private const int UpBit = 1 << 2;
 	private const int DownBit = 1 << 3;
 
-	public static readonly (string Name, Action Run)[] All =
+	public static readonly (string Name, System.Action Run)[] All =
 	{
 		("utility path cell validity blocks occupied/not-in-tiles/unplaceable cells", UtilityPathCellValidityRules),
 		("utility post-BuildPath orphan visual-grid cleanup invariant", OrphanVisualCleanupRules),
