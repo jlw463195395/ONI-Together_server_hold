@@ -235,7 +235,7 @@ namespace ONI_Together.DebugTools.SyncSnapshot
 
 		private void WriteMinions()
 		{
-			foreach (var mi in Components.LiveMinionIdentities.Items)
+			foreach (var mi in global::Components.LiveMinionIdentities.Items)
 			{
 				try
 				{

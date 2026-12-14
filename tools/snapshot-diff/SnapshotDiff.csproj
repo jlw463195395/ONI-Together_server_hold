@@ -9,5 +9,6 @@
     <Compile Include="../../Shared/Sync/CellDigest.cs" Link="Shared/Sync/CellDigest.cs" />
     <Compile Include="../../Shared/Sync/EntityDigest.cs" Link="Shared/Sync/EntityDigest.cs" />
     <Compile Include="../../Shared/Sync/StorageReconcile.cs" Link="Shared/Sync/StorageReconcile.cs" />
+    <Compile Include="../../Shared/OxySync/InterestGroupIds.cs" Link="Shared/OxySync/InterestGroupIds.cs" />
   </ItemGroup>
 </Project>
