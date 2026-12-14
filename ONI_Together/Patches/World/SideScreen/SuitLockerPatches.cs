@@ -101,7 +101,7 @@ namespace ONI_Together.Patches.World.SideScreen
 	{
 		public static void Postfix(SuitLocker __instance)
 		{
-			if (__instance == null || __instance.IsNullOrDestroyed() || __instance.destroyed)
+			if (__instance == null || __instance.IsNullOrDestroyed())
 				return;
 			try
 			{

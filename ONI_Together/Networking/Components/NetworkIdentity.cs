@@ -133,7 +133,7 @@ namespace ONI_Together.Networking.Components
 					if (ownId == NetId)
 					{
 						int holderOwn = holder.GetComponent<Building>() != null ? NetIdHelper.GetDeterministicBuildingId(holder.gameObject) : 0;
-						if (holderOwn != 0 && holderOwn != NetId && !NetworkIdentityRegistry.TryGetOtherLiveHolder(holderOwn, holder, out _))
+						if (holderOwn != 0 && holderOwn != NetId && !NetworkIdentityRegistry.TryGetOtherLiveHolder(holderOwn, holder, out var existingHolder))
 						{
 							DebugConsole.Log($"[NetworkIdentity] {holder.gameObject.name} held NetId {NetId} of {gameObject.name}; moving it to its own {holderOwn}");
 							holder.OverrideNetId(holderOwn);
@@ -142,7 +142,7 @@ namespace ONI_Together.Networking.Components
 							claimedSlotDirectly = true;
 						}
 					}
-					else if (ownId != 0 && !NetworkIdentityRegistry.TryGetOtherLiveHolder(ownId, this, out _))
+					else if (ownId != 0 && !NetworkIdentityRegistry.TryGetOtherLiveHolder(ownId, this, out var existingOwn))
 					{
 						DebugConsole.Log($"[NetworkIdentity] {gameObject.name} shared NetId {NetId} with another live object; using its own {ownId}");
 						NetId = ownId;
