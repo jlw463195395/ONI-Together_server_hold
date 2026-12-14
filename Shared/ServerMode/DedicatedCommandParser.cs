@@ -22,6 +22,7 @@ namespace Shared.ServerMode
         Op = 11,
         Stop = 12,
         Broadcast = 13,
+        Snapshot = 14,
     }
 
     public enum CommandAuthority
@@ -251,6 +252,13 @@ namespace Shared.ServerMode
                     return parsed;
                 }
 
+                case "snapshot":
+                    // /snapshot [start [TAG] [rate=KB] [hold]|cancel|status|list|report TAG]: synchronized sync snapshot (SyncSnapshotService)
+                    parsed.Kind = DedicatedCommandKind.Snapshot;
+                    parsed.RequiresAdmin = true;
+                    parsed.IsSensitive = false;
+                    return parsed;
+
                 case "stop":
                 case "shutdown":
                     parsed.Kind = DedicatedCommandKind.Stop;
@@ -319,7 +327,7 @@ namespace Shared.ServerMode
         {
             if (!includeAdmin)
                 return "可用命令: /help, /status";
-            return "可用命令: /help, /status, /save, /backup [tag], /pause [all|world <id>|w<id>], /unpause [all|world <id>|w<id>], /speed [1|2|3|auto], /broadcast <消息>, /kick <名|ID>, /resync [名|all], /op <add|remove|list|key>, /deop <key|名>, /stop";
+            return "可用命令: /help, /status, /save, /backup [tag], /pause [all|world <id>|w<id>], /unpause [all|world <id>|w<id>], /speed [1|2|3|auto], /broadcast <消息>, /kick <名|ID>, /resync [名|all], /snapshot [start [标签]|cancel|status|list|report <标签>], /op <add|remove|list|key>, /deop <key|名>, /stop";
         }
 
         private static void ParseWorldOrAllArg(ParsedDedicatedCommand parsed, string[] args)

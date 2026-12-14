@@ -299,6 +299,15 @@ namespace ONI_Together.ServerMode
                     return $"已广播全服公告: {parsed.Message}";
                 }
 
+                case DedicatedCommandKind.Snapshot:
+                {
+                    // Synchronized host/client dump + diff (diagnostic, read-only): see SyncSnapshotService.
+                    string result = ONI_Together.DebugTools.SyncSnapshot.SyncSnapshotService.HandleCommand(parsed.Args);
+                    if (!isConsole)
+                        DebugConsole.Log($"[DedicatedCmd] Executed actor={actorTag} cmd='/snapshot {DedicatedHealthFormatter.SanitizeInline(string.Join(" ", parsed.Args), 64, "")}'");
+                    return result;
+                }
+
                 case DedicatedCommandKind.Stop:
                 {
                     broadcastPublic = true;

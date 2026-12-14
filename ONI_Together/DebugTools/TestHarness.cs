@@ -418,6 +418,9 @@ namespace ONI_Together.DebugTools
 					return StoreAt(ParseCell(a[1]), a[2], float.Parse(a[3], System.Globalization.CultureInfo.InvariantCulture), a.Length > 4 ? int.Parse(a[4]) : 0);
 				case "entities":
 					return EntityDump.Write(Path.Combine(Dir, "entities_" + a[1] + ".json"));
+				case "snapshot":
+					// snapshot start [TAG] [rate=KB] [hold] | cancel | status | list | report TAG | diff TAG (SyncSnapshotService; files in DIR/snapshots/TAG)
+					return SyncSnapshot.SyncSnapshotService.HandleCommand(a.Skip(1).ToArray());
 				case "entdiff":
 					return EntityDump.Diff(a[1], a[2], Path.Combine(Dir, "entdiff_" + a[3] + ".txt"), a.Length > 4 ? int.Parse(a[4]) : 80);
 				case "dumpc":

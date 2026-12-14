@@ -34,6 +34,7 @@
     <Compile Include="../../Shared/Diagnostics/EntityRecord.cs" Link="Production/EntityRecord.cs" />
     <Compile Include="../../Shared/Diagnostics/EntityDiff.cs" Link="Production/EntityDiff.cs" />
     <Compile Include="../../Shared/Diagnostics/EntityOrigin.cs" Link="Production/EntityOrigin.cs" />
+    <Compile Include="../../Shared/Diagnostics/SyncSnapshot*.cs" LinkBase="Production/Diagnostics" />
     <Compile Include="../../Shared/Sync/CellGatedQueue.cs" Link="Production/CellGatedQueue.cs" />
     <Compile Include="../../Shared/Sync/EntityDigest.cs" Link="Production/EntityDigest.cs" />
     <Compile Include="../../Shared/Sync/EntityReconcileKey.cs" Link="Production/EntityReconcileKey.cs" />

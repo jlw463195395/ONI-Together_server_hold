@@ -42,6 +42,8 @@ var tests = new (string Name, System.Action Run)[]
 
 tests = tests.Concat(DeterministicHashTests.All).Concat(SharedUniverseTests.All).Concat(ClaimFlowTests.All).Concat(HomePickerTests.All).Concat(PlantBranchTests.All).Concat(StorageReconcileTests.All).Concat(ImmigrationTests.All).Concat(CommandTests.All).Concat(HostFlowTests.All).Concat(HighTickSyncTests.All).Concat(CellResyncTests.All).Concat(RocketTests.All).Concat(RocketFlightTests.All).Concat(PerPlayerTests.All).Concat(PodMailTests.All).Concat(QuickCheckpointTests.All).Concat(BehaviourLookupAndCritterOrderTests.All).Concat(Protocol22RegressionTests.All).Concat(Protocol23RegressionTests.All).Concat(Protocol24RegressionTests.All).Concat(Protocol25RegressionTests.All).Concat(Protocol26RegressionTests.All).Concat(Protocol27RegressionTests.All).Concat(Protocol28WorldTimelineTests.All).Concat(Protocol29NetcodeTests.All).Concat(DedicatedServerCoreTests.All).Concat(AuditFixRegressionTests.All).Concat(Wave1SyncTests.All).Concat(Protocol30Wave2Tests.All).Concat(Protocol30Wave3Tests.All).Concat(Protocol30Wave4Tests.All).Concat(DedicatedWebBridgeTests.All).Concat(DedicatedDiagnosticsTests.All).Concat(DesyncRulesTests.All).ToArray();
 
+tests = tests.Concat(SyncSnapshotTests.All).ToArray(); // own line: keeps merges with other branches' test lists clean
+
 var failures = 0;
 foreach (var test in tests)
 {

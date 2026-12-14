@@ -173,6 +173,46 @@ export function createApiRouter(deps: RouteDeps): Router {
     }
   });
 
+  // ---- Sync snapshots (synchronized host/client dump + diff, see docs/progress/2026-12-14-sync-snapshot.md) ----
+
+  router.get('/snapshots', async (_req: Request, res: Response) => {
+    try {
+      res.json(await deps.supervisor.bridge.snapshots());
+    } catch (err) {
+      sendError(res, err, 502);
+    }
+  });
+
+  router.post('/snapshots', express.json({ limit: '16kb' }), async (req: Request, res: Response) => {
+    try {
+      const tag = typeof req.body?.tag === 'string' ? req.body.tag.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40) : '';
+      const rate = Number(req.body?.rateKB);
+      const parts = ['/snapshot', 'start'];
+      if (tag) parts.push(tag);
+      if (Number.isFinite(rate) && rate > 0) parts.push(`rate=${Math.round(rate)}`);
+      if (req.body?.hold === true) parts.push('hold');
+      res.json(await deps.supervisor.executeCommand(parts.join(' ')));
+    } catch (err) {
+      sendError(res, err, 400);
+    }
+  });
+
+  router.post('/snapshots/cancel', async (_req: Request, res: Response) => {
+    try {
+      res.json(await deps.supervisor.executeCommand('/snapshot cancel'));
+    } catch (err) {
+      sendError(res, err, 400);
+    }
+  });
+
+  router.get('/snapshots/:tag/report', async (req: Request, res: Response) => {
+    try {
+      res.json(await deps.supervisor.bridge.snapshotReport(String(req.params.tag || '')));
+    } catch (err) {
+      sendError(res, err, 404);
+    }
+  });
+
   // ---- Game Catalog & Authentic World Preview ----
 
   router.get('/catalog', async (_req: Request, res: Response) => {

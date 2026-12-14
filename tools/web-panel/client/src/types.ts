@@ -431,3 +431,20 @@ export type WsServerMessage =
   | { type: 'logs'; saveId: string; payload: LogEntry[] }
   | { type: 'worldgen'; payload: WorldgenStatus }
   | { type: 'saves_changed'; reason: string };
+
+/** One sync snapshot tag (GET /api/snapshots). */
+export interface SnapshotSummary {
+  tag: string;
+  createdUtc: string;
+  phase: string;
+  result: string;
+  summary: string[];
+  clients: Array<{ id: string; name: string; ready: boolean; captured: boolean; uploaded: boolean; failed: string | null }>;
+  files: Array<{ name: string; bytes: number }>;
+}
+
+export interface SnapshotList {
+  root: string;
+  running: string;
+  snapshots: SnapshotSummary[];
+}

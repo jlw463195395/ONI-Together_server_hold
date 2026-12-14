@@ -369,6 +369,8 @@ namespace ONI_Together.ServerMode
                 case "/api/bridge/health":
                 case "/api/bridge/catalog":
                 case "/api/bridge/telemetry":
+                case "/api/bridge/snapshots":
+                case "/api/bridge/snapshots/report":
                     if (method != "GET") { statusCode = 405; error = "method_not_allowed"; return false; }
                     return true;
 
@@ -496,6 +498,11 @@ namespace ONI_Together.ServerMode
                     return HandleTelemetry();
                 case "/api/bridge/command":
                     return HandleCommand(req.Body, out statusCode);
+                case "/api/bridge/snapshots":
+                    // Sync snapshots (start one with POST /api/bridge/command {"command":"snapshot start TAG"}).
+                    return ONI_Together.DebugTools.SyncSnapshot.SyncSnapshotFiles.ListJson();
+                case "/api/bridge/snapshots/report":
+                    return ONI_Together.DebugTools.SyncSnapshot.SyncSnapshotFiles.ReportJson(QueryValue(req.Query, "tag"), out statusCode);
                 default:
                     statusCode = 404;
                     return SerializeError("not_found");
@@ -2432,6 +2439,18 @@ namespace ONI_Together.ServerMode
         // =========================================================================
         // Helpers: localization, coordinates, traits, biomes, geysers, mixing
         // =========================================================================
+
+        /// <summary>One value of a URL query ("?tag=x&amp;y=z"), URL-decoded; "" when absent.</summary>
+        private static string QueryValue(string query, string key)
+        {
+            foreach (var part in (query ?? string.Empty).TrimStart('?').Split('&'))
+            {
+                int eq = part.IndexOf('=');
+                if (eq > 0 && string.Equals(part.Substring(0, eq), key, StringComparison.OrdinalIgnoreCase))
+                    return Uri.UnescapeDataString(part.Substring(eq + 1).Replace('+', ' '));
+            }
+            return string.Empty;
+        }
 
         private static string SerializeError(string error)
         {
