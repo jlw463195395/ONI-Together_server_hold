@@ -197,7 +197,9 @@ namespace ONI_Together.Networking
 		//   reconcile digests), and the desync fixes change behaviour peers must agree on (pending removals only cancelled
 		//   by DeferredDrops, same-kind build links, host keeps its NetId in the BuildingConfigPacket cell fallback,
 		//   shared-NetId buildings re-keyed at load). Old and new builds must not mix.
-		public const int CurrentProtocolVersion = 31;
+		// 32 (2026-12-14): synchronized sync snapshot diagnostics (SyncSnapshotControlPacket / SyncSnapshotReplyPacket /
+		//   SyncSnapshotChunkPacket) — new packet types change the packet fingerprint.
+		public const int CurrentProtocolVersion = 32;
 
 		private static int? _packetFingerprint;
 		private static string _modVersion;
