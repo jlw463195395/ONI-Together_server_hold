@@ -79,6 +79,7 @@ namespace ONI_Together.Patches.GamePatches
             ONI_Together.Networking.Packets.World.BuildingMeterVisualSyncManager.ResetOnLevelLoad();
             ONI_Together.Networking.Packets.World.AttributeLevelsSyncManager.ResetOnLevelLoad();
             ONI_Together.Networking.Packets.World.FogRevealSyncManager.ResetOnLevelLoad();
+            ONI_Together.Patches.World.WorldGenPoiBuildingBroadcastPatch.ResetOnLevelLoad();
             ONI_Together.Rockets.StarmapSyncer.ResetOnLevelLoad();
 		}
     }

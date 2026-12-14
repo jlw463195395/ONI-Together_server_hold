@@ -9,11 +9,12 @@ using UnityEngine;
 namespace ONI_Together.Patches.World
 {
 	/// <summary>
-	/// Worldgen entities are spawned by the host only. On the client, TrySpawn is blocked so fog-of-war
-	/// reveals never duplicate host spawns. On the host, POI BuildingCompletes spawned during TrySpawn
-	/// are immediately broadcast as BuildCompletePacket (before Door/BuildingConfig OnSpawn hooks fire)
-	/// so clients construct the building in the same frame instead of dropping initial config packets
-	/// and waiting 3 s for EntityReconciler.
+	/// Worldgen entities are spawned by the host only. On the client, TrySpawn/Spawn are blocked so fog-of-war
+	/// reveals never duplicate host spawns. On the host, POI BuildingCompletes created during WorldGenSpawner
+	/// reveals/dig-outs are tracked from TemplateLoader.PlaceBuilding until BuildingComplete.OnSpawn (which Unity
+	/// defers to Start() after TrySpawn/Spawn returns) and immediately broadcast as BuildCompletePacket (before
+	/// Operational/Door/BuildingConfig OnSpawn hooks fire) so both live and hot-joining clients construct the
+	/// building in FIFO order instead of dropping initial packets or waiting for viewport-scoped EntityReconciler.
 	/// </summary>
 	[HarmonyPatch(typeof(WorldGenSpawner.Spawnable), nameof(WorldGenSpawner.Spawnable.TrySpawn))]
 	internal static class WorldGenSpawnable_TrySpawn_ClientPatch
@@ -41,15 +42,69 @@ namespace ONI_Together.Patches.World
 		}
 	}
 
-	[HarmonyPatch(typeof(BuildingComplete), "OnSpawn")]
-	internal static class WorldGenPoiBuildingBroadcastPatch
+	[HarmonyPatch(typeof(WorldGenSpawner.Spawnable), "Spawn")]
+	internal static class WorldGenSpawnable_Spawn_Patch
 	{
-		[HarmonyPriority(Priority.First)]
-		private static void Prefix(BuildingComplete __instance)
+		private static bool Prefix(out bool __state)
+		{
+			__state = false;
+			if (MultiplayerSession.IsClient)
+				return false;
+
+			if (MultiplayerSession.IsHostInSession && Game.Instance != null && Game.Instance.isSpawned && !GameServerHardSync.IsHardSyncInProgress)
+			{
+				WorldGenSpawnable_TrySpawn_ClientPatch.HostSpawnDepth++;
+				__state = true;
+			}
+			return true;
+		}
+
+		private static void Finalizer(bool __state)
+		{
+			if (__state && WorldGenSpawnable_TrySpawn_ClientPatch.HostSpawnDepth > 0)
+				WorldGenSpawnable_TrySpawn_ClientPatch.HostSpawnDepth--;
+		}
+	}
+
+	[HarmonyPatch(typeof(TemplateLoader), nameof(TemplateLoader.PlaceBuilding))]
+	internal static class WorldGenTemplateLoader_PlaceBuilding_Patch
+	{
+		private static void Postfix(GameObject __result)
 		{
 			if (WorldGenSpawnable_TrySpawn_ClientPatch.HostSpawnDepth <= 0)
 				return;
+			if (!MultiplayerSession.IsHostInSession || __result == null)
+				return;
+			if (!__result.TryGetComponent<BuildingComplete>(out var bc) || bc == null || bc.Def == null)
+				return;
+			if (bc.GetComponent<RocketModuleCluster>() != null)
+				return;
+
+			// BuildingComplete.OnSpawn normally runs deferred on Unity's Start() after Spawn() returns.
+			// Record its instance ID so WorldGenPoiBuildingBroadcastPatch still fires when OnSpawn runs.
+			if (!bc.isSpawned)
+				WorldGenPoiBuildingBroadcastPatch.MarkPendingPoiBuilding(__result.GetInstanceID());
+		}
+	}
+
+	[HarmonyPatch(typeof(BuildingComplete), "OnSpawn")]
+	internal static class WorldGenPoiBuildingBroadcastPatch
+	{
+		private static readonly HashSet<int> _pendingPoiBuildingIds = new HashSet<int>();
+
+		public static void ResetOnLevelLoad() => _pendingPoiBuildingIds.Clear();
+
+		internal static void MarkPendingPoiBuilding(int instanceId) => _pendingPoiBuildingIds.Add(instanceId);
+
+		[HarmonyPriority(Priority.First)]
+		private static void Prefix(BuildingComplete __instance)
+		{
 			if (!MultiplayerSession.IsHostInSession || __instance == null || __instance.Def == null)
+				return;
+			int instanceId = __instance.gameObject.GetInstanceID();
+			bool fromWorldGen = _pendingPoiBuildingIds.Remove(instanceId)
+				|| WorldGenSpawnable_TrySpawn_ClientPatch.HostSpawnDepth > 0;
+			if (!fromWorldGen)
 				return;
 			if (__instance.GetComponent<RocketModuleCluster>() != null)
 				return;
