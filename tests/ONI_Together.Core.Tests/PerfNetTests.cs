@@ -4,7 +4,7 @@ using Shared.Perf;
 /// <summary>perf/net: pure logic behind the bandwidth / jitter work (Shared/Perf).</summary>
 static partial class PerfNetTests
 {
-    public static (string Name, System.Action Run)[] All => M1.Concat(M2).ToArray();
+    public static (string Name, System.Action Run)[] All => M1.Concat(M2).Concat(M3).ToArray();
 
     static readonly System.Collections.Generic.List<(string Name, System.Action Run)> M1 = new()
     {
@@ -179,5 +179,70 @@ static partial class PerfNetTests
         Check.Equal(1, k.Current.Count);
         Check.Equal(true, k.Add(new byte[100 - BulkPacker.OuterOverhead - BulkPacker.ItemOverhead], out flushed));
         Check.Equal(1, flushed.Count);
+    }
+
+    static readonly System.Collections.Generic.List<(string Name, System.Action Run)> M3 = new()
+    {
+        ("perf m3: PlayAnim mode + clear-queue flag round-trips through the int on the wire", AnimModeRoundTrip),
+        ("perf m3: repeated loop Play is redundant, queue / once / other anims are not", AnimLoopDedupe),
+        ("perf m3: effective speed multiplies the transition multiplier, rewind threshold scales with game speed", AnimSpeedAndRewind),
+        ("perf m3: building override waits for the host's confirmation only while the local anim is young", AnimBuildingHysteresis),
+        ("perf m3: AnimSync sends on change, to new viewers, one confirmation, never periodically", AnimSyncDecisions),
+    };
+
+    static void AnimModeRoundTrip()
+    {
+        for (int mode = 0; mode <= 2; mode++)
+            foreach (bool clear in new[] { false, true })
+            {
+                int raw = AnimSendRules.EncodeMode(mode, clear);
+                // the int goes through a BinaryWriter / BinaryReader like PlayAnimPacket
+                var ms = new System.IO.MemoryStream();
+                new System.IO.BinaryWriter(ms).Write(raw);
+                ms.Position = 0;
+                int back = AnimSendRules.DecodeMode(new System.IO.BinaryReader(ms).ReadInt32(), out bool clearBack);
+                Check.Equal(mode, back);
+                Check.Equal(clear, clearBack);
+            }
+        Check.Equal(2, AnimSendRules.EncodeMode(2, false)); // unchanged when the flag is off (old packets)
+    }
+
+    static void AnimLoopDedupe()
+    {
+        const int Loop = 0, Once = 1;
+        Check.Equal(true, AnimSendRules.IsRedundantLoopPlay(true, 7, Loop, 100, true, 7, Loop, 100, false, Loop));
+        Check.Equal(false, AnimSendRules.IsRedundantLoopPlay(false, 7, Loop, 100, true, 7, Loop, 100, false, Loop));
+        Check.Equal(false, AnimSendRules.IsRedundantLoopPlay(true, 7, Loop, 100, true, 7, Loop, 100, true, Loop));   // queue
+        Check.Equal(false, AnimSendRules.IsRedundantLoopPlay(true, 7, Loop, 100, false, 7, Loop, 100, false, Loop));  // prev was a queue
+        Check.Equal(false, AnimSendRules.IsRedundantLoopPlay(true, 7, Once, 100, true, 7, Once, 100, false, Loop));   // once restarts
+        Check.Equal(false, AnimSendRules.IsRedundantLoopPlay(true, 7, Loop, 100, true, 8, Loop, 100, false, Loop));   // other anim
+        Check.Equal(false, AnimSendRules.IsRedundantLoopPlay(true, 7, Loop, 100, true, 7, Loop, 150, false, Loop));   // other speed
+    }
+
+    static void AnimSpeedAndRewind()
+    {
+        Check.Equal(1.5f, AnimSendRules.EffectiveSpeed(1f, 1.5f));
+        Check.Equal(2f, AnimSendRules.EffectiveSpeed(2f, 0f)); // unset multiplier
+        Check.Equal(150, AnimSendRules.SpeedKey(1.5f));
+        Check.Equal(0.6f, AnimSendRules.RewindThreshold(0.6f, 1f));
+        Check.Equal(0.6f, AnimSendRules.RewindThreshold(0.6f, 0f));   // paused
+        Check.True(System.Math.Abs(AnimSendRules.RewindThreshold(0.6f, 3f) - 1.8f) < 1e-5);
+        Check.True(System.Math.Abs(AnimSendRules.RewindThreshold(0.6f, 10f) - 2.4f) < 1e-5); // capped
+    }
+
+    static void AnimBuildingHysteresis()
+    {
+        Check.Equal(true, AnimSendRules.DeferBuildingOverride(0.1f, 0.5f, false));
+        Check.Equal(false, AnimSendRules.DeferBuildingOverride(0.1f, 0.5f, true));
+        Check.Equal(false, AnimSendRules.DeferBuildingOverride(0.8f, 0.5f, false));
+    }
+
+    static void AnimSyncDecisions()
+    {
+        Check.Equal(AnimSyncSendRules.Action.SendAll, AnimSyncSendRules.Decide(true, true, true, false));
+        Check.Equal(AnimSyncSendRules.Action.SendNewViewers, AnimSyncSendRules.Decide(false, true, true, false));
+        Check.Equal(AnimSyncSendRules.Action.Confirm, AnimSyncSendRules.Decide(false, false, true, false));
+        Check.Equal(AnimSyncSendRules.Action.None, AnimSyncSendRules.Decide(false, false, false, false)); // no periodic resend
+        Check.Equal(AnimSyncSendRules.Action.None, AnimSyncSendRules.Decide(true, true, true, true));     // PlayAnim-driven critter
     }
 }

@@ -102,6 +102,7 @@ namespace ONI_Together.Networking.OxySync.Components
         internal static void ForgetPlayerInterest(ulong playerId)
         {
             SubscriptionPlanners.Remove(playerId);
+            ONI_Together.Networking.Components.PlayAnimInterest.ForgetPlayer(playerId); // perf/net M3
             var inst = Instance;
             if (inst == null) return;
             if (inst._fullStateJobs.TryGetValue(playerId, out var jobs))
@@ -119,6 +120,7 @@ namespace ONI_Together.Networking.OxySync.Components
         internal static void ClearAllInterest()
         {
             SubscriptionPlanners.Clear();
+            ONI_Together.Networking.Components.PlayAnimInterest.ClearAll(); // perf/net M3
             var inst = Instance;
             if (inst == null) return;
             foreach (var jobs in inst._fullStateJobs.Values)
