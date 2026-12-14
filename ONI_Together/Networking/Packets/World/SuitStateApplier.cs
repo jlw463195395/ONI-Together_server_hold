@@ -126,9 +126,11 @@ namespace ONI_Together.Networking.Packets.World
 						LeaveStorage(go);
 					if (steps.Has(SuitFixSteps.Store) && holder != null && !holder.IsNullOrDestroyed())
 					{
+						if (holder.TryGetComponent<SuitLocker>(out var targetLocker))
+							EvictExistingLockerOutfit(targetLocker, holder, go);
 						holder.Store(go, hide_popups: true, block_events: false, do_disease_transfer: false);
-						if (holder.TryGetComponent<SuitLocker>(out var locker))
-							RefreshLockerSuitSymbol(locker);
+						if (targetLocker != null)
+							RefreshLockerSuitSymbol(targetLocker);
 					}
 					if (steps.Has(SuitFixSteps.Equip))
 						EquipOn(equippable, wearer);
@@ -155,7 +157,41 @@ namespace ONI_Together.Networking.Packets.World
 				return;
 			var worn = equipment.GetAssignable(Db.Get().AssignableSlots.Suit);
 			if (worn != null)
-				DetachForStorage(worn.gameObject);
+			{
+				var wornGo = worn.gameObject;
+				DetachForStorage(wornGo);
+				DestroyStaleSuitCopyIfNeeded(wornGo);
+			}
+		}
+
+		private static void EvictExistingLockerOutfit(SuitLocker locker, Storage holder, GameObject incoming)
+		{
+			var existing = locker != null ? locker.GetStoredOutfit() : null;
+			if (existing == null || existing.IsNullOrDestroyed() || ReferenceEquals(existing.gameObject, incoming))
+				return;
+			var oldGo = existing.gameObject;
+			holder.Drop(oldGo, do_disease_transfer: false);
+			DestroyStaleSuitCopyIfNeeded(oldGo);
+		}
+
+		/// <summary>
+		/// Removes an evicted/replaced client suit copy immediately when reconcilers will never clean it up
+		/// (NetId == 0, rocket interior excluded from EntityReconciler/StorageReconciler, or never heard from host).
+		/// </summary>
+		private static void DestroyStaleSuitCopyIfNeeded(GameObject suitGo)
+		{
+			if (suitGo == null || suitGo.IsNullOrDestroyed())
+				return;
+			var id = suitGo.GetExistingNetIdentity();
+			int oldNetId = id != null ? id.NetId : 0;
+			bool shouldDestroy = oldNetId == 0
+				|| !EntityReconciler.InReplicatedWorld(suitGo)
+				|| !SuitTankSyncManager.WasRecentlyHeard(oldNetId);
+			if (!shouldDestroy)
+				return;
+			if (id != null && oldNetId != 0)
+				NetworkIdentityRegistry.Unregister(oldNetId, id);
+			ONI_Together.Misc.Utils.DestroyReplicatedItem(suitGo);
 		}
 
 		/// <summary>Client: a suit about to be put into a storage comes off the duplicant first (the host's was unequipped).</summary>
@@ -198,7 +234,11 @@ namespace ONI_Together.Networking.Packets.World
 
 			var current = equippable.slot != null ? equipment.GetAssignable(equippable.slot) : null;
 			if (current != null && current != equippable)
+			{
+				var oldGo = current.gameObject;
 				current.Unassign(); // the suit this duplicant wears here but not on the host
+				DestroyStaleSuitCopyIfNeeded(oldGo);
+			}
 			if (equippable.assignee != null && equippable.assignee != identity)
 				equippable.Unassign();
 

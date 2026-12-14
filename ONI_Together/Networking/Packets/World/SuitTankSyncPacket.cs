@@ -277,9 +277,11 @@ namespace ONI_Together.Networking.Packets.World
 		// PHANTOM_SECONDS is not on the host's duplicant (a replay this client missed) and comes off.
 		private const float PHANTOM_SECONDS = 45f;
 		private const float PHANTOM_CHECK_SECONDS = 5f;
+		private const float HOST_SILENCE_PAUSE_SECONDS = 15f;
 		private readonly Dictionary<int, float> _lastHeard = new Dictionary<int, float>();
 		private float _phantomTimer;
 		private float _inGameSince = -1f;
+		private float _lastAnyHeardAt = -1f;
 		private int _phantomsRemoved;
 		private static int _hostErrors;
 
@@ -308,13 +310,44 @@ namespace ONI_Together.Networking.Packets.World
 			inst._lastHeard.Clear();
 			inst._phantomTimer = 0f;
 			inst._inGameSince = -1f;
+			inst._lastAnyHeardAt = -1f;
 		}
 
 		internal static void NoteHeard(int netId)
 		{
 			var inst = Instance;
 			if (inst != null && netId != 0)
-				inst._lastHeard[netId] = Time.unscaledTime;
+			{
+				float now = Time.unscaledTime;
+				inst._lastHeard[netId] = now;
+				inst._lastAnyHeardAt = now;
+			}
+		}
+
+		internal static bool WasRecentlyHeard(int netId, float maxAgeSeconds = PHANTOM_SECONDS)
+		{
+			var inst = Instance;
+			if (inst == null || netId == 0)
+				return false;
+			return inst._lastHeard.TryGetValue(netId, out float heard) && Time.unscaledTime - heard <= maxAgeSeconds;
+		}
+
+		private static bool IsTrackedSuitObject(GameObject go)
+		{
+			if (go == null || go.IsNullOrDestroyed())
+				return false;
+			return go.GetComponent<SuitTank>() != null
+				|| go.GetComponent<JetSuitTank>() != null
+				|| go.GetComponent<LeadSuitTank>() != null
+				|| go.GetComponent<Durability>() != null;
+		}
+
+		private static string SafeObjectName(GameObject go)
+		{
+			if (go == null || go.IsNullOrDestroyed())
+				return "<destroyed>";
+			try { return go.name; }
+			catch { return "<destroyed>"; }
 		}
 
 		private void CheckPhantomSuits(float now)
@@ -324,6 +357,9 @@ namespace ONI_Together.Networking.Packets.World
 				return;
 			_phantomTimer = 0f;
 			if (_inGameSince < 0f || now - _inGameSince < PHANTOM_SECONDS)
+				return;
+			// Do not strip suits during a long host freeze / network stall where no suit updates are arriving at all.
+			if (_lastAnyHeardAt > 0f && now - _lastAnyHeardAt > HOST_SILENCE_PAUSE_SECONDS)
 				return;
 
 			var suitSlot = Db.Get().AssignableSlots.Suit;
@@ -337,7 +373,7 @@ namespace ONI_Together.Networking.Packets.World
 				if (target == null || target.GetComponent<MinionIdentity>() == null)
 					continue;
 				var worn = equipment.GetAssignable(suitSlot) as Equippable;
-				if (worn == null || !worn.isEquipped)
+				if (worn == null || !worn.isEquipped || !IsTrackedSuitObject(worn.gameObject))
 					continue;
 				var identity = worn.gameObject.GetExistingNetIdentity();
 				if (identity != null && identity.NetId != 0 && _lastHeard.TryGetValue(identity.NetId, out float heard) && now - heard <= PHANTOM_SECONDS)
@@ -439,7 +475,7 @@ namespace ONI_Together.Networking.Packets.World
 			{
 				// Called from postfixes inside the game's own equip code: never let it throw there.
 				if (++_hostErrors <= 5 || _hostErrors % 500 == 0)
-					DebugConsole.LogWarning($"[SuitTankSyncManager] push of {go.name} failed (#{_hostErrors}): {ex.Message}");
+					DebugConsole.LogWarning($"[SuitTankSyncManager] push of {SafeObjectName(go)} failed (#{_hostErrors}): {ex.Message}");
 			}
 		}
 
@@ -496,6 +532,7 @@ namespace ONI_Together.Networking.Packets.World
 				if (!MultiplayerSession.InActiveSession || GameClient.State != ONI_Together.Networking.States.ClientState.InGame)
 				{
 					_inGameSince = -1f;
+					_lastAnyHeardAt = -1f;
 					return;
 				}
 				float now = Time.unscaledTime;
@@ -574,7 +611,7 @@ namespace ONI_Together.Networking.Packets.World
 				{
 					// An exception escaping Update shows ONI's crash screen; one bad suit must not stop the others.
 					if (++_hostErrors <= 5 || _hostErrors % 500 == 0)
-						DebugConsole.LogWarning($"[SuitTankSyncManager] sampling {entry.Go.name} failed (#{_hostErrors}): {ex.Message}");
+						DebugConsole.LogWarning($"[SuitTankSyncManager] sampling {SafeObjectName(entry.Go)} failed (#{_hostErrors}): {ex.Message}");
 				}
 			}
 
@@ -608,7 +645,7 @@ namespace ONI_Together.Networking.Packets.World
 				catch (Exception ex)
 				{
 					if (++_hostErrors <= 5 || _hostErrors % 500 == 0)
-						DebugConsole.LogWarning($"[SuitTankSyncManager] join snapshot of {entry.Go.name} failed (#{_hostErrors}): {ex.Message}");
+						DebugConsole.LogWarning($"[SuitTankSyncManager] join snapshot of {SafeObjectName(entry.Go)} failed (#{_hostErrors}): {ex.Message}");
 				}
 			}
 		}
@@ -736,29 +773,43 @@ namespace ONI_Together.Networking.Packets.World
 		// after a manual assignment, a checkpoint without a free locker, the side screen's unequip). No packet carries
 		// the equip itself, so the suit's state goes out now. OnEquip runs once the suit hangs under the duplicant's
 		// proxy; OnUnequip once it is off (Equipment.Unequip runs before it, with isEquipped still set).
-		private static void PushAfterEquipChange(Equippable equippable)
+		private static void PushAfterEquipChange(Equippable equippable, bool isUnequip)
 		{
-			if (!MultiplayerSession.IsHostInSession || equippable == null || equippable.IsNullOrDestroyed())
+			if (!MultiplayerSession.IsHostInSession || equippable == null || equippable.IsNullOrDestroyed() || equippable.destroyed)
 				return;
 			// A locker call pushes once it is done; a suit being destroyed is removed on clients by its cleanup packet.
 			if (SuitLockerEquipPacket.InHostCall > 0 || ONI_Together.Patches.World.SideScreen.Assignable_OnCleanUp_Patch.Active)
 				return;
-			if (equippable.GetComponent<SuitTank>() == null && equippable.GetComponent<Durability>() == null)
-				return;
-			try { SuitTankSyncManager.PushNow(equippable.gameObject); }
+			try
+			{
+				var go = equippable.gameObject;
+				if (go == null || go.IsNullOrDestroyed())
+					return;
+				if (go.GetComponent<SuitTank>() == null && go.GetComponent<Durability>() == null)
+					return;
+				SuitTankSyncManager.PushNow(go);
+				// Non-locker unequip (checkpoint with no free locker, side-panel unequip) bypasses Storage.MakeWorldActive,
+				// so announce the loose suit directly to sync authoritative drop coordinates and mark the chunk dirty.
+				if (isUnequip && !equippable.isEquipped && go.TryGetComponent<Pickupable>(out var pickupable) && pickupable != null && pickupable.storage == null)
+				{
+					var dur = go.GetComponent<Durability>();
+					if (dur == null || !dur.IsWornOut())
+						ONI_Together.Patches.World.ItemAnnouncements.Announce(pickupable);
+				}
+			}
 			catch (Exception ex) { DebugConsole.LogWarning($"[SuitTankSyncManager] push after equip change failed: {ex.Message}"); }
 		}
 
 		[HarmonyPatch(typeof(Equippable), nameof(Equippable.OnEquip))]
 		public static class Equippable_OnEquip_PushPatch
 		{
-			private static void Postfix(Equippable __instance) => PushAfterEquipChange(__instance);
+			private static void Postfix(Equippable __instance) => PushAfterEquipChange(__instance, isUnequip: false);
 		}
 
 		[HarmonyPatch(typeof(Equippable), nameof(Equippable.OnUnequip))]
 		public static class Equippable_OnUnequip_PushPatch
 		{
-			private static void Postfix(Equippable __instance) => PushAfterEquipChange(__instance);
+			private static void Postfix(Equippable __instance) => PushAfterEquipChange(__instance, isUnequip: true);
 		}
 
 		// SuitLocker.ChargeSuit / JetSuitLocker.FuelSuit / LeadSuitLocker.FillBattery mutate stored suit

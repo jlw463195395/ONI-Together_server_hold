@@ -71,9 +71,37 @@ namespace ONI_Together.DebugTools.SyncSnapshot
 
 		private static string Read(string path, int maxChars)
 		{
-			if (!File.Exists(path)) return null;
-			string text = File.ReadAllText(path, Encoding.UTF8);
-			return text.Length <= maxChars ? text : text.Substring(0, maxChars) + "\n... (truncated, full file: " + path + ")";
+			if (!File.Exists(path) || maxChars <= 0) return null;
+			try
+			{
+				using var sr = new StreamReader(path, Encoding.UTF8);
+				var buf = new char[Math.Min(maxChars + 1, 16384)];
+				var sb = new StringBuilder(Math.Min(maxChars, 16384));
+				int remaining = maxChars + 1;
+				while (remaining > 0)
+				{
+					int n = sr.Read(buf, 0, Math.Min(buf.Length, remaining));
+					if (n <= 0) break;
+					sb.Append(buf, 0, n);
+					remaining -= n;
+				}
+				if (sb.Length > maxChars)
+				{
+					sb.Length = maxChars;
+					sb.Append("\n... (truncated, full file: ").Append(path).Append(')');
+				}
+				return sb.ToString();
+			}
+			catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+			{
+				return null;
+			}
+		}
+
+		private static long SafeFileLength(string path)
+		{
+			try { return new FileInfo(path).Length; }
+			catch { return 0L; }
 		}
 
 		/// <summary>GET /api/bridge/snapshots: every tag (newest first) with its status, summary and files.</summary>
@@ -97,7 +125,7 @@ namespace ONI_Together.DebugTools.SyncSnapshot
 						createdUtc = Directory.GetCreationTimeUtc(dir).ToString("o"),
 						status,
 						summary = Read(Path.Combine(dir, SyncSnapshotFolder.SummaryFile), 64 * 1024),
-						files = Directory.GetFiles(dir).Select(f => new { name = Path.GetFileName(f), bytes = new FileInfo(f).Length }).ToList(),
+						files = Directory.GetFiles(dir).Select(f => new { name = Path.GetFileName(f), bytes = SafeFileLength(f) }).ToList(),
 					});
 				}
 			}

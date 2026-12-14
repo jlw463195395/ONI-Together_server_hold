@@ -80,18 +80,54 @@ namespace Shared.Diagnostics
 
         public static void WriteAtomic(string path, string text)
         {
-            string temp = path + ".tmp";
-            File.WriteAllText(temp, text, new UTF8Encoding(false));
-            if (File.Exists(path)) File.Delete(path);
-            File.Move(temp, path);
+            string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                File.WriteAllText(temp, text, new UTF8Encoding(false));
+                MoveReplace(temp, path);
+            }
+            catch
+            {
+                TryDelete(temp);
+                throw;
+            }
         }
 
         public static void WriteAtomic(string path, byte[] bytes)
         {
-            string temp = path + ".tmp";
-            File.WriteAllBytes(temp, bytes);
-            if (File.Exists(path)) File.Delete(path);
+            string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                File.WriteAllBytes(temp, bytes);
+                MoveReplace(temp, path);
+            }
+            catch
+            {
+                TryDelete(temp);
+                throw;
+            }
+        }
+
+        private static void MoveReplace(string temp, string path)
+        {
+            if (File.Exists(path))
+            {
+                try
+                {
+                    File.Replace(temp, path, null);
+                    return;
+                }
+                catch (Exception ex) when (ex is IOException || ex is PlatformNotSupportedException || ex is UnauthorizedAccessException)
+                {
+                    File.Delete(path);
+                }
+            }
             File.Move(temp, path);
+        }
+
+        private static void TryDelete(string path)
+        {
+            try { if (File.Exists(path)) File.Delete(path); } catch { }
         }
     }
 }

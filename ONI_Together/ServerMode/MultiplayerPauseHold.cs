@@ -84,14 +84,16 @@ namespace ONI_Together.ServerMode
 				Apply(screen, Hold.Set(PauseHoldReason.Empty, true, ResumeWhenAllReady), "server empty");
 		}
 
-		/// <summary>A reason starts now (save requested by a joining player, hard sync).</summary>
+		private const PauseHoldReason SnapshotLikeReasons = PauseHoldReason.SnapshotCapture | PauseHoldReason.SyncSnapshot;
+
+		/// <summary>A reason starts now (save requested by a joining player, hard sync, sync snapshot).</summary>
 		public static void Acquire(PauseHoldReason reason, string why)
 		{
 			if (!TryGetHostScreen(out var screen))
 				return;
 
-			bool acquiringSnapshotCapture = (reason & PauseHoldReason.SnapshotCapture) != PauseHoldReason.None
-				&& (Hold.Reasons & PauseHoldReason.SnapshotCapture) == PauseHoldReason.None;
+			bool acquiringSnapshotCapture = (reason & SnapshotLikeReasons) != PauseHoldReason.None
+				&& (Hold.Reasons & SnapshotLikeReasons) == PauseHoldReason.None;
 			if (acquiringSnapshotCapture)
 			{
 				_wasRunningBeforeSnapshotCapture = !screen.IsPaused
@@ -122,23 +124,24 @@ namespace ONI_Together.ServerMode
 				return;
 			}
 
-			if (reason == PauseHoldReason.SnapshotCapture && screen.IsPaused && !Hold.OwnsPause)
+			if ((reason & SnapshotLikeReasons) != PauseHoldReason.None && (reason & ~SnapshotLikeReasons) == PauseHoldReason.None && screen.IsPaused && !Hold.OwnsPause)
 			{
 				// Already paused (cold boot / player / OP pause): track hold without double-stacking pauseCount
-				// and never unpause on Release(SnapshotCapture).
+				// and never unpause on Release(SnapshotCapture/SyncSnapshot).
 				Hold.Acquire(reason);
 				_snapshotSkippedExtraPause = true;
-				DebugConsole.Log($"[PauseHold] {why}: SnapshotCapture held while already paused (pauses={PauseCount(screen)}, reasons={DescribeReasons()})");
+				DebugConsole.Log($"[PauseHold] {why}: {reason} held while already paused (pauses={PauseCount(screen)}, reasons={DescribeReasons()})");
 				return;
 			}
 
 			Apply(screen, Hold.Acquire(reason), why);
 		}
 
-		/// <summary>Releases a previously acquired pause hold reason (e.g. aborted reload or hard sync).</summary>
+		/// <summary>Releases a previously acquired pause hold reason (e.g. aborted reload, hard sync, or sync snapshot).</summary>
 		public static void Release(PauseHoldReason reason, string why = "release")
 		{
-			bool releasingSnapshotCapture = (reason & PauseHoldReason.SnapshotCapture) != PauseHoldReason.None;
+			bool releasingSnapshotCapture = (reason & SnapshotLikeReasons) != PauseHoldReason.None
+				&& ((Hold.Reasons & ~reason) & SnapshotLikeReasons) == PauseHoldReason.None;
 			bool wasRunningBeforeSnapshot = _wasRunningBeforeSnapshotCapture;
 			bool skippedExtraSnapshotPause = _snapshotSkippedExtraPause;
 			if (releasingSnapshotCapture)
@@ -172,14 +175,15 @@ namespace ONI_Together.ServerMode
 				return;
 			}
 
-			if (releasingSnapshotCapture && skippedExtraSnapshotPause && reason == PauseHoldReason.SnapshotCapture)
+			bool onlySnapshotLike = (reason & SnapshotLikeReasons) != PauseHoldReason.None && (reason & ~SnapshotLikeReasons) == PauseHoldReason.None;
+			if (releasingSnapshotCapture && skippedExtraSnapshotPause && onlySnapshotLike)
 			{
 				Hold.Release(reason, false);
-				DebugConsole.Log($"[PauseHold] {why}: SnapshotCapture released without resuming already-paused server (pauses={PauseCount(screen)}, reasons={DescribeReasons()})");
+				DebugConsole.Log($"[PauseHold] {why}: {reason} released without resuming already-paused server (pauses={PauseCount(screen)}, reasons={DescribeReasons()})");
 				return;
 			}
 
-			// P0-3 (b): Never force-unpause an already-paused, player-paused, empty dedicated, or cold-booted server on Release(SnapshotCapture).
+			// P0-3 (b): Never force-unpause an already-paused, player-paused, empty dedicated, or cold-booted server on Release(SnapshotCapture/SyncSnapshot).
 			bool resumeSnapshot = releasingSnapshotCapture
 				&& DedicatedTimelinePolicy.ShouldResumeAfterSnapshotCapture(
 					wasRunningBeforeSnapshot,
@@ -187,7 +191,7 @@ namespace ONI_Together.ServerMode
 					isManualGlobalPauseByOp: ONI_Together.SharedUniverse.WorldTimelineService.IsManualGlobalPauseByOp,
 					isEmptyDedicatedServer: MultiplayerSession.IsDedicatedServer && !HasRemotePlayers(),
 					isPlayerPaused: Hold.PlayerPaused);
-			bool resume = reason == PauseHoldReason.SnapshotCapture
+			bool resume = onlySnapshotLike
 				? resumeSnapshot
 				: (ResumeWhenAllReady || resumeSnapshot);
 			Apply(screen, Hold.Release(reason, resume), why);
@@ -206,16 +210,21 @@ namespace ONI_Together.ServerMode
 			{
 				if (!HasRemotePlayers() || ReadyManager.IsEveryoneReady())
 				{
-					Apply(screen, Hold.Release(PauseHoldReason.TransientOperational | PauseHoldReason.Starting | PauseHoldReason.Empty, false), "dedicated operational hold cleared");
-					if (_stackedTransientPauseOnDedicated)
+					// Never clear SyncSnapshot from OnAllClientsReady: SyncSnapshotService owns its own hold lifecycle.
+					PauseHoldReason clearable = (PauseHoldReason.TransientOperational | PauseHoldReason.Starting | PauseHoldReason.Empty) & ~PauseHoldReason.SyncSnapshot;
+					Apply(screen, Hold.Release(clearable, false), "dedicated operational hold cleared");
+					if (!HasTransientOperationalHold)
 					{
-						_stackedTransientPauseOnDedicated = false;
-						if (PauseCount(screen) > 1)
-							screen.Unpause(false);
+						if (_stackedTransientPauseOnDedicated)
+						{
+							_stackedTransientPauseOnDedicated = false;
+							if (PauseCount(screen) > 1)
+								screen.Unpause(false);
+						}
+						var state = ONI_Together.SharedUniverse.WorldTimelineState.Instance;
+						if (state != null)
+							ONI_Together.SharedUniverse.WorldTimelineService.SyncAutoGlobalPauseWhenAllWorldsFrozen(state.Model);
 					}
-					var state = ONI_Together.SharedUniverse.WorldTimelineState.Instance;
-					if (state != null)
-						ONI_Together.SharedUniverse.WorldTimelineService.SyncAutoGlobalPauseWhenAllWorldsFrozen(state.Model);
 				}
 				return;
 			}
@@ -224,7 +233,7 @@ namespace ONI_Together.ServerMode
 			if (HasRemotePlayers())
 			{
 				if (ReadyManager.IsEveryoneReady())
-					Apply(screen, Hold.Release(PauseHoldReason.All, resume), "all players ready");
+					Apply(screen, Hold.Release(PauseHoldReason.All & ~PauseHoldReason.SyncSnapshot, resume), "all players ready");
 				return;
 			}
 

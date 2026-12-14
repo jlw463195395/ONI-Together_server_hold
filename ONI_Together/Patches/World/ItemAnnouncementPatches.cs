@@ -51,6 +51,7 @@ namespace ONI_Together.Patches.World
 			}
 			identity.AnnouncedToClients = true;
 			identity.RemovalBroadcastSent = false;
+			go.GetComponent<ONI_Together.Networking.OxySync.Components.StatusItemsSyncer>()?.MarkAllDirty();
 			PacketSender.SendToAllClients(packet);
 			ONI_Together.Networking.Synchronization.EntityReconciler.MarkChanged(Grid.PosToCell(go));
 		}

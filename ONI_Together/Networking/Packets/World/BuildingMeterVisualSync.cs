@@ -225,12 +225,31 @@ namespace ONI_Together.Networking.Packets.World
 				meter.SetPositionPercent(synced);
 		}
 
+		private static bool TryGetLiveMilkGameObject(MilkProductionMonitor.Instance smi, out GameObject go)
+		{
+			go = null;
+			if (smi == null || smi.IsNullOrStopped() || !smi.IsRunning())
+				return false;
+			if (smi.master is UnityEngine.Object masterObj && masterObj == null)
+				return false;
+			try
+			{
+				go = smi.gameObject;
+			}
+			catch
+			{
+				go = null;
+				return false;
+			}
+			return go != null && !go.IsNullOrDestroyed();
+		}
+
 		public static void RegisterMilkCritter(MilkProductionMonitor.Instance smi)
 		{
 			if (MultiplayerSession.IsClient)
 				return;
 			var inst = Instance;
-			if (inst == null || smi == null || smi.gameObject == null || smi.gameObject.IsNullOrDestroyed())
+			if (inst == null || !TryGetLiveMilkGameObject(smi, out _))
 				return;
 			if (inst._trackedMilkSet.Add(smi))
 				inst._trackedMilkCritters.Add(smi);
@@ -407,7 +426,7 @@ namespace ONI_Together.Networking.Packets.World
 			for (int i = _trackedMilkCritters.Count - 1; i >= 0; i--)
 			{
 				var milkSmi = _trackedMilkCritters[i];
-				if (milkSmi == null || milkSmi.gameObject == null || milkSmi.gameObject.IsNullOrDestroyed() || !milkSmi.IsRunning())
+				if (!TryGetLiveMilkGameObject(milkSmi, out var go))
 				{
 					if (milkSmi != null)
 						_trackedMilkSet.Remove(milkSmi);
@@ -418,7 +437,7 @@ namespace ONI_Together.Networking.Packets.World
 				if (milkSmi.milkAmountInstance == null)
 					continue;
 
-				var nid = milkSmi.gameObject.GetExistingNetIdentity();
+				var nid = go.GetExistingNetIdentity();
 				if (nid == null || nid.NetId == 0)
 					continue;
 
@@ -468,11 +487,16 @@ namespace ONI_Together.Networking.Packets.World
 			for (int i = inst._trackedMilkCritters.Count - 1; i >= 0; i--)
 			{
 				var milkSmi = inst._trackedMilkCritters[i];
-				if (milkSmi == null || milkSmi.gameObject == null || milkSmi.gameObject.IsNullOrDestroyed() || !milkSmi.IsRunning())
+				if (!TryGetLiveMilkGameObject(milkSmi, out var go))
+				{
+					if (milkSmi != null)
+						inst._trackedMilkSet.Remove(milkSmi);
+					inst._trackedMilkCritters.RemoveAt(i);
 					continue;
+				}
 				if (milkSmi.milkAmountInstance == null)
 					continue;
-				var nid = milkSmi.gameObject.GetExistingNetIdentity();
+				var nid = go.GetExistingNetIdentity();
 				if (nid == null || nid.NetId == 0)
 					continue;
 

@@ -112,15 +112,28 @@ namespace ONI_Together.Patches.World.SideScreen
 
 		public static void Prefix(Assignable __instance, out State __state)
 		{
-			__state = new State { WasAssigned = __instance != null && __instance.assignee != null };
-			if (__instance is Equippable eq && eq.assignee != null)
+			__state = new State();
+			if (__instance == null || __instance.IsNullOrDestroyed())
+				return;
+			try
 			{
-				var owner = eq.assignee.GetSoleOwner();
-				if (owner != null)
+				var assignee = __instance.assignee;
+				if (assignee == null || assignee.IsNullOrDestroyed())
+					return;
+				__state.WasAssigned = true;
+				if (__instance is Equippable)
 				{
-					var proxy = owner.GetComponent<MinionAssignablesProxy>();
-					__state.Wearer = proxy != null ? proxy.GetTargetGameObject() : owner.gameObject;
+					var owner = assignee.GetSoleOwner();
+					if (owner != null && !owner.IsNullOrDestroyed())
+					{
+						var proxy = owner.GetComponent<MinionAssignablesProxy>();
+						__state.Wearer = proxy != null ? proxy.GetTargetGameObject() : owner.gameObject;
+					}
 				}
+			}
+			catch (System.Exception ex)
+			{
+				DebugConsole.LogWarning($"[Assignable_Unassign_Patch] Prefix failed: {ex.Message}");
 			}
 		}
 

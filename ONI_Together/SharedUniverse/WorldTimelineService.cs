@@ -437,6 +437,16 @@ namespace ONI_Together.SharedUniverse
 			return -1;
 		}
 
+		private static bool IsCarePackageSchedulerEntry(SchedulerEntry entry)
+		{
+			if (entry.details == null)
+				return false;
+			if (entry.details.callbackData is CarePackage || entry.details.callbackData is CarePackage.SMInstance)
+				return true;
+			var target = entry.details.callback?.Target;
+			return target is CarePackage || target is CarePackage.SMInstance;
+		}
+
 		public static void SuspendSchedulerEntry(int worldId, SchedulerEntry entry, double originalTime)
 		{
 			if (!_suspendedSchedulerByWorld.TryGetValue(worldId, out var list))
@@ -714,26 +724,31 @@ namespace ONI_Together.SharedUniverse
 				{
 					// 1. Durability (Atmo/Jet/Lead Suits, Masks): walk LiveMinionIdentities on targetWorlds (incl. docked interiors)
 					//    and check Durability.isEquipped — worn Equippables live at (0,0,0) under MinionAssignablesProxy!
-					foreach (int wid in targetWorlds)
+					//    Host is the single authority for Durability.TimeEquipped (pushed via SuitTankSyncPacket); skip on clients
+					//    to prevent transient double-shifting when a save-flush packet races with SuitTankSyncPacket.
+					if (!MultiplayerSession.IsClient)
 					{
-						var dupes = global::Components.LiveMinionIdentities.GetWorldItems(wid);
-						if (dupes == null)
-							continue;
-						for (int i = 0; i < dupes.Count; i++)
+						foreach (int wid in targetWorlds)
 						{
-							var mi = dupes[i];
-							if (mi == null)
+							var dupes = global::Components.LiveMinionIdentities.GetWorldItems(wid);
+							if (dupes == null)
 								continue;
-							var eq = mi.GetEquipment();
-							if (eq?.Slots == null)
-								continue;
-							for (int s = 0; s < eq.Slots.Count; s++)
+							for (int i = 0; i < dupes.Count; i++)
 							{
-								var assignable = eq.Slots[s]?.assignable;
-								if (assignable != null && assignable.TryGetComponent<Durability>(out var durable) && durable.isEquipped)
+								var mi = dupes[i];
+								if (mi == null)
+									continue;
+								var eq = mi.GetEquipment();
+								if (eq?.Slots == null)
+									continue;
+								for (int s = 0; s < eq.Slots.Count; s++)
 								{
-									durable.TimeEquipped += deltaCycles;
-									shiftedSuits++;
+									var assignable = eq.Slots[s]?.assignable;
+									if (assignable != null && assignable.TryGetComponent<Durability>(out var durable) && durable.isEquipped)
+									{
+										durable.TimeEquipped += deltaCycles;
+										shiftedSuits++;
+									}
 								}
 							}
 						}
@@ -925,7 +940,7 @@ namespace ONI_Together.SharedUniverse
 								{
 									resolveErrors++;
 								}
-								if (entryWid >= 0 && targetWorlds.Contains(entryWid))
+								if (entryWid >= 0 && targetWorlds.Contains(entryWid) && !IsCarePackageSchedulerEntry(entry))
 								{
 									key += schedDelta;
 									entry.time += schedDelta;

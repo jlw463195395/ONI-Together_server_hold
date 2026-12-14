@@ -1132,6 +1132,7 @@ export class ServerSupervisor {
 
       // Archive verbatim Player.log into saves/<saveId>/logs/player_<sessionId>.log
       const liveLogs = [
+        path.join(cfg.serverRunHome, 'AppData', 'LocalLow', 'Klei', 'Oxygen Not Included', 'Player.log'),
         path.join(cfg.serverRunHome, 'logs', 'Player.log'),
         path.join(cfg.serverRunHome, 'Player.log'),
       ];
@@ -1224,6 +1225,7 @@ export class ServerSupervisor {
   private tailPlayerLog(saveId: string, flushPartial = false): void {
     const cfg = this.getConfig();
     const candidates = [
+      path.join(cfg.serverRunHome, 'AppData', 'LocalLow', 'Klei', 'Oxygen Not Included', 'Player.log'),
       path.join(cfg.serverRunHome, 'logs', 'Player.log'),
       path.join(cfg.serverRunHome, 'Player.log'),
     ];

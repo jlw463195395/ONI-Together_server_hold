@@ -28,8 +28,8 @@ namespace ONI_Together.DebugTools.SyncSnapshot
 		private static HostSession _host;
 		private static ClientSession _client;
 		private static int _pumpGeneration;
-		private static int _lastPumpFrame = -1000;
-		internal static string LastResult = "";
+		private static bool _pumpActive;
+		internal static volatile string LastResult = "";
 
 		internal static void SafeCall(string what, System.Action action)
 		{
@@ -47,36 +47,45 @@ namespace ONI_Together.DebugTools.SyncSnapshot
 		/// <summary>"snapshot ..." from the dedicated console/chat/bridge (args without the command name) or the harness.</summary>
 		internal static string HandleCommand(string[] args)
 		{
-			string sub = args != null && args.Length > 0 ? args[0].ToLowerInvariant() : "status";
-			switch (sub)
+			try
 			{
-				case "start":
-				case "take":
+				string sub = args != null && args.Length > 0 ? args[0].ToLowerInvariant() : "status";
+				switch (sub)
 				{
-					string tag = "";
-					int rateKB = DefaultRateKB;
-					bool hold = false;
-					foreach (var arg in args.Skip(1))
+					case "start":
+					case "take":
 					{
-						if (arg.StartsWith("rate=", StringComparison.OrdinalIgnoreCase) && int.TryParse(arg.Substring(5), NumberStyles.Integer, CultureInfo.InvariantCulture, out int kb)) rateKB = kb;
-						else if (arg.Equals("hold", StringComparison.OrdinalIgnoreCase)) hold = true;
-						else if (tag.Length == 0) tag = arg;
+						string tag = "";
+						int rateKB = DefaultRateKB;
+						bool hold = false;
+						foreach (var arg in args.Skip(1))
+						{
+							if (arg.StartsWith("rate=", StringComparison.OrdinalIgnoreCase) && int.TryParse(arg.Substring(5), NumberStyles.Integer, CultureInfo.InvariantCulture, out int kb)) rateKB = kb;
+							else if (arg.StartsWith("tag=", StringComparison.OrdinalIgnoreCase)) tag = arg.Substring(4);
+							else if (arg.Equals("hold", StringComparison.OrdinalIgnoreCase)) hold = true;
+							else if (tag.Length == 0) tag = arg;
+						}
+						return Start(tag, rateKB, hold);
 					}
-					return Start(tag, rateKB, hold);
+					case "cancel":
+					case "stop":
+						return Cancel("cancelled by command");
+					case "status":
+						return Describe();
+					case "list":
+						return SyncSnapshotFiles.ListText();
+					case "report":
+						return args.Length > 1 ? SyncSnapshotFiles.ReportText(args[1], 4000) : "usage: snapshot report TAG";
+					case "diff":
+						return args.Length > 1 ? HostSession.Rediff(args[1]) : "usage: snapshot diff TAG";
+					default:
+						return "usage: snapshot start [TAG|tag=TAG] [rate=KB] [hold] | cancel | status | list | report TAG | diff TAG";
 				}
-				case "cancel":
-				case "stop":
-					return Cancel("cancelled by command");
-				case "status":
-					return Describe();
-				case "list":
-					return SyncSnapshotFiles.ListText();
-				case "report":
-					return args.Length > 1 ? SyncSnapshotFiles.ReportText(args[1], 4000) : "usage: snapshot report TAG";
-				case "diff":
-					return args.Length > 1 ? HostSession.Rediff(args[1]) : "usage: snapshot diff TAG";
-				default:
-					return "usage: snapshot start [TAG] [rate=KB] [hold] | cancel | status | list | report TAG | diff TAG";
+			}
+			catch (Exception ex)
+			{
+				DebugConsole.LogWarning($"[SyncSnapshot] HandleCommand failed: {ex.GetType().Name}: {ex.Message}");
+				return "snapshot error: " + ex.Message;
 			}
 		}
 
@@ -86,20 +95,74 @@ namespace ONI_Together.DebugTools.SyncSnapshot
 			if (!PacketHandler.HasReadyWorld()) return "snapshot: no world loaded";
 			if (_host != null) return "snapshot: one is already running (" + _host.Describe() + ")";
 			if (GameServerHardSync.IsHardSyncInProgress) return "snapshot: a hard sync is running";
-			if (ServerMode.JoinReplayManager.HasActiveSessions) return "snapshot: a player is joining; try again in a moment";
+			if (ServerMode.JoinReplayManager.HasActiveSessions || ONI_Together.Networking.Packets.World.SaveFileRequestPacket.IsSnapshotInProgress)
+				return "snapshot: a player is joining; try again in a moment";
 			string tag = SnapshotTag.Sanitize(rawTag);
 			if (tag.Length == 0) tag = "snap-" + System.DateTime.UtcNow.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
 			int rate = Mathf.Clamp(rateKB, MinRateKB, MaxRateKB) * 1024;
-			_host = HostSession.Create(tag, rate, hold);
-			EnsurePump();
-			return _host.Describe();
+			HostSession created = null;
+			try
+			{
+				created = HostSession.Create(tag, rate, hold);
+				_host = created;
+				EnsurePump();
+				return _host.Describe();
+			}
+			catch (Exception ex)
+			{
+				if (created != null)
+				{
+					created.ForceCancelNow("start failed: " + ex.Message);
+					if (ReferenceEquals(_host, created)) _host = null;
+				}
+				DebugConsole.LogWarning($"[SyncSnapshot] Start failed: {ex.GetType().Name}: {ex.Message}");
+				return "snapshot: failed to start (" + ex.Message + ")";
+			}
 		}
 
 		internal static string Cancel(string reason)
 		{
-			if (_host != null) { _host.Cancel(reason); return "snapshot " + _host.Tag + ": " + reason; }
+			if (_host != null)
+			{
+				string tag = _host.Tag;
+				_host.Cancel(reason);
+				if (!MultiplayerSession.InActiveSession || !TryEnsurePump())
+				{
+					_host.ForceCancelNow(reason);
+					LastResult = tag + ": " + _host.Result;
+					_host = null;
+				}
+				return "snapshot " + tag + ": " + reason;
+			}
 			if (_client != null) { _client.Abort(reason); _client = null; return "local snapshot upload aborted"; }
 			return "no snapshot running";
+		}
+
+		internal static void OnSessionEnded()
+		{
+			_pumpGeneration++;
+			_pumpActive = false;
+			if (_host != null)
+			{
+				var h = _host;
+				_host = null;
+				SafeCall("session-end host cancel", () => h.ForceCancelNow("the session ended"));
+				LastResult = h.Tag + ": " + h.Result;
+			}
+			if (_client != null)
+			{
+				var c = _client;
+				_client = null;
+				SafeCall("session-end client abort", () => c.Abort("the session ended"));
+			}
+		}
+
+		internal static void TickFromHostUpdate()
+		{
+			if (_host == null && _client == null)
+				return;
+			if (!_pumpActive)
+				SafeCall("host-update tick fallback", Tick);
 		}
 
 		// ---- packets ----
@@ -132,21 +195,52 @@ namespace ONI_Together.DebugTools.SyncSnapshot
 
 		// ---- frame pump (a coroutine; restarted if a scene change killed it) ----
 
+		private static bool TryEnsurePump()
+		{
+			try
+			{
+				EnsurePump();
+				return _pumpActive;
+			}
+			catch (Exception ex)
+			{
+				_pumpActive = false;
+				DebugConsole.LogWarning($"[SyncSnapshot] EnsurePump failed: {ex.GetType().Name}: {ex.Message}");
+				return false;
+			}
+		}
+
 		private static void EnsurePump()
 		{
-			if (Time.frameCount - _lastPumpFrame <= 5) return;
+			if (_pumpActive) return;
 			int generation = ++_pumpGeneration;
-			_lastPumpFrame = Time.frameCount;
-			CoroutineRunner.RunOne(Pump(generation));
+			_pumpActive = true;
+			try
+			{
+				CoroutineRunner.RunOne(Pump(generation));
+			}
+			catch
+			{
+				if (generation == _pumpGeneration) _pumpActive = false;
+				throw;
+			}
 		}
 
 		private static IEnumerator Pump(int generation)
 		{
-			while (generation == _pumpGeneration && (_host != null || _client != null))
+			try
 			{
-				_lastPumpFrame = Time.frameCount;
-				SafeCall("tick", Tick);
-				yield return null;
+				while (generation == _pumpGeneration && (_host != null || _client != null))
+				{
+					SafeCall("tick", Tick);
+					if (_host == null && _client == null)
+						break;
+					yield return null;
+				}
+			}
+			finally
+			{
+				if (generation == _pumpGeneration) _pumpActive = false;
 			}
 		}
 

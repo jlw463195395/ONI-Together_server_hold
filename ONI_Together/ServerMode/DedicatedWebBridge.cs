@@ -2447,7 +2447,10 @@ namespace ONI_Together.ServerMode
             {
                 int eq = part.IndexOf('=');
                 if (eq > 0 && string.Equals(part.Substring(0, eq), key, StringComparison.OrdinalIgnoreCase))
-                    return Uri.UnescapeDataString(part.Substring(eq + 1).Replace('+', ' '));
+                {
+                    try { return Uri.UnescapeDataString(part.Substring(eq + 1).Replace('+', ' ')); }
+                    catch (UriFormatException) { return string.Empty; }
+                }
             }
             return string.Empty;
         }

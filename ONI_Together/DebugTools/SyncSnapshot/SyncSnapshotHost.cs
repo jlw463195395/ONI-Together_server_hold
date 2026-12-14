@@ -69,7 +69,7 @@ namespace ONI_Together.DebugTools.SyncSnapshot
 				}
 				var screen = SpeedControlScreen.Instance;
 				s._wasPaused = screen != null && screen.IsPaused;
-				MultiplayerPauseHold.Acquire(PauseHoldReason.SnapshotCapture, "sync snapshot " + finalTag);
+				MultiplayerPauseHold.Acquire(PauseHoldReason.SyncSnapshot, "sync snapshot " + finalTag);
 				s._holdAcquired = true;
 				DebugConsole.Log($"[SyncSnapshot] '{finalTag}' started: {s.Model.Peers.Count} client(s), budget {rate / 1024} KB/s, hold={hold}, dir={dir}");
 				s.WriteStatus();
@@ -101,9 +101,26 @@ namespace ONI_Together.DebugTools.SyncSnapshot
 			{
 				if (!_holdAcquired) return;
 				_holdAcquired = false;
-				// A hot join that started meanwhile holds the same reason and releases it itself.
-				if ((MultiplayerPauseHold.Reasons & PauseHoldReason.SnapshotCapture) != 0 && !JoinReplayManager.HasActiveSessions)
-					MultiplayerPauseHold.Release(PauseHoldReason.SnapshotCapture, "sync snapshot " + Tag + " captured");
+				if ((MultiplayerPauseHold.Reasons & PauseHoldReason.SyncSnapshot) != 0)
+					MultiplayerPauseHold.Release(PauseHoldReason.SyncSnapshot, "sync snapshot " + Tag + " released");
+			}
+
+			public void ForceCancelNow(string reason)
+			{
+				Cancel(reason);
+				ReleasePause();
+				Finished = true;
+				Result = "cancelled: " + (_cancel ?? "cancelled");
+				if (MultiplayerSession.InActiveSession)
+				{
+					foreach (var p in Active)
+					{
+						try { Send(p, SyncSnapshotControlPacket.Cancel, note: _cancel); }
+						catch (Exception ex) { DebugConsole.LogWarning($"[SyncSnapshot] cancel notify failed for peer {p.Id}: {ex.Message}"); }
+					}
+				}
+				if (!Model.IsTerminal)
+					Enter(SnapshotPhase.Cancelled, Shared.Time.MonotonicClock.Seconds);
 			}
 
 			private void Enter(SnapshotPhase phase, double now)
@@ -118,13 +135,20 @@ namespace ONI_Together.DebugTools.SyncSnapshot
 				if (_cancel == null && now - Model.Started > MaxSessionSeconds) _cancel = "took longer than " + MaxSessionSeconds + " s";
 				if (_cancel != null)
 				{
-					if (MultiplayerSession.InActiveSession)
-						foreach (var p in Active) Send(p, SyncSnapshotControlPacket.Cancel, note: _cancel);
+					// Release pause & mark terminal BEFORE network notifications so a Send failure can never trap the server paused.
 					ReleasePause();
+					Finished = true;
 					Result = "cancelled: " + _cancel;
+					if (MultiplayerSession.InActiveSession)
+					{
+						foreach (var p in Active)
+						{
+							try { Send(p, SyncSnapshotControlPacket.Cancel, note: _cancel); }
+							catch (Exception ex) { DebugConsole.LogWarning($"[SyncSnapshot] cancel notify failed for peer {p.Id}: {ex.Message}"); }
+						}
+					}
 					DebugConsole.LogWarning($"[SyncSnapshot] '{Tag}' {Result}");
 					Enter(SnapshotPhase.Cancelled, now);
-					Finished = true;
 					return;
 				}
 				foreach (var p in Active)
@@ -254,19 +278,34 @@ namespace ONI_Together.DebugTools.SyncSnapshot
 
 			public void OnChunk(ulong peerId, SyncSnapshotChunkPacket p)
 			{
+				if (Model.Phase != SnapshotPhase.Capturing && Model.Phase != SnapshotPhase.Uploading) return;
 				if (p.Session != Model.Id || !Model.Peers.TryGetValue(peerId, out var peer) || peer.Failed != null || peer.Uploaded) return;
+				bool isNew = false;
 				try
 				{
 					peer.Upload ??= new SnapshotUploadAssembler(p.Total, p.TotalBytes);
-					if (!peer.Upload.Accept(p.Index, p.Total, p.TotalBytes, p.Data, out string error)) { peer.Failed = "bad upload: " + error; peer.Upload = null; return; }
+					if (!peer.Upload.Accept(p.Index, p.Total, p.TotalBytes, p.Data, out isNew, out string error)) { peer.Failed = "bad upload: " + error; peer.Upload = null; return; }
 				}
-				catch (ArgumentOutOfRangeException) { peer.Failed = "bad upload size"; return; }
-				_lastProgress = Shared.Time.MonotonicClock.Seconds;
+				catch (ArgumentOutOfRangeException) { peer.Failed = "bad upload size"; peer.Upload = null; return; }
+				if (isNew) _lastProgress = Shared.Time.MonotonicClock.Seconds;
 				if (!peer.Upload.IsComplete) return;
 				string name = SnapshotTag.Sanitize(peer.Name);
 				peer.File = (name.Length > 0 ? name : "client") + "-" + peer.Id.ToString(CultureInfo.InvariantCulture) + SyncSnapshotFolder.Extension;
-				var bytes = peer.Upload.Assemble();
-				peer.Upload = null;
+				byte[] bytes;
+				try
+				{
+					bytes = peer.Upload.Assemble();
+				}
+				catch (Exception ex) when (ex is InvalidDataException || ex is InvalidOperationException)
+				{
+					peer.Failed = "bad upload assembly: " + ex.Message;
+					peer.Upload = null;
+					return;
+				}
+				finally
+				{
+					peer.Upload = null;
+				}
 				try { SyncSnapshotFolder.WriteAtomic(Path.Combine(_dir, peer.File), bytes); }
 				catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException) { peer.Failed = "could not write " + peer.File + ": " + ex.Message; return; }
 				peer.Uploaded = true;

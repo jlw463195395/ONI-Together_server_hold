@@ -166,34 +166,35 @@ namespace ONI_Together.Networking.Packets.Core
 				// Send feature flags, shared-universe ownership, player defaults, commands, and rocket state
 				// BEFORE RefreshReadyState() broadcasts AllClientsReadyPacket to drop the client loading overlay,
 				// preventing a ~600ms window where UI tables treat other players' worlds as unowned.
-				ONI_Together.Networking.Synchronization.FeatureFlags.OnClientReady(SenderId);
-				ONI_Together.SharedUniverse.HomeClaimService.OnClientReady(SenderId);
-				ONI_Together.Commands.CommandHost.OnClientReady(SenderId);
-				ONI_Together.Rockets.RocketCraftStateSync.OnClientReady(SenderId);
-				ONI_Together.Networking.Packets.Bionics.BionicSyncManager.SendJoinSnapshot(SenderId);
-				ONI_Together.Networking.Packets.World.PrinterceptorSyncManager.SendJoinSnapshot(SenderId);
-				ONI_Together.Networking.Packets.World.ClusterHazardSyncManager.SendJoinSnapshot(SenderId);
-				ONI_Together.Networking.Packets.World.MutantPlantSyncManager.SendJoinSnapshot(SenderId);
-				ONI_Together.Networking.Packets.World.CritterScaleAndSicknessSyncManager.SendJoinSnapshot(SenderId);
-				ONI_Together.Networking.Packets.World.CosmeticsAndUserMenuSyncManager.SendJoinSnapshot(SenderId);
-				// Protocol 30: push operational states, active worker lasers, logic states, suit tanks,
+				// Isolate every manager snapshot so a single faulty component can never abort AllClientsReadyPacket.
+				SafeJoinStep("FeatureFlags", () => ONI_Together.Networking.Synchronization.FeatureFlags.OnClientReady(SenderId));
+				SafeJoinStep("HomeClaimService", () => ONI_Together.SharedUniverse.HomeClaimService.OnClientReady(SenderId));
+				SafeJoinStep("CommandHost", () => ONI_Together.Commands.CommandHost.OnClientReady(SenderId));
+				SafeJoinStep("RocketCraftStateSync", () => ONI_Together.Rockets.RocketCraftStateSync.OnClientReady(SenderId));
+				SafeJoinStep("BionicSyncManager", () => ONI_Together.Networking.Packets.Bionics.BionicSyncManager.SendJoinSnapshot(SenderId));
+				SafeJoinStep("PrinterceptorSyncManager", () => ONI_Together.Networking.Packets.World.PrinterceptorSyncManager.SendJoinSnapshot(SenderId));
+				SafeJoinStep("ClusterHazardSyncManager", () => ONI_Together.Networking.Packets.World.ClusterHazardSyncManager.SendJoinSnapshot(SenderId));
+				SafeJoinStep("MutantPlantSyncManager", () => ONI_Together.Networking.Packets.World.MutantPlantSyncManager.SendJoinSnapshot(SenderId));
+				SafeJoinStep("CritterScaleAndSicknessSyncManager", () => ONI_Together.Networking.Packets.World.CritterScaleAndSicknessSyncManager.SendJoinSnapshot(SenderId));
+				SafeJoinStep("CosmeticsAndUserMenuSyncManager", () => ONI_Together.Networking.Packets.World.CosmeticsAndUserMenuSyncManager.SendJoinSnapshot(SenderId));
+				// Protocol 30+: push operational states, active worker lasers, logic states, suit tanks,
 				// building visuals, and duplicant attribute levels before dropping the ready overlay
 				// so late join & Hard Sync converge on the very first frame.
-				ONI_Together.Networking.Packets.World.Buildings.RequestOperationalStatePacket.SendAllToPlayer(SenderId);
-				ONI_Together.Patches.DuplicantActions.StandardWorker_Patches.SendActiveWorkersSnapshotToPlayer(SenderId);
-				ONI_Together.Networking.Components.LogicStateSyncer.Instance?.SendAllStatesToPlayer(SenderId);
-				ONI_Together.Networking.Packets.World.SuitTankSyncManager.SendJoinSnapshot(SenderId);
-				ONI_Together.Networking.Packets.World.BuildingMeterVisualSyncManager.SendJoinSnapshot(SenderId);
-				ONI_Together.Networking.Packets.World.AttributeLevelsSyncManager.SendJoinSnapshot(SenderId);
-				ONI_Together.Networking.OxySync.Components.PlantSyncer.SendWiltingJoinSnapshot(SenderId);
+				SafeJoinStep("RequestOperationalStatePacket", () => ONI_Together.Networking.Packets.World.Buildings.RequestOperationalStatePacket.SendAllToPlayer(SenderId));
+				SafeJoinStep("StandardWorker_Patches", () => ONI_Together.Patches.DuplicantActions.StandardWorker_Patches.SendActiveWorkersSnapshotToPlayer(SenderId));
+				SafeJoinStep("LogicStateSyncer", () => ONI_Together.Networking.Components.LogicStateSyncer.Instance?.SendAllStatesToPlayer(SenderId));
+				SafeJoinStep("SuitTankSyncManager", () => ONI_Together.Networking.Packets.World.SuitTankSyncManager.SendJoinSnapshot(SenderId));
+				SafeJoinStep("BuildingMeterVisualSyncManager", () => ONI_Together.Networking.Packets.World.BuildingMeterVisualSyncManager.SendJoinSnapshot(SenderId));
+				SafeJoinStep("AttributeLevelsSyncManager", () => ONI_Together.Networking.Packets.World.AttributeLevelsSyncManager.SendJoinSnapshot(SenderId));
+				SafeJoinStep("PlantSyncer", () => ONI_Together.Networking.OxySync.Components.PlantSyncer.SendWiltingJoinSnapshot(SenderId));
 
 				// P1-8: Immediately arm cell & conduit sync when a player reaches Ready so the first
 				// joining player never experiences a 5-second initial sync blackout.
-				ONI_Together.Networking.Components.WorldStateSyncer.NotifyPlayerReady(SenderId);
-				ONI_Together.Networking.Components.ConduitFlowSyncer.ForceRefreshForPlayer(SenderId);
+				SafeJoinStep("WorldStateSyncer", () => ONI_Together.Networking.Components.WorldStateSyncer.NotifyPlayerReady(SenderId));
+				SafeJoinStep("ConduitFlowSyncer", () => ONI_Together.Networking.Components.ConduitFlowSyncer.ForceRefreshForPlayer(SenderId));
 
 				// Re-evaluate dedicated idle/unpause policy now that ReadyRemotePlayerCount increased.
-				ONI_Together.SharedUniverse.WorldTimelineService.PollDedicatedIdleCheck();
+				SafeJoinStep("WorldTimelineService", () => ONI_Together.SharedUniverse.WorldTimelineService.PollDedicatedIdleCheck());
 
 				if (hotJoinReplayed)
 				{
@@ -221,6 +222,18 @@ namespace ONI_Together.Networking.Packets.Core
 				ReadyManager.RefreshScreen();
 			}
 			ReadyManager.RefreshReadyState(excludeAllReadyPlayerId: hotJoinReplayed ? SenderId : 0);
+		}
+
+		private void SafeJoinStep(string step, System.Action action)
+		{
+			try
+			{
+				action();
+			}
+			catch (System.Exception ex)
+			{
+				DebugConsole.LogWarning($"[ClientReadyStatusPacket] Join step '{step}' failed for sender={SenderId}: {ex.GetType().Name}: {ex.Message}");
+			}
 		}
 	}
 }

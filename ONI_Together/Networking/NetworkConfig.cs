@@ -149,6 +149,7 @@ namespace ONI_Together.Networking
         /// </summary>
         public static void Stop()
         {
+            ONI_Together.DebugTools.SyncSnapshot.SyncSnapshotService.OnSessionEnded();
             ONI_Together.ServerMode.MultiplayerPauseHold.OnSessionEnded();
             ONI_Together.ServerMode.QuickCheckpointService.OnSessionEnded();
             ONI_Together.ServerMode.QuickCheckpointScreen.OnSessionEnded();

@@ -191,7 +191,15 @@ export class EngineBridgeClient {
         signal: controller.signal,
       });
 
+      const contentLength = Number(res.headers.get('content-length') || '0');
+      if (Number.isFinite(contentLength) && contentLength > 8 * 1024 * 1024) {
+        throw new Error(`Bridge response too large (${contentLength} bytes)`);
+      }
+
       const text = await res.text();
+      if (text.length > 8 * 1024 * 1024) {
+        throw new Error(`Bridge response exceeded 8 MB cap (${text.length} chars)`);
+      }
       let parsed: unknown = {};
       if (text.trim()) {
         try {
@@ -221,7 +229,7 @@ export class EngineBridgeClient {
     return {
       ok: bool(raw, true, 'ok', 'Ok', 'healthy', 'Healthy'),
       state: str(raw, 'unknown', 'state', 'State', 'scene', 'Scene'),
-      protocolVersion: num(raw, 30, 'protocolVersion', 'ProtocolVersion'),
+      protocolVersion: num(raw, 32, 'protocolVersion', 'ProtocolVersion'),
       gameVersion: str(raw, '', 'gameVersion', 'GameVersion', 'gameBuild', 'GameBuild') || undefined,
       activeSavePath: str(raw, '', 'activeSavePath', 'ActiveSavePath', 'savePath', 'SavePath') || undefined,
       colonyName: str(raw, '', 'colonyName', 'ColonyName', 'colony', 'Colony') || undefined,
@@ -373,7 +381,7 @@ export class EngineBridgeClient {
       source: 'engine_live',
       fetchedAt: str(raw, new Date().toISOString(), 'generatedAtUtc', 'fetchedAt'),
       gameVersion: str(raw, '', 'gameVersion', 'GameVersion', 'gameBuild', 'GameBuild') || undefined,
-      protocolVersion: num(raw, 30, 'protocolVersion', 'ProtocolVersion'),
+      protocolVersion: num(raw, 32, 'protocolVersion', 'ProtocolVersion'),
       dlcs: resolvedDlcs,
       clusters,
       storyTraits,

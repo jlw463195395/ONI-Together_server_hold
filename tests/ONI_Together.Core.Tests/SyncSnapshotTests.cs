@@ -26,6 +26,7 @@ static class SyncSnapshotTests
         ("snapshot tag sanitizing", TagSanitize),
         ("snapshot console command parses start, cancel, status and report", ParseSnapshotCommand),
         ("snapshot folder report covers every client dump", FolderReport),
+        ("snapshot pause hold stays isolated from hot-join SnapshotCapture", PauseHoldIsolation),
     };
 
     private static SyncSnapshotDump Sample(string name)
@@ -214,8 +215,14 @@ static class SyncSnapshotTests
         int chunks = SnapshotChunking.ChunkCount(data.Length);
         Check.Equal(3, chunks);
         var a = new SnapshotUploadAssembler(chunks, data.Length);
-        foreach (int i in new[] { 2, 0, 0, 1 })
-            Check.True(a.Accept(i, chunks, data.Length, SnapshotChunking.Slice(data, i), out _));
+        Check.True(a.Accept(2, chunks, data.Length, SnapshotChunking.Slice(data, 2), out bool n2, out _));
+        Check.True(n2);
+        Check.True(a.Accept(0, chunks, data.Length, SnapshotChunking.Slice(data, 0), out bool n0, out _));
+        Check.True(n0);
+        Check.True(a.Accept(0, chunks, data.Length, SnapshotChunking.Slice(data, 0), out bool dup0, out _));
+        Check.False(dup0);
+        Check.True(a.Accept(1, chunks, data.Length, SnapshotChunking.Slice(data, 1), out bool n1, out _));
+        Check.True(n1);
         Check.True(a.IsComplete);
         Check.Sequence(data, a.Assemble());
     }
@@ -229,6 +236,7 @@ static class SyncSnapshotTests
         Check.False(a.Accept(0, 2, 100, new byte[200], out _));
         Check.Throws<InvalidOperationException>(() => a.Assemble());
         Check.Throws<ArgumentOutOfRangeException>(() => new SnapshotUploadAssembler(1, SnapshotUploadAssembler.MaxBytes + 1));
+        Check.Throws<ArgumentOutOfRangeException>(() => new SnapshotUploadAssembler(10, 5));
     }
 
     private static void PacerBudget()
@@ -281,6 +289,11 @@ static class SyncSnapshotTests
     {
         Check.Equal("live-1_a", SnapshotTag.Sanitize(" live-1 a "));
         Check.Equal("", SnapshotTag.Sanitize("../../"));
+        Check.Equal("", SnapshotTag.Sanitize("CON"));
+        Check.Equal("", SnapshotTag.Sanitize("..nul.."));
+        Check.Equal("", SnapshotTag.Sanitize("com1"));
+        Check.Equal("", SnapshotTag.Sanitize("LPT9"));
+        Check.Equal("CON_txt", SnapshotTag.Sanitize("CON.txt"));
         Check.Equal(40, SnapshotTag.Sanitize(new string('a', 60)).Length);
     }
 
@@ -316,5 +329,22 @@ static class SyncSnapshotTests
             Check.True(File.Exists(Path.Combine(dir, SyncSnapshotFolder.SummaryFile)));
         }
         finally { Directory.Delete(dir, true); }
+    }
+
+    private static void PauseHoldIsolation()
+    {
+        Check.True(DedicatedTimelinePolicy.HasTransientOperationalHold(PauseHoldReason.SyncSnapshot));
+        var hold = new PauseHold();
+        Check.Equal(PauseHoldAction.Pause, hold.Acquire(PauseHoldReason.SyncSnapshot));
+        Check.Equal(PauseHoldAction.None, hold.Acquire(PauseHoldReason.SnapshotCapture));
+        // Concurrent hot-join finishing its SnapshotCapture must not release SyncSnapshot.
+        Check.Equal(PauseHoldAction.None, hold.Release(PauseHoldReason.SnapshotCapture, true));
+        Check.True((hold.Reasons & PauseHoldReason.SyncSnapshot) != 0);
+        // Clearing non-SyncSnapshot operational holds (as OnAllClientsReady does) must leave SyncSnapshot intact.
+        Check.Equal(PauseHoldAction.None, hold.Release(PauseHoldReason.All & ~PauseHoldReason.SyncSnapshot, true));
+        Check.True((hold.Reasons & PauseHoldReason.SyncSnapshot) != 0);
+        // Releasing SyncSnapshot resumes cleanly.
+        Check.Equal(PauseHoldAction.Resume, hold.Release(PauseHoldReason.SyncSnapshot, true));
+        Check.Equal(PauseHoldReason.None, hold.Reasons);
     }
 }

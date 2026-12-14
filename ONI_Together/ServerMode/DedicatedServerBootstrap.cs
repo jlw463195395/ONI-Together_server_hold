@@ -320,6 +320,7 @@ namespace ONI_Together.ServerMode
 
             DedicatedWebBridge.DrainPendingRequests();
             DedicatedCommandHandler.PollControlChannel();
+            ONI_Together.DebugTools.SyncSnapshot.SyncSnapshotService.TickFromHostUpdate();
 
             if (IsShuttingDown)
                 return;

@@ -110,10 +110,36 @@ namespace ONI_Together.Networking
 			}
 		}
 
+		public static void RemoveFromShadow(int netId, NetworkIdentity entity)
+		{
+			if (netId != 0 && entity != null)
+				shadowed.Remove(netId, entity);
+		}
+
+		/// <summary>
+		/// Places <paramref name="entity"/> into <paramref name="netId"/>'s primary slot, demoting any live occupant
+		/// back into the shadow table without calling ClearNetId (used during load-time re-keying of 3-way collisions).
+		/// </summary>
+		public static void ClaimSlot(NetworkIdentity entity, int netId)
+		{
+			if (entity == null || netId == 0)
+				return;
+			shadowed.Remove(netId, entity);
+			if (identities.TryGetValue(netId, out var existing)
+				&& !ReferenceEquals(existing, entity)
+				&& !existing.IsNullOrDestroyed()
+				&& !existing.gameObject.IsNullOrDestroyed())
+			{
+				shadowed.Add(netId, existing);
+			}
+			identities[netId] = entity;
+		}
+
 		public static void RegisterOverride(NetworkIdentity entity, int netId)
 		{
 			using var _ = Profiler.Scope();
 
+			shadowed.Remove(netId, entity);
 			if (identities.TryGetValue(netId, out var existing))
 			{
 				if (!ReferenceEquals(existing, entity))
@@ -121,6 +147,7 @@ namespace ONI_Together.Networking
 					DebugConsole.LogWarning($"[NetEntityRegistry] Overwriting existing entity for NetId {netId}");
 					if (existing != null && existing.NetId == netId)
 						existing.ClearNetId();
+					shadowed.Remove(netId, existing);
 					identities[netId] = entity;
 				}
 			}

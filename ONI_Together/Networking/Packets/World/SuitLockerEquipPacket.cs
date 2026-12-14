@@ -45,6 +45,11 @@ namespace ONI_Together.Networking.Packets.World
 
 		public static void EndHostCall()
 		{
+			if (InHostCall <= 0)
+			{
+				InHostCall = 0;
+				return;
+			}
 			if (--InHostCall == 0)
 				AssignmentPacket.IsApplying = _assignmentWasApplying;
 		}

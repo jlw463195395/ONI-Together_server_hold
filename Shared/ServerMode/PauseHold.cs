@@ -23,10 +23,13 @@ namespace Shared.ServerMode
         /// <summary>Dedicated hot-join: brief main-thread serialization barrier while taking a snapshot or replaying delta.</summary>
         SnapshotCapture = 1 << 4,
 
-        /// <summary>Transient operational locks owned by MultiplayerPauseHold even when Per-World Pause owns idle pause.</summary>
-        TransientOperational = Joining | HardSync | SnapshotCapture,
+        /// <summary>Diagnostic synchronized sync snapshot (<c>/snapshot</c>): independent from hot-join SnapshotCapture so concurrent joins or unrelated client disconnects cannot prematurely resume it.</summary>
+        SyncSnapshot = 1 << 5,
 
-        All = Starting | Joining | HardSync | Empty | SnapshotCapture,
+        /// <summary>Transient operational locks owned by MultiplayerPauseHold even when Per-World Pause owns idle pause.</summary>
+        TransientOperational = Joining | HardSync | SnapshotCapture | SyncSnapshot,
+
+        All = Starting | Joining | HardSync | Empty | SnapshotCapture | SyncSnapshot,
     }
 
     /// <summary>What the caller has to do to the game's pause counter.</summary>

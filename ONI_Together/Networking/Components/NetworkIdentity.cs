@@ -122,29 +122,34 @@ namespace ONI_Together.Networking.Components
 			}
 			else
 			{
-				// A save can carry two buildings with one NetId (a host that took a client's NetId in the
-				// BuildingConfigPacket cell fallback: LiquidConduit + GasConduit in one cell). The one whose own
-				// deterministic NetId is free takes it back; host and client load the same save, so both agree.
-				// A replaced-in-place building has the same NetId as its predecessor by right and waits as a shadow.
-				if (NetworkIdentityRegistry.TryGetOtherLiveHolder(NetId, this, out var holder) && GetComponent<Building>() != null)
+				// Only during save load (serialized oldNetId != 0 before Game.isSpawned): repair legacy saves where
+				// two buildings share one NetId (e.g. LiquidConduit + GasConduit in one cell). Never silently re-key
+				// another building live mid-session, which would desync from the remote side.
+				bool isLoadPhase = oldNetId != 0 && (Game.Instance == null || !Game.Instance.isSpawned);
+				bool claimedSlotDirectly = false;
+				if (isLoadPhase && NetworkIdentityRegistry.TryGetOtherLiveHolder(NetId, this, out var holder) && GetComponent<Building>() != null)
 				{
 					int ownId = NetIdHelper.GetDeterministicBuildingId(gameObject);
 					if (ownId == NetId)
 					{
 						int holderOwn = holder.GetComponent<Building>() != null ? NetIdHelper.GetDeterministicBuildingId(holder.gameObject) : 0;
-						if (holderOwn != 0 && holderOwn != NetId && !NetworkIdentityRegistry.Exists(holderOwn))
+						if (holderOwn != 0 && holderOwn != NetId && !NetworkIdentityRegistry.TryGetOtherLiveHolder(holderOwn, holder, out _))
 						{
 							DebugConsole.Log($"[NetworkIdentity] {holder.gameObject.name} held NetId {NetId} of {gameObject.name}; moving it to its own {holderOwn}");
 							holder.OverrideNetId(holderOwn);
+							// Claim the slot directly so a 3rd shadowed object promoted during Unregister cannot steal it from its rightful owner.
+							NetworkIdentityRegistry.ClaimSlot(this, NetId);
+							claimedSlotDirectly = true;
 						}
 					}
-					else if (ownId != 0 && !NetworkIdentityRegistry.Exists(ownId))
+					else if (ownId != 0 && !NetworkIdentityRegistry.TryGetOtherLiveHolder(ownId, this, out _))
 					{
 						DebugConsole.Log($"[NetworkIdentity] {gameObject.name} shared NetId {NetId} with another live object; using its own {ownId}");
 						NetId = ownId;
 					}
 				}
-				NetworkIdentityRegistry.RegisterExisting(this, NetId);
+				if (!claimedSlotDirectly)
+					NetworkIdentityRegistry.RegisterExisting(this, NetId);
 				// DebugConsole.Log($"[NetworkIdentity] Registered Existing NetId {NetId} for {gameObject.name}");
 			}
 			IsRegistered = true;
@@ -158,6 +163,8 @@ namespace ONI_Together.Networking.Components
 		public void ClearNetId()
 		{
 			int oldNetId = NetId;
+			if (oldNetId != 0)
+				NetworkIdentityRegistry.RemoveFromShadow(oldNetId, this);
 			NetId = 0;
 			IsRegistered = false;
 			if (oldNetId != 0)

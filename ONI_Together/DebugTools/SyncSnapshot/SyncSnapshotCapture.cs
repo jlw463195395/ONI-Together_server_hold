@@ -123,8 +123,10 @@ namespace ONI_Together.DebugTools.SyncSnapshot
 			foreach (var identity in UnityEngine.Object.FindObjectsByType<NetworkIdentity>(FindObjectsInactive.Include, FindObjectsSortMode.None))
 			{
 				if (identity == null || (identity.NetId == 0 && !identity.isSpawned)) continue;
+				string objName = "NetId#" + identity.NetId.ToString(Inv);
 				try
 				{
+					objName = identity.name;
 					var record = EntityDump.Describe(identity, registry);
 					if (record == null) continue;
 					SyncSnapshotFormat.Entity(_sb, record);
@@ -135,7 +137,7 @@ namespace ONI_Together.DebugTools.SyncSnapshot
 					SyncSnapshotFormat.State(_sb, state);
 					States++;
 				}
-				catch (Exception ex) { Fail("object " + identity.name, ex); }
+				catch (Exception ex) { Fail("object " + objName, ex); }
 			}
 		}
 

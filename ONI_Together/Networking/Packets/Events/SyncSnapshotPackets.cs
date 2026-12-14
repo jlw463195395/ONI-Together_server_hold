@@ -38,15 +38,22 @@ namespace ONI_Together.Networking.Packets.Events
 
 		public void Deserialize(BinaryReader reader)
 		{
-			Session = reader.ReadInt32();
-			Tag = reader.ReadString();
-			Op = reader.ReadByte();
-			RateBytesPerSecond = reader.ReadInt32();
-			int n = reader.ReadInt32();
-			if (n < 0 || n > MaxChunks) { Invalid = true; return; } // never throw out of the receive path
-			DetailChunks = new int[n];
-			for (int i = 0; i < n; i++) DetailChunks[i] = reader.ReadInt32();
-			Note = reader.ReadString();
+			try
+			{
+				Session = reader.ReadInt32();
+				Tag = reader.ReadString();
+				Op = reader.ReadByte();
+				RateBytesPerSecond = reader.ReadInt32();
+				int n = reader.ReadInt32();
+				if (n < 0 || n > MaxChunks) { Invalid = true; return; } // never throw out of the receive path
+				DetailChunks = new int[n];
+				for (int i = 0; i < n; i++) DetailChunks[i] = reader.ReadInt32();
+				Note = reader.ReadString();
+			}
+			catch (System.Exception ex) when (ex is EndOfStreamException || ex is IOException || ex is System.FormatException)
+			{
+				Invalid = true;
+			}
 		}
 
 		public void OnDispatched()
@@ -85,13 +92,21 @@ namespace ONI_Together.Networking.Packets.Events
 
 		public void Deserialize(BinaryReader reader)
 		{
-			Session = reader.ReadInt32();
-			Tag = reader.ReadString();
-			Op = reader.ReadByte();
-			Info = reader.ReadString();
-			int n = reader.ReadInt32();
-			if (n < 0 || n > MaxDigestBytes) { Invalid = true; return; }
-			Digest = reader.ReadBytes(n);
+			try
+			{
+				Session = reader.ReadInt32();
+				Tag = reader.ReadString();
+				Op = reader.ReadByte();
+				Info = reader.ReadString();
+				int n = reader.ReadInt32();
+				if (n < 0 || n > MaxDigestBytes) { Invalid = true; return; }
+				Digest = reader.ReadBytes(n);
+				if (Digest.Length != n) Invalid = true;
+			}
+			catch (System.Exception ex) when (ex is EndOfStreamException || ex is IOException || ex is System.FormatException)
+			{
+				Invalid = true;
+			}
 		}
 
 		public void OnDispatched()
@@ -132,14 +147,22 @@ namespace ONI_Together.Networking.Packets.Events
 
 		public void Deserialize(BinaryReader reader)
 		{
-			Session = reader.ReadInt32();
-			Tag = reader.ReadString();
-			Index = reader.ReadInt32();
-			Total = reader.ReadInt32();
-			TotalBytes = reader.ReadInt32();
-			int n = reader.ReadInt32();
-			if (n < 0 || n > MaxChunkBytes) { Invalid = true; return; }
-			Data = reader.ReadBytes(n);
+			try
+			{
+				Session = reader.ReadInt32();
+				Tag = reader.ReadString();
+				Index = reader.ReadInt32();
+				Total = reader.ReadInt32();
+				TotalBytes = reader.ReadInt32();
+				int n = reader.ReadInt32();
+				if (n < 0 || n > MaxChunkBytes) { Invalid = true; return; }
+				Data = reader.ReadBytes(n);
+				if (Data.Length != n) Invalid = true;
+			}
+			catch (System.Exception ex) when (ex is EndOfStreamException || ex is IOException || ex is System.FormatException)
+			{
+				Invalid = true;
+			}
 		}
 
 		public void OnDispatched()

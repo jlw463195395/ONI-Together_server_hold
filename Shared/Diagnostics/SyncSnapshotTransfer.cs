@@ -24,7 +24,7 @@ namespace Shared.Diagnostics
         public SnapshotUploadAssembler(int totalChunks, int totalBytes, int maxBytes = MaxBytes)
         {
             if (totalChunks <= 0 || totalChunks > 65536) throw new ArgumentOutOfRangeException(nameof(totalChunks));
-            if (totalBytes <= 0 || totalBytes > maxBytes) throw new ArgumentOutOfRangeException(nameof(totalBytes));
+            if (totalBytes <= 0 || totalBytes > maxBytes || totalChunks > totalBytes) throw new ArgumentOutOfRangeException(nameof(totalBytes));
             TotalChunks = totalChunks;
             TotalBytes = totalBytes;
             _chunks = new byte[totalChunks][];
@@ -32,16 +32,22 @@ namespace Shared.Diagnostics
 
         /// <summary>Stores one chunk. False (with a reason) when it does not belong to this upload; a repeated chunk is accepted and ignored.</summary>
         public bool Accept(int index, int totalChunks, int totalBytes, byte[]? data, out string error)
+            => Accept(index, totalChunks, totalBytes, data, out _, out error);
+
+        /// <summary>Stores one chunk and reports whether it was a new (non-duplicate) chunk.</summary>
+        public bool Accept(int index, int totalChunks, int totalBytes, byte[]? data, out bool isNew, out string error)
         {
+            isNew = false;
             error = "";
             if (totalChunks != TotalChunks || totalBytes != TotalBytes) { error = "totals changed"; return false; }
             if (index < 0 || index >= TotalChunks) { error = "index out of range"; return false; }
             if (data == null || data.Length == 0) { error = "empty chunk"; return false; }
             if (_chunks[index] != null) return true;
-            if (ReceivedBytes + data.Length > TotalBytes) { error = "more bytes than announced"; return false; }
+            if (data.Length > TotalBytes - ReceivedBytes) { error = "more bytes than announced"; return false; }
             _chunks[index] = data;
             Received++;
             ReceivedBytes += data.Length;
+            isNew = true;
             return true;
         }
 
@@ -216,7 +222,7 @@ namespace Shared.Diagnostics
             return ms.ToArray();
         }
 
-        public static List<CellDigestEntry> Decode(byte[] data, int maxRows = 1 << 20)
+        public static List<CellDigestEntry> Decode(byte[] data, int maxRows = 65536)
         {
             var list = new List<CellDigestEntry>();
             if (data == null || data.Length == 0) return list;
@@ -267,7 +273,14 @@ namespace Shared.Diagnostics
 
     public static class SnapshotTag
     {
-        /// <summary>Letters, digits, '-' and '_' only, at most 40 characters; empty input gives "".</summary>
+        private static readonly HashSet<string> WindowsReservedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "CON", "PRN", "AUX", "NUL",
+            "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+            "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+        };
+
+        /// <summary>Letters, digits, '-' and '_' only, at most 40 characters; empty input or Windows reserved device names give "".</summary>
         public static string Sanitize(string? raw)
         {
             if (string.IsNullOrWhiteSpace(raw)) return "";
@@ -278,7 +291,8 @@ namespace Shared.Diagnostics
                 if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_') sb.Append(ch);
                 else if (ch == ' ' || ch == '.') sb.Append('_');
             }
-            return sb.ToString().Trim('_', '-');
+            string clean = sb.ToString().Trim('_', '-');
+            return WindowsReservedNames.Contains(clean) ? "" : clean;
         }
     }
 }

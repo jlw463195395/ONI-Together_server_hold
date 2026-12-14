@@ -94,7 +94,7 @@ namespace Shared.Diagnostics
         public const string Magic = "#oni-together-sync-snapshot v1";
 
         /// <summary>Upper bound for a decompressed dump (characters), so a corrupt upload cannot exhaust memory.</summary>
-        public const int MaxTextChars = 192 * 1024 * 1024;
+        public const int MaxTextChars = 64 * 1024 * 1024;
 
         private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 

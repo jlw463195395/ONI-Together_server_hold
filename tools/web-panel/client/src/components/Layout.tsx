@@ -245,7 +245,7 @@ export const Layout: React.FC<LayoutProps> = ({
               </button>
 
               <span className="hidden sm:inline-flex items-center rounded-md border border-slate-700/80 bg-slate-800/60 px-2 py-0.5 text-[11px] font-mono text-slate-300 tabular-nums">
-                协议 v{status?.protocolVersion ?? 30}
+                协议 v{status?.protocolVersion ?? 32}
               </span>
             </div>
 
