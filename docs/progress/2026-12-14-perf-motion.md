@@ -60,4 +60,20 @@
 - 误差捕获用"上一帧的外推模型在本帧播放时刻的值 − 新插值值"，保证画面连续，而不是比较两帧位置（那样会把正常位移当误差）。
 - 不加旧路径开关（FeatureFlags/Configuration 不属本分支）；靠 Core 测试和 `[MotionStats]` 验收。
 
+**验证**：8ka 门禁（HEAD 51cafa70）268/14/7 无新告警，557/557，AUDIT_ERRORS=0，协议 33；DLL SHA-256 `aa2f5888…a3d5`，7,888,384 B。
+
 **混跑提示**：主机与客机须同版本（ModVersion 校验本就会拒绝不同版本）。若旧客机连新主机，静止实体 3 s 心跳会触发旧客机 2 s 过期 resync。
+
+## M4 视野、卡顿、缓冲（A-F6、A-F7、A-F4、A-F11）
+
+**已完成**
+- A-F6 `DupeWorldInterest`：视野外同世界小人只节流**不可靠**的位置包（10 Hz/每观看者）；Flip、NavType 等可靠字段一律照发。被节流掉的位置记 `PendingCatchUp`，槽位一到就补发最新快照（停步前最后一个位置不会丢）。每 tick 按观看者判断"进入视野"，进入时**立即**可靠补发全量快照（`MotionStats.ViewEnterSends`）。快照时间戳改用采样时刻。
+- A-F7：客机任意实体超过 1 s 没收到位置样本即判定主机卡顿，不发 resync；resync 回复不再 `SetPosition` 硬拽、不再 `FlushVisuals(all)`，改为重置缓冲到回复位置，由误差衰减滑过去；回复里的朝向/NavType 排在已排队视觉事件之后。
+- A-F4：播放延迟 5% 追赶、2 s 窗口 P90 抖动、长帧不喂、5 个连续离群才重置偏移（M3 已落地）。
+- A-F11：视野余量 `max(6 格, 视口 20%)`（`Shared/Sync/ViewportRules`，整数 ceil），同时用于 OxySync 变换分档（`OxySyncManager.ResolveTransformSyncInterval`，一行）和 DupeWorldInterest；`MotionViewport` 每帧缓存一次已连接视口，逐实体判定无分配。缓冲按实测间隔计算（M3）。
+
+**关键决定**
+- 进入视野补发走 DupeWorldInterest.Tick（每 tick、每小人、每观看者一次矩形判定），不依赖"有增量才发"——静止小人进入视野同样立即补齐。
+- "上报视口时带相机速度前瞻"在 `CursorManager/PlayerCursorPacket`（属 perf/net），本分支不做；余量放宽已覆盖大部分平移场景。
+
+**共享文件**：`OxySyncManager.cs` 两行（第一轮变换的时间戳参数；分档视野判定改调 `MotionViewport`）。

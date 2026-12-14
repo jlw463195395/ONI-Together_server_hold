@@ -19,6 +19,7 @@ static class PerfMotionTests
         ("smoothing: measured interval follows moving-sample gaps", IntervalEma),
         ("smoothing: one stop sample per stop, not for a single still frame", StopSamples),
         ("smoothing: jitter P90 over a 2 s window ignores a short burst", JitterP90),
+        ("viewport: full-rate margin is max(6 cells, 20% of the rect) per axis", ViewportMargin),
     };
 
     private static void StatsBuckets()
@@ -193,6 +194,21 @@ static class PerfMotionTests
         Check.True(Near(w.Percentile(t, 0.9), 3, 1e-4));
         w.Clear();
         Check.True(Near(w.P90, 0));
+    }
+
+    private static void ViewportMargin()
+    {
+        Check.Equal(6, ViewportRules.MarginCells(20));
+        Check.Equal(16, ViewportRules.MarginCells(80));
+        Check.Equal(6, ViewportRules.MarginCells(-3));
+        // 80x45 view at (100, 50): x margin 16, y margin 9
+        Check.True(ViewportRules.Contains(84, 50, 100, 50, 180, 95));
+        Check.False(ViewportRules.Contains(83, 50, 100, 50, 180, 95));
+        Check.True(ViewportRules.Contains(195, 103, 100, 50, 180, 95));
+        Check.False(ViewportRules.Contains(196, 50, 100, 50, 180, 95));
+        Check.False(ViewportRules.Contains(120, 104, 100, 50, 180, 95));
+        Check.True(ViewportRules.Contains(120, 41, 100, 50, 180, 95));
+        Check.False(ViewportRules.Contains(120, 40, 100, 50, 180, 95));
     }
 
     private static void StatsClockLead()

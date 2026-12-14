@@ -37,6 +37,10 @@ namespace ONI_Together.Networking.OxySync
         private static readonly OffWorldSchedule Schedule = new OffWorldSchedule();
         private static readonly Dictionary<ulong, int> SwitchedTo = new Dictionary<ulong, int>();
         private static readonly Dictionary<(long TrackKey, ulong PlayerId), double> SameWorldOffViewportNextSend = new Dictionary<(long, ulong), double>();
+        /// <summary>Off-view position updates that the throttle held back: the latest state goes when the slot frees up.</summary>
+        private static readonly HashSet<(long TrackKey, ulong PlayerId)> PendingCatchUp = new HashSet<(long, ulong)>();
+        /// <summary>Whether the duplicant was in the player's view at the last tick (entering it sends a full snapshot at once).</summary>
+        private static readonly Dictionary<(long TrackKey, ulong PlayerId), bool> InPlayerView = new Dictionary<(long, ulong), bool>();
         private static readonly List<MultiplayerPlayer> Recipients = new List<MultiplayerPlayer>();
         private static double _nextCleanup;
 
@@ -76,17 +80,24 @@ namespace ONI_Together.Networking.OxySync
                 if (ViewerTier.FullRate(WorldViewRegistry.GetActiveWorld(player.PlayerId), world))
                 {
                     if (track.IsTransform && ws != null && Grid.IsValidCell(entityCell)
+                        && (mode & PacketSendMode.Reliable) == 0
                         && ws.ClientViewports.ContainsKey(player.PlayerId)
-                        && !ws.IsCellInPlayerViewport(player.PlayerId, entityCell, 2))
+                        && !MotionViewport.IsCellInPlayerView(ws, player.PlayerId, entityCell))
                     {
-                        // Same-world off-viewport duplicants throttle cleanly to 10 Hz per viewer.
+                        // Same-world off-viewport duplicants: only the unreliable position stream is throttled to 10 Hz per
+                        // viewer (A-F6). Facing and nav type are reliable and always go: dropping them here left a duplicant
+                        // walking backwards or offset when it came into view. A held-back position goes out when the slot
+                        // frees up (Tick), so the last one before a stop is never lost.
                         var key = (track.Key, player.PlayerId);
                         if (SameWorldOffViewportNextSend.TryGetValue(key, out double nextAllowed) && now < nextAllowed)
                         {
                             SkippedSends++;
+                            MotionStats.ThrottledSends++;
+                            PendingCatchUp.Add(key);
                             continue;
                         }
                         SameWorldOffViewportNextSend[key] = now + EntitySyncRatePolicy.SameWorldOffViewportInterval10Hz;
+                        PendingCatchUp.Remove(key);
                     }
 
                     PacketSender.SendPreSerializedToPlayer(player, packet, ref cachedBytes, mode);
@@ -111,6 +122,15 @@ namespace ONI_Together.Networking.OxySync
         public static void ForgetPlayer(ulong playerId)
         {
             SwitchedTo.Remove(playerId);
+            PendingCatchUp.RemoveWhere(k => k.PlayerId == playerId);
+            if (InPlayerView.Count > 0)
+            {
+                var stale = new List<(long, ulong)>();
+                foreach (var k in InPlayerView.Keys)
+                    if (k.PlayerId == playerId) stale.Add(k);
+                for (int i = 0; i < stale.Count; i++)
+                    InPlayerView.Remove(stale[i]);
+            }
             if (SameWorldOffViewportNextSend.Count > 0)
             {
                 var toRemove = new List<(long, ulong)>();
@@ -129,6 +149,8 @@ namespace ONI_Together.Networking.OxySync
             Schedule.Clear();
             SwitchedTo.Clear();
             SameWorldOffViewportNextSend.Clear();
+            PendingCatchUp.Clear();
+            InPlayerView.Clear();
             Recipients.Clear();
             _nextCleanup = 0;
         }
@@ -157,6 +179,9 @@ namespace ONI_Together.Networking.OxySync
                 return;
             }
 
+            var viewports = WorldStateSyncer.Instance;
+            if (viewports != null && viewports.ClientViewports.Count == 0)
+                viewports = null;
             double fast = 1.0 / HighTickSettings.DupeOffWorldHz;
             for (int i = TrackList.Count - 1; i >= 0; i--)
             {
@@ -167,8 +192,17 @@ namespace ONI_Together.Networking.OxySync
                     Tracks.Remove(behaviour);
                     TrackList.RemoveAt(i);
                     Schedule.Forget(track.Key);
+                    foreach (var player in Recipients)
+                    {
+                        var gone = (track.Key, player.PlayerId);
+                        PendingCatchUp.Remove(gone);
+                        InPlayerView.Remove(gone);
+                        SameWorldOffViewportNextSend.Remove(gone);
+                    }
                     continue;
                 }
+                if (track.IsTransform && viewports != null && behaviour.NetId != 0)
+                    ViewPass(track, behaviour, now, viewports);
                 if (behaviour.NetId == 0) continue;
                 int world = behaviour.GetMyWorldId();
                 if (world < 0) continue; // between worlds: the broadcast path sends it
@@ -201,6 +235,58 @@ namespace ONI_Together.Networking.OxySync
                 }
             }
             SwitchedTo.Clear();
+        }
+
+        /// <summary>
+        /// A transform track against every same-world viewer (A-F6): entering the viewer's view sends the full state
+        /// reliably at once; off view, a position the 10 Hz throttle held back goes out as soon as the slot frees up.
+        /// </summary>
+        private static void ViewPass(Track track, ISyncBehaviour behaviour, double now, WorldStateSyncer ws)
+        {
+            int world = behaviour.GetMyWorldId();
+            var go = behaviour.GameObject;
+            if (world < 0 || go == null) return;
+            int cell = Grid.PosToCell(go.transform.position);
+            if (!Grid.IsValidCell(cell)) return;
+
+            IPacket snapshot = null;
+            byte[] reliableBytes = null, unreliableBytes = null;
+            foreach (var player in Recipients)
+            {
+                if (!ViewerTier.FullRate(WorldViewRegistry.GetActiveWorld(player.PlayerId), world)
+                    || !ws.ClientViewports.ContainsKey(player.PlayerId))
+                    continue;
+                var key = (track.Key, player.PlayerId);
+                bool known = InPlayerView.TryGetValue(key, out bool wasInView);
+                bool inView = MotionViewport.IsCellInPlayerView(ws, player.PlayerId, cell);
+                if (!known || inView != wasInView)
+                    InPlayerView[key] = inView;
+
+                bool enter = inView && !wasInView;
+                bool catchUp = !inView && PendingCatchUp.Contains(key)
+                    && (!SameWorldOffViewportNextSend.TryGetValue(key, out double next) || now >= next);
+                if (!enter && !catchUp) continue;
+
+                if (snapshot == null)
+                {
+                    snapshot = BuildSnapshot(behaviour);
+                    if (snapshot == null) return;
+                    SnapshotsBuilt++;
+                }
+                PendingCatchUp.Remove(key);
+                if (enter)
+                {
+                    SameWorldOffViewportNextSend.Remove(key);
+                    PacketSender.SendPreSerializedToPlayer(player, snapshot, ref reliableBytes, PacketSendMode.Reliable);
+                    MotionStats.ViewEnterSends++;
+                }
+                else
+                {
+                    SameWorldOffViewportNextSend[key] = now + EntitySyncRatePolicy.SameWorldOffViewportInterval10Hz;
+                    PacketSender.SendPreSerializedToPlayer(player, snapshot, ref unreliableBytes, PacketSendMode.Unreliable);
+                }
+                SnapshotSends++;
+            }
         }
 
         private static Track GetTrack(ISyncBehaviour behaviour)
@@ -245,7 +331,8 @@ namespace ONI_Together.Networking.OxySync
                 updates.Add((field.Hash, val));
             }
             if (updates.Count == 0) return null;
-            long timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            // A transform's fields carry the time its position was sampled, like its deltas (A-F5).
+            long timestamp = Components.OxySyncEntityPositionHandler.PositionSampleTimestamp(behaviour, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
             if (updates.Count == 1)
             {
                 return new SyncVarPacket

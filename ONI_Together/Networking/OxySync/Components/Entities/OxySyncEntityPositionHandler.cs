@@ -214,10 +214,14 @@ namespace ONI_Together.Networking.OxySync.Components
                 _applyingTimestamp = 0;
             }
 
-            if (fieldHash == NetPositionHash && !isServer && !_isMinion)
+            if (fieldHash == NetPositionHash && !isServer)
             {
-                float movedSqr = (_netPosition - prevNetPos).sqrMagnitude;
-                EnsureClientCritterVisible(_netPosition, movedSqr);
+                _lastAnyPositionSample = MonotonicClock.Seconds;
+                if (!_isMinion)
+                {
+                    float movedSqr = (_netPosition - prevNetPos).sqrMagnitude;
+                    EnsureClientCritterVisible(_netPosition, movedSqr);
+                }
             }
 
             if (fieldHash == FlipXHash || fieldHash == FlipYHash)
@@ -405,8 +409,17 @@ namespace ONI_Together.Networking.OxySync.Components
             }
         }
 
+        /// <summary>Client: when any position sample last arrived (MonotonicClock seconds), for the host-hitch test.</summary>
+        private static double _lastAnyPositionSample;
+        /// <summary>No position sample of any entity for this long: the host is stalled (a save, a GC), not this entity lost.</summary>
+        private const double HOST_STALL_SECONDS = 1.0;
+
         protected override bool ShouldRequestPosition()
         {
+            // A-F7: while the host stands still (QuickCheckpoint save, GC) every entity goes quiet at once; asking for
+            // all of them only queued a burst of replies that then yanked every visible duplicant to the host's position.
+            if (MonotonicClock.Seconds - _lastAnyPositionSample > HOST_STALL_SECONDS)
+                return false;
             // Skip non-minion global interest groups; duplicants intentionally use InterestGroup == -1
             // so chunk-edge dropouts never trigger teleports, and still benefit from stale-position resyncs.
             if (InterestGroup == -1 && !_isMinion)
@@ -448,36 +461,26 @@ namespace ONI_Together.Networking.OxySync.Components
             EntitySyncCounters.ResyncApplied++;
             MotionStats.Resyncs[(int)SyncCategory]++;
             _unansweredRequests = 0;
-            // The reply is the host's current state: whatever was still held back is older.
-            FlushVisuals(all: true);
-            _lastVisualDue = 0;
 
-            // Keep cached sync fields and snapshot buffer in sync so ClientUpdate
-            // does not snap the entity right back to the stale pre-resync position.
+            // A-F7: the reply is the host's current state, taken as the newest sample. The buffer restarts there and the
+            // drawn body glides over (NetworkTransform's decaying error) instead of being set there; events still held back
+            // play at their time, and the reply's facing and nav type queue up behind them (they are newer).
             Vector3 prevPos = _netPosition;
             _netPosition = position;
             _netFlipX = flipX;
             _netFlipY = flipY;
             _netNavType = navType;
-            ShowFlip(flipX, flipY);
             ResetSnapshots(position, _netRotation, _netScale);
 
             EnsureClientCritterVisible(position, (position - prevPos).sqrMagnitude);
 
-            transform.SetPosition(position);
-            if (facing != null)
+            var nav = navigator;
+            DeferVisual(0, () =>
             {
-                facing.SetFacing(flipX);
-            }
-            if (kbac != null)
-            {
-                kbac.FlipX = flipX;
-                kbac.FlipY = flipY;
-            }
-
-            if (navigator != null)
-                navigator.SetCurrentNavType(navType);
-            NoteAuthoritativeWrite();
+                ShowFlip(flipX, flipY);
+                if (nav != null)
+                    nav.SetCurrentNavType(navType);
+            });
 
             double now = MonotonicClock.Seconds;
             _lastAcceptedSnapshotTime = now;

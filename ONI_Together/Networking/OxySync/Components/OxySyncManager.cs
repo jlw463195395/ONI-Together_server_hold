@@ -598,7 +598,7 @@ namespace ONI_Together.Networking.OxySync.Components
             if (ws != null && ws.ClientViewports.Count > 0 && behaviour.GameObject != null)
             {
                 int cell = Grid.PosToCell(behaviour.GameObject.transform.position);
-                if (Grid.IsValidCell(cell) && ws.IsCellVisibleToAnyClientViewport(cell, 2))
+                if (Grid.IsValidCell(cell) && MotionViewport.IsCellInAnyClientView(ws, cell)) // perf/motion A-F11: max(6, 20%) margin
                 {
                     tier = EntityVisibilityTier.ActiveViewport;
                 }

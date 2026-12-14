@@ -173,3 +173,29 @@ namespace Shared.Sync
         }
     }
 }
+
+namespace Shared.Sync
+{
+    /// <summary>
+    /// Host (A-F11): how far around a client's reported camera rect an entity still counts as "in view" for the full
+    /// position rate. Two cells left the edge of the screen at 10 Hz / 3 Hz while panning or zooming (the rect is
+    /// reported at 30 Hz and a frame late); now max(6 cells, 20 % of the rect) per axis.
+    /// </summary>
+    public static class ViewportRules
+    {
+        public const int MinMarginCells = 6;
+        /// <summary>The margin is this fraction of the rect (computed as ceil(extent / 5)).</summary>
+        public const double MarginFraction = 0.2;
+
+        public static int MarginCells(int extentCells) =>
+            Math.Max(MinMarginCells, (Math.Max(0, extentCells) + 4) / 5); // ceil(20 %), in integers
+
+        /// <summary>Cell (x, y) inside [xMin, xMax) x [yMin, yMax) widened by the margin of each axis.</summary>
+        public static bool Contains(int x, int y, int xMin, int yMin, int xMax, int yMax)
+        {
+            int mx = MarginCells(xMax - xMin);
+            int my = MarginCells(yMax - yMin);
+            return x >= xMin - mx && x < xMax + mx && y >= yMin - my && y < yMax + my;
+        }
+    }
+}
