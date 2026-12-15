@@ -461,6 +461,9 @@ static partial class PerfNetTests
     static readonly System.Collections.Generic.List<(string Name, System.Action Run)> M7 = new()
     {
         ("perf m7: an auto checkpoint within 5 min of any save is skipped", SavePolicySkip),
+        ("perf m7: a checkpoint due right after a colony save copies it; after a checkpoint it is skipped", SavePolicyAdopt),
+        ("perf m7: 3x speed: an autosave every 200 s no longer starves the automatic checkpoints", SavePolicyNoStarvation),
+        ("perf m7: only the Klei autosave and the active save are copied, never checkpoints or temp saves", SavePolicyReusablePaths),
     };
 
     static void SavePolicySkip()
@@ -470,6 +473,63 @@ static partial class PerfNetTests
         Check.Equal(true, HostSavePolicy.ShouldSkipAutoCheckpoint(1299.9, 1000));
         Check.Equal(false, HostSavePolicy.ShouldSkipAutoCheckpoint(10, -1e9)); // never saved
         Check.Equal(false, HostSavePolicy.ShouldSkipAutoCheckpoint(10, 50));   // clock went backwards
+    }
+
+    static void SavePolicyAdopt()
+    {
+        // No save in the gap: a new checkpoint.
+        Check.Equal(AutoCheckpointAction.SaveNew, HostSavePolicy.DecideAutoCheckpoint(1000, 600, true, 600));
+        Check.Equal(AutoCheckpointAction.SaveNew, HostSavePolicy.DecideAutoCheckpoint(10, -1e9, false, 0));
+        // A colony save 100 s ago: copy it.
+        Check.Equal(AutoCheckpointAction.AdoptRecent, HostSavePolicy.DecideAutoCheckpoint(1000, 900, true, 900));
+        // It ended 2 s ago: a background save may still be writing it.
+        Check.Equal(AutoCheckpointAction.WaitForRecent, HostSavePolicy.DecideAutoCheckpoint(1000, 998, true, 998));
+        // The latest save was a checkpoint (no reusable save left) or a join snapshot after an older autosave.
+        Check.Equal(AutoCheckpointAction.Skip, HostSavePolicy.DecideAutoCheckpoint(1000, 900, false, 0));
+        Check.Equal(AutoCheckpointAction.AdoptRecent, HostSavePolicy.DecideAutoCheckpoint(1000, 990, true, 800));
+        // The reusable save is older than the gap although another save is recent: nothing to copy.
+        Check.Equal(AutoCheckpointAction.Skip, HostSavePolicy.DecideAutoCheckpoint(1000, 990, true, 600));
+        // A clock that went backwards never blocks.
+        Check.Equal(AutoCheckpointAction.SaveNew, HostSavePolicy.DecideAutoCheckpoint(10, 50, true, 50));
+    }
+
+    static void SavePolicyNoStarvation()
+    {
+        // The live case: 3x speed, a Klei autosave at every cycle start (~200 s), a checkpoint due every cycle a
+        // little after it. Before: every one was skipped. Now: every one copies that cycle's autosave.
+        int checkpoints = 0, fullSaves = 0;
+        double lastSaveEnd = -1e9, reusableEnd = 0;
+        bool hasReusable = false;
+        for (int cycle = 0; cycle < 20; cycle++)
+        {
+            double autosave = cycle * 202.0;
+            lastSaveEnd = autosave;
+            hasReusable = true;
+            reusableEnd = autosave;
+            double due = autosave + 30;
+            var action = HostSavePolicy.DecideAutoCheckpoint(due, lastSaveEnd, hasReusable, reusableEnd);
+            if (action == AutoCheckpointAction.AdoptRecent) { checkpoints++; hasReusable = false; }
+            else if (action == AutoCheckpointAction.SaveNew) { checkpoints++; fullSaves++; lastSaveEnd = due; hasReusable = false; }
+        }
+        Check.Equal(20, checkpoints);
+        Check.Equal(0, fullSaves); // no second save stall per cycle
+    }
+
+    static void SavePolicyReusablePaths()
+    {
+        const string active = @"C:\Users\u\Documents\Klei\OxygenNotIncluded\cloud_save_files\76\Zhidong\Zhidong.sav";
+        Check.True(HostSavePolicy.IsReusableSave(@"C:\Users\u\Documents\Klei\OxygenNotIncluded\cloud_save_files\76\Zhidong\auto_save\Zhidong Cycle 557.sav", true, active));
+        Check.True(HostSavePolicy.IsReusableSave("C:/Users/u/Documents/Klei/OxygenNotIncluded/cloud_save_files/76/Zhidong/auto_save/Zhidong Cycle 557.sav", true, active));
+        Check.True(HostSavePolicy.IsReusableSave(active, false, active));
+        Check.True(HostSavePolicy.IsReusableSave("/srv/oni/save_files/Zhidong/Zhidong.sav", false, "/srv/oni/save_files/Zhidong/Zhidong.sav"));
+        // Our own checkpoints, the join snapshot in the temp folder, another colony's autosave, a non-autosave there.
+        Check.Equal(false, HostSavePolicy.IsReusableSave(@"C:\Users\u\Documents\Klei\OxygenNotIncluded\cloud_save_files\76\Zhidong\oni_together_checkpoints\cp_auto_20261215_160000_c0557_p10.sav", false, active));
+        Check.Equal(false, HostSavePolicy.IsReusableSave(@"C:\Users\u\AppData\Local\Temp\oni_join_snap_0123abcd.sav", false, active));
+        Check.Equal(false, HostSavePolicy.IsReusableSave(@"C:\Users\u\Documents\Klei\OxygenNotIncluded\cloud_save_files\76\Other\auto_save\Other Cycle 3.sav", true, active));
+        Check.Equal(false, HostSavePolicy.IsReusableSave(@"C:\Users\u\Documents\Klei\OxygenNotIncluded\cloud_save_files\76\Zhidong\auto_save\Zhidong Cycle 557.sav", false, active));
+        Check.Equal(false, HostSavePolicy.IsReusableSave(@"C:\Users\u\Documents\Klei\OxygenNotIncluded\cloud_save_files\76\Zhidong\Zhidong (copy).sav", false, active));
+        Check.Equal(false, HostSavePolicy.IsReusableSave(null, true, active));
+        Check.Equal(false, HostSavePolicy.IsReusableSave(active, false, ""));
     }
 
     static readonly System.Collections.Generic.List<(string Name, System.Action Run)> M8 = new()

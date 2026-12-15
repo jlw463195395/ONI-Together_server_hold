@@ -50,12 +50,14 @@ namespace ONI_Together.ServerMode
 		public static void OnWorldSpawned()
 		{
 			IsReloading = false;
+			_reusable = null;
 			float gameTime = GameClock.Instance != null ? GameClock.Instance.GetTime() : 0f;
 			Scheduler.Reset(gameTime);
 		}
 
 		public static void OnSessionEnded()
 		{
+			_reusable = null;
 			Scheduler.Clear();
 		}
 
@@ -218,6 +220,188 @@ namespace ONI_Together.ServerMode
 			{
 				DebugConsole.LogWarning($"[QuickSL] PruneOldCheckpoints failed: {ex.Message}");
 			}
+		}
+
+		// ---- Copying a recent colony save in as the automatic checkpoint (no second save stall) ----
+
+		/// <summary>The newest finished colony save, with the world timeline captured when it finished (main thread).</summary>
+		private sealed class ReusableSave
+		{
+			public string Path;
+			public double EndSeconds;
+			public System.DateTime TimestampLocal;
+			public int Cycle;
+			public int CyclePercent;
+			public Shared.SharedUniverse.CheckpointTimelineMeta Timeline;
+		}
+
+		private sealed class AdoptResult
+		{
+			public bool Ok;
+			public string Source;
+			public string FileName;
+			public long Bytes;
+			public double Ms;
+			public int Cycle;
+			public int CyclePercent;
+			public string Error;
+		}
+
+		private static ReusableSave _reusable;
+		private static volatile bool _adoptInFlight;
+		private static volatile AdoptResult _adoptDone;
+
+		private static void CurrentCycle(out int cycle, out int pct)
+		{
+			cycle = GameClock.Instance != null ? GameClock.Instance.GetCycle() + 1 : 1;
+			pct = GameClock.Instance != null
+				? Mathf.Clamp(Mathf.FloorToInt(GameClock.Instance.GetCurrentCycleAsPercentage() * 100f), 0, 99)
+				: 0;
+		}
+
+		/// <summary>
+		/// SaveLoader.Save finished (SaveLoader_Save_Timing_Patch, main thread). A colony save is remembered with the
+		/// world timeline as it is now (= the save's content), so a checkpoint coming due within the gap can copy it.
+		/// A checkpoint covers everything saved before it.
+		/// </summary>
+		internal static void OnSaveFinished(string path, bool isAutoSave, double endSeconds, bool failed)
+		{
+			if (failed || !MultiplayerSession.IsHost || !MultiplayerSession.InActiveSession || !Utils.IsInGame())
+				return;
+			string name = Path.GetFileName(path ?? string.Empty) ?? string.Empty;
+			if (name.StartsWith(Shared.Perf.HostSavePolicy.CheckpointFilePrefix, System.StringComparison.OrdinalIgnoreCase))
+			{
+				_reusable = null;
+				return;
+			}
+			if (CurrentInterval == QuickCheckpointInterval.Off
+				|| !Shared.Perf.HostSavePolicy.IsReusableSave(path, isAutoSave, SaveLoader.GetActiveSaveFilePath()))
+				return;
+
+			CurrentCycle(out int cycle, out int pct);
+			var now = System.DateTime.Now;
+			var cp = new QuickCheckpointMeta { Kind = QuickCheckpointKind.Auto, TimestampLocal = now, Cycle = cycle, CyclePercent = pct };
+			_reusable = new ReusableSave
+			{
+				Path = path,
+				EndSeconds = endSeconds,
+				TimestampLocal = now,
+				Cycle = cycle,
+				CyclePercent = pct,
+				Timeline = ONI_Together.SharedUniverse.SingleWorldRollbackService.BuildTimelineMetaForCurrentState(cp),
+			};
+		}
+
+		/// <summary>
+		/// Main thread: waits for a background save (dedicated server) to finish writing, then copies the file on a
+		/// worker thread. False: nothing started (the caller counts this checkpoint as skipped).
+		/// </summary>
+		private static bool StartAdopt(ReusableSave save)
+		{
+			_reusable = null; // one attempt per save
+			if (save == null || string.IsNullOrEmpty(save.Path))
+				return false;
+			string dir = GetCheckpointDir();
+			if (string.IsNullOrEmpty(dir))
+				return false;
+			Directory.CreateDirectory(dir);
+
+			try { MoonoDedicatedBridge.WaitAllBackgroundSaves(); }
+			catch (System.Exception) { }
+			var source = new FileInfo(save.Path);
+			if (!source.Exists || source.Length <= 0)
+			{
+				DebugConsole.LogWarning($"[QuickSL] Recent save {Path.GetFileName(save.Path)} is gone; skipping this auto checkpoint.");
+				return false;
+			}
+			long length = source.Length;
+			System.DateTime writeTime = source.LastWriteTimeUtc;
+
+			var stamp = save.TimestampLocal;
+			string fileName = QuickCheckpointRules.FormatFileName(QuickCheckpointKind.Auto, stamp, save.Cycle, save.CyclePercent);
+			for (int guard = 0; File.Exists(Path.Combine(dir, fileName)) && guard < 120; guard++)
+			{
+				stamp = stamp.AddSeconds(1);
+				fileName = QuickCheckpointRules.FormatFileName(QuickCheckpointKind.Auto, stamp, save.Cycle, save.CyclePercent);
+			}
+			string finalPath = Path.Combine(dir, fileName);
+			var timeline = save.Timeline;
+			if (timeline != null)
+			{
+				timeline.FileName = fileName;
+				timeline.FileSizeBytes = length;
+				timeline.TimestampLocalTicks = stamp.Ticks;
+			}
+
+			_adoptInFlight = true;
+			System.Threading.Tasks.Task.Run(() => CopyIn(save, dir, finalPath, fileName, length, writeTime, timeline));
+			return true;
+		}
+
+		/// <summary>Worker thread: plain file I/O only; the result goes back to the main thread.</summary>
+		private static void CopyIn(ReusableSave save, string dir, string finalPath, string fileName, long length,
+			System.DateTime writeTime, Shared.SharedUniverse.CheckpointTimelineMeta timeline)
+		{
+			string part = Path.Combine(dir, "~adopt_" + System.Guid.NewGuid().ToString("N") + ".part");
+			var result = new AdoptResult
+			{
+				Source = Path.GetFileName(save.Path),
+				FileName = fileName,
+				Bytes = length,
+				Cycle = save.Cycle,
+				CyclePercent = save.CyclePercent,
+			};
+			long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+			try
+			{
+				// Share everything: a save that starts meanwhile must not fail; a rewritten source is detected below.
+				using (var src = new FileStream(save.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 20))
+				using (var dst = new FileStream(part, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1 << 20))
+					src.CopyTo(dst, 1 << 20);
+				var after = new FileInfo(save.Path);
+				if (!after.Exists || after.Length != length || after.LastWriteTimeUtc != writeTime || new FileInfo(part).Length != length)
+					throw new IOException("the save was rewritten while it was copied");
+				if (timeline != null)
+					Shared.SharedUniverse.CheckpointTimelineMeta.SaveSidecar(finalPath, timeline);
+				File.Move(part, finalPath);
+				result.Ok = true;
+			}
+			catch (System.Exception ex)
+			{
+				result.Error = ex.Message;
+				try { if (File.Exists(part)) File.Delete(part); } catch { }
+				try
+				{
+					string sidecar = Shared.SharedUniverse.CheckpointTimelineMeta.SidecarPathFor(finalPath);
+					if (!File.Exists(finalPath) && File.Exists(sidecar))
+						File.Delete(sidecar);
+				}
+				catch { }
+			}
+			result.Ms = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+			_adoptDone = result;
+			_adoptInFlight = false;
+		}
+
+		/// <summary>Main thread: log, prune and announce a finished copy; a failed copy falls back to a normal save.</summary>
+		private static void ConsumeAdoptResult()
+		{
+			var done = _adoptDone;
+			if (done == null)
+				return;
+			_adoptDone = null;
+			if (done.Ok)
+			{
+				ONI_Together.DebugTools.NetPerf.CheckpointsAdopted++;
+				PruneOldCheckpoints();
+				DebugConsole.Log($"[QuickSL] Saved Auto checkpoint {done.FileName} by copying the recent save {done.Source} ({done.Bytes / 1024} KB) in {done.Ms:F0} ms off the main thread");
+				try { OxySyncChat.AddSystemMessage(string.Format(SM.QUICK_SL_SAVED_AUTO, done.Cycle, done.CyclePercent)); }
+				catch (System.Exception ex) { DebugConsole.LogWarning($"[QuickSL] Chat notify failed: {ex.Message}"); }
+				return;
+			}
+			DebugConsole.LogWarning($"[QuickSL] Copying the recent save {done.Source} as a checkpoint failed ({done.Error}); saving a checkpoint instead.");
+			if (!IsReloading && !GameServerHardSync.IsHardSyncInProgress)
+				SaveCheckpoint(QuickCheckpointKind.Auto);
 		}
 
 		/// <summary>Fallback reset when returning to the main menu after an aborted or failed async load.</summary>
@@ -385,18 +569,35 @@ namespace ONI_Together.ServerMode
 			var speed = SpeedControlScreen.Instance;
 			if (clock != null && speed != null)
 			{
-				if (Scheduler.ShouldAutoSave(CurrentInterval, clock.GetTime(), Time.unscaledDeltaTime, speed.IsPaused))
+				ConsumeAdoptResult();
+				if (!_adoptInFlight && Scheduler.ShouldAutoSave(CurrentInterval, clock.GetTime(), Time.unscaledDeltaTime, speed.IsPaused))
 				{
-					// perf/net M7: an autosave / backup / checkpoint within the last 5 real minutes already covers the
-					// rollback window; skip this one instead of stalling the host for another full save.
-					if (Shared.Perf.HostSavePolicy.ShouldSkipAutoCheckpoint(MonotonicClock.Seconds, ONI_Together.Patches.GamePatches.SaveLoader_Save_Timing_Patch.LastSaveEndSeconds))
+					// perf/net M7: another save within the last 5 real minutes already covers the rollback window, so
+					// do not stall the host for a second full save. A colony save (Klei autosave, active save) is copied
+					// in as this checkpoint; after a checkpoint (or a save that cannot be copied) this one is skipped.
+					var recent = _reusable;
+					var action = Shared.Perf.HostSavePolicy.DecideAutoCheckpoint(MonotonicClock.Seconds,
+						ONI_Together.Patches.GamePatches.SaveLoader_Save_Timing_Patch.LastSaveEndSeconds,
+						recent != null, recent?.EndSeconds ?? 0);
+					switch (action)
 					{
-						Scheduler.Reset(clock.GetTime());
-						ONI_Together.DebugTools.NetPerf.CheckpointsSkipped++;
-					}
-					else
-					{
-						SaveCheckpoint(QuickCheckpointKind.Auto);
+						case Shared.Perf.AutoCheckpointAction.SaveNew:
+							SaveCheckpoint(QuickCheckpointKind.Auto);
+							break;
+						case Shared.Perf.AutoCheckpointAction.WaitForRecent:
+							break; // still due next frame
+						case Shared.Perf.AutoCheckpointAction.AdoptRecent:
+							Scheduler.Reset(clock.GetTime());
+							bool started = false;
+							try { started = StartAdopt(recent); }
+							catch (System.Exception ex) { DebugConsole.LogWarning($"[QuickSL] Starting the checkpoint copy failed: {ex.Message}"); }
+							if (!started)
+								ONI_Together.DebugTools.NetPerf.CheckpointsSkipped++;
+							break;
+						default:
+							Scheduler.Reset(clock.GetTime());
+							ONI_Together.DebugTools.NetPerf.CheckpointsSkipped++;
+							break;
 					}
 				}
 			}

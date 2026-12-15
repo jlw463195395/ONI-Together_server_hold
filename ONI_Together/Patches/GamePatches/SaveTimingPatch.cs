@@ -10,7 +10,8 @@ namespace ONI_Together.Patches.GamePatches
     /// <item>times it and counts the Gen2 collections it caused ([Perf] save line, NetPerf spike attribution);</item>
     /// <item>switches the GC to LowLatency for the duration (no blocking Gen2 in the middle of the save's
     /// hundreds of MB of LOH churn unless memory is short), then restores the previous mode;</item>
-    /// <item>remembers when the last save ended, so a quick checkpoint right after another save is skipped.</item>
+    /// <item>remembers when the last save ended, so a quick checkpoint right after another save does not save again
+    /// (it copies that save's file when it was a colony save).</item>
     /// </list>
     /// The finalizer runs even when the save throws, so the latency mode is always restored.
     /// </summary>
@@ -49,7 +50,7 @@ namespace ONI_Together.Patches.GamePatches
         }
 
         [HarmonyPriority(Priority.Last)]
-        private static void Finalizer(State __state, object[] __args)
+        private static void Finalizer(State __state, object[] __args, System.Exception __exception)
         {
             try
             {
@@ -76,6 +77,18 @@ namespace ONI_Together.Patches.GamePatches
             catch (System.Exception ex)
             {
                 DebugConsole.LogWarning("[Perf] save timing failed: " + ex.Message);
+            }
+
+            try
+            {
+                // A colony save the next automatic checkpoint may copy instead of saving again (QuickCheckpointService).
+                string filename = __args != null && __args.Length > 0 ? __args[0] as string : null;
+                bool isAutoSave = __args != null && __args.Length > 1 && __args[1] is bool b && b;
+                ONI_Together.ServerMode.QuickCheckpointService.OnSaveFinished(filename, isAutoSave, LastSaveEndSeconds, __exception != null);
+            }
+            catch (System.Exception ex)
+            {
+                DebugConsole.LogWarning("[QuickSL] remembering the finished save failed: " + ex.Message);
             }
         }
     }

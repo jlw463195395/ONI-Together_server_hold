@@ -44,8 +44,9 @@ namespace ONI_Together.DebugTools
         public static long StatusTextOnly, StatusSigChange, AnimSyncUnchanged, DupStateHeartbeats, FullStateGroups, FullStateRepeats, FullStateSkipped;
         // M2+: deferred/paced work.
         public static long FullStatePacedBytes, FullStateDeferredFrames, SyncFramesMerged, SyncFrameMsgsSaved;
-        // M7: automatic quick checkpoints skipped because another save ran within 5 minutes.
-        public static long CheckpointsSkipped;
+        // M7: automatic quick checkpoints skipped because another save ran within 5 minutes, and those that copied
+        // that recent colony save in instead of saving again.
+        public static long CheckpointsSkipped, CheckpointsAdopted;
         // M8: duplicate symbol override operations not sent; client storage flip back-offs.
         public static long SymbolOverridesDeduped, StorageFlipBackoffs;
         private static bool _gcModeApplied;
@@ -364,9 +365,10 @@ namespace ONI_Together.DebugTools
               .Append(" max=").Append(NetPerfFormat.Ms(Frames.Max))
               .Append(" >100=").Append(_frames100).Append(" >250=").Append(_frames250).Append(" >1000=").Append(_frames1000)
               .Append(" gen2=").Append(GC.CollectionCount(2));
-            if (_saves > 0 || CheckpointsSkipped > 0)
+            if (_saves > 0 || CheckpointsSkipped > 0 || CheckpointsAdopted > 0)
                 sb.Append(" | save: n=").Append(_saves).Append(" max=").Append(_saveMsMax.ToString("0")).Append("ms avg=")
-                  .Append(_saves > 0 ? (_saveMsSum / _saves).ToString("0") : "0").Append("ms cpSkipped=").Append(CheckpointsSkipped);
+                  .Append(_saves > 0 ? (_saveMsSum / _saves).ToString("0") : "0").Append("ms cpSkipped=").Append(CheckpointsSkipped)
+                  .Append(" cpCopied=").Append(CheckpointsAdopted);
 
             LastLine = sb.ToString();
             DebugConsole.Log(LastLine);
@@ -428,6 +430,7 @@ namespace ONI_Together.DebugTools
                     ["count"] = _saves,
                     ["maxMs"] = Math.Round(_saveMsMax, 0),
                     ["checkpointsSkipped"] = CheckpointsSkipped,
+                    ["checkpointsCopied"] = CheckpointsAdopted,
                     ["recent"] = new List<string>(SaveLog),
                 },
                 ["spikes"] = new List<string>(Spikes),
