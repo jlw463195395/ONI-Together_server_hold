@@ -24,6 +24,7 @@ namespace Shared.ServerMode
         Broadcast = 13,
         Snapshot = 14,
         Rollback = 15,
+        Checkpoint = 16,
     }
 
     public enum CommandAuthority
@@ -292,6 +293,15 @@ namespace Shared.ServerMode
                     }
                     return parsed;
 
+                case "checkpoint":
+                case "cp":
+                    // /checkpoint: manual Quick SL checkpoint. Players who own a planet may use it too
+                    // (checked by the host handler), with a global cooldown (CheckpointCommandRules). Extra args are ignored.
+                    parsed.Kind = DedicatedCommandKind.Checkpoint;
+                    parsed.RequiresAdmin = false;
+                    parsed.IsSensitive = false;
+                    return parsed;
+
                 case "stop":
                 case "shutdown":
                     parsed.Kind = DedicatedCommandKind.Stop;
@@ -359,8 +369,8 @@ namespace Shared.ServerMode
         public static string BuildHelpText(bool includeAdmin)
         {
             if (!includeAdmin)
-                return "可用命令: /help, /status";
-            return "可用命令: /help, /status, /save, /backup [tag], /pause [all|world <id>|w<id>], /unpause [all|world <id>|w<id>], /speed [1|2|3|auto], /broadcast <消息>, /kick <名|ID>, /resync [名|all], /snapshot [start [标签]|cancel|status|list|report <标签>], /rollback [list|w<id> <文件|latest>], /op <add|remove|list|key>, /deop <key|名>, /stop";
+                return "可用命令: /help, /status, /checkpoint (/cp)";
+            return "可用命令: /help, /status, /checkpoint (/cp), /save, /backup [tag], /pause [all|world <id>|w<id>], /unpause [all|world <id>|w<id>], /speed [1|2|3|auto], /broadcast <消息>, /kick <名|ID>, /resync [名|all], /snapshot [start [标签]|cancel|status|list|report <标签>], /rollback [list|w<id> <文件|latest>], /op <add|remove|list|key>, /deop <key|名>, /stop";
         }
 
         private static void ParseWorldOrAllArg(ParsedDedicatedCommand parsed, string[] args)

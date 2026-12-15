@@ -1603,6 +1603,21 @@ msgctxt "ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_CLIENT_TIMEOUT"
 msgid "Timed out waiting for the host to finish rolling back. You can rejoin manually from the Multiplayer menu."
 msgstr "等待房主回档超时，你可以从主菜单「联机」手动重新加入。"
 
+#. ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_CLIENT_SAVE_NOW_BUTTON
+msgctxt "ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_CLIENT_SAVE_NOW_BUTTON"
+msgid "Save Checkpoint Now"
+msgstr "立即保存检查点"
+
+#. ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_CLIENT_SAVE_REQUESTED
+msgctxt "ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_CLIENT_SAVE_REQUESTED"
+msgid "Asked the host to save a checkpoint. The list refreshes once it is saved; the host's reply is shown in chat."
+msgstr "已请求主机保存检查点；保存成功后列表会自动刷新，主机回复显示在聊天栏。"
+
+#. ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_CLIENT_SAVE_UNAVAILABLE
+msgctxt "ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_CLIENT_SAVE_UNAVAILABLE"
+msgid "Chat is not ready yet, so the checkpoint request could not be sent."
+msgstr "聊天通道尚未就绪，无法发送保存检查点请求。"
+
 #. ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_KIND_AUTO
 msgctxt "ONI_Together.STRINGS.UI.SERVER_MODE.QUICK_SL_KIND_AUTO"
 msgid "Auto"

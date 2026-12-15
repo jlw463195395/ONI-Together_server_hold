@@ -1,12 +1,15 @@
+using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using ONI_Together.DebugTools;
 using ONI_Together.Misc;
 using ONI_Together.Networking;
+using ONI_Together.Networking.OxySync.Components;
 using ONI_Together.SharedUniverse;
 using PeterHan.PLib.UI;
 using Shared.ServerMode;
 using Shared.SharedUniverse;
+using Shared.Time;
 using UnityEngine;
 using SM = ONI_Together.STRINGS.UI.SERVER_MODE;
 
@@ -17,7 +20,7 @@ namespace ONI_Together.ServerMode
 	/// - Host: toggle between "单星独立回档" (pick any planet to splice-rollback without touching others) and "全宇宙回档",
 	///   plus auto-checkpoint cadence &amp; instant manual checkpoint.
 	/// - Client: self-service "单星独立回档" for their own owned planet(s), showing each planet's own independent active cycle
-	///   and Host's safety validation feedback.
+	///   and Host's safety validation feedback, plus "save checkpoint now" (sends <c>/checkpoint</c> to the host, 30 s global cooldown).
 	/// </summary>
 	internal static class QuickCheckpointScreen
 	{
@@ -33,6 +36,8 @@ namespace ONI_Together.ServerMode
 		private static bool _clientWaitingList;
 		private static float _clientRollbackPendingUntil;
 		private static bool IsClientRollbackPending => Time.unscaledTime < _clientRollbackPendingUntil;
+		private static double? _clientSaveRequestedAt; // MonotonicClock seconds of the last "save checkpoint" click
+		private static double _saveCooldownRefreshDueAt; // MonotonicClock seconds when the queued dialog refresh fires
 
 		public static bool IsOpen => _dialog != null;
 
@@ -41,6 +46,7 @@ namespace ONI_Together.ServerMode
 			_clientCheckpoints.Clear();
 			_clientWaitingList = false;
 			_clientRollbackPendingUntil = 0f;
+			_clientSaveRequestedAt = null;
 			_pendingConfirm = null;
 			_statusNote = null;
 			_selectedWorldId = -1;
@@ -235,6 +241,12 @@ namespace ONI_Together.ServerMode
 					PacketSender.SendToHost(new CheckpointListRequestPacket { SenderId = MultiplayerSession.LocalUserID });
 					Build();
 				}));
+
+				// Same global cooldown as the host's /checkpoint handler; the host sends a fresh list after saving.
+				bool saveAllowed = CheckpointCommandRules.IsAllowed(_clientSaveRequestedAt, MonotonicClock.Seconds, out double saveRemaining);
+				if (!saveAllowed)
+					QueueSaveCooldownRefresh(saveRemaining);
+				modeBar.AddChild(MakeButton("ClientSaveNowBtn", SM.QUICK_SL_CLIENT_SAVE_NOW_BUTTON, pink: false, enabled: saveAllowed && !IsClientRollbackPending, onClick: RequestHostCheckpoint));
 			}
 			body.AddChild(modeBar);
 
@@ -494,6 +506,73 @@ namespace ONI_Together.ServerMode
 			_dialog = dialog.Build();
 			if (_dialog.TryGetComponent(out KScreen screen))
 				screen.Activate();
+		}
+
+		/// <summary>Client: asks the host for a manual checkpoint through the chat command channel (<c>/checkpoint</c>).</summary>
+		private static void RequestHostCheckpoint()
+		{
+			if (MultiplayerSession.IsHost || IsClientRollbackPending)
+				return;
+			if (!CheckpointCommandRules.IsAllowed(_clientSaveRequestedAt, MonotonicClock.Seconds, out _))
+				return;
+
+			var chat = OxySyncChat.Instance;
+			if (chat == null)
+			{
+				_statusNote = SM.QUICK_SL_CLIENT_SAVE_UNAVAILABLE;
+				Build();
+				return;
+			}
+
+			_clientSaveRequestedAt = MonotonicClock.Seconds;
+			_pendingConfirm = null;
+			_statusNote = SM.QUICK_SL_CLIENT_SAVE_REQUESTED;
+			try
+			{
+				chat.SendMessage("/checkpoint");
+			}
+			catch (System.Exception ex)
+			{
+				DebugConsole.LogWarning($"[QuickSL] Sending /checkpoint failed: {ex.Message}");
+				_clientSaveRequestedAt = null;
+				_statusNote = SM.QUICK_SL_CLIENT_SAVE_UNAVAILABLE;
+			}
+			Build();
+		}
+
+		/// <summary>Rebuilds the open dialog once the save cooldown ends, so the greyed-out button comes back.</summary>
+		private static void QueueSaveCooldownRefresh(double remainingSeconds)
+		{
+			// A due time instead of a flag: a refresh lost with its coroutine (scene change) cannot block later ones.
+			double now = MonotonicClock.Seconds;
+			if (now < _saveCooldownRefreshDueAt)
+				return;
+			float delay = (float)remainingSeconds + 0.1f;
+			_saveCooldownRefreshDueAt = now + delay;
+			try
+			{
+				CoroutineRunner.RunOne(RefreshAfterSaveCooldown(delay));
+			}
+			catch (System.Exception ex)
+			{
+				_saveCooldownRefreshDueAt = 0;
+				DebugConsole.LogWarning($"[QuickSL] Scheduling the save cooldown refresh failed: {ex.Message}");
+			}
+		}
+
+		private static IEnumerator RefreshAfterSaveCooldown(float delaySeconds)
+		{
+			yield return new WaitForSecondsRealtime(delaySeconds);
+			_saveCooldownRefreshDueAt = 0;
+			try
+			{
+				if (IsOpen && !MultiplayerSession.IsHost)
+					Build();
+			}
+			catch (System.Exception ex)
+			{
+				DebugConsole.LogWarning($"[QuickSL] Refreshing the dialog after the save cooldown failed: {ex.Message}");
+			}
 		}
 
 		private static string FormatCheckpointRowLabel(CheckpointTimelineMeta cp, bool singleWorldMode, int worldId)

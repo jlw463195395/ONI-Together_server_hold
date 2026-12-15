@@ -33,6 +33,7 @@ namespace ONI_Together.ServerMode
         private static bool _controlChannelInitialized;
         private static System.DateTime _processStartUtc;
         private static readonly HashSet<ulong> PendingKickPeers = new HashSet<ulong>();
+        private static double? _lastCheckpointCommandAt; // MonotonicClock seconds of the last /checkpoint save (global cooldown)
         private static readonly DiagnosticLogRateLimiter<(ulong PeerId, DedicatedCommandKind Kind, string Reason)> RejectLogLimiter = new DiagnosticLogRateLimiter<(ulong, DedicatedCommandKind, string)>(128);
 
         public static bool HasPendingKicks => PendingKickPeers.Count > 0;
@@ -353,6 +354,19 @@ namespace ONI_Together.ServerMode
                     return rbMsg;
                 }
 
+                case DedicatedCommandKind.Checkpoint:
+                    try
+                    {
+                        return HandleCheckpoint(senderPeerId, senderKey, actor, actorTag, authority, isConsole, out broadcastPublic, out publicNotice);
+                    }
+                    catch (Exception ex)
+                    {
+                        broadcastPublic = false;
+                        publicNotice = null;
+                        DebugConsole.LogWarning($"[DedicatedCmd] /checkpoint by {actorTag} failed: {ex}");
+                        return "保存检查点失败（详见服务器日志）。";
+                    }
+
                 case DedicatedCommandKind.Stop:
                 {
                     broadcastPublic = true;
@@ -495,6 +509,68 @@ namespace ONI_Together.ServerMode
             if (!isConsole)
                 DebugConsole.Log($"[DedicatedCmd] Executed actor={actorTag} cmd='/unpause'");
             return "已解除全服总暂停。";
+        }
+
+        private static string HandleCheckpoint(ulong senderPeerId, string? senderKey, string actor, string actorTag, CommandAuthority authority, bool isConsole, out bool broadcastPublic, out string? publicNotice)
+        {
+            broadcastPublic = false;
+            publicNotice = null;
+
+            if (!Utils.IsInGame() || !MultiplayerSession.IsHostInSession)
+            {
+                LogCommandRejection(senderPeerId, DedicatedCommandKind.Checkpoint, actorTag, "/checkpoint", "not_in_game", isWarning: false);
+                return "当前未在运行中的联机存档内，无法保存检查点。";
+            }
+
+            // A player needs a planet of their own; OPs, the listen-server host and the console do not.
+            if (authority == CommandAuthority.Player
+                && (string.IsNullOrWhiteSpace(senderKey) || WorldTimelineService.GetOwnedWorldIds(senderKey!).Count == 0))
+            {
+                LogCommandRejection(senderPeerId, DedicatedCommandKind.Checkpoint, actorTag, "/checkpoint", "no_owned_worlds", isWarning: false);
+                return "你尚未认领任何星球，无法保存检查点。";
+            }
+
+            if (QuickCheckpointService.IsReloading || GameServerHardSync.IsHardSyncInProgress)
+            {
+                LogCommandRejection(senderPeerId, DedicatedCommandKind.Checkpoint, actorTag, "/checkpoint", "busy", isWarning: false);
+                return "当前正在执行读档或硬同步，请稍候再保存检查点。";
+            }
+
+            // One checkpoint per cooldown for the whole server, so several players cannot queue saves; the console is exempt.
+            double now = MonotonicClock.Seconds;
+            if (!isConsole && !CheckpointCommandRules.IsAllowed(_lastCheckpointCommandAt, now, out double remaining))
+            {
+                LogCommandRejection(senderPeerId, DedicatedCommandKind.Checkpoint, actorTag, "/checkpoint", "cooldown", isWarning: false);
+                return $"检查点保存冷却中，请 {CheckpointCommandRules.DisplaySeconds(remaining)} 秒后再试（全服每 {CheckpointCommandRules.CooldownSeconds:0} 秒最多一次）。";
+            }
+
+            _lastCheckpointCommandAt = now;
+            QuickCheckpointMeta? saved = QuickCheckpointService.SaveCheckpoint(QuickCheckpointKind.Manual, silent: true);
+            if (saved == null)
+            {
+                LogCommandRejection(senderPeerId, DedicatedCommandKind.Checkpoint, actorTag, "/checkpoint", "save_failed", isWarning: true);
+                return "保存检查点失败（详见服务器日志）。";
+            }
+
+            string label = QuickCheckpointService.FormatLabel(saved);
+            broadcastPublic = true;
+            publicNotice = $"[Server] {actor} 保存了手动检查点：{label}";
+            DebugConsole.Log($"[DedicatedCmd] Executed actor={actorTag} cmd='/checkpoint' file={saved.FileName}");
+
+            // Send the requester the new list now, so an open Ctrl+F9 dialog shows the new entry.
+            if (!isConsole && senderPeerId != 0 && senderPeerId != MultiplayerSession.HostUserID)
+            {
+                try
+                {
+                    ONI_Together.SharedUniverse.SingleWorldRollbackService.HandleCheckpointListRequest(senderPeerId);
+                }
+                catch (Exception ex)
+                {
+                    DebugConsole.LogWarning($"[DedicatedCmd] Sending the checkpoint list to conn={senderPeerId} failed: {ex.Message}");
+                }
+            }
+
+            return $"已保存手动检查点：{label}（{saved.FileName}）。";
         }
 
         private static string HandleSpeed(ParsedDedicatedCommand parsed, ulong senderPeerId, string actor, string actorTag, bool isConsole, out bool broadcastPublic, out string? publicNotice)
