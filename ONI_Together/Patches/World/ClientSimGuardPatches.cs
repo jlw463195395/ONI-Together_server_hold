@@ -366,14 +366,10 @@ namespace ONI_Together.Patches.World
 			{
 				if (!IsClientInSession())
 					return true;
-				// Keep Conveyor Chute open/closed & consuming animations alive while blocking Storage.DropAll.
-				if (__instance != null && __instance.smi != null)
-				{
-					if (__instance.consumer != null)
-						__instance.smi.sm.consuming.Set(__instance.consumer.IsConsuming, __instance.smi, false);
-					if (__instance.operational != null)
-						__instance.smi.sm.isclosed.Set(!__instance.operational.IsOperational, __instance.smi, false);
-				}
+				// Keep Conveyor Chute open/closed animation aligned with operational state while blocking
+				// Storage.DropAll and avoiding clobbering consuming (which is always false on clients and fights AnimSyncCoordinator).
+				if (__instance != null && __instance.smi != null && __instance.operational != null)
+					__instance.smi.sm.isclosed.Set(!__instance.operational.IsOperational, __instance.smi, false);
 				return false;
 			}
 		}

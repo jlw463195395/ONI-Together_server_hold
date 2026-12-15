@@ -72,7 +72,7 @@ namespace ONI_Together.Networking.Synchronization
 			for (int i = Active.Count - 1; i >= 0; i--)
 			{
 				var g = Active[i];
-				if (g.Go == null || !g.Go.activeInHierarchy || g.Pickupable == null || g.Pickupable.storage != null)
+				if (g.Go == null || !g.Go.activeInHierarchy || g.Pickupable == null || g.Pickupable.storage != null || ONI_Together.Patches.World.SolidConduitSyncHelper.IsOnSolidConduit(g.Pickupable))
 				{
 					Active.RemoveAt(i);
 					continue;

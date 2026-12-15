@@ -87,6 +87,7 @@ namespace ONI_Together
 				//go.AddComponent<BuildingSyncer>(); // Does thing with bridges (Wire Bridge, WireBridge)
 				go.AddComponent<WorldStateSyncer>();
 				go.AddComponent<ConduitFlowSyncer>();
+				go.AddComponent<SolidConduitSyncer>();
 				go.AddComponent<AnimSyncCoordinator>();
 				go.AddComponent<AnimResyncRequester>();
 				go.AddComponent<BulkPacketMonitor>();

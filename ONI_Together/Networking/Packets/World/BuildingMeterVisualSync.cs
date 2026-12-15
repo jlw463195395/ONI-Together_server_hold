@@ -19,6 +19,7 @@ namespace ONI_Together.Networking.Packets.World
 		UnderwaterVentDrillProgress = 2,
 		DataMinerEfficiency = 3,
 		TravelTubeEntranceCharge = 4,
+		LimitValveAmount = 5,
 	}
 
 	/// <summary>
@@ -71,13 +72,14 @@ namespace ONI_Together.Networking.Packets.World
 			if (!MultiplayerSession.IsClient)
 				return;
 
-			GameObject go = ResolveTarget(NetId, Cell);
+			var kind = (BuildingVisualStateKind)Kind;
+			GameObject go = ResolveTarget(NetId, Cell, kind);
 			if (go == null || go.IsNullOrDestroyed())
 				return;
 
 			try
 			{
-				switch ((BuildingVisualStateKind)Kind)
+				switch (kind)
 				{
 					case BuildingVisualStateKind.MercuryLightCharge:
 					{
@@ -148,6 +150,12 @@ namespace ONI_Together.Networking.Packets.World
 						}
 						break;
 					}
+					case BuildingVisualStateKind.LimitValveAmount:
+					{
+						if (go.TryGetComponent<LimitValve>(out var valve) && valve != null && valve.limitMeter != null)
+							valve.Amount = Mathf.Max(0f, Value);
+						break;
+					}
 				}
 			}
 			catch (Exception ex)
@@ -156,12 +164,19 @@ namespace ONI_Together.Networking.Packets.World
 			}
 		}
 
-		private static GameObject ResolveTarget(int netId, int cell)
+		private static GameObject ResolveTarget(int netId, int cell, BuildingVisualStateKind kind)
 		{
 			if (netId != 0 && NetworkIdentityRegistry.TryGetGameObject(netId, out var go) && go != null)
 				return go;
 			if (!Grid.IsValidCell(cell))
 				return null;
+			if (kind == BuildingVisualStateKind.LimitValveAmount)
+			{
+				return Grid.Objects[cell, (int)ObjectLayer.SolidConduitConnection]
+					?? Grid.Objects[cell, (int)ObjectLayer.LiquidConduitConnection]
+					?? Grid.Objects[cell, (int)ObjectLayer.GasConduitConnection]
+					?? Grid.Objects[cell, (int)ObjectLayer.Building];
+			}
 			return Grid.Objects[cell, (int)ObjectLayer.Building] ?? Grid.Objects[cell, (int)ObjectLayer.AttachableBuilding];
 		}
 	}
@@ -372,6 +387,9 @@ namespace ONI_Together.Networking.Packets.World
 
 				if (go.TryGetComponent<TravelTubeEntrance>(out var tubeEntrance) && tubeEntrance != null && TubeEntranceWaxMeterField?.GetValue(tubeEntrance) != null)
 					TubeEntranceUpdateWaxChargeMethod?.Invoke(tubeEntrance, null);
+
+				if (go.TryGetComponent<SolidConduitOutbox>(out var solidOutbox) && solidOutbox != null && solidOutbox.meter != null)
+					solidOutbox.UpdateMeter();
 			}
 			catch (Exception ex)
 			{
@@ -440,7 +458,11 @@ namespace ONI_Together.Networking.Packets.World
 				}
 				else
 				{
-					float eps = entry.Kind == BuildingVisualStateKind.SapTreeStoredSap ? 0.5f : BuildingVisualDeltaPolicy.DefaultEpsilon;
+					float eps = entry.Kind == BuildingVisualStateKind.SapTreeStoredSap
+						? 0.5f
+						: entry.Kind == BuildingVisualStateKind.LimitValveAmount
+							? 0.05f
+							: BuildingVisualDeltaPolicy.DefaultEpsilon;
 					changed = !entry.HasSent
 						|| entry.LastFlag != flag
 						|| BuildingVisualDeltaPolicy.ShouldSend(entry.HasSent, entry.LastValue, val, eps);
@@ -604,6 +626,13 @@ namespace ONI_Together.Networking.Packets.World
 					float cap = entrance.TotalCapacity > 0f ? entrance.TotalCapacity : 40000f;
 					value = BuildingVisualDeltaPolicy.Clamp01(entrance.AvailableJoules / cap);
 					flag = entrance.HasLaunchPower;
+					return true;
+				}
+				case BuildingVisualStateKind.LimitValveAmount:
+				{
+					if (!entry.Go.TryGetComponent<LimitValve>(out var valve) || valve == null) return false;
+					value = Mathf.Max(0f, valve.Amount);
+					flag = valve.RemainingCapacity <= 0f;
 					return true;
 				}
 				default:
@@ -839,6 +868,16 @@ namespace ONI_Together.Networking.Packets.World
 		public static class TravelTubeEntrance_ConsumeCharge_ClientGuard
 		{
 			private static bool Prefix() => !MultiplayerSession.IsClient;
+		}
+
+		[HarmonyPatch(typeof(LimitValve), "OnSpawn")]
+		public static class LimitValve_OnSpawn_RegisterPatch
+		{
+			private static void Postfix(LimitValve __instance)
+			{
+				if (__instance != null && __instance.gameObject != null)
+					BuildingMeterVisualSyncManager.Register(__instance.gameObject, BuildingVisualStateKind.LimitValveAmount);
+			}
 		}
 	}
 }

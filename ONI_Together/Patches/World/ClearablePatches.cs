@@ -77,8 +77,8 @@ namespace ONI_Together.Patches.World
 				if (!MultiplayerSession.InActiveSession) return;
 				if (MultiplayerSession.IsClient && GameClient.State != ClientState.InGame) return;
 				if (__instance == null || __instance.gameObject == null || !__instance.isSpawned) return;
-				// If the item is currently inside a storage, CancelClearing was triggered by Storage.Store/Transfer, not a user cancel click.
-				if (__instance.TryGetComponent<Pickupable>(out var pickupable) && pickupable.storage != null) return;
+				// If the item is currently inside a storage or on a solid rail, CancelClearing was triggered by Storage.Store/Transfer or SolidConduitFlow, not a user cancel click.
+				if (__instance.TryGetComponent<Pickupable>(out var pickupable) && (pickupable.storage != null || SolidConduitSyncHelper.IsOnSolidConduit(pickupable))) return;
 
 				Send(__instance, false);
 			}

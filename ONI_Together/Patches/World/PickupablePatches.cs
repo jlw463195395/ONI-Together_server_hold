@@ -56,12 +56,15 @@ namespace ONI_Together.Patches.World
                         __instance.name.Contains("TargetLocator"))
                         return;
 
-                    // Skip if already in container/storage BEFORE attaching/registering a NetworkIdentity
-                    // (StorageStorePatch handles real-time stored item replication with StorageIndex).
-                    if (__instance.storage != null)
+                    // Skip if already in container/storage or riding on a solid conveyor rail BEFORE attaching/registering a NetworkIdentity
+                    // (StorageStorePatch handles stored item replication; SolidConduitSyncer handles rail visuals).
+                    if (__instance.storage != null || SolidConduitSyncHelper.IsOnSolidConduit(__instance))
                         return;
 
                     if (MultiplayerSession.IsClient && SuppressClientIdentityDepth > 0)
+                        return;
+
+                    if (MultiplayerSession.IsHost && SolidConduitSyncHelper.InSolidConduitTransferDepth > 0)
                         return;
 
                     var identity = __instance.gameObject.GetNetIdentity();
@@ -154,6 +157,9 @@ namespace ONI_Together.Patches.World
                     if (__instance == null || __result == null)
                         return;
 
+                    if (SolidConduitSyncHelper.IsOnSolidConduit(__instance))
+                        return;
+
                     if (__instance.GetComponent<CreatureBrain>() != null || 
                         __instance.GetComponent<Health>() != null || 
                         __instance.GetComponent<MinionIdentity>() != null)
@@ -187,19 +193,23 @@ namespace ONI_Together.Patches.World
         {
             private static long _skipCount;
 
-            // Pickupable.OnCleanUp calls storage.Remove first, so the holder is read before it runs.
-            public static void Prefix(Pickupable __instance, out Storage __state)
+            // Pickupable.OnCleanUp calls storage.Remove first, so the holder and rail state are read before it runs.
+            public static void Prefix(Pickupable __instance, out (Storage Holder, bool OnRail) __state)
             {
-                __state = __instance != null ? __instance.storage : null;
+                __state = __instance != null
+                    ? (__instance.storage, SolidConduitSyncHelper.IsOnSolidConduit(__instance))
+                    : (null, false);
             }
 
-            public static void Postfix(Pickupable __instance, Storage __state)
+            public static void Postfix(Pickupable __instance, (Storage Holder, bool OnRail) __state)
             {
                 using var _ = Profiler.Scope();
                 try
                 {
                     if (__instance == null || __instance.gameObject == null)
                         return;
+
+                    SolidConduitSyncHelper.UnmarkOnRail(__instance);
 
                     // Do not treat critters, minions, remote workers, or plants as ground pickup items
                     if (__instance.GetComponent<CreatureBrain>() != null || 
@@ -224,13 +234,13 @@ namespace ONI_Together.Patches.World
                         return;
                     }
 
-                    var holder = __state != null ? __state : __instance.storage;
-                    bool inStorage = holder != null && !holder.IsNullOrDestroyed();
+                    var holder = __state.Holder != null ? __state.Holder : __instance.storage;
+                    bool inStorage = (holder != null && !holder.IsNullOrDestroyed()) || __state.OnRail;
                     if (!Shared.Sync.RemovalBroadcastRules.ShouldBroadcastGroundRemoval(
                             identity.AnnouncedToClients,
                             identity.RemovalBroadcastSent,
                             inStorage,
-                            holderIsEquipment: inStorage && holder.GetComponent<Equippable>() != null))
+                            holderIsEquipment: holder != null && !holder.IsNullOrDestroyed() && holder.GetComponent<Equippable>() != null))
                         return;
 
                     identity.RemovalBroadcastSent = true;

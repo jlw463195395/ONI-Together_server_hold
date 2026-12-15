@@ -175,7 +175,7 @@ namespace ONI_Together.Networking.Synchronization
 			if (go == null || !go.activeInHierarchy) return false;
 			if (go.GetComponent<MinionIdentity>() != null || go.GetComponent<SolidTransferArm>() != null || go.GetComponent<Equippable>() != null || go.GetComponent<LiquidPumpingStation>() != null) return false;
 			if (storage.storageID == ONI_Together.SharedUniverse.PodMailbox.OutboxStorageId || storage.storageID == ONI_Together.SharedUniverse.PodMailbox.TransitStorageId) return false;
-			if (go.TryGetComponent<Pickupable>(out var held) && held.storage != null) return false;
+			if (go.TryGetComponent<Pickupable>(out var held) && (held.storage != null || ONI_Together.Patches.World.SolidConduitSyncHelper.IsOnSolidConduit(held))) return false;
 			// A repair errand's material storage exists on the host only (clients run no chores): listed in a chunk's
 			// state, its unresolved holder made the client back the whole chunk off for 60 s (2026-12-15, 8 times).
 			if (IsHostOnlyHelper(go)) return false;

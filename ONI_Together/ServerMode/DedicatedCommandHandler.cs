@@ -727,6 +727,7 @@ namespace ONI_Together.ServerMode
             OxySyncManager.SendDirtyCatchUpToPlayer(targetId);
             WorldTimelineState.OnClientReady(targetId);
             ConduitFlowSyncer.ForceRefreshForPlayer(targetId);
+            SolidConduitSyncer.ForceRefreshForPlayer(targetId);
             CellDeltaSyncer.ForceViewportCatchUpForPlayer(targetId);
             WorldTimelineService.SendToast(targetId, $"管理员 {actor} 已向你推送增量重同步数据。");
             if (!isConsole)

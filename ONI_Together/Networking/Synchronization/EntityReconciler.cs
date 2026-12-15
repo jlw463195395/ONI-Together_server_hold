@@ -174,7 +174,7 @@ namespace ONI_Together.Networking.Synchronization
 		{
 			identity = null;
 			primaryElement = null;
-			if (item == null || item.storage != null || !item.gameObject.activeInHierarchy || item.IsEntombed) return false;
+			if (item == null || item.storage != null || SolidConduitSyncHelper.IsOnSolidConduit(item) || !item.gameObject.activeInHierarchy || item.IsEntombed) return false;
 			var go = item.gameObject;
 			if (go.GetComponent<CreatureBrain>() != null || go.GetComponent<Health>() != null || go.GetComponent<MinionIdentity>() != null || go.GetComponent<RemoteWorker>() != null) return false;
 			if (!go.TryGetComponent<KPrefabID>(out var kpid) || !go.TryGetComponent(out primaryElement) || go.name.Contains("Locator")) return false;
@@ -212,7 +212,7 @@ namespace ONI_Together.Networking.Synchronization
 			for (int i = 0; i < pickupables.Count; i++)
 			{
 				var item = pickupables[i];
-				if (item == null || item.storage != null) continue;
+				if (item == null || item.storage != null || SolidConduitSyncHelper.IsOnSolidConduit(item)) continue;
 				int cell = Grid.PosToCell(item);
 				int chunk = EntityDigest.ChunkOf(cell, width);
 				if (!result.TryGetValue(chunk, out var d)) continue;

@@ -212,7 +212,13 @@ namespace ONI_Together.Networking
 		//   traits, critters, the cycle sensor, sunlight and the clock UI follow each planet's own active seconds, and
 		//   clients advance those clocks locally between snapshots. Host and clients must agree on every planet's time
 		//   of day, so old and new builds must not mix. Wire format unchanged.
-		public const int CurrentProtocolVersion = 35;
+		// 36 (2026-12-16): full SolidConduitFlow (solid conveyor rail) synchronization & ghost-drop elimination:
+		//   adds SolidConduitContentsPacket + SolidConduitSyncer (real-time rail contents, 60 FPS smooth lerp, F11 overlay
+		//   baskets, client identity-less visual pool), suppresses ghost ground drops & EntityReconciler loops for rail
+		//   items, guards client SolidConduitFlow.Sim200ms / DumpPipeContents / ElementFilter.OnConduitTick / SolidConduitInbox
+		//   / SolidConduitOutbox, announces real host rail deconstruct/empty drops, adds LimitValveAmount visual sync and
+		//   SolidConduitOutbox meter refresh. New packet changes the packet registry fingerprint.
+		public const int CurrentProtocolVersion = 36;
 
 		private static int? _packetFingerprint;
 		private static string _modVersion;

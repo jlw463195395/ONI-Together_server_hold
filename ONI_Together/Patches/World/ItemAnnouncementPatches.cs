@@ -21,9 +21,11 @@ namespace ONI_Together.Patches.World
 	internal static class ItemAnnouncements
 	{
 		/// <summary>Host: tells the clients that this loose item exists, where it is and what it weighs.</summary>
-		internal static void Announce(Pickupable pickupable)
+		internal static void Announce(Pickupable pickupable, bool ignoreRailTransferGuard = false)
 		{
 			if (!MultiplayerSession.IsHostInSession || pickupable == null || pickupable.storage != null) return;
+			if (SolidConduitSyncHelper.IsOnSolidConduit(pickupable)) return;
+			if (!ignoreRailTransferGuard && SolidConduitSyncHelper.InSolidConduitTransferDepth > 0) return;
 			var go = pickupable.gameObject;
 			if (go == null || go.IsNullOrDestroyed()) return;
 			if (go.GetComponent<CreatureBrain>() != null || go.GetComponent<Health>() != null || go.GetComponent<MinionIdentity>() != null || go.GetComponent<RemoteWorker>() != null) return;

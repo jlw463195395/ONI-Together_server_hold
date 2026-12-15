@@ -264,6 +264,7 @@ namespace ONI_Together.Networking
 			ONI_Together.Networking.Components.DuplicantChoreBroadcaster.ForgetPlayer(id);
 			ONI_Together.Networking.Synchronization.CellDeltaSyncer.ForgetPlayer(id);
 			ONI_Together.Networking.Components.ConduitFlowSyncer.ForgetPlayer(id);
+			ONI_Together.Networking.Components.SolidConduitSyncer.ForgetPlayer(id);
 			SaveFileTransferManager.ForgetPlayer(id);
 			ONI_Together.Networking.Packets.World.SyncProgressPacket.RemoveClientProgress(id);
 			ONI_Together.ServerMode.DedicatedCommandHandler.ClearPendingKick(id);

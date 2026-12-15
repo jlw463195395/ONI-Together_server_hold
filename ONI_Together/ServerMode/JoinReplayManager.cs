@@ -442,6 +442,7 @@ namespace ONI_Together.ServerMode
                 OxySyncManager.SendDirtyCatchUpToPlayer(clientId);
                 WorldTimelineState.OnClientReady(clientId);
                 ConduitFlowSyncer.ForceRefreshForPlayer(clientId);
+                SolidConduitSyncer.ForceRefreshForPlayer(clientId);
                 CellDeltaSyncer.ForceViewportCatchUpForPlayer(clientId);
                 replayed = true;
             }

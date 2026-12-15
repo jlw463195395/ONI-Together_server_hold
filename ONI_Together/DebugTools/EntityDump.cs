@@ -92,7 +92,7 @@ namespace ONI_Together.DebugTools
 			else if (pickupable != null)
 			{
 				var storage = pickupable.storage;
-				if (storage == null) record.Kind = "item";
+				if (storage == null) record.Kind = ONI_Together.Patches.World.SolidConduitSyncHelper.IsOnSolidConduit(pickupable) ? "rail" : "item";
 				else
 				{
 					record.Kind = storage.GetComponent<MinionIdentity>() != null ? "carried" : "stored";

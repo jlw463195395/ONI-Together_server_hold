@@ -303,6 +303,8 @@ namespace ONI_Together.Networking.Packets.Tools.Build
 
             if (existing.TryGetComponent<Conduit>(out var oldConduit) && oldConduit != null)
                 oldConduit.GetFlowManager()?.MarkForReplacement(cell);
+            else if (existing.GetComponent<SolidConduit>() != null)
+                SolidConduit.GetFlowManager()?.MarkForReplacement(cell);
 
             if (existing.TryGetComponent<KAnimGraphTileVisualizer>(out var oldVis) && oldVis != null)
                 oldVis.skipCleanup = true;

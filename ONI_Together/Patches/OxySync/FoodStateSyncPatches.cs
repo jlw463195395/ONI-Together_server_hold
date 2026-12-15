@@ -14,6 +14,8 @@ namespace ONI_Together.Patches.OxySync
         {
             if (!MultiplayerSession.InActiveSession)
                 return;
+            if (MultiplayerSession.IsClient && ONI_Together.Patches.World.PickupablePatches.SuppressClientIdentityDepth > 0)
+                return;
             if (__instance.IsNullOrDestroyed())
                 return;
             __instance.gameObject.AddOrGet<NetworkIdentity>();

@@ -52,6 +52,7 @@ tests = tests.Concat(SyncSweepTests.All).ToArray(); // own line, as above (sync 
 tests = tests.Concat(ConsumablePermissionTests.All).ToArray(); // own line, as above (diet permissions 12-15)
 tests = tests.Concat(WorldClockTests.All).ToArray(); // own line, as above (per-planet day clock 12-15)
 tests = tests.Concat(CheckpointCommandTests.All).ToArray(); // own line, as above (/checkpoint command 12-15)
+tests = tests.Concat(SolidConduitSyncTests.All).ToArray(); // own line, as above (solid conveyor sync 12-16)
 
 var failures = 0;
 foreach (var test in tests)

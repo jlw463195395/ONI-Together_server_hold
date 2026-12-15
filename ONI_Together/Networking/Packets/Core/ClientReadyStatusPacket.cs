@@ -192,6 +192,7 @@ namespace ONI_Together.Networking.Packets.Core
 				// joining player never experiences a 5-second initial sync blackout.
 				SafeJoinStep("WorldStateSyncer", () => ONI_Together.Networking.Components.WorldStateSyncer.NotifyPlayerReady(SenderId));
 				SafeJoinStep("ConduitFlowSyncer", () => ONI_Together.Networking.Components.ConduitFlowSyncer.ForceRefreshForPlayer(SenderId));
+				SafeJoinStep("SolidConduitSyncer", () => ONI_Together.Networking.Components.SolidConduitSyncer.ForceRefreshForPlayer(SenderId));
 
 				// Re-evaluate dedicated idle/unpause policy now that ReadyRemotePlayerCount increased.
 				SafeJoinStep("WorldTimelineService", () => ONI_Together.SharedUniverse.WorldTimelineService.PollDedicatedIdleCheck());
