@@ -69,6 +69,8 @@ namespace ONI_Together.SharedUniverse
 			typeof(UnstableGroundManager).GetMethod("SpawnOld", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
 		private static readonly FieldInfo? FallingWaterInstanceField =
 			typeof(FallingWater).GetField("_instance", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+		private static readonly MethodInfo? GameStepTheSimMethod =
+			typeof(Game).GetMethod("StepTheSim", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
 
 		public static bool IsSwapInProgress => _isSwapRunning || LiveWorldSwapGuard.IsSwapping;
 
@@ -483,6 +485,7 @@ namespace ONI_Together.SharedUniverse
 			try
 			{
 				Phase3ApplyHistoricalSimAndPrefix(payload);
+				FlushSimMessagesZeroDt(rect);
 			}
 			catch (Exception ex)
 			{
@@ -493,8 +496,9 @@ namespace ONI_Together.SharedUniverse
 			LiveWorldSwapGuard.SetSyncWorkScope(false);
 
 			// Yield 1 frame so native SimDLL commits all ModifyCell / SetBackwallData / Radiation messages
-			// BEFORE Phase 4 spawns SimCellOccupier tiles & buildings on top of them.
+			// with dt=0f, then pump GameDataUpdate* into Grid BEFORE Phase 4 spawns entities & Phase 5 WorldGenSpawner.
 			yield return null;
+			PumpSimDataToGridZeroDt();
 
 			// ==================== PHASE 4: DESERIALIZE HISTORICAL W ENTITIES (1 FRAME) ====================
 			LiveWorldSwapGuard.SetSyncWorkScope(true);
@@ -522,6 +526,7 @@ namespace ONI_Together.SharedUniverse
 			try
 			{
 				Phase5RebuildDerivedSystems(payload, world, isHost);
+				FlushSimMessagesZeroDt(rect);
 			}
 			catch (Exception ex)
 			{
@@ -530,6 +535,50 @@ namespace ONI_Together.SharedUniverse
 				yield break;
 			}
 			LiveWorldSwapGuard.SetSyncWorkScope(false);
+
+			// Final zero-dt SimDLL pump so Phase 5 SimCellOccupier tile registrations are committed even while paused.
+			yield return null;
+			PumpSimDataToGridZeroDt();
+		}
+
+		private static void FlushSimMessagesZeroDt(WorldRect rect)
+		{
+			try
+			{
+				if (Grid.Visible == null || Grid.Visible.Length == 0)
+					return;
+				int minX = Math.Max(0, rect.OffsetX);
+				int minY = Math.Max(0, rect.OffsetY);
+				int maxX = Math.Min(Grid.WidthInCells, Math.Max(minX + 1, rect.MaxXExclusive));
+				int maxY = Math.Min(Grid.HeightInCells - 1, Math.Max(minY + 1, rect.MaxYExclusive));
+				var regions = new List<Game.SimActiveRegion>(1)
+				{
+					new Game.SimActiveRegion
+					{
+						region = new Pair<Vector2I, Vector2I>(new Vector2I(minX, minY), new Vector2I(maxX, maxY)),
+						currentSunlightIntensity = 0f,
+						currentCosmicRadiationIntensity = 0f,
+					}
+				};
+				SimMessages.NewGameFrame(0f, regions);
+			}
+			catch (Exception ex)
+			{
+				DebugConsole.LogWarning($"[LiveWorldSwap] FlushSimMessagesZeroDt warning: {ex.Message}");
+			}
+		}
+
+		private static void PumpSimDataToGridZeroDt()
+		{
+			try
+			{
+				if (Game.Instance != null && GameStepTheSimMethod != null)
+					GameStepTheSimMethod.Invoke(Game.Instance, new object[] { 0f });
+			}
+			catch (Exception ex)
+			{
+				DebugConsole.LogWarning($"[LiveWorldSwap] PumpSimDataToGridZeroDt warning: {ex.Message}");
+			}
 		}
 
 		private static void Phase1TeardownWorld(WorldContainer world, int worldId, WorldRect rect, bool isHost)
@@ -690,19 +739,64 @@ namespace ONI_Together.SharedUniverse
 			var targetDupeInstanceIds = new HashSet<int>();
 			var targetProxyInstanceIds = new HashSet<int>();
 			var targetStoredMinionInstanceIds = new HashSet<int>();
+			var protectedPrefabIds = BuildProtectedPrefabIdSet();
 
-			// Collect all live SaveLoadRoots via SaveManager.GetLists() or Unity FindObjectsByType (includes inactive stored minions/proxies).
-			var allRoots = UnityEngine.Object.FindObjectsByType<SaveLoadRoot>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+			// Collect ONLY live registered scene instances from SaveManager.GetLists() (+ live minion/proxy registries).
+			// CRITICAL: NEVER use Unity FindObjectsByType<SaveLoadRoot>(FindObjectsInactive.Include) — inactive prefab
+			// templates in Assets.Prefabs sit at (0,0,0) inside world 0's bounding box and would be destroyed when
+			// rolling back w0!
+			var allRoots = new List<SaveLoadRoot>(4096);
+			var seenRootIds = new HashSet<int>();
+			void AddRootCandidate(SaveLoadRoot? slr)
+			{
+				if (slr == null || slr.gameObject == null || slr.gameObject.IsNullOrDestroyed())
+					return;
+				if (IsProtectedSingletonOrStarmap(slr.gameObject, protectedPrefabIds))
+					return;
+				if (seenRootIds.Add(slr.gameObject.GetInstanceID()))
+					allRoots.Add(slr);
+			}
+
+			var saveLists = SaveLoader.Instance?.saveManager?.GetLists();
+			if (saveLists != null)
+			{
+				foreach (var kv in saveLists)
+				{
+					var list = kv.Value;
+					if (list == null)
+						continue;
+					for (int i = 0; i < list.Count; i++)
+						AddRootCandidate(list[i]);
+				}
+			}
+
+			// Belt-and-suspenders: also scan live minion/proxy component registries in case any instance was unregistered.
+			var proxies = global::Components.MinionAssignablesProxy?.Items;
+			if (proxies != null)
+			{
+				for (int i = 0; i < proxies.Count; i++)
+				{
+					var p = proxies[i];
+					if (p != null && p.TryGetComponent<SaveLoadRoot>(out var slr))
+						AddRootCandidate(slr);
+				}
+			}
+			var storedMinions = global::Components.StoredMinionIdentities?.Items;
+			if (storedMinions != null)
+			{
+				for (int i = 0; i < storedMinions.Count; i++)
+				{
+					var sm = storedMinions[i];
+					if (sm != null && sm.TryGetComponent<SaveLoadRoot>(out var slr))
+						AddRootCandidate(slr);
+				}
+			}
 
 			// First pass: identify dupes & StoredMinionIdentity IDs inside W.
-			for (int i = 0; i < allRoots.Length; i++)
+			for (int i = 0; i < allRoots.Count; i++)
 			{
 				var slr = allRoots[i];
-				if (slr == null || slr.gameObject == null || slr.gameObject.IsNullOrDestroyed())
-					continue;
 				var go = slr.gameObject;
-				if (IsProtectedSingletonOrStarmap(go))
-					continue;
 
 				var pos = go.transform.position;
 				if (!rect.ContainsPosition(pos.x, pos.y))
@@ -726,12 +820,9 @@ namespace ONI_Together.SharedUniverse
 			}
 
 			// Second pass: collect MinionAssignablesProxy IDs belonging to W's dupes.
-			for (int i = 0; i < allRoots.Length; i++)
+			for (int i = 0; i < allRoots.Count; i++)
 			{
-				var slr = allRoots[i];
-				if (slr == null || slr.gameObject == null || slr.gameObject.IsNullOrDestroyed())
-					continue;
-				var go = slr.gameObject;
+				var go = allRoots[i].gameObject;
 				if (go.TryGetComponent<MinionAssignablesProxy>(out var proxy) && proxy != null)
 				{
 					int tid = proxy.target_instance_id;
@@ -748,14 +839,9 @@ namespace ONI_Together.SharedUniverse
 			}
 
 			// Third pass: collect all live roots owned by W.
-			for (int i = 0; i < allRoots.Length; i++)
+			for (int i = 0; i < allRoots.Count; i++)
 			{
-				var slr = allRoots[i];
-				if (slr == null || slr.gameObject == null || slr.gameObject.IsNullOrDestroyed())
-					continue;
-				var go = slr.gameObject;
-				if (IsProtectedSingletonOrStarmap(go))
-					continue;
+				var go = allRoots[i].gameObject;
 
 				bool owned = false;
 				if (go.TryGetComponent<MinionAssignablesProxy>(out var proxy) && proxy != null)
@@ -782,6 +868,11 @@ namespace ONI_Together.SharedUniverse
 							owned = ownerWorld == worldId;
 						}
 					}
+				}
+				else if (go.TryGetComponent<Pickupable>(out var pick) && pick != null && pick.storage != null)
+				{
+					// Stored items are owned through their container Storage (fourth-pass BFS), never by raw (0,0,0) coordinates!
+					owned = false;
 				}
 				else
 				{
@@ -829,7 +920,7 @@ namespace ONI_Together.SharedUniverse
 						for (int k = 0; k < st.items.Count; k++)
 						{
 							var item = st.items[k];
-							if (item != null && !item.IsNullOrDestroyed() && !IsProtectedSingletonOrStarmap(item) && seenIds.Add(item.GetInstanceID()))
+							if (item != null && !item.IsNullOrDestroyed() && !IsProtectedSingletonOrStarmap(item, protectedPrefabIds) && seenIds.Add(item.GetInstanceID()))
 							{
 								result.Add(item);
 								queue.Enqueue(item);
@@ -844,7 +935,7 @@ namespace ONI_Together.SharedUniverse
 					{
 						var a = equip.Slots[s]?.assignable;
 						if (a != null && a.gameObject != null && !a.gameObject.IsNullOrDestroyed()
-							&& !IsProtectedSingletonOrStarmap(a.gameObject) && seenIds.Add(a.gameObject.GetInstanceID()))
+							&& !IsProtectedSingletonOrStarmap(a.gameObject, protectedPrefabIds) && seenIds.Add(a.gameObject.GetInstanceID()))
 						{
 							result.Add(a.gameObject);
 							queue.Enqueue(a.gameObject);
@@ -863,7 +954,7 @@ namespace ONI_Together.SharedUniverse
 							continue;
 						var childGo = childTr.gameObject;
 						if ((childGo.GetComponent<SaveLoadRoot>() != null || childGo.GetComponent<Pickupable>() != null || childGo.GetComponent<Equippable>() != null)
-							&& !IsProtectedSingletonOrStarmap(childGo) && seenIds.Add(childGo.GetInstanceID()))
+							&& !IsProtectedSingletonOrStarmap(childGo, protectedPrefabIds) && seenIds.Add(childGo.GetInstanceID()))
 						{
 							result.Add(childGo);
 							queue.Enqueue(childGo);
@@ -875,15 +966,49 @@ namespace ONI_Together.SharedUniverse
 			return result;
 		}
 
-		private static bool IsProtectedSingletonOrStarmap(GameObject go)
+		private static HashSet<int> BuildProtectedPrefabIdSet()
+		{
+			var set = new HashSet<int>();
+			try
+			{
+				var prefabs = Assets.Prefabs;
+				if (prefabs != null)
+				{
+					for (int i = 0; i < prefabs.Count; i++)
+					{
+						var kp = prefabs[i];
+						if (kp != null && kp.gameObject != null)
+							set.Add(kp.gameObject.GetInstanceID());
+					}
+				}
+			}
+			catch { }
+			return set;
+		}
+
+		private static bool IsProtectedSingletonOrStarmap(GameObject go, HashSet<int>? protectedPrefabIds = null)
 		{
 			if (go == null)
 				return true;
+			if (!go.scene.IsValid())
+				return true;
+			if (protectedPrefabIds != null && protectedPrefabIds.Contains(go.GetInstanceID()))
+				return true;
+			if (go.TryGetComponent<KPrefabID>(out var kpid) && kpid != null)
+			{
+				var sm = SaveLoader.Instance?.saveManager;
+				if (sm != null && ReferenceEquals(sm.GetPrefab(kpid.PrefabTag), go))
+					return true;
+				if (ReferenceEquals(Assets.GetPrefab(kpid.PrefabTag), go))
+					return true;
+			}
 			if (SaveGame.Instance != null && ReferenceEquals(go, SaveGame.Instance.gameObject))
 				return true;
 			if (Game.Instance != null && ReferenceEquals(go, Game.Instance.gameObject))
 				return true;
 			if (ClusterManager.Instance != null && ReferenceEquals(go, ClusterManager.Instance.gameObject))
+				return true;
+			if (Assets.instance != null && ReferenceEquals(go, Assets.instance.gameObject))
 				return true;
 			if (go.GetComponent<WorldContainer>() != null
 				|| go.GetComponent<ClusterGridEntity>() != null
@@ -1251,6 +1376,10 @@ namespace ONI_Together.SharedUniverse
 								callbackIdx: -1);
 						}
 
+						// Restore Grid.Solid immediately from SIMSAVE so Phase 4 Pickupable.OnSpawn and Phase 5
+						// WorldGenSpawner.AddSpawnable see exact historical solid tiles even while globally paused!
+						Grid.SetSolid(cell, elem != null && elem.IsSolid, CellEventLogger.Instance != null ? CellEventLogger.Instance.SimMessagesSolid : default);
+
 						if (!float.IsNaN(rawRad) && !float.IsInfinity(rawRad))
 						{
 							float radDelta = rawRad - Grid.Radiation[cell];
@@ -1368,7 +1497,12 @@ namespace ONI_Together.SharedUniverse
 				}
 			}
 
+			int totalExpected = spawnedCount + skippedMissingPrefab;
 			DebugConsole.Log($"[LiveWorldSwap] Phase 4 deserialized {spawnedCount} entities on w{payload.WorldId} (missingPrefabs={skippedMissingPrefab}).");
+			if (totalExpected > 0 && (spawnedCount == 0 || skippedMissingPrefab * 4 >= totalExpected))
+			{
+				throw new InvalidOperationException($"Phase 4 aborted: too many missing prefabs ({skippedMissingPrefab}/{totalExpected}) on w{payload.WorldId}.");
+			}
 		}
 
 		private static void Phase5RebuildDerivedSystems(LiveWorldSwapPayload payload, WorldContainer world, bool isHost)
