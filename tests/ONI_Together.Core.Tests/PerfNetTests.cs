@@ -252,6 +252,8 @@ static partial class PerfNetTests
         ("perf m4: status blob v1 (formatted text) still decodes", StatusBlobLegacy),
         ("perf m4: truncated status blob decodes to nothing", StatusBlobTruncated),
         ("perf m4: v2 blob of a wire is a fraction of its v1 text blob and does not change with the load", StatusBlobSize),
+        ("perf m4: wilt reasons and other client-unsimulated states carry host text from the start", StatusHostTextPreset),
+        ("perf m4: host text wins over the client's own formatting; a self component with text round-trips", StatusHostTextWins),
     };
 
     static System.Collections.Generic.List<StatusBlobEntry> SampleEntries() => new()
@@ -318,6 +320,40 @@ static partial class PerfNetTests
         var v1b = StatusBlobCodec.Encode(new[] { new StatusBlobEntry { ItemId = "WireCircuitStatus", CategoryId = "", Kind = StatusDataKind.Opaque, Name = Text(520), Tooltip = Text(520) } });
         Check.True(v2.Length * 5 < v1a.Length);
         Check.Equal(false, System.Linq.Enumerable.SequenceEqual(v1a, v1b)); // text blobs change with the load, the v2 blob does not carry it
+    }
+
+    static void StatusHostTextPreset()
+    {
+        var set = StatusTextPolicy.NewTextRequiredSet();
+        foreach (var id in new[] { "Wilting", "WiltingDomestic", "WiltingNonGrowing", "CoolingStalledHotEnv", "TURBINE_ACTIVE_WATTAGE" })
+            Check.True(StatusBlobCodec.NeedsText(StatusDataKind.SelfComponent, set.Contains(id)));
+        // Items the client formats right from its own state stay text-free.
+        Check.Equal(false, StatusBlobCodec.NeedsText(StatusDataKind.SelfComponent, set.Contains("WireCircuitStatus")));
+        Check.Equal(false, set.Contains("AtmosphericPressureTooHigh")); // reads only the plant's fixed thresholds
+        Check.Equal(false, set.Contains("wilting")); // ids are case-sensitive, as in ONI
+        Check.True(set.Count < 512); // RequireText's cap leaves room for client requests
+    }
+
+    static void StatusHostTextWins()
+    {
+        // Resolved item and data, no host text: live.
+        Check.True(StatusTextPolicy.ShowLive(true, StatusDataKind.SelfComponent, true, false));
+        Check.True(StatusTextPolicy.ShowLive(true, StatusDataKind.SelfObject, true, false));
+        // Host text present: the host's text, even though the client could format it.
+        Check.Equal(false, StatusTextPolicy.ShowLive(true, StatusDataKind.SelfComponent, true, true));
+        // Unresolved or opaque: never live.
+        Check.Equal(false, StatusTextPolicy.ShowLive(false, StatusDataKind.SelfComponent, true, false));
+        Check.Equal(false, StatusTextPolicy.ShowLive(true, StatusDataKind.SelfComponent, false, false));
+        Check.Equal(false, StatusTextPolicy.ShowLive(true, StatusDataKind.Opaque, true, false));
+
+        var blob = StatusBlobCodec.Encode(new[] { new StatusBlobEntry { ItemId = "WiltingDomestic", CategoryId = "", Kind = StatusDataKind.SelfComponent, TypeHash = 77,
+                                                                        Name = "Growth stopped due to: Pressure too high", Tooltip = "tip" } });
+        var back = StatusBlobCodec.Decode(blob);
+        Check.Equal(1, back.Count);
+        Check.Equal(StatusDataKind.SelfComponent, back[0].Kind);
+        Check.Equal(77, back[0].TypeHash);
+        Check.True(back[0].HasText);
+        Check.Equal("Growth stopped due to: Pressure too high", back[0].Name);
     }
 
     static readonly System.Collections.Generic.List<(string Name, System.Action Run)> M5 = new()

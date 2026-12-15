@@ -210,8 +210,9 @@ namespace ONI_Together.Networking.OxySync.Components
         private static List<StatusItemGroup.Entry> _encodeEntries;
 
         // perf/net M4 (G2): ids + data descriptors; formatted text only where the client cannot format the item
-        // itself (Shared.Perf.StatusBlobCodec). Items a client reported it cannot resolve get text from then on.
-        internal static readonly HashSet<string> TextRequiredIds = new HashSet<string>(StringComparer.Ordinal);
+        // itself (Shared.Perf.StatusBlobCodec). Items a client reported it cannot resolve get text from then on, and
+        // items whose text reads state clients do not simulate (Shared.Perf.StatusTextPolicy) get it from the start.
+        internal static readonly HashSet<string> TextRequiredIds = Shared.Perf.StatusTextPolicy.NewTextRequiredSet();
         internal static int TextPolicyVersion;
         private static readonly Dictionary<Type, int> TypeHashes = new Dictionary<Type, int>();
         private static readonly Dictionary<int, Type> TypesByHash = new Dictionary<int, Type>();
@@ -534,7 +535,10 @@ namespace ONI_Together.Networking.OxySync.Components
                 var entry = kv.Value;
                 StatusItem original = ResolveOriginal(entry.ItemId);
                 object data = null;
-                bool live = original != null && entry.Kind != Shared.Perf.StatusDataKind.Opaque && TryResolveData(entry, out data);
+                // Host text wins: the host sends it only for items the client cannot format right (StatusTextPolicy).
+                bool dataResolved = !entry.HasText && original != null && entry.Kind != Shared.Perf.StatusDataKind.Opaque
+                    && TryResolveData(entry, out data);
+                bool live = Shared.Perf.StatusTextPolicy.ShowLive(original != null, entry.Kind, dataResolved, entry.HasText);
                 if (!live && !entry.HasText)
                 {
                     // Unknown item or data object here: the host sends text for it once asked; keep what is shown.
