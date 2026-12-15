@@ -58,6 +58,15 @@ namespace ONI_Together
 			try
 			{
 				DebugConsole.Init(); // Init console first to catch logs
+				try
+				{
+					// After PatchAll, one method at a time: a rewrite that fails only keeps that method on the global clock.
+					ONI_Together.SharedUniverse.WorldClockPatches.InstallPhaseRewrites(harmony);
+				}
+				catch (Exception ex)
+				{
+					DebugConsole.LogWarning("[WorldClock] Installing the per-planet day-phase rewrites failed: " + ex.Message);
+				}
 				Configuration.Instance?.EnsureDefaultsMigrated();
 				PacketTracker.Init();
 				DebugConsole.Log("[ONI_Together] Loaded Oxygen Not Included Together Multiplayer Mod.");

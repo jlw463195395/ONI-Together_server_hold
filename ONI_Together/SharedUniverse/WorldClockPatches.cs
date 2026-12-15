@@ -172,54 +172,76 @@ namespace ONI_Together.SharedUniverse
 
 	internal static class WorldClockPatches
 	{
-		// ---- day-phase readers on one entity: traits, critters, robots, the cycle sensor, uptime ----
+		// ---- GameClock phase rewrites, installed one method at a time after PatchAll (MultiplayerMod.OnLoad): a target
+		// that cannot be rewritten on this game version only loses its per-planet clock, it never aborts the mod load ----
 
-		[HarmonyPatch]
-		internal static class EntityPhase_Transpiler
+		private static readonly Type[] EntityOwners =
 		{
-			private static readonly Type[] Owners =
-			{
-				typeof(EarlyBird), typeof(NightOwl),
-				typeof(CreatureSleepMonitor), typeof(CreatureSleepStates), typeof(BurrowMonitor),
-				typeof(ConduitSleepMonitor), typeof(ConduitSleepStates),
-				typeof(BeeHive), typeof(BeeHiveMonitor), typeof(RobotBatteryMonitor),
-				typeof(LogicTimeOfDaySensor), typeof(Operational),
-			};
+			typeof(EarlyBird), typeof(NightOwl),
+			typeof(CreatureSleepMonitor), typeof(CreatureSleepStates), typeof(BurrowMonitor),
+			typeof(ConduitSleepMonitor), typeof(ConduitSleepStates),
+			typeof(BeeHive), typeof(BeeHiveMonitor), typeof(RobotBatteryMonitor),
+			typeof(LogicTimeOfDaySensor), typeof(Operational),
+		};
 
-			private static IEnumerable<MethodBase> TargetMethods() => WorldClockIl.FindPhaseCallers(Owners);
-
-			private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions, MethodBase original)
-				=> WorldClockIl.RewriteEntity(instructions, original);
+		private static IEnumerable<MethodBase> ViewedTargets()
+		{
+			yield return AccessTools.Method(typeof(AsteroidClock), "Update");
+			yield return AccessTools.Method(typeof(TimeOfDayPositioner), "Update");
+			yield return AccessTools.Method(typeof(TimeOfDay), nameof(TimeOfDay.GetCurrentTimeRegion));
+			yield return AccessTools.Method(typeof(TimeOfDay), "UpdateVisuals");
+			yield return AccessTools.Method(typeof(MusicManager), "Update");
+			yield return AccessTools.Method(typeof(MusicManager), nameof(MusicManager.SetDynamicMusicTimeOfDay));
+			yield return AccessTools.Method(typeof(MusicManager), nameof(MusicManager.ShouldPlayDynamicMusicLoadedGame));
+			yield return AccessTools.Method(typeof(global::DateTime), "Update");
+			yield return AccessTools.Method(typeof(global::DateTime), "Days");
 		}
 
-		// ---- clock UI, sky and music: the planet in view ----
+		private static IEnumerable<CodeInstruction> EntityTranspiler(IEnumerable<CodeInstruction> instructions, MethodBase original)
+			=> WorldClockIl.RewriteEntity(instructions, original);
 
-		[HarmonyPatch]
-		internal static class ViewedPhase_Transpiler
+		private static IEnumerable<CodeInstruction> ViewedTranspiler(IEnumerable<CodeInstruction> instructions)
+			=> WorldClockIl.RewriteViewed(instructions);
+
+		public static void InstallPhaseRewrites(Harmony harmony)
 		{
-			private static IEnumerable<MethodBase> TargetMethods()
+			if (harmony == null)
+				return;
+			var entity = new HarmonyMethod(AccessTools.Method(typeof(WorldClockPatches), nameof(EntityTranspiler)));
+			var viewed = new HarmonyMethod(AccessTools.Method(typeof(WorldClockPatches), nameof(ViewedTranspiler)));
+			int entityOk = 0, entityAll = 0, viewedOk = 0, viewedAll = 0;
+			List<MethodBase> entityTargets;
+			try { entityTargets = new List<MethodBase>(WorldClockIl.FindPhaseCallers(EntityOwners)); }
+			catch (Exception ex) { entityTargets = new List<MethodBase>(); DebugTools.DebugConsole.LogWarning($"[WorldClock] Finding phase readers failed: {ex.Message}"); }
+			foreach (var m in entityTargets)
 			{
-				var list = new List<MethodBase>
-				{
-					AccessTools.Method(typeof(AsteroidClock), "Update"),
-					AccessTools.Method(typeof(TimeOfDayPositioner), "Update"),
-					AccessTools.Method(typeof(TimeOfDay), nameof(TimeOfDay.GetCurrentTimeRegion)),
-					AccessTools.Method(typeof(TimeOfDay), "UpdateVisuals"),
-					AccessTools.Method(typeof(MusicManager), "Update"),
-					AccessTools.Method(typeof(MusicManager), nameof(MusicManager.SetDynamicMusicTimeOfDay)),
-					AccessTools.Method(typeof(MusicManager), nameof(MusicManager.ShouldPlayDynamicMusicLoadedGame)),
-					AccessTools.Method(typeof(global::DateTime), "Update"),
-					AccessTools.Method(typeof(global::DateTime), "Days"),
-				};
-				foreach (var m in list)
-				{
-					if (m != null)
-						yield return m;
-				}
+				entityAll++;
+				if (TryPatch(harmony, m, entity))
+					entityOk++;
 			}
+			foreach (var m in ViewedTargets())
+			{
+				if (m == null)
+					continue;
+				viewedAll++;
+				if (TryPatch(harmony, m, viewed))
+					viewedOk++;
+			}
+			DebugTools.DebugConsole.Log($"[WorldClock] Day-phase rewrites installed: entities {entityOk}/{entityAll}, clock UI {viewedOk}/{viewedAll}.");
+		}
 
-			private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
-				=> WorldClockIl.RewriteViewed(instructions);
+		private static bool TryPatch(Harmony harmony, MethodBase target, HarmonyMethod transpiler)
+		{
+			try
+			{
+				harmony.Patch(target, transpiler: transpiler);
+				return true;
+			}
+			catch (Exception ex)
+			{
+				DebugTools.DebugConsole.LogWarning($"[WorldClock] {target.DeclaringType?.FullName}.{target.Name} keeps the global clock: {ex.GetBaseException().Message}");
+				return false;
+			}
 		}
 
 		// ---- schedules ----
