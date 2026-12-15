@@ -35,6 +35,7 @@ internal static class Protocol28WorldTimelineTests
         ("P28: Chunked Adler-32 (>16KB) matches & ZlibDecompress rejects corrupted checksum", ChunkedAdler32AndCorruptChecksumRejected),
         ("P28: WorldTimelineBucketDispatch matches derived generic StateMachine buckets (invariance regression guard)", GenericStateMachineBucketDispatchMatchesDerivedTypes),
         ("P28: DedicatedCommandParser /rollback requires admin and blocks path traversal", DedicatedRollbackCommandParsingAndSecurity),
+        ("P28: Rollback post-load shift never double-shifts GameScheduler while live resume includes flushed debt", RollbackNeverDoubleShiftsGameScheduler),
     };
 
     private static void PerPlanetPauseAdvancesOnlyUnpausedWorlds()
@@ -962,6 +963,63 @@ internal static class Protocol28WorldTimelineTests
         var traversal = DedicatedCommandParser.Parse("/rollback 0 ../evil.sav");
         AssertEqual(DedicatedCommandKind.Rollback, traversal.Kind);
         AssertTrue(!string.IsNullOrEmpty(traversal.ParseError), "path traversal must be rejected");
+    }
+
+    private static void RollbackNeverDoubleShiftsGameScheduler()
+    {
+        // Regression guard for single-world rollback double-shifting GameScheduler (missed volcano eruptions):
+        // GameScheduler is never serialized in .sav; load-time ScheduleGoTo callbacks (including pre-shifted
+        // Geyser.OnSpawn timers) are already anchored to the live post-reload GameClock.
+        double rbDelta = WorldTimelineShiftRules.ComputeSchedulerShiftDelta(
+            deltaSeconds: 3497.4,
+            flushedSchedulerDebtSeconds: 600.0,
+            shiftScheduler: true,
+            isRollback: true);
+        AssertEqual(0.0, rbDelta);
+        AssertFalse(
+            WorldTimelineShiftRules.ShouldShiftScheduler(
+                shiftScheduler: true,
+                isRollback: true,
+                effectiveSchedulerDelta: 3497.4,
+                hasSuspendedEntries: true),
+            "rollback must never shift load-time GameScheduler entries");
+
+        // Pre-save flush (shiftScheduler: false) must also leave GameScheduler untouched.
+        double flushDelta = WorldTimelineShiftRules.ComputeSchedulerShiftDelta(
+            deltaSeconds: 600.0,
+            flushedSchedulerDebtSeconds: 0.0,
+            shiftScheduler: false,
+            isRollback: false);
+        AssertEqual(0.0, flushDelta);
+        AssertFalse(
+            WorldTimelineShiftRules.ShouldShiftScheduler(
+                shiftScheduler: false,
+                isRollback: false,
+                effectiveSchedulerDelta: 600.0,
+                hasSuspendedEntries: true),
+            "pre-save flush must not touch GameScheduler");
+
+        // Live unpause (isRollback: false, shiftScheduler: true) combines accrued pause time + flushed scheduler debt.
+        double resumeDelta = WorldTimelineShiftRules.ComputeSchedulerShiftDelta(
+            deltaSeconds: 158.4,
+            flushedSchedulerDebtSeconds: 600.0,
+            shiftScheduler: true,
+            isRollback: false);
+        AssertTrue(Math.Abs(resumeDelta - 758.4) < 1e-6, $"expected 758.4, got {resumeDelta}");
+        AssertTrue(
+            WorldTimelineShiftRules.ShouldShiftScheduler(
+                shiftScheduler: true,
+                isRollback: false,
+                effectiveSchedulerDelta: resumeDelta,
+                hasSuspendedEntries: false),
+            "live unpause with positive shift must update GameScheduler");
+        AssertTrue(
+            WorldTimelineShiftRules.ShouldShiftScheduler(
+                shiftScheduler: true,
+                isRollback: false,
+                effectiveSchedulerDelta: 0.0,
+                hasSuspendedEntries: true),
+            "live unpause with suspended entries must re-enqueue them even when delta == 0");
     }
 
     private static void AssertTrue(bool cond, string? msg = null)

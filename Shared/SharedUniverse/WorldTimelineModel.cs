@@ -756,4 +756,43 @@ namespace Shared.SharedUniverse
             return (Action<TBucketBase, float>)Delegate.CreateDelegate(typeof(Action<TBucketBase, float>), closed);
         }
     }
+
+    /// <summary>
+    /// Pure scheduling rules for <c>WorldTimelineService.ApplyTimeShiftToWorld</c>.
+    /// <para>
+    /// <c>GameScheduler</c> is never serialized in ONI saves: on a single-world rollback reload
+    /// (<c>isRollback = true</c>), every load-time <c>ScheduleGoTo</c> callback — including geysers
+    /// whose <c>serializedTimeShift</c> was already pre-shifted in <c>Geyser.OnSpawn</c> before
+    /// <c>StartSM()</c> — is created fresh relative to the live post-reload <c>GameClock</c>.
+    /// Shifting <c>GameScheduler</c> again on rollback double-delays geysers (causing UI countdowns
+    /// to hit 0 while the state machine stays stuck in <c>root.idle</c>) and delays all load-time
+    /// state-machine timers on that world.
+    /// </para>
+    /// </summary>
+    public static class WorldTimelineShiftRules
+    {
+        public static double ComputeSchedulerShiftDelta(
+            double deltaSeconds,
+            double flushedSchedulerDebtSeconds,
+            bool shiftScheduler,
+            bool isRollback)
+        {
+            if (!shiftScheduler || isRollback)
+                return 0.0;
+            double d = double.IsNaN(deltaSeconds) || double.IsInfinity(deltaSeconds) ? 0.0 : Math.Max(0.0, deltaSeconds);
+            double debt = double.IsNaN(flushedSchedulerDebtSeconds) || double.IsInfinity(flushedSchedulerDebtSeconds) ? 0.0 : Math.Max(0.0, flushedSchedulerDebtSeconds);
+            return d + debt;
+        }
+
+        public static bool ShouldShiftScheduler(
+            bool shiftScheduler,
+            bool isRollback,
+            double effectiveSchedulerDelta,
+            bool hasSuspendedEntries)
+        {
+            if (!shiftScheduler || isRollback)
+                return false;
+            return effectiveSchedulerDelta > 0.01 || hasSuspendedEntries;
+        }
+    }
 }

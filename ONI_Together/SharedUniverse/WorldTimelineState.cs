@@ -162,7 +162,9 @@ namespace ONI_Together.SharedUniverse
 					double shift = e.PendingTimeShiftSeconds;
 					if (Model.TryGetEntry(e.WorldId, out var liveEntry) && liveEntry != null)
 						liveEntry.PendingTimeShiftSeconds = 0.0;
-					WorldTimelineService.ApplyTimeShiftToWorld(e.WorldId, shift, shiftScheduler: true, shiftPersisted: true, isRollback: true);
+					// GameScheduler is never serialized in .sav; load-time ScheduleGoTo callbacks (including pre-shifted
+					// Geysers) are already anchored to the live post-reload GameClock, so never shiftScheduler on rollback.
+					WorldTimelineService.ApplyTimeShiftToWorld(e.WorldId, shift, shiftScheduler: false, shiftPersisted: true, isRollback: true);
 					DebugConsole.Log($"[WorldTimeline] Applied post-rollback timestamp shift +{shift:F1}s to world w{e.WorldId}.");
 				}
 			}

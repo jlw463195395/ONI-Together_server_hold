@@ -708,9 +708,11 @@ namespace ONI_Together.SharedUniverse
 				return;
 
 			var targetWorlds = GetWorldWithDockedInteriors(worldId);
-			double schedDelta = shiftScheduler ? Math.Max(0.0, deltaSeconds) + TakeFlushedSchedulerDebt(worldId) : 0.0;
+			bool allowSchedulerShift = shiftScheduler && !isRollback;
+			double flushedDebt = allowSchedulerShift ? TakeFlushedSchedulerDebt(worldId) : 0.0;
+			double schedDelta = WorldTimelineShiftRules.ComputeSchedulerShiftDelta(deltaSeconds, flushedDebt, shiftScheduler, isRollback);
 			bool doPersisted = shiftPersisted && deltaSeconds > 0.01;
-			bool doScheduler = shiftScheduler && (schedDelta > 0.01 || HasSuspendedSchedulerEntries(targetWorlds));
+			bool doScheduler = WorldTimelineShiftRules.ShouldShiftScheduler(shiftScheduler, isRollback, schedDelta, HasSuspendedSchedulerEntries(targetWorlds));
 			if (!doPersisted && !doScheduler)
 				return;
 
@@ -772,8 +774,18 @@ namespace ONI_Together.SharedUniverse
 							if (geyser == null || (isRollback && _preShiftedOnSpawn.Contains(geyser)))
 								continue;
 							float nextShift = Mathf.Max(geyser.timeShift - deltaF, minShift);
-							geyser.timeShift = nextShift;
-							geyser.serializedTimeShift = nextShift;
+							if (isRollback)
+							{
+								// Rare fallback if a Geyser somehow spawned before WorldTimelineState deserialized:
+								// rollback does not shift load-time GameScheduler entries, so AlterTime reschedules
+								// the state machine & ScheduleGoTo timer to match nextShift.
+								geyser.AlterTime(nextShift, shouldSurviveSaveLoad: true);
+							}
+							else
+							{
+								geyser.timeShift = nextShift;
+								geyser.serializedTimeShift = nextShift;
+							}
 							shiftedGeysers++;
 						}
 					}
