@@ -28,6 +28,8 @@ namespace ONI_Together.SharedUniverse
 		[Serialize] internal List<double> pendingTimeShiftSeconds = new List<double>();
 		[Serialize] internal List<int> secondaryWorldIds = new List<int>();
 		[Serialize] internal List<string> secondaryOwnerKeys = new List<string>();
+		// 0: saved before per-planet day clocks (every phase system read the global clock); 1: migrated, see MigratePhaseClock.
+		[Serialize] internal int phaseClockVersion;
 
 		public WorldTimelineModel Model { get; } = new WorldTimelineModel();
 
@@ -100,6 +102,7 @@ namespace ONI_Together.SharedUniverse
 			_clientConduitsSyncedOnce = false;
 			_lastTickCycles.Clear();
 			WorldTimelineService.ResetRuntimeCaches();
+			WorldClockService.ResetBaselines();
 			// P1-13: On clients loading a save that already has paused worlds, pre-enable freeze before first host packet arrives.
 			if (WorldImmigrationState.IsClientRoleNow() && Model.HasAnyPausedWorld())
 				_clientEnabled = true;
@@ -186,6 +189,7 @@ namespace ONI_Together.SharedUniverse
 			{
 				Instance = null;
 				WorldTimelineService.ResetRuntimeCaches();
+				WorldClockService.Deactivate();
 			}
 			base.OnCleanUp();
 		}
@@ -201,6 +205,7 @@ namespace ONI_Together.SharedUniverse
 			{
 				Instance = null;
 				WorldTimelineService.ResetRuntimeCaches();
+				WorldClockService.Deactivate();
 			}
 			base.OnForcedCleanUp();
 		}
@@ -238,6 +243,8 @@ namespace ONI_Together.SharedUniverse
 				if (w != null && !w.IsModuleInterior && w.IsDiscovered)
 					discovered.Add(w.id);
 			}
+			if (phaseClockVersion < 1)
+				MigratePhaseClock(now);
 			Model.TickActiveWorlds(dt, discovered, now);
 			bool cycleChanged = false;
 			for (int i = 0; i < discovered.Count; i++)
@@ -257,8 +264,32 @@ namespace ONI_Together.SharedUniverse
 				WorldTimelineUi.MarkDirty();
 		}
 
+		/// <summary>
+		/// Host, once per save: before per-planet day clocks every phase system read the global clock, so each planet
+		/// keeps its cycle number and takes the global time of day; nothing jumps at the upgrade, and from here on every
+		/// planet's day runs (and stops) on its own.
+		/// </summary>
+		private void MigratePhaseClock(double globalNow)
+		{
+			EnsureDiscoveredWorldsTracked();
+			int moved = Model.AlignAllPhasesOnce(globalNow);
+			phaseClockVersion = 1;
+			WorldClockService.ResetBaselines();
+			_dirty = true;
+			DebugConsole.Log($"[WorldClock] Migrated {Model.WorldCount} worlds to independent cycle phase ({moved} moved to the global time of day {globalNow % WorldClockMath.SecondsPerCycle:F1}s; cycles kept).");
+		}
+
+		/// <summary>Client: run every running planet's clock locally between host snapshots (smooth clock face and schedule line).</summary>
+		public void ClientTickClock(double dt)
+		{
+			if (MultiplayerSession.IsHost || !IsEnabled)
+				return;
+			Model.TickAllUnpaused(dt);
+		}
+
 		public void Update()
 		{
+			WorldClockService.RefreshActive();
 			if (IsEnabled && MultiplayerSession.InActiveSession && !WorldTimelineUi.IsAlive)
 				WorldTimelineUi.Ensure();
 			if (!MultiplayerSession.IsHostInSession)
@@ -324,7 +355,12 @@ namespace ONI_Together.SharedUniverse
 			_clientEnabled = snapshot.Enabled;
 			WorldTimelineService.AutoGlobalPauseFromAllWorlds = snapshot.AutoGlobalPauseFromAllWorlds;
 
+			var localBefore = new Dictionary<int, (double Seconds, bool Paused)>(Model.WorldCount);
+			foreach (var e in Model.LiveEntries)
+				localBefore[e.WorldId] = (e.ActiveSeconds, e.IsPaused);
+
 			var resumed = Model.ApplySnapshot(snapshot, out var flushedWhilePaused, out bool secondaryClaimsChanged, out bool pauseOrCycleChanged);
+			BlendClientClocks(snapshot, localBefore);
 			WorldTimelineService.RebuildFastLookupFromModel(Model, _clientEnabled);
 
 			if (_clientEnabled && MultiplayerSession.InActiveSession)
@@ -358,6 +394,23 @@ namespace ONI_Together.SharedUniverse
 
 			if (enabledChanged || autoGlobalChanged || secondaryClaimsChanged || pauseOrCycleChanged || resumed.Count > 0)
 				WorldTimelineUi.MarkDirty();
+		}
+
+		/// <summary>
+		/// Client: the host's values, moved forward by the time since the host sampled them, replace the local clocks
+		/// smoothly (WorldClockMath.BlendClient); big errors and pause changes snap.
+		/// </summary>
+		private void BlendClientClocks(WorldTimelineSnapshot snapshot, Dictionary<int, (double Seconds, bool Paused)> localBefore)
+		{
+			double localGlobal = GameClock.Instance != null ? GameClock.Instance.GetTimeAsDouble() : snapshot.HostGlobalTime;
+			double sinceSample = System.Math.Max(0.0, System.Math.Min(5.0, localGlobal - snapshot.HostGlobalTime));
+			foreach (var e in Model.LiveEntries)
+			{
+				double hostNow = e.ActiveSeconds + (e.IsPaused ? 0.0 : sinceSample);
+				e.ActiveSeconds = localBefore.TryGetValue(e.WorldId, out var local)
+					? WorldClockMath.BlendClient(local.Seconds, hostNow, local.Paused != e.IsPaused)
+					: hostNow;
+			}
 		}
 	}
 }

@@ -208,7 +208,11 @@ namespace ONI_Together.Networking
 		//   (ids + data descriptors, magic 0xB2) plus the new StatusTextRequestPacket; WorldUpdatePacket flag byte with a
 		//   compact layout (bit 7); SyncVars merged per tick into BulkSenderPacket; stop samples and sample-time
 		//   position stamps; client clock slews instead of rewinding. Old and new builds must not mix.
-		public const int CurrentProtocolVersion = 34;
+		// 35 (2026-12-15): per-planet day clocks (WorldClockService): schedules, NewDay / Nighttime / NewBlock, day-night
+		//   traits, critters, the cycle sensor, sunlight and the clock UI follow each planet's own active seconds, and
+		//   clients advance those clocks locally between snapshots. Host and clients must agree on every planet's time
+		//   of day, so old and new builds must not mix. Wire format unchanged.
+		public const int CurrentProtocolVersion = 35;
 
 		private static int? _packetFingerprint;
 		private static string _modVersion;

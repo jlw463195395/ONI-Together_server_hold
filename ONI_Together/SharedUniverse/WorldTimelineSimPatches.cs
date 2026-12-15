@@ -1333,6 +1333,9 @@ namespace ONI_Together.SharedUniverse
 			private static void Prefix(Schedule __instance, out List<Ref<Schedulable>> __state)
 			{
 				__state = null;
+				// A per-planet tick (WorldClockService) only reaches duplicants on a running planet already.
+				if (WorldClockService.TickWorld != WorldClockService.NoScope)
+					return;
 				if (!WorldTimelineService.HasAnyPausedWorld || __instance?.assigned == null || __instance.assigned.Count == 0)
 					return;
 				for (int i = __instance.assigned.Count - 1; i >= 0; i--)

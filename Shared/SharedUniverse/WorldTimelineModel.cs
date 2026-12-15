@@ -361,6 +361,40 @@ namespace Shared.SharedUniverse
         /// <summary>
         /// Advances ActiveSeconds by <paramref name="dt"/> ONLY for discovered, non-paused worlds.
         /// </summary>
+        /// <summary>Live entries (no copies) for main-thread readers; never add or remove entries while iterating.</summary>
+        public Dictionary<int, WorldTimelineEntry>.ValueCollection LiveEntries => _entries.Values;
+
+        /// <summary>Client: advances every running planet's clock locally between two host snapshots.</summary>
+        public void TickAllUnpaused(double dt)
+        {
+            if (dt <= 0.0 || double.IsNaN(dt) || double.IsInfinity(dt))
+                return;
+            foreach (var entry in _entries.Values)
+            {
+                if (!entry.IsPaused)
+                    entry.ActiveSeconds += dt;
+            }
+        }
+
+        /// <summary>
+        /// One-time per-planet phase migration (WorldClockMath.AlignPhaseOnce): every planet keeps its cycle number and
+        /// takes the global time of day. Returns how many planets moved.
+        /// </summary>
+        public int AlignAllPhasesOnce(double globalSeconds)
+        {
+            int moved = 0;
+            foreach (var entry in _entries.Values)
+            {
+                double aligned = WorldClockMath.AlignPhaseOnce(entry.ActiveSeconds, globalSeconds);
+                if (Math.Abs(aligned - entry.ActiveSeconds) > 1e-6)
+                {
+                    entry.ActiveSeconds = aligned;
+                    moved++;
+                }
+            }
+            return moved;
+        }
+
         public void TickActiveWorlds(double dt, IEnumerable<int> discoveredWorldIds, double fallbackSeedSeconds = 0.0)
         {
             if (dt <= 0.0 || double.IsNaN(dt) || double.IsInfinity(dt) || discoveredWorldIds == null)

@@ -62,10 +62,20 @@ namespace ONI_Together.Patches.GamePatches
 
 			try
 			{
-				if (!MultiplayerSession.InActiveSession || !MultiplayerSession.IsHost)
+				if (!MultiplayerSession.InActiveSession)
 					return;
 
+				ONI_Together.SharedUniverse.WorldClockService.RefreshActive();
+				if (!MultiplayerSession.IsHost)
+				{
+					// Clients advance every running planet's clock with the steered dt between the host's 2 s snapshots.
+					ONI_Together.SharedUniverse.WorldTimelineState.Instance?.ClientTickClock(dt);
+					ONI_Together.SharedUniverse.WorldClockService.DispatchWorldEvents();
+					return;
+				}
+
 				ONI_Together.SharedUniverse.WorldTimelineState.Instance?.HostTickClock(dt);
+				ONI_Together.SharedUniverse.WorldClockService.DispatchWorldEvents();
 
 				float currentTime = __instance.GetTime();
 				int currentCycle = __instance.GetCycle();
