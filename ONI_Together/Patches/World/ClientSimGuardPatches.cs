@@ -210,7 +210,11 @@ namespace ONI_Together.Patches.World
 					}
 					else
 					{
-						float estimatedWatts = EstimateSteamTurbineWatts(__instance, dt);
+						// Only the host's active state says the turbine turns: past maxBuildingTemperature it sits in tooHot
+						// (and without enough steam in idle) with IsOperational still true, and only IsActive goes false
+						// (OperationalStatePacket mirrors it). Steam under the inputs alone would draw a full green bar on
+						// an overheated turbine; feeding 0 W lets the bar fall off as the host's average does.
+						float estimatedWatts = __instance.operational.IsActive ? EstimateSteamTurbineWatts(__instance, dt) : 0f;
 						if (Game.Instance?.accumulators != null && __instance.accumulator.IsValid())
 						{
 							Game.Instance.accumulators.Accumulate(__instance.accumulator, estimatedWatts * dt);
