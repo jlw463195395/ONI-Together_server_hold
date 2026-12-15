@@ -11,6 +11,9 @@ namespace Shared.SharedUniverse
         SetConsumablePermitted = 3,
         SetAdvancedPersonalPriorities = 4,
         SetAutoDisinfect = 5,
+        SetWorldPinnedResource = 6,
+        SetWorldNotifyResource = 7,
+        ClearWorldPinnedResources = 8,
     }
 
     public sealed class PlayerDefaultsEntry

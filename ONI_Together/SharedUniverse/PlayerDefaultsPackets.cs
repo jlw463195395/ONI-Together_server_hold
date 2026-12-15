@@ -66,6 +66,11 @@ namespace ONI_Together.SharedUniverse
 
 		public void OnDispatched()
 		{
+			if (WorldPinnedResourceRules.IsWorldPinnedAction(Action))
+			{
+				WorldPinnedResourcesSync.HandlePacket(this);
+				return;
+			}
 			if (!MultiplayerSession.IsHost)
 				return;
 			PlayerDefaultsState.Instance?.HandleClientRequest(this);

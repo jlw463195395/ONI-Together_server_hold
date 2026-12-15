@@ -28,6 +28,7 @@ namespace ONI_Together.Patches.GamePatches
             ConduitFlowSyncer.ResetOnLevelLoad();
             SolidConduitSyncer.ResetOnLevelLoad();
             ONI_Together.Patches.World.SolidConduitSyncHelper.ResetOnLevelLoad();
+            WorldPinnedResourcesSync.ResetOnLevelLoad();
             WorldStateSyncer.ResetOnLevelLoad();
             WorldUpdatePacket.ResetOnLevelLoad();
             ONI_Together.Networking.Packets.Tools.Build.BuildCompletePacket.ResetOnLevelLoad();
