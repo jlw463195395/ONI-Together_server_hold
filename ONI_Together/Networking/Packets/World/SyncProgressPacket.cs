@@ -79,6 +79,11 @@ namespace ONI_Together.Networking.Packets.World
 
             DebugConsole.Log($"[SyncProgress] {ClientName} sync progress: {ProgressPercent}% ({ReceivedChunks}/{TotalChunks} chunks)");
 
+            // During Zero-Pause Hot-Join on Dedicated Server, keep Host MultiplayerOverlay closed so
+            // live online teammates never have overlays opened or Ready guards tripped.
+            if (ONI_Together.ServerMode.JoinReplayManager.ShouldSuppressHostWaitingOverlay())
+                return;
+
             // Update host display with progress from all clients
             UpdateHostProgressDisplay();
         }

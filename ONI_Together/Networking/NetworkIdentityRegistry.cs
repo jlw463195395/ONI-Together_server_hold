@@ -158,6 +158,35 @@ namespace ONI_Together.Networking
 		}
 		public static bool Exists(int netId) => identities.ContainsKey(netId);
 
+		/// <summary>Returns a snapshot of all currently live non-zero NetIds for collision-free live swap deduplication.</summary>
+		public static List<int> SnapshotLiveNetIds()
+		{
+			var ids = new List<int>(identities.Count);
+			foreach (var kv in identities)
+			{
+				if (kv.Key != 0 && kv.Value != null && !kv.Value.IsNullOrDestroyed() && !kv.Value.gameObject.IsNullOrDestroyed())
+					ids.Add(kv.Key);
+			}
+			return ids;
+		}
+
+		/// <summary>Sweeps any destroyed Unity objects from the primary table after a live single-world swap teardown.</summary>
+		public static int PurgeDestroyedEntries()
+		{
+			var dead = new List<int>();
+			foreach (var kv in identities)
+			{
+				if (kv.Value == null || kv.Value.IsNullOrDestroyed() || kv.Value.gameObject.IsNullOrDestroyed())
+					dead.Add(kv.Key);
+			}
+			for (int i = 0; i < dead.Count; i++)
+			{
+				identities.Remove(dead[i]);
+				PromoteShadow(dead[i], null);
+			}
+			return dead.Count;
+		}
+
 		/// <summary>The different, live object that holds the slot of <paramref name="netId"/>, if any.</summary>
 		public static bool TryGetOtherLiveHolder(int netId, NetworkIdentity self, out NetworkIdentity holder)
 		{

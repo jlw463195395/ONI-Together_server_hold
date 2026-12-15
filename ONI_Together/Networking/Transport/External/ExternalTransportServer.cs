@@ -308,7 +308,7 @@ namespace ONI_Together.Networking.Transport.External
                 {
                     var expired = _loadingClients[i];
                     DebugConsole.LogWarning($"[Transport-API] '{_provider.Id}' timed out waiting for loading client '{expired.PlayerName}' to reconnect ({timeoutSeconds:F0}s).");
-                    JoinReplayManager.CancelSession(expired.ClientId, null, expired.PlayerName);
+                    JoinReplayManager.MarkFallbackRequired(expired.ClientId, null, expired.PlayerName, "loading-timeout");
                     _loadingClients.RemoveAt(i);
                     removedAny = true;
                 }
@@ -457,8 +457,8 @@ namespace ONI_Together.Networking.Transport.External
                 Game.Instance?.Trigger(MP_HASHES.OnPlayerJoined, boxedId);
                 boxedId.Release();
 
-                ReadyManager.RefreshReadyState();
-                MultiplayerSession.RefreshAllPlayerCursors();
+                if (!JoinReplayManager.ShouldSuppressHostWaitingOverlay())
+                    ReadyManager.RefreshReadyState();
             }
 
             var removed = new List<ulong>();
@@ -472,18 +472,20 @@ namespace ONI_Together.Networking.Transport.External
             {
                 _knownPlayers.Remove(id);
 
+                bool wasLoading = IsClientMarkedLoading(id);
                 ONI_Together.SharedUniverse.PlayerIdentityService.TryGetPlayerKey(id, out string disconnectedKey);
                 if (MultiplayerSession.ConnectedPlayers.TryGetValue(id, out var player))
                 {
-                    MultiplayerSession.RemoveConnectedPlayer(id);
+                    MultiplayerSession.RemoveConnectedPlayer(id, isLoadingReconnect: wasLoading);
                     player.Connection = null;
                 }
+                MultiplayerSession.RemovePlayerCursor(id);
                 TcpTransfer?.CancelTransfer(id);
 
                 if (initial)
                     continue;
 
-                if (!IsClientMarkedLoading(id))
+                if (!wasLoading)
                 {
                     string name = MultiplayerSession.KnownPlayerNames.TryGetValue(id, out var cached)
                         ? cached

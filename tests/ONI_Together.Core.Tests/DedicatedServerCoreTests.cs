@@ -476,15 +476,15 @@ internal static class DedicatedServerCoreTests
         AssertTrue(def.AutoLoadLatestSave);
         AssertTrue(def.AutoStartHost);
         AssertTrue(def.HotJoinEnabled);
-        AssertEqual(16 * 1024 * 1024, def.HotJoinMaxBufferBytes);
-        AssertEqual(60, def.HotJoinMaxSeconds);
+        AssertEqual(24 * 1024 * 1024, def.HotJoinMaxBufferBytes);
+        AssertEqual(180, def.HotJoinMaxSeconds);
         AssertEqual(DedicatedSpeedPolicy.MinActiveRunning, def.ResolvedSpeedPolicy);
         AssertEqual(0, def.LockedSpeed);
         AssertEqual(10, def.AutoSaveIntervalMinutes);
         AssertEqual(30, def.BackupIntervalMinutes);
         AssertEqual(24, def.BackupKeepCount);
         AssertEqual(500 * 1024, def.BandwidthCapBytesPerSecTotal);
-        AssertEqual(75, def.LoadingClientTimeoutSeconds);
+        AssertEqual(390, def.LoadingClientTimeoutSeconds);
         AssertTrue(def.EnableHeadlessPatches);
 
         // Out-of-range normalization

@@ -50,7 +50,7 @@ namespace ONI_Together.Misc.World
 				Entries = new List<InstantiationsPacket.InstantiationEntry>(queue)
 			};
 
-			PacketSender.SendToAll(packet, sendType: PacketSendMode.Unreliable);
+			PacketSender.SendToAll(packet, sendType: PacketSendMode.Reliable);
 			queue.Clear();
 		}
 	}

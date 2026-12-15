@@ -463,6 +463,28 @@ public static class SaveHelper
 	}
 
 	/// <summary>
+	/// Captures an isolated save file into bytes via a temporary file without overwriting the active colony .sav.
+	/// </summary>
+	public static byte[] CaptureIsolatedSaveBytes(ulong forPlayer = 0, string playerKey = null, System.Action onSerialized = null)
+	{
+		using var _ = Profiler.Scope();
+
+		string tempPath = Path.Combine(Path.GetTempPath(), $"oni_isolated_snap_{Guid.NewGuid():N}.sav");
+		try
+		{
+			SaveLoader.Instance.Save(tempPath, isAutoSave: false, updateSavePointer: false);
+			ONI_Together.Networking.Synchronization.CellDeltaSyncer.OnTransferSaveTaken(forPlayer, playerKey);
+			onSerialized?.Invoke();
+			return File.ReadAllBytes(tempPath);
+		}
+		finally
+		{
+			TryDeleteQuietly(tempPath);
+			TryDeleteQuietly(Path.ChangeExtension(tempPath, ".png"));
+		}
+	}
+
+	/// <summary>
 	/// Captures an isolated join snapshot WITHOUT overwriting the active colony <c>.sav</c>.
 	/// When OniMoono's zero-disk in-memory snapshot ABI is available, serializes into RAM on the main thread
 	/// and offloads compression to a background worker thread, delivering the compressed bytes back on the main thread.
@@ -471,7 +493,8 @@ public static class SaveHelper
 		ulong forPlayer,
 		string playerKey,
 		System.Action<string, byte[]> onSuccess,
-		System.Action<Exception> onError)
+		System.Action<Exception> onError,
+		System.Action onSerialized = null)
 	{
 		using var _ = Profiler.Scope();
 
@@ -503,6 +526,7 @@ public static class SaveHelper
 
 				if (gotMemSnapshot && header != null && rawBody != null && rawLength > 0)
 				{
+					onSerialized?.Invoke();
 					Task.Run(() =>
 					{
 						try
@@ -527,6 +551,7 @@ public static class SaveHelper
 			{
 				SaveLoader.Instance.Save(tempStubPath, isAutoSave: false, updateSavePointer: false);
 				ONI_Together.Networking.Synchronization.CellDeltaSyncer.OnTransferSaveTaken(forPlayer, playerKey);
+				onSerialized?.Invoke();
 				data = File.ReadAllBytes(tempStubPath);
 			}
 			finally

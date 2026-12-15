@@ -72,8 +72,9 @@ namespace ONI_Together.Patches.World
                     if (!MultiplayerSession.IsHost || !MultiplayerSession.InActiveSession)
                         return;
 
-                    // Skip during world loading / save deserialization / hard sync
-                    if (Game.Instance == null || !Game.Instance.isSpawned || GameServerHardSync.IsHardSyncInProgress)
+                    // Skip during world loading / save deserialization / hard sync / live single-world swap
+                    if (Game.Instance == null || !Game.Instance.isSpawned || GameServerHardSync.IsHardSyncInProgress
+                        || ONI_Together.SharedUniverse.LiveWorldSwapGuard.IsTrackedSwapObject(__instance.gameObject))
                         return;
 
                     // Skip if triggered by packet dispatch or suppressed by an outer explicit broadcaster
@@ -151,7 +152,8 @@ namespace ONI_Together.Patches.World
                     if (!MultiplayerSession.IsHost || !MultiplayerSession.InActiveSession)
                         return;
 
-                    if (SuitLockerEquipPacket.InHostCall > 0 || ONI_Together.SharedUniverse.PodMailService.MovingItems > 0)
+                    if (SuitLockerEquipPacket.InHostCall > 0 || ONI_Together.SharedUniverse.PodMailService.MovingItems > 0
+                        || ONI_Together.SharedUniverse.LiveWorldSwapGuard.IsTrackedSwapObject(__instance.gameObject))
                         return;
 
                     if (__instance == null || __result == null)
@@ -219,7 +221,8 @@ namespace ONI_Together.Patches.World
                         __instance.name.Contains("TargetLocator"))
                         return;
 
-                    if (!MultiplayerSession.IsHost || !MultiplayerSession.InActiveSession)
+                    if (!MultiplayerSession.IsHost || !MultiplayerSession.InActiveSession
+                        || ONI_Together.SharedUniverse.LiveWorldSwapGuard.IsTrackedSwapObject(__instance.gameObject))
                         return;
 
                     // OnCleanUp runs inside OnDestroy, so never create an identity here.

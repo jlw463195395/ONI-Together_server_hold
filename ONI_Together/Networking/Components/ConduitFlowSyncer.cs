@@ -135,6 +135,17 @@ namespace ONI_Together.Networking.Components
 			inst._lastSyncTime = 0.0;
 		}
 
+		/// <summary>Clears conduit pipe slot shadows after a live in-place planet swap.</summary>
+		public static void OnWorldLiveSwapped(int worldId)
+		{
+			var inst = Instance;
+			if (inst == null)
+				return;
+			inst._clientShadows.Clear();
+			inst._lastSyncTime = 0.0;
+			inst._lastForceRefresh = 0.0;
+		}
+
 		public static void ResetOnLevelLoad()
 		{
 			var inst = Instance;

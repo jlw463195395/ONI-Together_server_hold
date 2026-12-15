@@ -219,6 +219,8 @@ namespace ONI_Together.Networking
 			ONI_Together.Networking.Packets.World.MutantPlantSyncManager.ResetOnLevelLoad();
 			ONI_Together.Networking.Packets.World.CritterScaleAndSicknessSyncManager.ResetOnLevelLoad();
 			ONI_Together.Networking.Packets.World.CosmeticsAndUserMenuSyncManager.ResetOnLevelLoad();
+			ONI_Together.SharedUniverse.SingleWorldSwapChunkPacket.ResetOnLevelLoad();
+			ONI_Together.SharedUniverse.LiveWorldSwapService.ResetOnLevelLoad();
 
 			IsQuitting = false;
 
@@ -249,7 +251,7 @@ namespace ONI_Together.Networking
 		/// HOST ONLY - Forgets a player who left, including their interest-group subscriptions.
 		/// LAN ids are reused (peer id + 2), so stale subscriptions would leak to the next player.
 		/// </summary>
-		public static bool RemoveConnectedPlayer(ulong id)
+		public static bool RemoveConnectedPlayer(ulong id, bool isLoadingReconnect = false)
 		{
 			ONI_Together.SharedUniverse.PlayerIdentityService.TryGetPlayerKey(id, out string removedKey);
 			if (ConnectedPlayers.TryGetValue(id, out var existing) && existing?.Connection != null)
@@ -266,10 +268,12 @@ namespace ONI_Together.Networking
 			ONI_Together.Networking.Components.ConduitFlowSyncer.ForgetPlayer(id);
 			ONI_Together.Networking.Components.SolidConduitSyncer.ForgetPlayer(id);
 			SaveFileTransferManager.ForgetPlayer(id);
-			ONI_Together.Networking.Packets.World.SyncProgressPacket.RemoveClientProgress(id);
+			ONI_Together.Networking.Packets.World.SyncProgressPacket.RemoveClientProgress(id, closeOverlay: !ONI_Together.ServerMode.JoinReplayManager.ShouldSuppressHostWaitingOverlay());
 			ONI_Together.ServerMode.DedicatedCommandHandler.ClearPendingKick(id);
 			bool removed = ConnectedPlayers.Remove(id);
-			if (!string.IsNullOrEmpty(removedKey))
+			// Preserve the player's speed preference across expected save-load disconnect/reconnect cycles so
+			// reconnecting players never drag active 2x/3x teammates down to 1x!
+			if (!isLoadingReconnect && !string.IsNullOrEmpty(removedKey))
 				ONI_Together.Networking.OxySync.Components.GameSpeedSyncer.OnPlayerDisconnected(removedKey);
 			return removed;
 		}

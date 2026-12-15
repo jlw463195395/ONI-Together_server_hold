@@ -64,6 +64,11 @@ namespace ONI_Together.Networking.Synchronization
 			ClientApplyLogLimiter.Clear();
 		}
 
+		internal static void OnWorldLiveSwapped()
+		{
+			Planner.Clear();
+		}
+
 		internal static int DigestsSent, DigestsChecked, Mismatches, Requests, StatesSent, StatesApplied, Built, Removed, Spawned, Moved;
 
 		internal static string Describe() =>

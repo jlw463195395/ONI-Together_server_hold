@@ -14,6 +14,7 @@ using ONI_Together.Networking.Packets.Events;
 using ONI_Together.Networking.Packets.Handshake;
 using ONI_Together.Networking.Packets.Social;
 using ONI_Together.Networking.Packets.World;
+using ONI_Together.Networking.Packets.World.Buildings;
 using ONI_Together.Networking.States;
 using ONI_Together.Networking.Synchronization;
 using ONI_Together.SharedUniverse;
@@ -43,8 +44,23 @@ namespace ONI_Together.ServerMode
             public bool ExpiryLogged;
         }
 
+        private sealed class FallbackTombstone
+        {
+            public ulong InitialRequesterId;
+            public string PlayerKey = string.Empty;
+            public string PlayerName = string.Empty;
+            public string Reason = string.Empty;
+            public double CreatedAt;
+        }
+
+        private const double TombstoneTtlSeconds = 600.0;
+        public const int MaxZeroPauseFallbackRetries = 2;
+
         private static readonly List<Session> Sessions = new List<Session>();
+        private static readonly List<FallbackTombstone> FallbackTombstones = new List<FallbackTombstone>();
+        private static readonly Dictionary<string, int> FallbackRetriesByIdentity = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         private static readonly int OxySyncChatNetId = DeterministicHash.Hash32(nameof(OxySyncChat));
+        private static readonly int GameSpeedSyncerNetId = DeterministicHash.Hash32(nameof(GameSpeedSyncer));
         private static bool _isReplaying;
 
         public static int ActiveSessionCount => Sessions.Count;
@@ -107,6 +123,7 @@ namespace ONI_Together.ServerMode
             var cfg = DedicatedServerConfig.Current;
             double now = MonotonicClock.Seconds;
             RemoveExistingFor(requesterId, playerKey, playerName);
+            RemoveTombstonesFor(requesterId, playerKey, playerName);
 
             var session = new Session
             {
@@ -141,6 +158,7 @@ namespace ONI_Together.ServerMode
             }
 
             RemoveExistingFor(requesterId, playerKey, playerName);
+            RemoveTombstonesFor(requesterId, playerKey, playerName);
             var session = new Session
             {
                 InitialRequesterId = requesterId,
@@ -171,6 +189,19 @@ namespace ONI_Together.ServerMode
                 return false;
             PlayerIdentityService.TryGetPlayerKey(clientId, out string key);
             return FindSessionIndex(clientId, key, playerName) >= 0;
+        }
+
+        /// <summary>
+        /// True when Host should keep live playing teammates completely free of blocking waiting/progress
+        /// overlays (Dedicated Server with HotJoinEnabled and no full-server reload/HardSync/standard-pause hold).
+        /// </summary>
+        public static bool ShouldSuppressHostWaitingOverlay()
+        {
+            return MultiplayerSession.IsDedicatedServer
+                && DedicatedServerConfig.Current.HotJoinEnabled
+                && !MultiplayerPauseHold.HasTransientOperationalHold
+                && !QuickCheckpointService.IsReloading
+                && !GameServerHardSync.IsHardSyncInProgress;
         }
 
         public static bool AreAllPendingLoadingClientsHotJoin()
@@ -226,6 +257,71 @@ namespace ONI_Together.ServerMode
                 Sessions.Count));
         }
 
+        /// <summary>
+        /// Replaces an expired/loading-timed-out hot-join session with a zero-byte tombstone so a slow WAN
+        /// client that reconnects minutes later ALWAYS receives a fresh snapshot instead of silently promoting
+        /// a stale world.
+        /// </summary>
+        public static void MarkFallbackRequired(ulong clientId, string? playerKey = null, string? playerName = null, string? reason = null)
+        {
+            double now = MonotonicClock.Seconds;
+            int idx = FindSessionIndex(clientId, playerKey, playerName);
+            string resolvedKey = playerKey?.Trim() ?? string.Empty;
+            string resolvedName = playerName?.Trim() ?? string.Empty;
+            ulong resolvedId = clientId;
+            if (idx >= 0)
+            {
+                var s = Sessions[idx];
+                if (string.IsNullOrEmpty(resolvedKey)) resolvedKey = s.PlayerKey;
+                if (string.IsNullOrEmpty(resolvedName)) resolvedName = s.PlayerName;
+                if (resolvedId == 0) resolvedId = s.InitialRequesterId;
+                s.Buffer.Close();
+                Sessions.RemoveAt(idx);
+            }
+
+            if (string.IsNullOrEmpty(resolvedKey) && string.IsNullOrEmpty(resolvedName) && resolvedId == 0)
+                return;
+
+            RemoveTombstonesFor(resolvedId, resolvedKey, resolvedName);
+            FallbackTombstones.Add(new FallbackTombstone
+            {
+                InitialRequesterId = resolvedId,
+                PlayerKey = resolvedKey,
+                PlayerName = resolvedName,
+                Reason = string.IsNullOrEmpty(reason) ? "loading-timeout" : reason!,
+                CreatedAt = now,
+            });
+            DebugConsole.LogWarning($"[HotJoin] Marked fallback tombstone for conn={resolvedId} name='{DedicatedHealthFormatter.SanitizeInline(resolvedName, 40)}' reason={reason ?? "loading-timeout"} (tombstones={FallbackTombstones.Count}).");
+        }
+
+        public static int IncrementFallbackRetryCount(ulong clientId, string? playerKey, string? playerName)
+        {
+            string identity = BuildRetryIdentity(clientId, playerKey, playerName);
+            if (string.IsNullOrEmpty(identity))
+                return MaxZeroPauseFallbackRetries;
+            int next = FallbackRetriesByIdentity.TryGetValue(identity, out int count) ? count + 1 : 1;
+            FallbackRetriesByIdentity[identity] = next;
+            if (FallbackRetriesByIdentity.Count > 128)
+                FallbackRetriesByIdentity.Clear();
+            return next;
+        }
+
+        public static void ClearFallbackRetryCount(ulong clientId, string? playerKey, string? playerName)
+        {
+            string identity = BuildRetryIdentity(clientId, playerKey, playerName);
+            if (!string.IsNullOrEmpty(identity))
+                FallbackRetriesByIdentity.Remove(identity);
+        }
+
+        private static string BuildRetryIdentity(ulong clientId, string? playerKey, string? playerName)
+        {
+            if (!string.IsNullOrEmpty(playerKey))
+                return "k:" + playerKey!.Trim();
+            if (!string.IsNullOrEmpty(playerName))
+                return "n:" + playerName!.Trim();
+            return clientId != 0 ? "c:" + clientId.ToString(CultureInfo.InvariantCulture) : string.Empty;
+        }
+
         public static void InvalidateAll(string reason)
         {
             if (Sessions.Count == 0)
@@ -245,6 +341,8 @@ namespace ONI_Together.ServerMode
             for (int i = 0; i < Sessions.Count; i++)
                 Sessions[i].Buffer.Close();
             Sessions.Clear();
+            FallbackTombstones.Clear();
+            FallbackRetriesByIdentity.Clear();
         }
 
         public static void PruneExpired()
@@ -273,21 +371,38 @@ namespace ONI_Together.ServerMode
                     }
 
                     // Keep invalidated session briefly until the client reconnects so Ready triggers clean fallback;
-                    // drop truly abandoned sessions after 2x MaxAgeSeconds.
+                    // drop truly abandoned sessions into a lightweight zero-byte tombstone after 2x MaxAgeSeconds.
                     if (now - s.CreatedAt > s.Buffer.MaxAgeSeconds * 2.0 + 30.0)
                     {
                         double ageSec = Math.Max(0.0, now - s.CreatedAt);
+                        string abandonedKey = s.PlayerKey;
+                        string abandonedName = s.PlayerName;
+                        ulong abandonedId = s.InitialRequesterId;
                         s.Buffer.Close();
                         Sessions.RemoveAt(i);
+                        FallbackTombstones.Add(new FallbackTombstone
+                        {
+                            InitialRequesterId = abandonedId,
+                            PlayerKey = abandonedKey,
+                            PlayerName = abandonedName,
+                            Reason = "abandoned-session",
+                            CreatedAt = now,
+                        });
                         DebugConsole.LogWarning(string.Format(
                             CultureInfo.InvariantCulture,
-                            "[HotJoin] Evicted abandoned session for conn={0} name='{1}' age={2:F2}s remaining={3}.",
-                            s.InitialRequesterId,
-                            s.PlayerName,
+                            "[HotJoin] Evicted abandoned session into fallback tombstone for conn={0} name='{1}' age={2:F2}s remaining={3}.",
+                            abandonedId,
+                            abandonedName,
                             ageSec,
                             Sessions.Count));
                     }
                 }
+            }
+
+            for (int i = FallbackTombstones.Count - 1; i >= 0; i--)
+            {
+                if (now - FallbackTombstones[i].CreatedAt > TombstoneTtlSeconds)
+                    FallbackTombstones.RemoveAt(i);
             }
         }
 
@@ -381,16 +496,28 @@ namespace ONI_Together.ServerMode
             replayed = false;
             requiresFallbackSnapshot = false;
 
-            if (Sessions.Count == 0 || !MultiplayerSession.IsHost)
+            if ((Sessions.Count == 0 && FallbackTombstones.Count == 0) || !MultiplayerSession.IsHost)
                 return false;
 
             PlayerIdentityService.TryGetPlayerKey(clientId, out string key);
             int idx = FindSessionIndex(clientId, key, playerName);
             if (idx < 0)
+            {
+                int tombIdx = FindTombstoneIndex(clientId, key, playerName);
+                if (tombIdx >= 0)
+                {
+                    var tomb = FallbackTombstones[tombIdx];
+                    FallbackTombstones.RemoveAt(tombIdx);
+                    DebugConsole.LogWarning($"[HotJoin] Late reconnect for conn={clientId} ('{DedicatedHealthFormatter.SanitizeInline(playerName, 40)}') matched fallback tombstone (reason={tomb.Reason}, age={Math.Max(0.0, MonotonicClock.Seconds - tomb.CreatedAt):F1}s); requesting fresh snapshot.");
+                    requiresFallbackSnapshot = true;
+                    return true;
+                }
                 return false;
+            }
 
             var session = Sessions[idx];
             Sessions.RemoveAt(idx);
+            RemoveTombstonesFor(clientId, key, playerName);
 
             double now = MonotonicClock.Seconds;
             double totalDurationSec = Math.Max(0.0, now - session.CreatedAt);
@@ -398,7 +525,7 @@ namespace ONI_Together.ServerMode
             {
                 DebugConsole.LogWarning(string.Format(
                     CultureInfo.InvariantCulture,
-                    "[HotJoin] Session for conn={0} ('{1}') invalid after {2:F2}s ({3}: {4}); triggering standard fallback snapshot.",
+                    "[HotJoin] Session for conn={0} ('{1}') invalid after {2:F2}s ({3}: {4}); triggering fallback snapshot.",
                     clientId,
                     session.PlayerName,
                     totalDurationSec,
@@ -411,16 +538,18 @@ namespace ONI_Together.ServerMode
             if (!MultiplayerSession.ConnectedPlayers.TryGetValue(clientId, out var player) || player?.Connection == null)
                 return true;
 
-            // Micro-barrier: briefly pause only for the synchronous ordered replay burst + catch-up queueing.
+            // Synchronous single-frame ordered replay burst on Unity's main thread (simulation cannot tick during
+            // this method): wake dedicated idle FPS without calling SpeedControlScreen.Pause/Unpause so live
+            // online teammates never see pause-icon blinks or keyboard focus steals.
             var barrierSw = Stopwatch.StartNew();
-            MultiplayerPauseHold.Acquire(PauseHoldReason.SnapshotCapture, $"hot-join replay barrier for {clientId}");
+            WorldTimelineService.WakeDedicatedForOperationalHold();
             _isReplaying = true;
             int sentCount = 0;
             int failedCount = 0;
             long replayedBytes = 0;
             try
             {
-                PacketSender.DispatchPendingBulkPackets();
+                PacketSender.FlushAllPendingBulkPackets(player.Connection);
 
                 for (int i = 0; i < entries.Count; i++)
                 {
@@ -438,13 +567,21 @@ namespace ONI_Together.ServerMode
                     }
                 }
 
-                // Immediate state catch-up for ONLY the joining client.
-                OxySyncManager.SendDirtyCatchUpToPlayer(clientId);
-                WorldTimelineState.OnClientReady(clientId);
-                ConduitFlowSyncer.ForceRefreshForPlayer(clientId);
-                SolidConduitSyncer.ForceRefreshForPlayer(clientId);
-                CellDeltaSyncer.ForceViewportCatchUpForPlayer(clientId);
-                replayed = true;
+                if (failedCount > 0)
+                {
+                    // Never silently promote a client that dropped replay mutations: trigger a fresh snapshot!
+                    requiresFallbackSnapshot = true;
+                    replayed = false;
+                }
+                else
+                {
+                    // Immediate state catch-up for ONLY the joining client (WorldTimelineState.OnClientReady,
+                    // ConduitFlowSyncer, and SolidConduitSyncer run right after in ClientReadyStatusPacket).
+                    OxySyncManager.SendDirtyCatchUpToPlayer(clientId);
+                    CellDeltaSyncer.ForceViewportCatchUpForPlayer(clientId);
+                    ClearFallbackRetryCount(clientId, key, playerName);
+                    replayed = true;
+                }
             }
             catch (Exception ex)
             {
@@ -455,7 +592,6 @@ namespace ONI_Together.ServerMode
             finally
             {
                 _isReplaying = false;
-                MultiplayerPauseHold.Release(PauseHoldReason.SnapshotCapture, $"hot-join replay complete for {clientId}");
             }
 
             double barrierMs = barrierSw.Elapsed.TotalMilliseconds;
@@ -507,7 +643,8 @@ namespace ONI_Together.ServerMode
 
         private static bool ShouldExcludeFromReplay(IPacket packet)
         {
-            // Transient non-state packets: chat, cursor, ping, trails, bubbles, transfer chunks, overlays, handshake, digests.
+            // Transient non-state packets + periodic full-state dumps / join-snapshot-covered state that
+            // are immediately pushed fresh on Ready (cuts 60-180s buffer size by 10x-30x with zero desync).
             if (packet is ChatMessagePacket
                 || packet is ChatHistorySyncPacket
                 || packet is PlayerCursorPacket
@@ -537,14 +674,48 @@ namespace ONI_Together.ServerMode
                 || packet is EntityDigestPacket
                 || packet is StorageDigestPacket
                 || packet is CellDigestRequestPacket
-                || packet is CellDigestReplyPacket)
+                || packet is CellDigestReplyPacket
+                || packet is SyncVarPacket
+                || packet is SyncVarBatchPacket
+                || packet is BuildingStatePacket
+                || packet is DiggingStatePacket
+                || packet is ChoreStatePacket
+                || packet is LogicStatePacket
+                || packet is OperationalStatePacket
+                || packet is PlayAnimPacket
+                || packet is ConduitContentsPacket
+                || packet is SolidConduitContentsPacket
+                || packet is SuitTankSyncPacket
+                || packet is BuildingVisualStatePacket
+                || packet is AttributeLevelsSyncPacket
+                || packet is SingleWorldSwapChunkPacket
+                || packet is SingleWorldSwapAckPacket)
             {
                 return true;
             }
 
-            if (packet is ClientRpcPacket rpc && rpc.NetId == OxySyncChatNetId)
+            if (packet is WorldUpdatePacket && CellDeltaSyncer.Enabled)
                 return true;
 
+            if (packet is ClientRpcPacket rpc && (rpc.NetId == OxySyncChatNetId || rpc.NetId == GameSpeedSyncerNetId))
+                return true;
+
+            return false;
+        }
+
+        private static bool MatchesIdentity(ulong targetId, string? targetKey, string? targetName, ulong entryId, string entryKey, string entryName)
+        {
+            bool hasTargetKey = !string.IsNullOrEmpty(targetKey);
+            bool hasEntryKey = !string.IsNullOrEmpty(entryKey);
+            if (hasTargetKey && hasEntryKey)
+                return string.Equals(targetKey, entryKey, StringComparison.Ordinal);
+            if (targetId != 0 && entryId == targetId)
+                return true;
+            if (!string.IsNullOrEmpty(targetName) && !string.IsNullOrEmpty(entryName)
+                && string.Equals(targetName, entryName, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
             return false;
         }
 
@@ -553,15 +724,57 @@ namespace ONI_Together.ServerMode
             for (int i = Sessions.Count - 1; i >= 0; i--)
             {
                 var s = Sessions[i];
-                bool match = s.InitialRequesterId == clientId
-                    || (!string.IsNullOrEmpty(playerKey) && string.Equals(s.PlayerKey, playerKey, StringComparison.Ordinal))
-                    || (!string.IsNullOrEmpty(playerName) && string.Equals(s.PlayerName, playerName, StringComparison.OrdinalIgnoreCase));
-                if (match)
+                if (MatchesIdentity(clientId, playerKey, playerName, s.InitialRequesterId, s.PlayerKey, s.PlayerName))
                 {
                     s.Buffer.Close();
                     Sessions.RemoveAt(i);
                 }
             }
+        }
+
+        private static void RemoveTombstonesFor(ulong clientId, string? playerKey, string? playerName)
+        {
+            for (int i = FallbackTombstones.Count - 1; i >= 0; i--)
+            {
+                var t = FallbackTombstones[i];
+                if (MatchesIdentity(clientId, playerKey, playerName, t.InitialRequesterId, t.PlayerKey, t.PlayerName))
+                    FallbackTombstones.RemoveAt(i);
+            }
+        }
+
+        private static int FindTombstoneIndex(ulong clientId, string? playerKey, string? playerName)
+        {
+            if (!string.IsNullOrEmpty(playerKey))
+            {
+                for (int i = FallbackTombstones.Count - 1; i >= 0; i--)
+                {
+                    if (!string.IsNullOrEmpty(FallbackTombstones[i].PlayerKey)
+                        && string.Equals(FallbackTombstones[i].PlayerKey, playerKey, StringComparison.Ordinal))
+                        return i;
+                }
+            }
+
+            if (!string.IsNullOrEmpty(playerName))
+            {
+                for (int i = FallbackTombstones.Count - 1; i >= 0; i--)
+                {
+                    if (!string.IsNullOrEmpty(playerKey) && !string.IsNullOrEmpty(FallbackTombstones[i].PlayerKey))
+                        continue;
+                    if (!string.IsNullOrEmpty(FallbackTombstones[i].PlayerName)
+                        && string.Equals(FallbackTombstones[i].PlayerName, playerName, StringComparison.OrdinalIgnoreCase))
+                        return i;
+                }
+            }
+
+            if (clientId != 0)
+            {
+                for (int i = FallbackTombstones.Count - 1; i >= 0; i--)
+                {
+                    if (FallbackTombstones[i].InitialRequesterId == clientId)
+                        return i;
+                }
+            }
+            return -1;
         }
 
         private static int FindSessionIndex(ulong clientId, string? playerKey, string? playerName)
@@ -580,6 +793,9 @@ namespace ONI_Together.ServerMode
             {
                 for (int i = Sessions.Count - 1; i >= 0; i--)
                 {
+                    // Never clobber another player's session when both sides carry distinct PlayerKeys.
+                    if (!string.IsNullOrEmpty(playerKey) && !string.IsNullOrEmpty(Sessions[i].PlayerKey))
+                        continue;
                     if (!string.IsNullOrEmpty(Sessions[i].PlayerName)
                         && string.Equals(Sessions[i].PlayerName, playerName, StringComparison.OrdinalIgnoreCase))
                         return i;

@@ -129,6 +129,45 @@ namespace ONI_Together.Networking.Components
 			inst._lastSyncTime = 0.0;
 		}
 
+		/// <summary>
+		/// Purges client-side rail visuals inside <paramref name="rect"/> (before teardown) or clears host
+		/// shadows (after swap) so live in-place Home Planet rollback leaves zero stale conveyor items.
+		/// </summary>
+		public static void OnWorldLiveSwapped(Shared.SharedUniverse.WorldRect rect, bool clearClientVisualsInRect)
+		{
+			var inst = Instance;
+			if (inst == null)
+				return;
+
+			if (clearClientVisualsInRect && !MultiplayerSession.IsHost)
+			{
+				var flow = Game.Instance != null ? Game.Instance.solidConduitFlow : null;
+				if (flow != null && Grid.WidthInCells > 0 && Grid.HeightInCells > 0)
+				{
+					int minX = Math.Max(0, rect.OffsetX);
+					int maxX = Math.Min(Grid.WidthInCells, rect.MaxXExclusive);
+					int minY = Math.Max(0, rect.OffsetY);
+					int maxY = Math.Min(Grid.HeightInCells, rect.MaxYExclusive);
+					int width = Grid.WidthInCells;
+					for (int y = minY; y < maxY; y++)
+					{
+						int row = y * width;
+						for (int x = minX; x < maxX; x++)
+						{
+							int cell = row + x;
+							var contents = flow.GetContents(cell);
+							if (contents.pickupableHandle.IsValid())
+								inst.ClearCellOnClientInternal(flow, cell);
+						}
+					}
+				}
+			}
+
+			inst._clientShadows.Clear();
+			inst._lastSyncTime = 0.0;
+			inst._lastForceRefresh = 0.0;
+		}
+
 		public static void ResetOnLevelLoad()
 		{
 			var inst = Instance;

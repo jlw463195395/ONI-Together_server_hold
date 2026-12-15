@@ -113,7 +113,26 @@ namespace ONI_Together.Networking
 		/// </summary>
 		internal static bool ShouldDrop(IPacket packet)
 		{
-			if (_depth <= 0 || packet == null)
+			if (packet == null)
+				return false;
+			if (ONI_Together.SharedUniverse.LiveWorldSwapGuard.IsSwapping)
+			{
+				if (ONI_Together.SharedUniverse.LiveWorldSwapGuard.InSyncWorkScope
+					&& !ONI_Together.SharedUniverse.LiveWorldSwapGuard.IsControlPacketAllowedDuringSyncScope(packet))
+				{
+					return true;
+				}
+				if (_depth > 0)
+				{
+					int count = _depth < StackSize ? _depth : StackSize;
+					for (int i = 0; i < count; i++)
+					{
+						if (ONI_Together.SharedUniverse.LiveWorldSwapGuard.IsTrackedSwapObject(_stack[i]))
+							return true;
+					}
+				}
+			}
+			if (_depth <= 0)
 				return false;
 			try
 			{

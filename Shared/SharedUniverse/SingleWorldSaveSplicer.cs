@@ -165,6 +165,30 @@ namespace Shared.SharedUniverse
             blob.RawBytes = copy;
             return true;
         }
+
+        public const string NetworkIdentityTypeName = "ONI_Together.Networking.Components.NetworkIdentity";
+
+        public bool TryReadNetworkIdentityNetId(out int netId)
+        {
+            netId = 0;
+            var blob = FindComponent(NetworkIdentityTypeName);
+            if (blob == null || blob.RawBytes.Length < 4)
+                return false;
+            netId = BitConverter.ToInt32(blob.RawBytes, 0);
+            return true;
+        }
+
+        public bool TryWriteNetworkIdentityNetId(int newNetId)
+        {
+            var blob = FindComponent(NetworkIdentityTypeName);
+            if (blob == null || blob.RawBytes.Length < 4)
+                return false;
+            byte[] copy = (byte[])blob.RawBytes.Clone();
+            byte[] idBytes = BitConverter.GetBytes(newNetId);
+            Buffer.BlockCopy(idBytes, 0, copy, 0, 4);
+            blob.RawBytes = copy;
+            return true;
+        }
     }
 
     public sealed class KsavPrefabGroup
@@ -266,6 +290,18 @@ namespace Shared.SharedUniverse
         public int KeptOtherWorldEntityCount;
         public int DeduplicatedInstanceIds;
         public int MergedTemplateCount;
+        public int OutputMaxInstanceId;
+    }
+
+    public sealed class TargetWorldLiveSwapExtract
+    {
+        public List<KsavPrefabGroup> EntityGroups = new List<KsavPrefabGroup>();
+        public byte[] SolidConduitEntriesForTarget = Array.Empty<byte>();
+        public Dictionary<int, int> RemappedInstanceIds = new Dictionary<int, int>();
+        public HashSet<int> TargetHistoricalDupeOriginalIds = new HashSet<int>();
+        public int ReplacedEntityCount;
+        public int DeduplicatedInstanceIds;
+        public int DeduplicatedNetIds;
         public int OutputMaxInstanceId;
     }
 
@@ -714,6 +750,366 @@ namespace Shared.SharedUniverse
             }
 
             return output;
+        }
+
+        /// <summary>
+        /// Extracts ONLY <paramref name="targetWorld"/>'s compact rectangular SIMSAVE v15 slices:
+        /// Main (16 B/cell), Disease (8 B/cell), and Backwall (12 B/cell), row-major from (OffsetX, OffsetY).
+        /// </summary>
+        public static void ExtractSimSaveRect(
+            SimSaveSection sim,
+            WorldRect targetWorld,
+            out byte[] mainRect,
+            out byte[] diseaseRect,
+            out byte[] backwallRect)
+        {
+            if (sim == null)
+                throw new ArgumentNullException(nameof(sim));
+            if (sim.Version != SimSaveSection.ExpectedVersion)
+                throw new InvalidDataException($"Unsupported SIMSAVE version {sim.Version} (expected {SimSaveSection.ExpectedVersion}).");
+
+            int sw = sim.SimWidth;
+            int sh = sim.SimHeight;
+            int simCellCount = sw * sh;
+            int expectedLen = SimSaveSection.HeaderSize
+                + simCellCount * (SimSaveSection.BytesPerCellMain + SimSaveSection.BytesPerCellDisease + SimSaveSection.BytesPerCellBackwall);
+            if (sim.RawBytes.Length != expectedLen)
+                throw new InvalidDataException($"Unexpected SIMSAVE length {sim.RawBytes.Length} (expected {expectedLen}).");
+
+            int w = Math.Max(0, targetWorld.Width);
+            int h = Math.Max(0, targetWorld.Height);
+            int rectCells = w * h;
+            mainRect = new byte[rectCells * SimSaveSection.BytesPerCellMain];
+            diseaseRect = new byte[rectCells * SimSaveSection.BytesPerCellDisease];
+            backwallRect = new byte[rectCells * SimSaveSection.BytesPerCellBackwall];
+            if (rectCells == 0)
+                return;
+
+            int mainBase = SimSaveSection.HeaderSize;
+            int diseaseBase = mainBase + simCellCount * SimSaveSection.BytesPerCellMain;
+            int backwallBase = diseaseBase + simCellCount * SimSaveSection.BytesPerCellDisease;
+
+            int minX = Math.Max(0, targetWorld.OffsetX);
+            int maxX = Math.Min(sim.GridWidth, targetWorld.MaxXExclusive);
+            int minY = Math.Max(0, targetWorld.OffsetY);
+            int maxY = Math.Min(sim.GridHeight, targetWorld.MaxYExclusive);
+            int rowCells = Math.Max(0, maxX - minX);
+            if (rowCells <= 0 || maxY <= minY)
+                return;
+
+            for (int y = minY; y < maxY; y++)
+            {
+                int srcSimStart = (y + 1) * sw + (minX + 1);
+                int dstRowStart = (y - targetWorld.OffsetY) * w + (minX - targetWorld.OffsetX);
+
+                Buffer.BlockCopy(
+                    sim.RawBytes, mainBase + srcSimStart * SimSaveSection.BytesPerCellMain,
+                    mainRect, dstRowStart * SimSaveSection.BytesPerCellMain,
+                    rowCells * SimSaveSection.BytesPerCellMain);
+
+                Buffer.BlockCopy(
+                    sim.RawBytes, diseaseBase + srcSimStart * SimSaveSection.BytesPerCellDisease,
+                    diseaseRect, dstRowStart * SimSaveSection.BytesPerCellDisease,
+                    rowCells * SimSaveSection.BytesPerCellDisease);
+
+                Buffer.BlockCopy(
+                    sim.RawBytes, backwallBase + srcSimStart * SimSaveSection.BytesPerCellBackwall,
+                    backwallRect, dstRowStart * SimSaveSection.BytesPerCellBackwall,
+                    rowCells * SimSaveSection.BytesPerCellBackwall);
+            }
+        }
+
+        /// <summary>
+        /// Extracts ONLY <paramref name="options"/>.<see cref="SingleWorldSpliceOptions.TargetWorld"/>'s historical
+        /// KSAV entities and SolidConduitSerializer items for a live in-place world swap, deduplicating BOTH
+        /// <c>KPrefabID.InstanceID</c> and <c>NetworkIdentity.NetId</c> against all kept live entities on other worlds
+        /// and ordering groups strictly so <c>SimCellOccupier</c> -> <c>MinionIdentity</c>/<c>StoredMinionIdentity</c>
+        /// -> <c>MinionAssignablesProxy</c> -> regular/<c>Equippable</c> -> <c>StickerBomb</c> -> <c>*UnderConstruction</c>
+        /// spawn cleanly in one frame on Host and every Client with identical canonical NetIds.
+        /// </summary>
+        public static TargetWorldLiveSwapExtract ExtractTargetWorldForLiveSwap(
+            SaveFileDocument liveDoc,
+            SaveFileDocument histDoc,
+            SingleWorldSpliceOptions options,
+            IEnumerable<int>? extraUsedNetIds = null)
+        {
+            if (liveDoc == null) throw new ArgumentNullException(nameof(liveDoc));
+            if (histDoc == null) throw new ArgumentNullException(nameof(histDoc));
+            if (options == null) throw new ArgumentNullException(nameof(options));
+
+            var live = liveDoc.Ksav;
+            var historical = histDoc.Ksav;
+            var targetWorld = options.TargetWorld;
+            int gridWidth = liveDoc.SimSave.GridWidth;
+
+            int liveStorageHeaderBytes = ComputeFixedPrefixSizeFromDirectory(liveDoc.DirectoryTemplates, "Storage", defaultSize: 10);
+            int histStorageHeaderBytes = ComputeFixedPrefixSizeFromDirectory(histDoc.DirectoryTemplates, "Storage", defaultSize: 10);
+            int liveEquipAssigneeOffset = ComputeFieldOffsetFromDirectory(liveDoc.DirectoryTemplates, "Equippable", "assignee_identityRef", defaultOffset: 3);
+            int histEquipAssigneeOffset = ComputeFieldOffsetFromDirectory(histDoc.DirectoryTemplates, "Equippable", "assignee_identityRef", defaultOffset: 3);
+
+            var liveStoredTargetIds = CollectStoredMinionIdsInWorld(live, liveDoc.DirectoryRawBytes, targetWorld, options.ReadMinionStorageTargetIds);
+            var histStoredTargetIds = CollectStoredMinionIdsInWorld(historical, histDoc.DirectoryRawBytes, targetWorld, options.ReadMinionStorageTargetIds);
+
+            var liveTargetDupeIds = new HashSet<int>(liveStoredTargetIds);
+            var histTargetDupeIds = new HashSet<int>(histStoredTargetIds);
+            CollectDuplicantIdsInWorld(live, targetWorld, liveTargetDupeIds);
+            CollectDuplicantIdsInWorld(historical, targetWorld, histTargetDupeIds);
+
+            var liveTargetProxyIds = CollectMinionProxyIdsForDupes(live, liveTargetDupeIds);
+            var histTargetProxyIds = CollectMinionProxyIdsForDupes(historical, histTargetDupeIds);
+
+            var usedInstanceIds = new HashSet<int>();
+            var usedNetIds = new HashSet<int>();
+            if (extraUsedNetIds != null)
+            {
+                foreach (int nid in extraUsedNetIds)
+                {
+                    if (nid != 0)
+                        usedNetIds.Add(nid);
+                }
+            }
+            int localMaxId = 100000;
+
+            void RegisterKept(SaveLoadRootRecord rec, int storageHeaderBytes)
+            {
+                if (rec.TryReadKPrefabInstanceId(out int id) && id != 0)
+                {
+                    usedInstanceIds.Add(id);
+                    if (id > localMaxId) localMaxId = id;
+                }
+                if (rec.TryReadNetworkIdentityNetId(out int nid) && nid != 0)
+                    usedNetIds.Add(nid);
+                CollectInlineStorageIdsAndNetIds(rec, storageHeaderBytes, usedInstanceIds, usedNetIds, ref localMaxId);
+            }
+
+            // 1. Register all KEPT live records (other worlds + global singletons + SaveGame + other-world solid conduits).
+            SaveLoadRootRecord? liveSaveGame = FindSaveGameRecord(live);
+            SaveLoadRootRecord? histSaveGame = FindSaveGameRecord(historical);
+            if (liveSaveGame != null)
+            {
+                RegisterKept(liveSaveGame, liveStorageHeaderBytes);
+                var liveScs = liveSaveGame.FindComponent("SolidConduitSerializer");
+                if (liveScs != null && liveScs.RawBytes.Length >= 4)
+                {
+                    foreach (var item in ReadSolidConduitEntries(liveScs.RawBytes))
+                    {
+                        if (!targetWorld.ContainsCell(item.Cell, gridWidth))
+                            RegisterKept(item.Root, liveStorageHeaderBytes);
+                    }
+                }
+            }
+
+            foreach (var g in live.Groups)
+            {
+                if (g.PrefabTag == "SaveGame")
+                    continue;
+                for (int i = 0; i < g.Records.Count; i++)
+                {
+                    var rec = g.Records[i];
+                    if (IsRecordOwnedByTargetWorld(rec, targetWorld, liveTargetDupeIds, liveTargetProxyIds, liveStoredTargetIds, liveEquipAssigneeOffset, options.IsClusterGridEntityPrefab))
+                        continue;
+                    RegisterKept(rec, liveStorageHeaderBytes);
+                }
+            }
+
+            // 2. Collect all target-world historical records and scan max InstanceID.
+            var histAdditions = new List<(string Tag, SaveLoadRootRecord Record)>();
+            var groupOrder = new List<string>();
+            var groupMap = new Dictionary<string, List<SaveLoadRootRecord>>(StringComparer.Ordinal);
+            void EnsureGroup(string tag)
+            {
+                if (!groupMap.ContainsKey(tag))
+                {
+                    groupOrder.Add(tag);
+                    groupMap[tag] = new List<SaveLoadRootRecord>();
+                }
+            }
+
+            foreach (var g in historical.Groups)
+            {
+                if (g.PrefabTag == "SaveGame")
+                    continue;
+                for (int i = 0; i < g.Records.Count; i++)
+                {
+                    var rec = g.Records[i];
+                    if (IsRecordOwnedByTargetWorld(rec, targetWorld, histTargetDupeIds, histTargetProxyIds, histStoredTargetIds, histEquipAssigneeOffset, options.IsClusterGridEntityPrefab))
+                    {
+                        EnsureGroup(g.PrefabTag);
+                        histAdditions.Add((g.PrefabTag, rec));
+                    }
+                }
+            }
+
+            var tempMaxScan = new HashSet<int>();
+            for (int i = 0; i < histAdditions.Count; i++)
+            {
+                var r = histAdditions[i].Record;
+                if (r.TryReadKPrefabInstanceId(out int id) && id > localMaxId)
+                    localMaxId = id;
+                CollectInlineStorageIds(r, histStorageHeaderBytes, tempMaxScan, ref localMaxId);
+            }
+
+            // 3. Deduplicate InstanceIDs AND NetworkIdentity.NetIds deterministically across all target records!
+            var remappedIds = new Dictionary<int, int>();
+            int dedupInstanceIds = 0;
+            int dedupNetIds = 0;
+            int netIdSeed = unchecked(targetWorld.WorldId * 73856093 ^ 0x51A7F319);
+
+            for (int i = 0; i < histAdditions.Count; i++)
+            {
+                var (tag, rec) = histAdditions[i];
+                if (rec.TryReadKPrefabInstanceId(out int id) && id != 0)
+                {
+                    if (!usedInstanceIds.Add(id))
+                    {
+                        int newId = ++localMaxId;
+                        usedInstanceIds.Add(newId);
+                        remappedIds[id] = newId;
+                        rec.TryWriteKPrefabInstanceId(newId);
+                        dedupInstanceIds++;
+                    }
+                }
+                if (rec.TryReadNetworkIdentityNetId(out int nid))
+                {
+                    if (nid == 0 || !usedNetIds.Add(nid))
+                    {
+                        int newNid = LiveWorldSwapRules.AllocateUniqueNetId(ref netIdSeed, usedNetIds);
+                        rec.TryWriteNetworkIdentityNetId(newNid);
+                        dedupNetIds++;
+                    }
+                }
+                DeduplicateInlineStorageIdsAndNetIds(rec, histStorageHeaderBytes, usedInstanceIds, usedNetIds, ref localMaxId, ref netIdSeed, ref dedupInstanceIds, ref dedupNetIds);
+                groupMap[tag].Add(rec);
+            }
+
+            // 4. Remap paired MinionAssignablesProxy -> target_instance_id and Equippable -> assignee_identityRef.
+            if (remappedIds.Count > 0)
+            {
+                if (groupMap.TryGetValue("MinionAssignablesProxy", out var proxies))
+                {
+                    for (int i = 0; i < proxies.Count; i++)
+                    {
+                        if (proxies[i].TryReadMinionProxyTargetId(out int tid) && remappedIds.TryGetValue(tid, out int mappedTid))
+                            proxies[i].TryWriteMinionProxyTargetId(mappedTid);
+                    }
+                }
+                for (int i = 0; i < histAdditions.Count; i++)
+                {
+                    var rec = histAdditions[i].Record;
+                    if (rec.TryReadEquippableAssigneeId(histEquipAssigneeOffset, out int aid) && remappedIds.TryGetValue(aid, out int mappedAid))
+                        rec.TryWriteEquippableAssigneeId(histEquipAssigneeOffset, mappedAid);
+                }
+            }
+
+            // 5. Extract & deduplicate ONLY target-world SolidConduitSerializer entries.
+            byte[] targetSolidConduits = Array.Empty<byte>();
+            if (histSaveGame != null)
+            {
+                var histScs = histSaveGame.FindComponent("SolidConduitSerializer");
+                if (histScs != null && histScs.RawBytes.Length >= 4)
+                {
+                    var targetItems = new List<(int Cell, string Tag, SaveLoadRootRecord Root)>();
+                    foreach (var item in ReadSolidConduitEntries(histScs.RawBytes))
+                    {
+                        if (!targetWorld.ContainsCell(item.Cell, gridWidth))
+                            continue;
+                        var root = item.Root;
+                        if (root.TryReadKPrefabInstanceId(out int id) && id != 0 && !usedInstanceIds.Add(id))
+                        {
+                            int newId = ++localMaxId;
+                            usedInstanceIds.Add(newId);
+                            root.TryWriteKPrefabInstanceId(newId);
+                            dedupInstanceIds++;
+                        }
+                        if (root.TryReadNetworkIdentityNetId(out int nid) && (nid == 0 || !usedNetIds.Add(nid)))
+                        {
+                            int newNid = LiveWorldSwapRules.AllocateUniqueNetId(ref netIdSeed, usedNetIds);
+                            root.TryWriteNetworkIdentityNetId(newNid);
+                            dedupNetIds++;
+                        }
+                        DeduplicateInlineStorageIdsAndNetIds(root, histStorageHeaderBytes, usedInstanceIds, usedNetIds, ref localMaxId, ref netIdSeed, ref dedupInstanceIds, ref dedupNetIds);
+                        targetItems.Add(item);
+                    }
+
+                    if (targetItems.Count > 0)
+                    {
+                        using var scsMs = new MemoryStream(targetItems.Count * 128 + 16);
+                        using var scsW = new BinaryWriter(scsMs, Encoding.UTF8, leaveOpen: true);
+                        scsW.Write(targetItems.Count);
+                        for (int i = 0; i < targetItems.Count; i++)
+                        {
+                            scsW.Write(targetItems[i].Cell);
+                            WriteKleiString(scsW, targetItems[i].Tag);
+                            WriteSaveLoadRoot(scsW, targetItems[i].Root);
+                        }
+                        scsW.Flush();
+                        targetSolidConduits = scsMs.ToArray();
+                    }
+                }
+            }
+
+            // 6. Strict live-spawn ordering:
+            //    Bucket 0: SimCellOccupier prefabs (tiles/doors first so buildings & items spawn on top of solid tiles)
+            //    Bucket 1: MinionIdentity / StoredMinionIdentity (so KPrefabIDTracker registers dupes first)
+            //    Bucket 2: MinionAssignablesProxy (so proxies resolve targets and register before worn Equippables)
+            //    Bucket 3: Everything else (incl. Equippables, buildings, critters, plants, loose items)
+            //    Bucket 4: StickerBomb
+            //    Bucket 5: *UnderConstruction
+            var buckets = new List<KsavPrefabGroup>[6];
+            for (int b = 0; b < buckets.Length; b++)
+                buckets[b] = new List<KsavPrefabGroup>();
+
+            for (int i = 0; i < groupOrder.Count; i++)
+            {
+                string tag = groupOrder[i];
+                var recs = groupMap[tag];
+                if (recs.Count == 0)
+                    continue;
+
+                int bucket;
+                if (options.IsSimCellOccupierPrefab != null && options.IsSimCellOccupierPrefab(tag))
+                {
+                    bucket = 0;
+                }
+                else if (tag.IndexOf("UnderConstruction", StringComparison.Ordinal) >= 0)
+                {
+                    bucket = 5;
+                }
+                else if (string.Equals(tag, "StickerBomb", StringComparison.Ordinal))
+                {
+                    bucket = 4;
+                }
+                else if (string.Equals(tag, "MinionAssignablesProxy", StringComparison.Ordinal))
+                {
+                    bucket = 2;
+                }
+                else if (recs[0].FindComponent("MinionIdentity") != null || recs[0].FindComponent("StoredMinionIdentity") != null)
+                {
+                    bucket = 1;
+                }
+                else
+                {
+                    bucket = 3;
+                }
+
+                buckets[bucket].Add(new KsavPrefabGroup { PrefabTag = tag, Records = recs });
+            }
+
+            var orderedGroups = new List<KsavPrefabGroup>(groupOrder.Count);
+            for (int b = 0; b < buckets.Length; b++)
+                orderedGroups.AddRange(buckets[b]);
+
+            return new TargetWorldLiveSwapExtract
+            {
+                EntityGroups = orderedGroups,
+                SolidConduitEntriesForTarget = targetSolidConduits,
+                RemappedInstanceIds = remappedIds,
+                TargetHistoricalDupeOriginalIds = histTargetDupeIds,
+                ReplacedEntityCount = histAdditions.Count,
+                DeduplicatedInstanceIds = dedupInstanceIds,
+                DeduplicatedNetIds = dedupNetIds,
+                OutputMaxInstanceId = localMaxId,
+            };
         }
 
         private static KsavSection SpliceKsav(
@@ -1251,6 +1647,114 @@ namespace Shared.SharedUniverse
 
         // ---- Inline Storage & SolidConduitSerializer InstanceID scanning / deduplication -------------------
 
+        private static void CollectInlineStorageIdsAndNetIds(
+            SaveLoadRootRecord rec,
+            int storageHeaderBytes,
+            HashSet<int> usedIds,
+            HashSet<int> usedNetIds,
+            ref int maxId)
+        {
+            for (int c = 0; c < rec.Components.Count; c++)
+            {
+                var comp = rec.Components[c];
+                if (comp.TypeName != "Storage" || comp.RawBytes.Length < storageHeaderBytes + 4)
+                    continue;
+                try
+                {
+                    using var ms = new MemoryStream(comp.RawBytes, storageHeaderBytes, comp.RawBytes.Length - storageHeaderBytes, writable: false);
+                    using var r = new BinaryReader(ms, Encoding.UTF8, leaveOpen: true);
+                    int count = r.ReadInt32();
+                    if (count <= 0 || count > 100000)
+                        continue;
+                    for (int i = 0; i < count; i++)
+                    {
+                        string tag = ReadKleiString(r) ?? string.Empty;
+                        var child = ReadSaveLoadRoot(r, tag);
+                        if (child.TryReadKPrefabInstanceId(out int cid) && cid != 0)
+                        {
+                            usedIds.Add(cid);
+                            if (cid > maxId) maxId = cid;
+                        }
+                        if (child.TryReadNetworkIdentityNetId(out int cnid) && cnid != 0)
+                            usedNetIds.Add(cnid);
+                        CollectInlineStorageIdsAndNetIds(child, storageHeaderBytes, usedIds, usedNetIds, ref maxId);
+                    }
+                }
+                catch { }
+            }
+        }
+
+        private static void DeduplicateInlineStorageIdsAndNetIds(
+            SaveLoadRootRecord rec,
+            int storageHeaderBytes,
+            HashSet<int> usedIds,
+            HashSet<int> usedNetIds,
+            ref int maxId,
+            ref int netIdSeed,
+            ref int dedupIds,
+            ref int dedupNetIds)
+        {
+            for (int c = 0; c < rec.Components.Count; c++)
+            {
+                var comp = rec.Components[c];
+                if (comp.TypeName != "Storage" || comp.RawBytes.Length < storageHeaderBytes + 4)
+                    continue;
+                try
+                {
+                    using var ms = new MemoryStream(comp.RawBytes, storageHeaderBytes, comp.RawBytes.Length - storageHeaderBytes, writable: false);
+                    using var r = new BinaryReader(ms, Encoding.UTF8, leaveOpen: true);
+                    int count = r.ReadInt32();
+                    if (count <= 0 || count > 100000)
+                        continue;
+
+                    var children = new List<(string Tag, SaveLoadRootRecord Root)>(count);
+                    bool changed = false;
+                    for (int i = 0; i < count; i++)
+                    {
+                        string tag = ReadKleiString(r) ?? string.Empty;
+                        var child = ReadSaveLoadRoot(r, tag);
+                        if (child.TryReadKPrefabInstanceId(out int cid) && cid != 0 && !usedIds.Add(cid))
+                        {
+                            int newId = ++maxId;
+                            usedIds.Add(newId);
+                            child.TryWriteKPrefabInstanceId(newId);
+                            dedupIds++;
+                            changed = true;
+                        }
+                        if (child.TryReadNetworkIdentityNetId(out int cnid) && (cnid == 0 || !usedNetIds.Add(cnid)))
+                        {
+                            int newNid = LiveWorldSwapRules.AllocateUniqueNetId(ref netIdSeed, usedNetIds);
+                            child.TryWriteNetworkIdentityNetId(newNid);
+                            dedupNetIds++;
+                            changed = true;
+                        }
+                        int prevDedupIds = dedupIds;
+                        int prevDedupNetIds = dedupNetIds;
+                        DeduplicateInlineStorageIdsAndNetIds(child, storageHeaderBytes, usedIds, usedNetIds, ref maxId, ref netIdSeed, ref dedupIds, ref dedupNetIds);
+                        if (dedupIds != prevDedupIds || dedupNetIds != prevDedupNetIds)
+                            changed = true;
+                        children.Add((tag, child));
+                    }
+
+                    if (changed && ms.Position == ms.Length)
+                    {
+                        using var outMs = new MemoryStream(comp.RawBytes.Length + 64);
+                        using var w = new BinaryWriter(outMs, Encoding.UTF8, leaveOpen: true);
+                        w.Write(comp.RawBytes, 0, storageHeaderBytes);
+                        w.Write(children.Count);
+                        for (int i = 0; i < children.Count; i++)
+                        {
+                            WriteKleiString(w, children[i].Tag);
+                            WriteSaveLoadRoot(w, children[i].Root);
+                        }
+                        w.Flush();
+                        comp.RawBytes = outMs.ToArray();
+                    }
+                }
+                catch { }
+            }
+        }
+
         private static void CollectInlineStorageIds(SaveLoadRootRecord rec, int storageHeaderBytes, HashSet<int> usedIds, ref int maxId)
         {
             for (int c = 0; c < rec.Components.Count; c++)
@@ -1530,7 +2034,7 @@ namespace Shared.SharedUniverse
             return ms.ToArray();
         }
 
-        private static List<(int Cell, string Tag, SaveLoadRootRecord Root)> ReadSolidConduitEntries(byte[] raw)
+        public static List<(int Cell, string Tag, SaveLoadRootRecord Root)> ReadSolidConduitEntries(byte[] raw)
         {
             var list = new List<(int, string, SaveLoadRootRecord)>();
             using var ms = new MemoryStream(raw, writable: false);
@@ -1664,7 +2168,7 @@ namespace Shared.SharedUniverse
             return ms.ToArray();
         }
 
-        private static SaveLoadRootRecord ReadSaveLoadRoot(BinaryReader r, string tag)
+        public static SaveLoadRootRecord ReadSaveLoadRoot(BinaryReader r, string tag)
         {
             var rec = new SaveLoadRootRecord
             {
@@ -1704,7 +2208,7 @@ namespace Shared.SharedUniverse
             return rec;
         }
 
-        private static void WriteSaveLoadRoot(BinaryWriter w, SaveLoadRootRecord rec)
+        public static void WriteSaveLoadRoot(BinaryWriter w, SaveLoadRootRecord rec)
         {
             w.Write(rec.PosX);
             w.Write(rec.PosY);
@@ -1729,7 +2233,7 @@ namespace Shared.SharedUniverse
 
         // ---- KSerialization Directory Parser & Writer ------------------------------------------------------
 
-        private static List<KSerializationTemplateEntry> ReadKSerializationDirectory(BinaryReader r)
+        public static List<KSerializationTemplateEntry> ReadKSerializationDirectory(BinaryReader r)
         {
             int count = r.ReadInt32();
             if (count < 0 || count > 100000)
@@ -1769,7 +2273,7 @@ namespace Shared.SharedUniverse
             return list;
         }
 
-        private static byte[] WriteKSerializationDirectory(IReadOnlyList<KSerializationTemplateEntry> templates)
+        public static byte[] WriteKSerializationDirectory(IReadOnlyList<KSerializationTemplateEntry> templates)
         {
             using var ms = new MemoryStream(templates.Count * 96);
             using var w = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true);

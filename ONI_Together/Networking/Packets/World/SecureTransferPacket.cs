@@ -11,7 +11,7 @@ namespace ONI_Together.Networking.Packets.World
     /// Wrapper packet that provides integrity validation through serialization/deserialization
     /// If deserialization succeeds, ALL bytes arrived intact. If it fails, data is corrupted.
     /// </summary>
-    public class SecureTransferPacket : IPacket, IPriorityPacket, IAllowedWithoutWorldPacket
+    public class SecureTransferPacket : IPacket, IAllowedWithoutWorldPacket
     {
         private const int MaxPayloadBytes = 2 * 1024 * 1024;
 

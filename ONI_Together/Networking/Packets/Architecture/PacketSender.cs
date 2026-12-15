@@ -173,6 +173,21 @@ namespace ONI_Together.Networking
 
 		public static void DispatchPendingBulkPackets()
 		{
+			DispatchPendingBulkPacketsInternal(onlyConnection: null, respectIntervals: true);
+		}
+
+		/// <summary>
+		/// Forces every queued bulk packet (optionally scoped to one connection) to flush onto Channel 0
+		/// immediately, ignoring per-type interval timers. Used right before Hot-Join replay and right
+		/// before AllClientsReadyPacket so no bulk tail packets can arrive after promotion.
+		/// </summary>
+		public static void FlushAllPendingBulkPackets(object onlyConnection = null)
+		{
+			DispatchPendingBulkPacketsInternal(onlyConnection, respectIntervals: false);
+		}
+
+		private static void DispatchPendingBulkPacketsInternal(object onlyConnection, bool respectIntervals)
+		{
 			using var _ = Profiler.Scope();
 
 			if (WaitingBulkPacketsPerReceiver.Count == 0)
@@ -182,6 +197,8 @@ namespace ONI_Together.Networking
 			foreach (var kvp in WaitingBulkPacketsPerReceiver)
 			{
 				var conn = kvp.Key;
+				if (onlyConnection != null && !ReferenceEquals(conn, onlyConnection))
+					continue;
 				_bulkPacketIdsScratch.Clear();
 				foreach (int pid in kvp.Value.Keys)
 					_bulkPacketIdsScratch.Add(pid);
@@ -189,7 +206,7 @@ namespace ONI_Together.Networking
 				{
 					try
 					{
-						DispatchPendingBulkPacketOfType(conn, _bulkPacketIdsScratch[i], true);
+						DispatchPendingBulkPacketOfType(conn, _bulkPacketIdsScratch[i], respectIntervals);
 					}
 					catch (Exception ex)
 					{

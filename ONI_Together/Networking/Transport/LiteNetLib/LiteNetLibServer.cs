@@ -185,7 +185,7 @@ namespace ONI_Together.Networking.Transport.Lan
                 {
                     var expired = _loadingClients[i];
                     DebugConsole.LogWarning($"[LiteNetLibServer] Timed out waiting for loading client '{expired.PlayerName}' to reconnect ({timeoutSeconds:F0}s).");
-                    JoinReplayManager.CancelSession(expired.ClientId, null, expired.PlayerName, "loading-timeout");
+                    JoinReplayManager.MarkFallbackRequired(expired.ClientId, null, expired.PlayerName, "loading-timeout");
                     _loadingClients.RemoveAt(i);
                     removedAny = true;
                 }
@@ -481,8 +481,9 @@ namespace ONI_Together.Networking.Transport.Lan
                 _tcpTransfer?.CancelTransfer(clientId);
                 if (MultiplayerSession.ConnectedPlayers.TryGetValue(clientId, out var stalePlayer))
                 {
+                    bool staleWasLoading = IsClientPendingLoad(clientId, stalePlayer);
                     stalePlayer.Connection = null;
-                    MultiplayerSession.RemoveConnectedPlayer(clientId);
+                    MultiplayerSession.RemoveConnectedPlayer(clientId, isLoadingReconnect: staleWasLoading);
                 }
             }
 
@@ -581,7 +582,7 @@ namespace ONI_Together.Networking.Transport.Lan
                 disconnectedName = player.PlayerName;
                 wasLoading = IsClientPendingLoad(clientId, player);
                 player.Connection = null;
-                MultiplayerSession.RemoveConnectedPlayer(clientId);
+                MultiplayerSession.RemoveConnectedPlayer(clientId, isLoadingReconnect: wasLoading);
             }
 
             string actor = DedicatedDiagnostics.FormatActor(clientId, disconnectedName, disconnectedKey);
@@ -618,7 +619,7 @@ namespace ONI_Together.Networking.Transport.Lan
             }
 
             ReadyManager.RefreshReadyState();
-            MultiplayerSession.RefreshAllPlayerCursors();
+            MultiplayerSession.RemovePlayerCursor(clientId);
         }
 
         // Runs on LiteNetLib's receive thread (UnsyncedEvents = true).

@@ -22,15 +22,15 @@ namespace Shared.ServerMode
         public const string DefaultServerName = "ONI Together Dedicated Server";
         public const int DefaultActiveFrameRate = 64;
         public const int DefaultIdleFrameRate = 12;
-        public const int DefaultHotJoinMaxBufferBytes = 16 * 1024 * 1024;
-        public const int DefaultHotJoinMaxSeconds = 60;
+        public const int DefaultHotJoinMaxBufferBytes = 24 * 1024 * 1024;
+        public const int DefaultHotJoinMaxSeconds = 180;
         public const int DefaultLockedSpeed = 0;
         public const int DefaultAutoSaveIntervalMinutes = 10;
         public const int DefaultBackupIntervalMinutes = 30;
         public const int DefaultBackupKeepCount = 24;
         public const int DefaultBandwidthCapBytesPerSecTotal = 500 * 1024;
         public const int DefaultTcpTransferMaxBytesPerSecond = 384 * 1024;
-        public const int DefaultLoadingClientTimeoutSeconds = 75;
+        public const int DefaultLoadingClientTimeoutSeconds = 390;
 
         public string SavePath { get; set; } = string.Empty;
         public bool AutoLoadLatestSave { get; set; } = true;

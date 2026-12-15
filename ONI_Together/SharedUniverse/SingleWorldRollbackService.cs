@@ -174,9 +174,9 @@ namespace ONI_Together.SharedUniverse
 				message = "仅在联机对局主机上可执行单星回档。";
 				return false;
 			}
-			if (QuickCheckpointService.IsReloading || GameServerHardSync.IsHardSyncInProgress)
+			if (QuickCheckpointService.IsReloading || GameServerHardSync.IsHardSyncInProgress || LiveWorldSwapService.IsSwapInProgress)
 			{
-				message = "当前正在执行读档或硬同步，请稍候。";
+				message = "当前正在执行读档、硬同步或热回档，请稍候。";
 				return false;
 			}
 
@@ -325,13 +325,61 @@ namespace ONI_Together.SharedUniverse
 					$"(simCells={spliceResult.SplicedSimCells}, replacedEnts={spliceResult.ReplacedEntityCount}, keptOther={spliceResult.KeptOtherWorldEntityCount}, " +
 					$"dedupIds={spliceResult.DeduplicatedInstanceIds}, maxId={spliceResult.OutputMaxInstanceId}, timeShift=+{timeDeltaT1MinusT0:F1}s)");
 
+				string overlayLabel = $"单星回档「{worldName}」→ {cpLabel}（其他星球保留）";
+
+				// Zero-disruption live in-place Home Planet rollback: keep all other planets running without
+				// reloading the server or disconnecting teammates! Any ineligible world or runtime error
+				// falls back atomically to QuickCheckpointService.ReloadSplicedCheckpoint(splicedPath).
+				bool isHomeWorld = WorldTimelineService.IsClaimableHomeWorld(resolvedWorld);
+				bool canLiveSwap = LiveWorldSwapRules.CanUseLiveSwap(
+					isHomeWorld: isHomeWorld,
+					isModuleInterior: world.IsModuleInterior,
+					hasCrossWorldConflicts: spliceResult.ConflictReport.HasConflict,
+					liveSwapEnabled: true,
+					hasActiveReloadOrSwap: QuickCheckpointService.IsReloading || GameServerHardSync.IsHardSyncInProgress || LiveWorldSwapService.IsSwapInProgress,
+					out string liveFallbackReason);
+
+				if (canLiveSwap)
+				{
+					try
+					{
+						var swapPayload = BuildLiveWorldSwapPayload(
+							liveBytes,
+							histBytes,
+							options,
+							rect,
+							gridWidth,
+							Grid.HeightInCells,
+							liveGlobalTime,
+							timeDeltaT1MinusT0,
+							histGlobalTime,
+							worldName,
+							cpLabel,
+							requesterName);
+
+						if (LiveWorldSwapService.TryStartHostLiveSwap(swapPayload, splicedPath, overlayLabel, out string swapErr))
+						{
+							message = $"正在无感热回档母星「{worldName}」（其他星球不受影响）...";
+							return true;
+						}
+						DebugConsole.LogWarning($"[WorldRollback] Live swap declined for w{resolvedWorld} ({swapErr}); falling back to full spliced reload.");
+					}
+					catch (Exception swapEx)
+					{
+						DebugConsole.LogWarning($"[WorldRollback] Building live swap payload for w{resolvedWorld} failed ({swapEx.Message}); falling back to full spliced reload.");
+					}
+				}
+				else
+				{
+					DebugConsole.Log($"[WorldRollback] Using full spliced reload for w{resolvedWorld} (liveSwap skipped: {liveFallbackReason}).");
+				}
+
 				try
 				{
 					OxySyncChat.AddSystemMessage($"{requesterName} 发起单星独立回档：仅回档星球「{worldName}」至 {cpLabel}（其他星球进度完全保留）。");
 				}
 				catch { }
 
-				string overlayLabel = $"单星回档「{worldName}」→ {cpLabel}（其他星球保留）";
 				JoinReplayManager.InvalidateAll("world-transition");
 				if (!QuickCheckpointService.ReloadSplicedCheckpoint(splicedPath, overlayLabel, out string reloadErr))
 				{
@@ -964,6 +1012,348 @@ namespace ONI_Together.SharedUniverse
 			Serializer.SerializeTypeless(instance, w);
 			w.Flush();
 			return ms.ToArray();
+		}
+
+		// ---- Live In-Place Home Planet Swap Payload Builder ------------------------------------------------
+
+		private static LiveWorldSwapPayload BuildLiveWorldSwapPayload(
+			byte[] liveBytes,
+			byte[] histBytes,
+			SingleWorldSpliceOptions options,
+			WorldRect rect,
+			int gridWidth,
+			int gridHeight,
+			double liveGlobalTime,
+			double timeDeltaT1MinusT0,
+			double histGlobalTime,
+			string worldName,
+			string cpLabel,
+			string requesterName)
+		{
+			var liveDoc = SingleWorldSaveSplicer.Parse(liveBytes);
+			var histDoc = SingleWorldSaveSplicer.Parse(histBytes);
+
+			var mergedTemplates = SingleWorldSaveSplicer.MergeDirectories(
+				liveDoc.DirectoryTemplates,
+				histDoc.DirectoryTemplates,
+				strictSchemaCheck: true);
+
+			SingleWorldSaveSplicer.ExtractSimSaveRect(
+				histDoc.SimSave,
+				rect,
+				out byte[] simMainRect,
+				out byte[] simDiseaseRect,
+				out byte[] simBackwallRect);
+
+			var liveNetIds = NetworkIdentityRegistry.SnapshotLiveNetIds();
+			var extract = SingleWorldSaveSplicer.ExtractTargetWorldForLiveSwap(liveDoc, histDoc, options, liveNetIds);
+
+			var payload = new LiveWorldSwapPayload
+			{
+				SwapId = LiveWorldSwapService.AllocateSwapId(),
+				WorldId = rect.WorldId,
+				Rect = rect,
+				GridWidth = gridWidth,
+				GridHeight = gridHeight,
+				GlobalTimeAtSwap = liveGlobalTime,
+				TimeDeltaT1MinusT0 = Math.Max(0.0, timeDeltaT1MinusT0),
+				TargetActiveSeconds = Math.Max(0.0, histGlobalTime),
+				TargetTotalPausedSeconds = 0.0,
+				OutputMaxInstanceId = extract.OutputMaxInstanceId,
+				WorldName = worldName ?? string.Empty,
+				CheckpointLabel = cpLabel ?? string.Empty,
+				RequesterName = requesterName ?? string.Empty,
+				SimMainRect = simMainRect,
+				SimDiseaseRect = simDiseaseRect,
+				SimBackwallRect = simBackwallRect,
+				EntityGroups = extract.EntityGroups,
+				SolidConduitEntriesForW = extract.SolidConduitEntriesForTarget,
+			};
+
+			IsSplicingSave = true;
+			try
+			{
+				// 1. Extract Prefix grid rects (GridVisible, GridSpawnable, GridDamage) from historical save.
+				LoadKSerializationDirectory(histDoc.DirectoryRawBytes);
+				if (TryReadPrefixObjects(histDoc.PrefixSection, out var histRoot, out var histSettings) && histRoot?.streamed != null)
+				{
+					payload.GridVisibleRect = ExtractStreamedGridRect(histRoot.streamed, "GridVisible", 1, rect, gridWidth);
+					payload.GridSpawnableRect = ExtractStreamedGridRect(histRoot.streamed, "GridSpawnable", 1, rect, gridWidth);
+					payload.GridDamageRect = ExtractStreamedGridRect(histRoot.streamed, "GridDamage", 4, rect, gridWidth);
+					if (histSettings != null && histSettings.nextUniqueID > payload.OutputMaxInstanceId)
+						payload.OutputMaxInstanceId = histSettings.nextUniqueID;
+				}
+
+				// 2. Extract GameSaveData slices for W (gas/liquid conduits, fallingWater, bubbleManager, unstableGround, spaceScanner).
+				if (histDoc.GameSaveDataSection != null && histDoc.GameSaveDataSection.Length > 0)
+				{
+					var histGsd = new Game.GameSaveData();
+					Deserializer.Deserialize(histGsd, new FastReader(histDoc.GameSaveDataSection));
+					ExtractConduitCellsForRect(histGsd.gasConduitFlow, rect, gridWidth, payload.GasConduitsForW);
+					ExtractConduitCellsForRect(histGsd.liquidConduitFlow, rect, gridWidth, payload.LiquidConduitsForW);
+					ExtractFallingWaterForRect(histGsd.fallingWater, rect, payload.FallingWaterForW);
+					payload.BubbleManagerForW = ExtractBubbleManagerForWorld(histGsd.bubbleManager, rect.WorldId);
+					ExtractUnstableGroundForRect(histGsd.unstableGround, rect, payload.UnstableGroundForW);
+					payload.SpaceScannerForW = ExtractSpaceScannerForWorld(histGsd.spaceScannerNetworkManager, rect.WorldId);
+				}
+
+				// 3. Extract SaveGame singleton components for W (EntombedItemManager, WorldGenSpawner, ScheduleManager, WorldTimelineState, WorldImmigrationState).
+				SaveLoadRootRecord histSaveGame = null;
+				for (int g = 0; g < histDoc.Ksav.Groups.Count; g++)
+				{
+					if (histDoc.Ksav.Groups[g].PrefabTag == "SaveGame" && histDoc.Ksav.Groups[g].Records.Count > 0)
+					{
+						histSaveGame = histDoc.Ksav.Groups[g].Records[0];
+						break;
+					}
+				}
+
+				if (histSaveGame != null)
+				{
+					var eimBlob = histSaveGame.FindComponent("EntombedItemManager");
+					if (eimBlob != null && eimBlob.RawBytes.Length > 0)
+					{
+						var histEim = DeserializeTypelessBlob<EntombedItemManager>(eimBlob.RawBytes);
+						if (!ReferenceEquals(histEim, null) && histEim.cells != null)
+						{
+							int n = histEim.cells.Count;
+							for (int i = 0; i < n; i++)
+							{
+								if (!rect.ContainsCell(histEim.cells[i], gridWidth))
+									continue;
+								int dHash = (histEim.diseaseHash != null && i < histEim.diseaseHash.Count) ? histEim.diseaseHash[i] : 0;
+								int dCnt = (histEim.diseaseCounts != null && i < histEim.diseaseCounts.Count) ? histEim.diseaseCounts[i] : 0;
+								payload.EntombedItemsForW.Add(new SwappedEntombedItem(
+									histEim.cells[i],
+									histEim.elementIds[i],
+									histEim.masses[i],
+									histEim.temperatures[i],
+									dHash,
+									dCnt));
+							}
+						}
+					}
+
+					var wgsBlob = histSaveGame.FindComponent("WorldGenSpawner");
+					if (wgsBlob != null && wgsBlob.RawBytes.Length > 0)
+					{
+						var histWgs = DeserializeTypelessBlob<WorldGenSpawner>(wgsBlob.RawBytes);
+						if (!ReferenceEquals(histWgs, null) && histWgs.spawnInfos != null)
+						{
+							var targetInfos = new List<TemplateClasses.Prefab>();
+							for (int i = 0; i < histWgs.spawnInfos.Length; i++)
+							{
+								var p = histWgs.spawnInfos[i];
+								if (p != null && rect.ContainsTile(p.location_x, p.location_y))
+									targetInfos.Add(p);
+							}
+							if (targetInfos.Count > 0)
+							{
+								histWgs.spawnInfos = targetInfos.ToArray();
+								payload.WorldGenSpawnersForW = SerializeTypelessBlob(histWgs);
+							}
+						}
+					}
+
+					var schedBlob = histSaveGame.FindComponent("ScheduleManager");
+					if (schedBlob != null && schedBlob.RawBytes.Length > 0)
+					{
+						var histSched = DeserializeTypelessBlob<ScheduleManager>(schedBlob.RawBytes);
+						if (!ReferenceEquals(histSched, null) && histSched.schedules != null)
+						{
+							for (int s = 0; s < histSched.schedules.Count; s++)
+							{
+								var sch = histSched.schedules[s];
+								if (sch?.assigned == null)
+									continue;
+								for (int k = 0; k < sch.assigned.Count; k++)
+								{
+									var r = sch.assigned[k];
+									if (r == null || r.id <= 0)
+										continue;
+									if (!extract.TargetHistoricalDupeOriginalIds.Contains(r.id))
+										continue;
+									int finalId = extract.RemappedInstanceIds.TryGetValue(r.id, out int mapped) ? mapped : r.id;
+									payload.ScheduleBindingsForW.Add(new SwappedScheduleBinding(finalId, sch.name ?? string.Empty, s));
+								}
+							}
+						}
+					}
+
+					var wtBlob = histSaveGame.FindComponent(typeof(WorldTimelineState).FullName);
+					if (wtBlob != null && wtBlob.RawBytes.Length > 0)
+					{
+						var histWt = DeserializeTypelessBlob<WorldTimelineState>(wtBlob.RawBytes);
+						if (!ReferenceEquals(histWt, null))
+						{
+							var histModel = new WorldTimelineModel();
+							histModel.Restore(ReadTimelineData(histWt));
+							if (histModel.TryGetEntry(rect.WorldId, out var he) && he != null)
+							{
+								double histPauseDebt = 0.0;
+								if (he.IsPaused && he.PausedSinceGlobalTime >= 0.0 && histGlobalTime > he.PausedSinceGlobalTime)
+									histPauseDebt = histGlobalTime - he.PausedSinceGlobalTime;
+								payload.TargetActiveSeconds = he.ActiveSeconds;
+								payload.TargetTotalPausedSeconds = he.TotalPausedSeconds + histPauseDebt;
+								payload.TimeDeltaT1MinusT0 = Math.Max(0.0, timeDeltaT1MinusT0 + histPauseDebt);
+							}
+						}
+					}
+
+					var immBlob = histSaveGame.FindComponent(typeof(WorldImmigrationState).FullName);
+					if (immBlob != null && immBlob.RawBytes.Length > 0)
+					{
+						var histImm = DeserializeTypelessBlob<WorldImmigrationState>(immBlob.RawBytes);
+						if (!ReferenceEquals(histImm, null) && histImm.worldIds != null)
+						{
+							int hIdx = histImm.worldIds.IndexOf(rect.WorldId);
+							if (hIdx >= 0 && histImm.timeRemaining != null && hIdx < histImm.timeRemaining.Count)
+							{
+								payload.HasImmigrationData = true;
+								payload.ImmigrationTimeRemaining = histImm.timeRemaining[hIdx];
+								payload.ImmigrationSpawnIdx = (histImm.spawnIdx != null && hIdx < histImm.spawnIdx.Count) ? histImm.spawnIdx[hIdx] : 0;
+								payload.ImmigrationAvailable = histImm.availableWorldIds != null && histImm.availableWorldIds.Contains(rect.WorldId);
+							}
+						}
+					}
+				}
+
+				// Capture any extra runtime KSerialization templates registered while serializing WorldGenSpawner/Bubble/SpaceScanner blobs.
+				byte[] extraDir = CaptureCurrentKSerializationDirectory();
+				if (extraDir != null && extraDir.Length >= 4)
+				{
+					using var ems = new MemoryStream(extraDir, writable: false);
+					using var er = new BinaryReader(ems, Encoding.UTF8, leaveOpen: true);
+					var extraTemplates = SingleWorldSaveSplicer.ReadKSerializationDirectory(er);
+					mergedTemplates = SingleWorldSaveSplicer.MergeDirectories(mergedTemplates, extraTemplates, strictSchemaCheck: false);
+				}
+				payload.MergedKSerializationDirectory = SingleWorldSaveSplicer.WriteKSerializationDirectory(mergedTemplates);
+			}
+			finally
+			{
+				LoadKSerializationDirectory(liveDoc.DirectoryRawBytes);
+				IsSplicingSave = false;
+			}
+
+			return payload;
+		}
+
+		private static byte[] ExtractStreamedGridRect(
+			Dictionary<string, byte[]> streamed,
+			string key,
+			int strideBytes,
+			WorldRect rect,
+			int gridWidth)
+		{
+			if (streamed == null || !streamed.TryGetValue(key, out byte[] arr) || arr == null || arr.Length == 0)
+				return Array.Empty<byte>();
+			int totalCells = arr.Length / strideBytes;
+			int gridHeight = gridWidth > 0 ? totalCells / gridWidth : 0;
+			int w = Math.Max(0, rect.Width);
+			int h = Math.Max(0, rect.Height);
+			byte[] output = new byte[w * h * strideBytes];
+			int minX = Math.Max(0, rect.OffsetX);
+			int maxX = Math.Min(gridWidth, rect.MaxXExclusive);
+			int minY = Math.Max(0, rect.OffsetY);
+			int maxY = Math.Min(gridHeight, rect.MaxYExclusive);
+			int rowBytes = Math.Max(0, maxX - minX) * strideBytes;
+			if (rowBytes <= 0 || maxY <= minY)
+				return output;
+
+			for (int y = minY; y < maxY; y++)
+			{
+				int srcOff = (y * gridWidth + minX) * strideBytes;
+				int dstOff = ((y - rect.OffsetY) * w + (minX - rect.OffsetX)) * strideBytes;
+				if (srcOff >= 0 && srcOff + rowBytes <= arr.Length && dstOff >= 0 && dstOff + rowBytes <= output.Length)
+					Buffer.BlockCopy(arr, srcOff, output, dstOff, rowBytes);
+			}
+			return output;
+		}
+
+		private static void ExtractConduitCellsForRect(ConduitFlow flow, WorldRect rect, int gridWidth, List<SwappedConduitCell> dest)
+		{
+			if (flow == null || flow.serializedIdx == null || flow.versionedSerializedContents == null)
+				return;
+			int n = Math.Min(flow.serializedIdx.Length, flow.versionedSerializedContents.Length);
+			for (int i = 0; i < n; i++)
+			{
+				int cell = flow.serializedIdx[i];
+				if (!rect.ContainsCell(cell, gridWidth))
+					continue;
+				var c = flow.versionedSerializedContents[i];
+				if (c.mass <= 0f)
+					continue;
+				dest.Add(new SwappedConduitCell(cell, (int)c.element, c.mass, c.temperature, c.diseaseHash, c.diseaseCount));
+			}
+		}
+
+		private static void ExtractFallingWaterForRect(FallingWater fw, WorldRect rect, List<SwappedFallingWaterParticle> dest)
+		{
+			if (ReferenceEquals(fw, null) || fw.physics == null || fw.serializedParticleProperties == null)
+				return;
+			int n = Math.Min(fw.physics.Count, fw.serializedParticleProperties.Count);
+			for (int i = 0; i < n; i++)
+			{
+				var ph = fw.physics[i];
+				if (!rect.ContainsPosition(ph.position.x, ph.position.y))
+					continue;
+				var pr = fw.serializedParticleProperties[i];
+				dest.Add(new SwappedFallingWaterParticle(
+					ph.position.x, ph.position.y, ph.velocity.x, ph.velocity.y, ph.worldIdx,
+					(int)pr.elementID, pr.diseaseID.HashValue, pr.mass, pr.temperature, pr.diseaseCount));
+			}
+		}
+
+		private static byte[] ExtractBubbleManagerForWorld(BubbleManager bm, int worldId)
+		{
+			if (ReferenceEquals(bm, null) || bm.bubbles == null || bm.bubbles.Count == 0)
+				return Array.Empty<byte>();
+			var filteredBubbles = new Dictionary<BubbleManager.WorldArchetype, BubbleManager.InstanceData>();
+			var filteredArch = new Dictionary<BubbleManager.Archetype.Id, BubbleManager.Archetype>();
+			foreach (var kv in bm.bubbles)
+			{
+				if (kv.Key.worldIdx != worldId)
+					continue;
+				filteredBubbles[kv.Key] = kv.Value;
+				if (bm.archetypes != null && bm.archetypes.TryGetValue(kv.Key.archetype, out var arch))
+					filteredArch[kv.Key.archetype] = arch;
+			}
+			if (filteredBubbles.Count == 0)
+				return Array.Empty<byte>();
+			bm.bubbles.Clear();
+			foreach (var kv in filteredBubbles)
+				bm.bubbles[kv.Key] = kv.Value;
+			if (bm.archetypes != null)
+			{
+				bm.archetypes.Clear();
+				foreach (var kv in filteredArch)
+					bm.archetypes[kv.Key] = kv.Value;
+			}
+			return SerializeTypelessBlob(bm);
+		}
+
+		private static void ExtractUnstableGroundForRect(UnstableGroundManager ugm, WorldRect rect, List<SwappedUnstableGround> dest)
+		{
+			if (ReferenceEquals(ugm, null) || ugm.serializedInfo == null)
+				return;
+			for (int i = 0; i < ugm.serializedInfo.Count; i++)
+			{
+				var s = ugm.serializedInfo[i];
+				if (!rect.ContainsPosition(s.position.x, s.position.y))
+					continue;
+				dest.Add(new SwappedUnstableGround(
+					s.position.x, s.position.y, s.position.z,
+					(int)s.element, s.mass, s.temperature, s.diseaseID, s.diseaseCount));
+			}
+		}
+
+		private static byte[] ExtractSpaceScannerForWorld(SpaceScannerNetworkManager ssnm, int worldId)
+		{
+			if (ReferenceEquals(ssnm, null) || ssnm.worldIdToDataMap == null || !ssnm.worldIdToDataMap.TryGetValue(worldId, out var data))
+				return Array.Empty<byte>();
+			ssnm.worldIdToDataMap.Clear();
+			ssnm.worldIdToDataMap[worldId] = data;
+			return SerializeTypelessBlob(ssnm);
 		}
 	}
 

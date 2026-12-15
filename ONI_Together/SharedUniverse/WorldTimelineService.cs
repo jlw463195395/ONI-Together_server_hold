@@ -676,6 +676,44 @@ namespace ONI_Together.SharedUniverse
 
 		public static void ClearPreShiftedOnSpawn() => _preShiftedOnSpawn.Clear();
 
+		/// <summary>
+		/// Purges suspended GameScheduler entries and flushed scheduler debt for a planet undergoing
+		/// live in-place rollback so stale T1 timers never fire after T0 entities respawn.
+		/// </summary>
+		public static void PurgeWorldSchedulerState(int worldId)
+		{
+			if (worldId < 0)
+				return;
+			var targetWorlds = GetWorldWithDockedInteriors(worldId);
+			foreach (int wid in targetWorlds)
+			{
+				_suspendedSchedulerByWorld.Remove(wid);
+				_flushedSchedulerDebtByWorld.Remove(wid);
+			}
+			try
+			{
+				var sched = GameScheduler.Instance?.GetScheduler();
+				if (sched != null && sched.entries != null && sched.entries.Count > 0)
+				{
+					var kept = new List<KeyValuePair<double, SchedulerEntry>>(sched.entries.Count);
+					while (sched.entries.Count > 0)
+					{
+						var top = sched.entries.Dequeue();
+						int ew = TryResolveSchedulerEntryWorldId(top.Value);
+						if (ew >= 0 && targetWorlds.Contains(ew))
+							continue;
+						kept.Add(top);
+					}
+					for (int i = 0; i < kept.Count; i++)
+						sched.entries.Enqueue(kept[i].Key, kept[i].Value);
+				}
+			}
+			catch (Exception ex)
+			{
+				DebugConsole.LogWarning($"[WorldTimeline] PurgeWorldSchedulerState for w{worldId} failed: {ex.Message}");
+			}
+		}
+
 		private static int ResolveParentOrSelfWorldId(int worldId)
 		{
 			var cm = ClusterManager.Instance;
@@ -1220,6 +1258,11 @@ namespace ONI_Together.SharedUniverse
 					}
 					bool currentlyPaused = model.IsWorldPaused(resolvedWorld);
 					bool targetPaused = op == WorldPauseOpKind.ToggleWorld ? !currentlyPaused : op == WorldPauseOpKind.PauseWorld;
+					if (!targetPaused && LiveWorldSwapService.IsWorldWaitingForClientAcks(resolvedWorld))
+					{
+						SendToast(requesterConnId, "星球热回档正在同步给在线队友，请 1 秒后再按空格恢复。");
+						return $"swap syncing w{resolvedWorld}";
+					}
 					var reasonFlag = isHost && !string.Equals(requesterKey, owner, StringComparison.Ordinal)
 						? WorldPauseReason.Host
 						: WorldPauseReason.Player;

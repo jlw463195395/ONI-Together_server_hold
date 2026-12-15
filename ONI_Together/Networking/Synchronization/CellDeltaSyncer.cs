@@ -56,6 +56,11 @@ namespace ONI_Together.Networking.Synchronization
             public readonly AdaptiveBandwidthGovernor Governor = new AdaptiveBandwidthGovernor();
             public readonly Shared.Perf.BytesPerItemEstimator Cost = new Shared.Perf.BytesPerItemEstimator(InitialBytesPerUpdate, 2.0, 24.0);
             public bool FromBaseline;
+            /// <summary>
+            /// Paused-world chunks that still need a one-shot baseline diff scan for a newly hot-joined client
+            /// (handles worlds that ran after T_snap and paused before the joiner reached Ready).
+            /// </summary>
+            public HashSet<int> PendingBaselinePausedChunks;
             /// <summary>The viewport's chunk rectangle (inclusive; ViewX1 &lt; ViewX0 for none), for the resync planner.</summary>
             public int ViewX0, ViewY0, ViewX1 = -1, ViewY1 = -1;
             /// <summary>Chunk resync state (CellResyncHost.cs); null while CellResync is off.</summary>
@@ -127,6 +132,49 @@ namespace ONI_Together.Networking.Synchronization
             double now = MonotonicClock.Seconds;
             foreach (var client in Clients.Values)
             {
+                client.Scheduler?.MarkWorldDueNow(worldId, now);
+                client.Scheduler?.InvalidateView();
+                client.Resync?.Planner.InvalidateMap();
+            }
+        }
+
+        /// <summary>
+        /// Called after a live in-place world swap on Host: refreshes every connected client's shadow for
+        /// <paramref name="worldId"/> from the swapped grid (clients apply the exact same swap payload locally)
+        /// and invalidates chunk resync digests for that world.
+        /// </summary>
+        internal static void OnWorldLiveSwapped(int worldId)
+        {
+            if (Clients.Count == 0 || Grid.WidthInCells <= 0 || Grid.HeightInCells <= 0)
+                return;
+            var world = ClusterManager.Instance?.GetWorld(worldId);
+            if (world == null)
+                return;
+
+            int minX = Math.Max(0, world.WorldOffset.x);
+            int maxX = Math.Min(Grid.WidthInCells, world.WorldOffset.x + world.WorldSize.x);
+            int minY = Math.Max(0, world.WorldOffset.y);
+            int maxY = Math.Min(Grid.HeightInCells, world.WorldOffset.y + world.WorldSize.y);
+            int width = Grid.WidthInCells;
+            double now = MonotonicClock.Seconds;
+
+            foreach (var client in Clients.Values)
+            {
+                if (client.Element == null || client.Element.Length != Grid.CellCount)
+                    continue;
+                for (int y = minY; y < maxY; y++)
+                {
+                    int row = y * width;
+                    for (int x = minX; x < maxX; x++)
+                    {
+                        int cell = row + x;
+                        client.Element[cell] = Grid.ElementIdx[cell];
+                        client.Mass[cell] = Grid.Mass[cell];
+                        client.Temperature[cell] = Grid.Temperature[cell];
+                        client.DiseaseIdx[cell] = Grid.DiseaseIdx[cell];
+                        client.DiseaseCount[cell] = Grid.DiseaseCount[cell];
+                    }
+                }
                 client.Scheduler?.MarkWorldDueNow(worldId, now);
                 client.Scheduler?.InvalidateView();
                 client.Resync?.Planner.InvalidateMap();
@@ -322,16 +370,11 @@ namespace ONI_Together.Networking.Synchronization
         private static TransferBaseline TakeBaselineFor(ulong playerId, double now, int count)
         {
             PruneBaselines(now, count);
-            for (int i = Baselines.Count - 1; i >= 0; i--)
-            {
-                if (Baselines[i].PlayerId == playerId)
-                {
-                    var match = Baselines[i];
-                    Baselines.RemoveAt(i);
-                    return match;
-                }
-            }
-            if (PlayerIdentityService.TryGetPlayerKey(playerId, out string playerKey) && !string.IsNullOrEmpty(playerKey))
+            // Match persistent PlayerKey FIRST so LiteNetLib peer ID reuse after a loading disconnect
+            // can never steal another joiner's cell baseline.
+            string playerKey = null;
+            bool hasKey = PlayerIdentityService.TryGetPlayerKey(playerId, out playerKey) && !string.IsNullOrEmpty(playerKey);
+            if (hasKey)
             {
                 for (int i = Baselines.Count - 1; i >= 0; i--)
                 {
@@ -342,6 +385,16 @@ namespace ONI_Together.Networking.Synchronization
                         Baselines.RemoveAt(i);
                         return match;
                     }
+                }
+            }
+            for (int i = Baselines.Count - 1; i >= 0; i--)
+            {
+                if (Baselines[i].PlayerId == playerId
+                    && (!hasKey || string.IsNullOrEmpty(Baselines[i].PlayerKey)))
+                {
+                    var match = Baselines[i];
+                    Baselines.RemoveAt(i);
+                    return match;
                 }
             }
             // Fallback for shared HardSync saves (PlayerId == 0): keep it so every reloaded client
@@ -502,6 +555,20 @@ namespace ONI_Together.Networking.Synchronization
             }
             client.Scheduler = new CellChunkScheduler(_map, now);
             client.Budget = new ByteBudget(HighTickSettings.CellBudgetBytesPerSecond, BurstSeconds, now);
+            if (client.FromBaseline && WorldTimelineService.HasAnyPausedWorld && _map != null)
+            {
+                // Allow a one-shot baseline diff scan on paused worlds in case a world ran after T_snap
+                // and paused before this joiner reached Ready.
+                var pending = new HashSet<int>();
+                int totalChunks = EntityDigest.ChunkCount(_map.GridWidth, _map.GridHeight);
+                for (int c = 0; c < totalChunks; c++)
+                {
+                    if (IsChunkFrozen(c))
+                        pending.Add(c);
+                }
+                if (pending.Count > 0)
+                    client.PendingBaselinePausedChunks = pending;
+            }
             DebugConsole.Log($"[CellDeltaSyncer] player {player.PlayerId} ready: shadow from "
                 + (client.FromBaseline ? $"the save baseline ({now - baseline.CapturedAt:F0} s old)" : "the current grid"));
             return client;
@@ -538,6 +605,8 @@ namespace ONI_Together.Networking.Synchronization
 
         private static bool IsChunkFrozen(int chunk)
         {
+            if (_scanClient?.PendingBaselinePausedChunks != null && _scanClient.PendingBaselinePausedChunks.Contains(chunk))
+                return false;
             int wA = _map.PrimaryWorld(chunk);
             if (wA < 0 || !WorldTimelineService.IsWorldPaused(wA))
                 return false;
@@ -548,7 +617,10 @@ namespace ONI_Together.Networking.Synchronization
         /// <summary>Scans one chunk against the player's shadow, queues its updates and returns their estimated bytes.</summary>
         private static int ScanChunk(Client client, int chunk, CellDeltaThresholds t)
         {
-            if (WorldTimelineService.HasAnyPausedWorld && IsChunkFrozen(chunk))
+            bool oneShotPausedBaseline = client.PendingBaselinePausedChunks != null && client.PendingBaselinePausedChunks.Remove(chunk);
+            if (oneShotPausedBaseline && client.PendingBaselinePausedChunks.Count == 0)
+                client.PendingBaselinePausedChunks = null;
+            if (!oneShotPausedBaseline && WorldTimelineService.HasAnyPausedWorld && IsChunkFrozen(chunk))
                 return 0;
 
             _map.CellRect(chunk, out int x0, out int y0, out int x1, out int y1);

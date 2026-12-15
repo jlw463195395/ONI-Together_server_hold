@@ -122,10 +122,11 @@ namespace ONI_Together.Networking.Components
 			}
 			else
 			{
-				// Only during save load (serialized oldNetId != 0 before Game.isSpawned): repair legacy saves where
+				// Only during save load (or live single-world swap respawn): repair legacy saves where
 				// two buildings share one NetId (e.g. LiquidConduit + GasConduit in one cell). Never silently re-key
 				// another building live mid-session, which would desync from the remote side.
-				bool isLoadPhase = oldNetId != 0 && (Game.Instance == null || !Game.Instance.isSpawned);
+				bool isSwapSpawn = ONI_Together.SharedUniverse.LiveWorldSwapGuard.IsSpawningSwapObject(gameObject);
+				bool isLoadPhase = oldNetId != 0 && (Game.Instance == null || !Game.Instance.isSpawned || isSwapSpawn);
 				bool claimedSlotDirectly = false;
 				if (isLoadPhase && NetworkIdentityRegistry.TryGetOtherLiveHolder(NetId, this, out var holder) && GetComponent<Building>() != null)
 				{
@@ -153,7 +154,8 @@ namespace ONI_Together.Networking.Components
 				// DebugConsole.Log($"[NetworkIdentity] Registered Existing NetId {NetId} for {gameObject.name}");
 			}
 			IsRegistered = true;
-			if (Game.Instance == null || !Game.Instance.isSpawned || !MultiplayerSession.InActiveSession)
+			if (Game.Instance == null || !Game.Instance.isSpawned || !MultiplayerSession.InActiveSession
+				|| ONI_Together.SharedUniverse.LiveWorldSwapGuard.IsSpawningSwapObject(gameObject))
 				AnnouncedToClients = true;
 
 			if (NetId != 0 && NetId != oldNetId)
@@ -210,6 +212,7 @@ namespace ONI_Together.Networking.Components
 				&& !App.IsExiting
 				&& !Game.IsQuitting()
 				&& !GameServerHardSync.IsHardSyncInProgress
+				&& !ONI_Together.SharedUniverse.LiveWorldSwapGuard.IsTrackedSwapObject(gameObject)
 				&& (GetComponent<CreatureBrain>() != null
 					|| GetComponent<RemoteWorker>() != null
 					|| GetComponent<RemoteWorkerSM>() != null

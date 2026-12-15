@@ -69,6 +69,17 @@ namespace ONI_Together.Networking
 
         ReliablePriority = Reliable | Priority,
 
-        ReliableImmediatePriority = Reliable | Immediate | Priority
+        ReliableImmediatePriority = Reliable | Immediate | Priority,
+
+        /// <summary>
+        /// Dedicated bulk-transfer ordered lane (LiteNetLib: channel 2), isolated from both live
+        /// world sync (channel 0) and control/ready traffic (channel 1) so UDP save fallbacks and
+        /// live single-world swap payloads never head-of-line block active players.
+        /// </summary>
+        BulkTransfer = 32,
+
+        ReliableBulkTransfer = Reliable | BulkTransfer,
+
+        ReliableImmediateBulkTransfer = Reliable | Immediate | BulkTransfer
     }
 }

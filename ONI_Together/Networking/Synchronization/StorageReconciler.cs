@@ -765,6 +765,17 @@ namespace ONI_Together.Networking.Synchronization
 			return true;
 		}
 
+		internal static void OnWorldLiveSwapped()
+		{
+			Queue.Clear();
+			Planner.Clear();
+			UnresolvedChunkFails.Clear();
+			UnresolvedChunkBackoffUntil.Clear();
+			FlowBufferFlips.Clear();
+			Dead.Clear();
+			All.RemoveWhere(s => s == null || s.IsNullOrDestroyed());
+		}
+
 		internal static void Reset()
 		{
 			Queue.Clear();

@@ -71,7 +71,8 @@ namespace ONI_Together.Networking.Packets.World
 		{
 			if (!MultiplayerSession.IsHostInSession || !MultiplayerSession.SessionHasPlayers)
 				return;
-			if (FogRevealSyncPacket.IsApplying || Game.Instance == null || !Game.Instance.isSpawned)
+			if (FogRevealSyncPacket.IsApplying || Game.Instance == null || !Game.Instance.isSpawned
+				|| ONI_Together.SharedUniverse.LiveWorldSwapGuard.ShouldSuppressTile(baseX, baseY))
 				return;
 			if (!Deduper.ShouldBroadcast(baseX, baseY, radius))
 				return;

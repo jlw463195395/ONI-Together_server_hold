@@ -69,8 +69,13 @@ namespace ONI_Together.Patches.GamePatches
 				if (!MultiplayerSession.IsHost)
 				{
 					// Clients advance every running planet's clock with the steered dt between the host's 2 s snapshots.
-					ONI_Together.SharedUniverse.WorldTimelineState.Instance?.ClientTickClock(dt);
-					ONI_Together.SharedUniverse.WorldClockService.DispatchWorldEvents();
+					// Skip during ClientClockSync forward snaps (allowAddTimeForSetTime) so hot-join catch-up jumps
+					// never double-advance per-planet ActiveSeconds (authoritative WorldTimelineStatePacket aligns them).
+					if (!allowAddTimeForSetTime)
+					{
+						ONI_Together.SharedUniverse.WorldTimelineState.Instance?.ClientTickClock(dt);
+						ONI_Together.SharedUniverse.WorldClockService.DispatchWorldEvents();
+					}
 					return;
 				}
 

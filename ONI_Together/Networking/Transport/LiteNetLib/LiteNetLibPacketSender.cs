@@ -51,7 +51,7 @@ namespace ONI_Together.Networking.Transport.Lan
             DeliveryMethod deliveryMethod = (sendType & PacketSendMode.Reliable) != 0 && (sendType & PacketSendMode.NoDelay) == 0
                 ? DeliveryMethod.ReliableOrdered
                 : DeliveryMethod.Unreliable;
-            byte channel = (sendType & PacketSendMode.Priority) != 0 ? PriorityChannel : DefaultChannel;
+            byte channel = ResolveChannel(sendType, null);
             try
             {
                 peer.Send(bytes, channel, deliveryMethod);
@@ -73,7 +73,7 @@ namespace ONI_Together.Networking.Transport.Lan
                 return false;
 
             DeliveryMethod deliveryMethod = ConvertSendType(sendType, packet);
-            byte channel = IsPriority(sendType, packet) ? PriorityChannel : DefaultChannel;
+            byte channel = ResolveChannel(sendType, packet);
 
             try
             {
@@ -104,6 +104,16 @@ namespace ONI_Together.Networking.Transport.Lan
         /// </summary>
         private const byte DefaultChannel = 0;
         private const byte PriorityChannel = 1;
+        private const byte BulkTransferChannel = 2;
+
+        private static byte ResolveChannel(PacketSendMode sendType, IPacket packet)
+        {
+            if ((sendType & PacketSendMode.BulkTransfer) != 0)
+                return BulkTransferChannel;
+            if (IsPriority(sendType, packet))
+                return PriorityChannel;
+            return DefaultChannel;
+        }
 
         private static bool IsPriority(PacketSendMode sendType, IPacket packet)
         {

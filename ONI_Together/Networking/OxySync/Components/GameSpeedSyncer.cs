@@ -58,6 +58,24 @@ namespace ONI_Together.Networking.OxySync.Components
                 ReevaluateDedicatedSpeed();
         }
 
+        /// <summary>
+        /// Seeds an unvoted newcomer's desired speed to the current live effective speed when other teammates
+        /// are already running at 2x/3x, so joining or unpausing never drags teammates down to 1x unexpectedly.
+        /// </summary>
+        public static void SeedNewPlayerSpeedIfUnset(ulong clientId)
+        {
+            if (!MultiplayerSession.IsDedicatedServer || !MultiplayerSession.IsHostInSession)
+                return;
+            if (!PlayerIdentityService.TryGetPlayerKey(clientId, out string key) || string.IsNullOrEmpty(key))
+                return;
+            if (!JoinReplayManager.HasOtherActiveRunningPlayers(clientId))
+                return;
+            var screen = SpeedControlScreen.Instance;
+            int currentSpeed = screen != null ? screen.GetSpeed() : LastDecision.EffectiveSpeed;
+            if (currentSpeed > SpeedGovernanceModel.MinSpeed)
+                Governance.SeedDesiredSpeedIfUnset(key, currentSpeed);
+        }
+
         public static SpeedGovernanceDecision ReevaluateDedicatedSpeed(
             ulong notifyRequesterPeerId = 0,
             int? requestedSpeed = null,

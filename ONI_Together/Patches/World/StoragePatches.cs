@@ -33,7 +33,9 @@ namespace ONI_Together.Patches.World
 
                 if (!MultiplayerSession.IsHost || !MultiplayerSession.InActiveSession) return;
                 if (__instance == null || go == null) return;
-                if (ONI_Together.SharedUniverse.PodMailService.MovingItems > 0) return; // pod mail mirrors its storages itself
+                if (ONI_Together.SharedUniverse.PodMailService.MovingItems > 0
+                    || ONI_Together.SharedUniverse.LiveWorldSwapGuard.IsTrackedSwapObject(__instance.gameObject)
+                    || ONI_Together.SharedUniverse.LiveWorldSwapGuard.IsTrackedSwapObject(go)) return; // pod mail / live swap
 
                 var storageIdentity = __instance.GetNetIdentity();
                 if (storageIdentity == null || storageIdentity.NetId == 0) return;
@@ -144,8 +146,10 @@ namespace ONI_Together.Patches.World
                         return;
                     if (SuitLockerEquipPacket.InHostCall > 0)
                         return; // a suit moving between a locker and a dupe; SuitLockerEquipPacket covers it
-                    if (ONI_Together.SharedUniverse.PodMailService.MovingItems > 0)
-                        return; // pod mail moving an item between its own storages; PodMailStatePacket mirrors both
+                    if (ONI_Together.SharedUniverse.PodMailService.MovingItems > 0
+                        || ONI_Together.SharedUniverse.LiveWorldSwapGuard.IsTrackedSwapObject(__instance.gameObject)
+                        || ONI_Together.SharedUniverse.LiveWorldSwapGuard.IsTrackedSwapObject(storedGo))
+                        return; // pod mail / live swap
                     if (ONI_Together.Patches.World.SideScreen.IncubatorPatches_State.StoreBabyDepth > 0)
                         return; // EggIncubator_StoreBaby_Patch broadcasts SpawnPrefabPacket + ReceptacleOccupantPacket(StoreBaby)
 

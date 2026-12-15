@@ -25,10 +25,13 @@ namespace ONI_Together.Networking.Packets.World.Buildings
 		public bool IsActive, IsOperational, IsFunctional;
 
 		private static Game _subscribedGame;
+		private static readonly Dictionary<ulong, double> _lastFullSendAt = new Dictionary<ulong, double>();
+		private const double FullSendDedupWindowSeconds = 3.0;
 
 		public static void ResetOnLevelLoad()
 		{
 			_subscribedGame = null;
+			_lastFullSendAt.Clear();
 		}
 
 		/// <summary>
@@ -71,6 +74,7 @@ namespace ONI_Together.Networking.Packets.World.Buildings
 			if (!MultiplayerSession.ConnectedPlayers.TryGetValue(playerId, out var player) || player?.Connection == null)
 				return;
 
+			_lastFullSendAt[playerId] = Shared.Time.MonotonicClock.Seconds;
 			foreach (var operational in UnityEngine.Object.FindObjectsByType<Operational>(FindObjectsSortMode.None))
 			{
 				if (operational == null || operational.IsNullOrDestroyed())
@@ -83,7 +87,13 @@ namespace ONI_Together.Networking.Packets.World.Buildings
 
 		private void SendAllToRequester()
 		{
-			SendAllToPlayer(Requester);
+			ulong peerId = ONI_Together.DebugTools.NetStats.CurrentRxPeer != 0 ? ONI_Together.DebugTools.NetStats.CurrentRxPeer : Requester;
+			if (_lastFullSendAt.TryGetValue(peerId, out double lastAt)
+				&& Shared.Time.MonotonicClock.Seconds - lastAt < FullSendDedupWindowSeconds)
+			{
+				return;
+			}
+			SendAllToPlayer(peerId);
 		}
 
 		public void OnDispatched()

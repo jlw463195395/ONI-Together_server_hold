@@ -15,7 +15,8 @@ namespace ONI_Together.Networking.Transport
         {
             return !Configuration.Instance.EnablePacketQueue || IsLatencySensitive(sendType)
                 || packet is ILatencySensitivePacket
-                || (sendType & PacketSendMode.Priority) != 0 || packet is IPriorityPacket;
+                || (sendType & PacketSendMode.Priority) != 0 || packet is IPriorityPacket
+                || (sendType & PacketSendMode.BulkTransfer) != 0;
         }
 
         public bool SendToConnection(object conn, IPacket packet, PacketSendMode sendType = PacketSendMode.ReliableImmediate)

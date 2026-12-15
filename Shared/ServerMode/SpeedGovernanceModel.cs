@@ -97,6 +97,20 @@ namespace Shared.ServerMode
             _desiredSpeedByPlayer[playerKey!.Trim()] = clamped;
         }
 
+        /// <summary>
+        /// Seeds a newly ready player's desired speed ONLY when they have not explicitly voted yet,
+        /// so joining or reconnecting onto a 2x/3x running server never drags teammates down to 1x
+        /// before the newcomer touches any speed control.
+        /// </summary>
+        public void SeedDesiredSpeedIfUnset(string? playerKey, int speed)
+        {
+            if (string.IsNullOrWhiteSpace(playerKey))
+                return;
+            string trimmed = playerKey!.Trim();
+            if (!_desiredSpeedByPlayer.ContainsKey(trimmed))
+                _desiredSpeedByPlayer[trimmed] = ClampSpeed(speed);
+        }
+
         public bool TryGetPlayerDesiredSpeed(string? playerKey, out int speed)
         {
             speed = _defaultDesiredSpeed;

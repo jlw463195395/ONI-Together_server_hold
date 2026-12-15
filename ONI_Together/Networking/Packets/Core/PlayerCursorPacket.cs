@@ -350,6 +350,48 @@ namespace ONI_Together.Networking.Packets.Core
 			return cursor.GetMyWorldId();
 		}
 
+		internal static void ApplyInitialViewport(ulong playerId, int activeWorldId, bool hasViewport, int minX, int minY, int maxX, int maxY)
+		{
+			if (!MultiplayerSession.IsHost || playerId == 0 || playerId == MultiplayerSession.HostUserID)
+				return;
+
+			if (activeWorldId >= 0)
+				WorldViewRegistry.SetActiveWorld(playerId, activeWorldId);
+
+			if (!hasViewport || maxX <= minX || maxY <= minY)
+				return;
+
+			WorldStateSyncer.Instance?.UpdateClientView(playerId, minX, minY, maxX, maxY);
+
+			int worldId = activeWorldId >= 0 ? activeWorldId : WorldViewRegistry.GetActiveWorld(playerId);
+			if (worldId < 0)
+				return;
+
+			int wMinX = 0, wMinY = 0, wMaxX = Grid.WidthInCells - 1, wMaxY = Grid.HeightInCells - 1;
+			var world = ClusterManager.Instance != null ? ClusterManager.Instance.GetWorld(worldId) : null;
+			if (world != null)
+			{
+				wMinX = world.WorldOffset.x;
+				wMinY = world.WorldOffset.y;
+				wMaxX = wMinX + world.WorldSize.x - 1;
+				wMaxY = wMinY + world.WorldSize.y - 1;
+			}
+			if (wMaxX < wMinX || wMaxY < wMinY)
+				return;
+
+			OxySyncManager.UpdatePlayerChunkSubscriptions(
+				playerId,
+				worldId,
+				Mathf.Clamp(minX, wMinX, wMaxX),
+				Mathf.Clamp(minY, wMinY, wMaxY),
+				Mathf.Clamp(maxX, wMinX, wMaxX),
+				Mathf.Clamp(maxY, wMinY, wMaxY),
+				wMinX,
+				wMinY,
+				wMaxX,
+				wMaxY);
+		}
+
 		private static void UpdateChunkSubscriptions(ulong playerId, PlayerCursor cursor, int worldId)
 		{
 			int minX = cursor.ViewMinX;

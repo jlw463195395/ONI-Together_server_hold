@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.Net;
 using System.Net.Sockets;
 
@@ -29,6 +30,30 @@ namespace Shared.Networking
             int count = activeDownloadCount > 1 ? activeDownloadCount : 1;
             int share = serverMaxBytesPerSecond / count;
             return share < MinPerClientCapBytesPerSecond ? MinPerClientCapBytesPerSecond : share;
+        }
+
+        /// <summary>
+        /// Coordinates TCP save-transfer throughput with live UDP gameplay traffic so a WAN hot-join
+        /// download never pushes total server uplink above <paramref name="totalServerUploadCap"/>.
+        /// Preserves at least <see cref="MinPerClientCapBytesPerSecond"/> (or 64 KiB/s when cap allows).
+        /// </summary>
+        public static int ComputeCoordinatedTcpCap(
+            int configuredTcpCap,
+            int totalServerUploadCap,
+            int currentUdpOutboundBytesPerSec,
+            int activeOtherPlayers)
+        {
+            if (configuredTcpCap <= 0)
+                return 0;
+            if (totalServerUploadCap <= 0 || activeOtherPlayers <= 0)
+                return configuredTcpCap;
+
+            int udpReserve = Math.Max(currentUdpOutboundBytesPerSec, activeOtherPlayers * 96 * 1024);
+            int remaining = totalServerUploadCap - udpReserve;
+            int floor = Math.Min(configuredTcpCap, Math.Max(MinPerClientCapBytesPerSecond, 64 * 1024));
+            if (remaining < floor)
+                return floor;
+            return Math.Min(configuredTcpCap, remaining);
         }
 
         public static int ComputeChunkSize(int maxBytesPerSecond, int remainingBytes)
@@ -106,6 +131,64 @@ namespace Shared.Networking
                 return b.Length == 16 && (b[0] & 0xFE) == 0xFC; // fc00::/7 ULA
             }
 
+            return false;
+        }
+
+        /// <summary>
+        /// True ONLY when <paramref name="remote"/> is loopback, link-local, or resides on the same
+        /// IPv4 subnet as one of the host's local NICs. Unlike <see cref="IsPrivateOrLoopbackAddress"/>,
+        /// remote RFC1918 VPN tunnels (e.g. ZeroTier/WireGuard routed over home WAN) are NOT exempted
+        /// from pacing unless they share a direct local NIC subnet.
+        /// </summary>
+        public static bool IsSameLanSubnetOrLoopback(
+            IPAddress? remote,
+            IReadOnlyList<(IPAddress Address, IPAddress Mask)>? localSubnets)
+        {
+            if (remote == null)
+                return false;
+
+            if (remote.IsIPv4MappedToIPv6)
+                remote = remote.MapToIPv4();
+
+            if (IPAddress.IsLoopback(remote))
+                return true;
+
+            if (remote.AddressFamily == AddressFamily.InterNetworkV6)
+                return remote.IsIPv6LinkLocal;
+
+            if (remote.AddressFamily != AddressFamily.InterNetwork)
+                return false;
+
+            byte[] rb = remote.GetAddressBytes();
+            if (rb.Length != 4)
+                return false;
+            if (rb[0] == 127 || (rb[0] == 169 && rb[1] == 254))
+                return true;
+
+            if (localSubnets == null || localSubnets.Count == 0)
+                return IsPrivateOrLoopbackAddress(remote);
+
+            for (int i = 0; i < localSubnets.Count; i++)
+            {
+                var (localAddr, mask) = localSubnets[i];
+                if (localAddr == null || mask == null
+                    || localAddr.AddressFamily != AddressFamily.InterNetwork
+                    || mask.AddressFamily != AddressFamily.InterNetwork)
+                {
+                    continue;
+                }
+                byte[] lb = localAddr.GetAddressBytes();
+                byte[] mb = mask.GetAddressBytes();
+                if (lb.Length != 4 || mb.Length != 4)
+                    continue;
+                if ((rb[0] & mb[0]) == (lb[0] & mb[0])
+                    && (rb[1] & mb[1]) == (lb[1] & mb[1])
+                    && (rb[2] & mb[2]) == (lb[2] & mb[2])
+                    && (rb[3] & mb[3]) == (lb[3] & mb[3]))
+                {
+                    return true;
+                }
+            }
             return false;
         }
     }

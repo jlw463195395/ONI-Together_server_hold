@@ -156,12 +156,11 @@ namespace ONI_Together.Networking.Packets.World
 			}
 			else if (useHotJoin)
 			{
-				// Brief serialization-only barrier (~0.3-0.6s); released immediately in finally below
-				// BEFORE background compression & TCP transfer complete so online players stay uninterrupted.
-				MultiplayerPauseHold.Acquire(PauseHoldReason.SnapshotCapture, $"hot-join snapshot for {requester}");
-				// Open replay session BEFORE CaptureJoinSnapshotAsync so both async (Moono memory snapshot)
-				// and sync (isolated temp file fallback) paths behave identically without leaking or racing.
-				_activeSnapshotReplayTemplate = JoinReplayManager.BeginSession(requester, playerKey, playerName);
+				// Serialization runs synchronously on Unity's main thread (simulation cannot advance during Save);
+				// only wake dedicated idle FPS without calling SpeedControlScreen.Pause/Unpause so live teammates
+				// never see pause blinks or keyboard focus steals. Open the replay session strictly AFTER Save
+				// finishes via onSerialized so serialization-time broadcasts are never duplicated.
+				WorldTimelineService.WakeDedicatedForOperationalHold();
 			}
 
 			bool dispatchedAsync = false;
@@ -172,7 +171,10 @@ namespace ONI_Together.Networking.Packets.World
 					requester,
 					playerKey,
 					onSuccess: (fileName, data) => CompleteSnapshotDelivery(generation, fileName, data),
-					onError: ex => FailSnapshotDelivery(generation, ex));
+					onError: ex => FailSnapshotDelivery(generation, ex),
+					onSerialized: useHotJoin
+						? () => { _activeSnapshotReplayTemplate = JoinReplayManager.BeginSession(requester, playerKey, playerName); }
+						: (System.Action)null);
 
 				dispatchedAsync = true;
 			}
@@ -184,11 +186,7 @@ namespace ONI_Together.Networking.Packets.World
 			}
 			finally
 			{
-				if (useHotJoin)
-				{
-					MultiplayerPauseHold.Release(PauseHoldReason.SnapshotCapture, $"hot-join serialization finished for {requester}");
-				}
-				else if (!dispatchedAsync && !failedSync && holdJoiningLock)
+				if (!useHotJoin && !dispatchedAsync && !failedSync && holdJoiningLock)
 				{
 					ReleaseFailedJoinLock("unexpected abort");
 				}
@@ -375,24 +373,19 @@ namespace ONI_Together.Networking.Packets.World
 					bool hadHotJoin = JoinReplayManager.IsHotJoinActiveFor(requester, playerName);
 					if (hadHotJoin)
 					{
-						MultiplayerPauseHold.Acquire(PauseHoldReason.SnapshotCapture, $"udp fallback re-snapshot for {requester}");
-						try
-						{
-							JoinReplayManager.BeginSession(requester, playerKey, playerName);
-							string name = SaveHelper.WorldName;
-							data = SaveHelper.GetWorldSave(requester, playerKey);
-							fileName = name + ".sav";
-						}
-						finally
-						{
-							MultiplayerPauseHold.Release(PauseHoldReason.SnapshotCapture, $"udp fallback re-snapshot finished for {requester}");
-						}
+						WorldTimelineService.WakeDedicatedForOperationalHold();
+						string name = SaveHelper.WorldName;
+						data = SaveHelper.CaptureIsolatedSaveBytes(
+							requester,
+							playerKey,
+							onSerialized: () => JoinReplayManager.BeginSession(requester, playerKey, playerName));
+						fileName = name + ".sav";
 					}
 					else
 					{
 						JoinReplayManager.CancelSession(requester, playerKey, playerName);
 						string name = SaveHelper.WorldName;
-						data = SaveHelper.GetWorldSave(requester, playerKey);
+						data = SaveHelper.CaptureIsolatedSaveBytes(requester, playerKey);
 						fileName = name + ".sav";
 					}
 				}
@@ -544,6 +537,16 @@ namespace ONI_Together.Networking.Packets.World
 					yield break;
 				}
 
+				// Backpressure against live reliable queue depth so UDP save fallback never starves active teammates.
+				if (NetworkConfig.TransportServer != null
+					&& NetworkConfig.TransportServer.TryGetPeerMetrics(steamID, out int _, out int reliableDepth)
+					&& reliableDepth >= 64)
+				{
+					chunksSentThisFrame = 0;
+					yield return null;
+					continue;
+				}
+
 				int size = Math.Min(chunkSize, data.Length - offset);
 				byte[] chunk = new byte[size];
 				Buffer.BlockCopy(data, offset, chunk, 0, size);
@@ -556,7 +559,7 @@ namespace ONI_Together.Networking.Packets.World
 					Chunk = chunk
 				};
 
-				// Wrap in secure transfer packet for integrity validation
+				// Wrap in secure transfer packet and send on BulkTransfer Channel 2 (never blocking Channel 1 control/chat!).
 				var securePacket = new SecureTransferPacket
 				{
 					SequenceNumber = offset / chunkSize,  // Calculate chunk index from offset
@@ -564,7 +567,7 @@ namespace ONI_Together.Networking.Packets.World
 					PayloadBytes = SecureTransferPacket.SerializeSaveFileChunk(chunkPacket)
 				};
 
-				bool success = PacketSender.SendToPlayer(steamID, securePacket);
+				bool success = PacketSender.SendToPlayer(steamID, securePacket, PacketSendMode.ReliableImmediateBulkTransfer);
 
 				if (success)
 				{

@@ -218,7 +218,15 @@ namespace ONI_Together.Networking
 		//   items, guards client SolidConduitFlow.Sim200ms / DumpPipeContents / ElementFilter.OnConduitTick / SolidConduitInbox
 		//   / SolidConduitOutbox, announces real host rail deconstruct/empty drops, adds LimitValveAmount visual sync and
 		//   SolidConduitOutbox meter refresh. New packet changes the packet registry fingerprint.
-		public const int CurrentProtocolVersion = 36;
+		// 37 (2026-12-16): MMO-like zero-disruption Hot-Join + Live In-Place Single-Home-Planet Rollback:
+		//   - ClientReadyStatusPacket appends initial ActiveWorldId + camera viewport rect for immediate catch-up;
+		//   - Eliminates host waiting overlays, double pause/unpause focus steals, speed-down to 1x, and cursor wipes
+		//     on online teammates during join, adds Channel 2 BulkTransfer lane, zero-byte fallback tombstones, and
+		//     10x-30x JoinReplayBuffer trimming;
+		//   - Adds SingleWorldSwapChunkPacket + SingleWorldSwapAckPacket + LiveWorldSwapService so Home Planet
+		//     independent rollback swaps ONLY the target planet live in-place on Host and all Clients without
+		//     reloading the server or interrupting players on other planets (with automatic full-reload fallback).
+		public const int CurrentProtocolVersion = 37;
 
 		private static int? _packetFingerprint;
 		private static string _modVersion;

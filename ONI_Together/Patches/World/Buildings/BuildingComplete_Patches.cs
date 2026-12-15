@@ -49,7 +49,8 @@ namespace ONI_Together.Patches.World.Buildings
                 {
                     if (!MultiplayerSession.IsHostInSession || !MultiplayerSession.SessionHasPlayers)
                         return;
-                    if (App.IsExiting || Game.IsQuitting() || GameServerHardSync.IsHardSyncInProgress)
+                    if (App.IsExiting || Game.IsQuitting() || GameServerHardSync.IsHardSyncInProgress
+                        || ONI_Together.SharedUniverse.LiveWorldSwapGuard.IsTrackedSwapObject(__instance.gameObject))
                         return;
                     if (ConstructablePatch.IsFinishingConstruction)
                         return; // ConstructablePatch already sent BuildCompletePacket which handles replacing any old building

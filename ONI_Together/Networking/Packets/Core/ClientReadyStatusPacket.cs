@@ -16,6 +16,12 @@ namespace ONI_Together.Networking.Packets.Core
 		public ulong SenderId;
 		public ClientReadyState Status = ClientReadyState.Unready;
 		public string PlayerName = string.Empty;
+		public int ActiveWorldId = -1;
+		public bool HasViewport;
+		public int ViewMinX;
+		public int ViewMinY;
+		public int ViewMaxX;
+		public int ViewMaxY;
 
 		public ClientReadyStatusPacket() { }
 
@@ -34,6 +40,15 @@ namespace ONI_Together.Networking.Packets.Core
 			writer.Write((int)Status);
 			writer.Write(SenderId);
 			writer.Write(PlayerName ?? string.Empty);
+			writer.Write(ActiveWorldId);
+			writer.Write(HasViewport);
+			if (HasViewport)
+			{
+				writer.Write(ViewMinX);
+				writer.Write(ViewMinY);
+				writer.Write(ViewMaxX);
+				writer.Write(ViewMaxY);
+			}
 		}
 
 		public void Deserialize(BinaryReader reader)
@@ -43,6 +58,15 @@ namespace ONI_Together.Networking.Packets.Core
 			Status = (ClientReadyState)reader.ReadInt32();
 			SenderId = reader.ReadUInt64();
 			PlayerName = reader.ReadString();
+			ActiveWorldId = reader.ReadInt32();
+			HasViewport = reader.ReadBoolean();
+			if (HasViewport)
+			{
+				ViewMinX = reader.ReadInt32();
+				ViewMinY = reader.ReadInt32();
+				ViewMaxX = reader.ReadInt32();
+				ViewMaxY = reader.ReadInt32();
+			}
 		}
 
 		public void OnDispatched()
@@ -97,7 +121,8 @@ namespace ONI_Together.Networking.Packets.Core
 			{
 				ReadyManager.SetPlayerReadyState(player, ClientReadyState.Loading);
 				NetworkConfig.TransportServer?.MarkClientLoading(SenderId, player.PlayerName);
-				if (!ONI_Together.ServerMode.JoinReplayManager.IsHotJoinActiveFor(SenderId, player.PlayerName))
+				if (!ONI_Together.ServerMode.JoinReplayManager.ShouldSuppressHostWaitingOverlay()
+					&& !ONI_Together.ServerMode.JoinReplayManager.IsHotJoinActiveFor(SenderId, player.PlayerName))
 				{
 					ReadyManager.RefreshScreen();
 					ReadyManager.SendStatusUpdatePacketToClients();
@@ -127,8 +152,9 @@ namespace ONI_Together.Networking.Packets.Core
 
 			if (nameChanged)
 			{
-				bool isLoadingReconnect = consumedLoadingReconnect ||
-					(NetworkConfig.TransportServer != null && NetworkConfig.TransportServer.ConsumeReconnectFromLoad(SenderId, player.PlayerName));
+				// Only consume a pending loading-reconnect flag on Ready (never on Unready),
+				// so duplicate "joined" system messages are properly suppressed on reconnect.
+				bool isLoadingReconnect = consumedLoadingReconnect;
 
 				if (!isLoadingReconnect)
 				{
@@ -142,26 +168,55 @@ namespace ONI_Together.Networking.Packets.Core
 					PlayerName = Utils.GetLocalPlayerName()
 				});
 
-				PacketSender.SendToAllClients(new ClientReadyStatusPacket
+				if (!isLoadingReconnect)
 				{
-					SenderId = SenderId,
-					PlayerName = player.PlayerName
-				});
+					PacketSender.SendToAllClients(new ClientReadyStatusPacket
+					{
+						SenderId = SenderId,
+						PlayerName = player.PlayerName
+					});
+				}
+				else
+				{
+					// Still inform the reconnecting client itself (clears IsLoadingReconnect) without re-spamming teammates' chat.
+					PacketSender.SendToPlayer(SenderId, new ClientReadyStatusPacket
+					{
+						SenderId = SenderId,
+						PlayerName = player.PlayerName
+					});
+				}
 			}
 
 			bool hotJoinReplayed = false;
 			if (Status == ClientReadyState.Ready)
 			{
-				// Zero-Pause Buffered Hot-Join: replay buffered reliable broadcasts inside a micro-barrier,
-				// or cleanly fall back to a standard short-pause fresh snapshot if the buffer overflowed/expired/invalidated.
+				// Register the joining client's active world + initial camera viewport BEFORE replay & catch-up
+				// so OxySyncManager.SendDirtyCatchUpToPlayer and CellDeltaSyncer immediately target their exact view!
+				if (ActiveWorldId >= 0 || HasViewport)
+				{
+					SafeJoinStep("InitialViewport", () => PlayerCursorPacket.ApplyInitialViewport(SenderId, ActiveWorldId, HasViewport, ViewMinX, ViewMinY, ViewMaxX, ViewMaxY));
+				}
+
+				// Zero-Pause Buffered Hot-Join: replay buffered reliable broadcasts synchronously on Channel 0,
+				// or retry a fresh zero-pause hot-join snapshot before ever falling back to standard pause.
 				if (ONI_Together.ServerMode.JoinReplayManager.TryCompleteOnClientReady(SenderId, player.PlayerName, out hotJoinReplayed, out bool requiresFallbackSnapshot)
 					&& requiresFallbackSnapshot)
 				{
+					ONI_Together.SharedUniverse.PlayerIdentityService.TryGetPlayerKey(SenderId, out string fallbackKey);
+					int retry = ONI_Together.ServerMode.JoinReplayManager.IncrementFallbackRetryCount(SenderId, fallbackKey, player.PlayerName);
+					bool keepZeroPause = ONI_Together.ServerMode.DedicatedServerConfig.Current.HotJoinEnabled
+						&& ONI_Together.ServerMode.JoinReplayManager.HasOtherActiveRunningPlayers(SenderId)
+						&& retry <= ONI_Together.ServerMode.JoinReplayManager.MaxZeroPauseFallbackRetries;
+					DebugConsole.LogWarning($"[ClientReadyStatusPacket] Hot-join fallback for {actor}: retry={retry}/{ONI_Together.ServerMode.JoinReplayManager.MaxZeroPauseFallbackRetries}, mode={(keepZeroPause ? "zero-pause-retry" : "standard-pause")}.");
 					ReadyManager.SetPlayerReadyState(player, ClientReadyState.Loading);
 					NetworkConfig.TransportServer?.MarkClientLoading(SenderId, player.PlayerName);
-					SaveFileRequestPacket.SendSaveFile(SenderId, forceStandardPause: true);
+					SaveFileRequestPacket.SendSaveFile(SenderId, forceStandardPause: !keepZeroPause);
 					return;
 				}
+
+				// Seed speed preference for unvoted newcomers joining an actively running 2x/3x server so they
+				// never throttle existing teammates down to 1x before pressing any speed button.
+				SafeJoinStep("GameSpeedSyncer", () => ONI_Together.Networking.OxySync.Components.GameSpeedSyncer.SeedNewPlayerSpeedIfUnset(SenderId));
 
 				// Send feature flags, shared-universe ownership, player defaults, commands, and rocket state
 				// BEFORE RefreshReadyState() broadcasts AllClientsReadyPacket to drop the client loading overlay,
@@ -199,9 +254,9 @@ namespace ONI_Together.Networking.Packets.Core
 
 				if (hotJoinReplayed)
 				{
-					// P1-6: Flush any bulkable join snapshots onto Channel 0 FIRST, then send AllClientsReadyPacket
-					// on Reliable Ordered Channel 0 (NOT Priority Channel 1) so strict causal FIFO arrival is guaranteed.
-					PacketSender.DispatchPendingBulkPackets();
+					// P1-6: Force-flush ALL pending bulk packets for this client onto Channel 0 FIRST (ignoring interval timers),
+					// then send AllClientsReadyPacket on Reliable Ordered Channel 0 so strict causal FIFO arrival is guaranteed.
+					PacketSender.FlushAllPendingBulkPackets(player.Connection);
 					byte[] readyBytes = PacketSender.SerializePacketForSending(new AllClientsReadyPacket());
 					PacketSender.SendRawReplayBytesToPlayer(SenderId, readyBytes, PacketSendMode.Reliable);
 				}
@@ -210,15 +265,16 @@ namespace ONI_Together.Networking.Packets.Core
 			bool allReady = ReadyManager.IsEveryoneReady();
 			DebugConsole.Log($"[ClientReadyStatusPacket] Is everyone ready? {allReady}");
 			if (hotJoinReplayed && allReady
-				&& !ONI_Together.ServerMode.MultiplayerPauseHold.HasTransientOperationalHold
-				&& !ONI_Together.Menus.MultiplayerOverlay.IsOpen)
+				&& !ONI_Together.ServerMode.MultiplayerPauseHold.HasTransientOperationalHold)
 			{
+				if (ONI_Together.Menus.MultiplayerOverlay.IsOpen)
+					ONI_Together.Menus.MultiplayerOverlay.Close();
 				// AllClientsReadyPacket was already sent directly to the hot-joining client above;
-				// avoid broadcasting a redundant overlay-flickering AllClientsReadyPacket to live teammates.
+				// never broadcast a redundant overlay-flickering AllClientsReadyPacket to live teammates.
 				ONI_Together.ServerMode.MultiplayerPauseHold.OnAllClientsReady();
 				return;
 			}
-			if (!allReady && !ONI_Together.ServerMode.JoinReplayManager.AreAllPendingLoadingClientsHotJoin())
+			if (!allReady && !ONI_Together.ServerMode.JoinReplayManager.ShouldSuppressHostWaitingOverlay())
 			{
 				ReadyManager.RefreshScreen();
 			}

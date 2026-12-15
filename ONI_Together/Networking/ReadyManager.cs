@@ -64,6 +64,19 @@ namespace ONI_Together.Networking
 				Status = state,
 				PlayerName = Utils.GetLocalPlayerName()
 			};
+			if (state == ClientReadyState.Ready && Utils.IsInGame())
+			{
+				if (ClusterManager.Instance != null)
+					packet.ActiveWorldId = ClusterManager.Instance.activeWorldId;
+				if (ONI_Together.Networking.Components.WorldStateSyncer.TryGetLocalViewport(out var rect, margin: 0))
+				{
+					packet.HasViewport = true;
+					packet.ViewMinX = rect.xMin;
+					packet.ViewMinY = rect.yMin;
+					packet.ViewMaxX = rect.xMax;
+					packet.ViewMaxY = rect.yMax;
+				}
+			}
 			PacketSender.SendToHost(packet);
 		}
 
@@ -253,10 +266,8 @@ namespace ONI_Together.Networking
 			}
 			else
 			{
-				// During Zero-Pause Hot-Join, do not cover live playing teammates' screens with a blocking waiting overlay.
-				if (MultiplayerSession.IsDedicatedServer
-					&& !ONI_Together.ServerMode.MultiplayerPauseHold.HasTransientOperationalHold
-					&& ONI_Together.ServerMode.JoinReplayManager.AreAllPendingLoadingClientsHotJoin())
+				// During Zero-Pause Hot-Join, never cover live playing teammates' screens with a blocking waiting overlay.
+				if (ONI_Together.ServerMode.JoinReplayManager.ShouldSuppressHostWaitingOverlay())
 				{
 					return;
 				}

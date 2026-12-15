@@ -189,7 +189,8 @@ namespace ONI_Together.Patches.World
 	{
 		private static void Postfix(int cell, ushort elemIdx, float mass, float temperature)
 		{
-			if (!MultiplayerSession.IsHostInSession || BackwallSyncPacket.IsApplying || !Grid.IsValidCell(cell))
+			if (!MultiplayerSession.IsHostInSession || BackwallSyncPacket.IsApplying || !Grid.IsValidCell(cell)
+				|| ONI_Together.SharedUniverse.LiveWorldSwapGuard.ShouldSuppressCell(cell))
 				return;
 
 			PacketSender.SendToAllClients(new BackwallSyncPacket

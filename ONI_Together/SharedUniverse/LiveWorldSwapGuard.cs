@@ -1,0 +1,193 @@
+#nullable enable
+using System.Collections.Generic;
+using HarmonyLib;
+using ONI_Together.Networking;
+using ONI_Together.Networking.Packets.Architecture;
+using ONI_Together.Networking.Packets.Core;
+using ONI_Together.Networking.Packets.Social;
+using ONI_Together.Networking.Packets.World;
+using Shared.SharedUniverse;
+using UnityEngine;
+
+namespace ONI_Together.SharedUniverse
+{
+	/// <summary>
+	/// Scoped guard for zero-disruption live in-place Home Planet rollback.
+	/// Suppresses ONLY teardown/respawn side-effects and broadcasts originating from the swapping planet W
+	/// while leaving other running planets (W_other) completely untouched across coroutine frame yields.
+	/// </summary>
+	internal static class LiveWorldSwapGuard
+	{
+		private static readonly HashSet<int> _destroyingInstanceIds = new HashSet<int>();
+		private static readonly HashSet<int> _spawningInstanceIds = new HashSet<int>();
+
+		public static bool IsSwapping { get; private set; }
+		public static int SwappingWorldId { get; private set; } = -1;
+		public static WorldRect SwappingRect { get; private set; }
+		public static bool InSyncWorkScope { get; private set; }
+		public static bool IsSpawningPhase { get; private set; }
+
+		public static void BeginSwap(int worldId, WorldRect rect)
+		{
+			_destroyingInstanceIds.Clear();
+			_spawningInstanceIds.Clear();
+			SwappingWorldId = worldId;
+			SwappingRect = rect;
+			IsSwapping = true;
+			InSyncWorkScope = false;
+			IsSpawningPhase = false;
+		}
+
+		public static void SetSyncWorkScope(bool active)
+		{
+			InSyncWorkScope = IsSwapping && active;
+		}
+
+		public static void SetSpawningPhase(bool active)
+		{
+			IsSpawningPhase = IsSwapping && active;
+		}
+
+		public static void TrackDestroying(GameObject? go)
+		{
+			if (go == null)
+				return;
+			_destroyingInstanceIds.Add(go.GetInstanceID());
+		}
+
+		public static void TrackSpawning(GameObject? go)
+		{
+			if (go == null)
+				return;
+			_spawningInstanceIds.Add(go.GetInstanceID());
+		}
+
+		public static bool IsDestroyingSwapObject(UnityEngine.Object? obj)
+		{
+			if (!IsSwapping || obj == null || _destroyingInstanceIds.Count == 0)
+				return false;
+			if (obj is GameObject go)
+				return _destroyingInstanceIds.Contains(go.GetInstanceID());
+			if (obj is Component c)
+			{
+				try { return c.gameObject != null && _destroyingInstanceIds.Contains(c.gameObject.GetInstanceID()); }
+				catch { return false; }
+			}
+			return false;
+		}
+
+		public static bool IsSpawningSwapObject(UnityEngine.Object? obj)
+		{
+			if (!IsSwapping || obj == null)
+				return false;
+			if (IsSpawningPhase)
+				return true;
+			if (_spawningInstanceIds.Count == 0)
+				return false;
+			if (obj is GameObject go)
+				return _spawningInstanceIds.Contains(go.GetInstanceID());
+			if (obj is Component c)
+			{
+				try { return c.gameObject != null && _spawningInstanceIds.Contains(c.gameObject.GetInstanceID()); }
+				catch { return false; }
+			}
+			return false;
+		}
+
+		public static bool IsTrackedSwapObject(UnityEngine.Object? obj)
+		{
+			if (!IsSwapping || obj == null)
+				return false;
+			if (InSyncWorkScope)
+				return true;
+			return IsDestroyingSwapObject(obj) || IsSpawningSwapObject(obj);
+		}
+
+		public static bool ShouldSuppressCell(int cell)
+		{
+			if (!IsSwapping || !Grid.IsValidCell(cell))
+				return false;
+			return SwappingRect.ContainsCell(cell, Grid.WidthInCells);
+		}
+
+		public static bool ShouldSuppressTile(int x, int y)
+		{
+			return IsSwapping && SwappingRect.ContainsTile(x, y);
+		}
+
+		public static bool IsControlPacketAllowedDuringSyncScope(IPacket? packet)
+		{
+			return packet is ChatMessagePacket
+				|| packet is PlayerCursorPacket
+				|| packet is PingPacket
+				|| packet is WorldCyclePacket
+				|| packet is WorldTimelineNoticePacket
+				|| packet is WorldTimelineStatePacket
+				|| packet is SingleWorldSwapChunkPacket
+				|| packet is SingleWorldSwapAckPacket
+				|| packet is SingleWorldRollbackResultPacket;
+		}
+
+		public static void EndSwap()
+		{
+			IsSwapping = false;
+			InSyncWorkScope = false;
+			IsSpawningPhase = false;
+			SwappingWorldId = -1;
+			SwappingRect = default;
+			_destroyingInstanceIds.Clear();
+			_spawningInstanceIds.Clear();
+		}
+	}
+
+	/// <summary>
+	/// Prevents teardown side-effects (SimCellOccupier async vacuum replace, Storage.DropAll,
+	/// Conduit/SolidConduit spills) strictly on entities belonging to a planet undergoing live in-place swap.
+	/// All targets are concrete non-generic methods (100% Moono .NET 10 safe).
+	/// </summary>
+	internal static class LiveWorldSwapTeardownPatches
+	{
+		[HarmonyPatch(typeof(SimCellOccupier), nameof(SimCellOccupier.DestroySelf))]
+		internal static class SimCellOccupier_DestroySelf_Guard
+		{
+			private static bool Prefix(SimCellOccupier __instance)
+			{
+				if (!LiveWorldSwapGuard.IsSwapping || __instance == null)
+					return true;
+				return !LiveWorldSwapGuard.IsDestroyingSwapObject(__instance.gameObject);
+			}
+		}
+
+		[HarmonyPatch(typeof(Storage), "OnQueueDestroyObject")]
+		internal static class Storage_OnQueueDestroyObject_Guard
+		{
+			private static bool Prefix(Storage __instance)
+			{
+				if (!LiveWorldSwapGuard.IsSwapping || __instance == null)
+					return true;
+				if (!LiveWorldSwapGuard.IsDestroyingSwapObject(__instance.gameObject))
+					return true;
+				__instance.items?.Clear();
+				return false;
+			}
+		}
+
+		[HarmonyPatch(typeof(ConduitFlow), nameof(ConduitFlow.EmptyConduit))]
+		internal static class ConduitFlow_EmptyConduit_Guard
+		{
+			private static bool Prefix(int cell)
+			{
+				return !LiveWorldSwapGuard.ShouldSuppressCell(cell);
+			}
+		}
+
+		[HarmonyPatch(typeof(SolidConduitFlow), nameof(SolidConduitFlow.EmptyConduit))]
+		internal static class SolidConduitFlow_EmptyConduit_Guard
+		{
+			private static bool Prefix(int cell)
+			{
+				return !LiveWorldSwapGuard.ShouldSuppressCell(cell);
+			}
+		}
+	}
+}

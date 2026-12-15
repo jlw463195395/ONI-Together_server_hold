@@ -1,0 +1,1650 @@
+#nullable enable
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Reflection;
+using System.Text;
+using HarmonyLib;
+using KSerialization;
+using ONI_Together.DebugTools;
+using ONI_Together.Misc;
+using ONI_Together.Networking;
+using ONI_Together.Networking.Components;
+using ONI_Together.Networking.OxySync.Components;
+using ONI_Together.Networking.Packets.World;
+using ONI_Together.Networking.Synchronization;
+using ONI_Together.ServerMode;
+using Shared.SharedUniverse;
+using Shared.Time;
+using UnityEngine;
+
+namespace ONI_Together.SharedUniverse
+{
+	/// <summary>
+	/// Zero-disruption live in-place Home Planet rollback engine executed symmetrically on Host and
+	/// every connected Client via a 5-phase multi-frame coroutine:
+	///   Phase 1: Clean teardown of live Planet W (chores, conduits, storages, entities, per-world caches)
+	///   Phase 2: 2-frame Unity OnDestroy/SimDLL drain + Grid flag scrub for W
+	///   Phase 3: Apply historical SIMSAVE (Main/Disease/Backwall/Radiation) + Prefix (Visible/Spawnable/Damage) + 1-frame SimDLL drain
+	///   Phase 4: Single-frame SaveLoadRoot.Load respawn of W's Pass 1 (SimCellOccupier) + Pass 2 entities with canonical InstanceID &amp; NetId
+	///   Phase 5: 1-frame OnSpawn() yield + utility/conduit/entombed/spawner/fallingWater/bubble/unstableGround/spaceScanner/schedule/timeline/nav/room/renderer rebuild
+	///
+	/// Other planets (W_other) NEVER pause, NEVER reload, and online players on W_other experience
+	/// zero disconnects, zero overlays, and zero interruption! Any exception on Host triggers immediate
+	/// atomic fallback to <see cref="QuickCheckpointService.ReloadSplicedCheckpoint"/>; any failure on a
+	/// Client triggers a solo zero-pause Hot-Join recovery for ONLY that client.
+	/// </summary>
+	internal static class LiveWorldSwapService
+	{
+		private static int _nextSwapId = 1;
+		private static bool _isSwapRunning;
+		private static readonly Queue<LiveWorldSwapPayload> _pendingClientSwaps = new Queue<LiveWorldSwapPayload>();
+
+		// Host ACK tracking: briefly prevents unpausing planet W for up to MaxAckWaitSeconds while
+		// connected clients receive & apply W's swap payload (other planets stay 100% unaffected).
+		private sealed class PendingHostAckState
+		{
+			public int SwapId;
+			public int WorldId;
+			public double StartedAt;
+			public HashSet<ulong> PendingClients = new HashSet<ulong>();
+		}
+
+		private const double MaxAckWaitSeconds = 10.0;
+		private static readonly Dictionary<int, PendingHostAckState> _pendingAcksByWorld = new Dictionary<int, PendingHostAckState>();
+
+		// Cached reflection accessors (resolved once, safe on both Moono .NET 10 and Mono).
+		private static readonly AccessTools.FieldRef<SimCellOccupier, bool>? SimCellOccupierCallDestroyRef =
+			TryFieldRef<SimCellOccupier, bool>("callDestroy");
+		private static readonly MethodInfo? EntombedRemoveItemMethod =
+			typeof(EntombedItemManager).GetMethod("RemoveItem", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+		private static readonly MethodInfo? EntombedPopulateVisualizersMethod =
+			typeof(EntombedItemManager).GetMethod("PopulateEntombedItemVisualizers", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+		private static readonly MethodInfo? WorldGenAddSpawnableMethod =
+			typeof(WorldGenSpawner).GetMethod("AddSpawnable", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+		private static readonly MethodInfo? UnstableGroundSpawnOldMethod =
+			typeof(UnstableGroundManager).GetMethod("SpawnOld", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+		private static readonly FieldInfo? FallingWaterInstanceField =
+			typeof(FallingWater).GetField("_instance", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+
+		public static bool IsSwapInProgress => _isSwapRunning || LiveWorldSwapGuard.IsSwapping;
+
+		public static int AllocateSwapId() => System.Threading.Interlocked.Increment(ref _nextSwapId);
+
+		public static void ResetOnLevelLoad()
+		{
+			_isSwapRunning = false;
+			_pendingClientSwaps.Clear();
+			_pendingAcksByWorld.Clear();
+			LiveWorldSwapGuard.EndSwap();
+		}
+
+		public static bool IsWorldWaitingForClientAcks(int worldId)
+		{
+			if (!_pendingAcksByWorld.TryGetValue(worldId, out var state))
+				return false;
+			if (state.PendingClients.Count == 0 || MonotonicClock.Seconds - state.StartedAt > MaxAckWaitSeconds)
+			{
+				_pendingAcksByWorld.Remove(worldId);
+				return false;
+			}
+			// Drop any clients that disconnected meanwhile.
+			var gone = new List<ulong>();
+			foreach (ulong cid in state.PendingClients)
+			{
+				if (!MultiplayerSession.ConnectedPlayers.TryGetValue(cid, out var p) || p?.Connection == null)
+					gone.Add(cid);
+			}
+			for (int i = 0; i < gone.Count; i++)
+				state.PendingClients.Remove(gone[i]);
+			if (state.PendingClients.Count == 0)
+			{
+				_pendingAcksByWorld.Remove(worldId);
+				return false;
+			}
+			return true;
+		}
+
+		public static bool TryStartHostLiveSwap(
+			LiveWorldSwapPayload payload,
+			string fallbackSplicedSavePath,
+			string overlayLabel,
+			out string error)
+		{
+			error = string.Empty;
+			if (!MultiplayerSession.IsHost || !MultiplayerSession.InActiveSession || !Utils.IsInGame())
+			{
+				error = "not hosting in game";
+				return false;
+			}
+			if (IsSwapInProgress || QuickCheckpointService.IsReloading || GameServerHardSync.IsHardSyncInProgress)
+			{
+				error = "swap or reload already in progress";
+				return false;
+			}
+			if (payload == null)
+			{
+				error = "null payload";
+				return false;
+			}
+
+			_isSwapRunning = true;
+			CoroutineRunner.RunOne(ExecuteHostSwapCoroutine(payload, fallbackSplicedSavePath, overlayLabel));
+			return true;
+		}
+
+		public static void EnqueueClientLiveSwap(LiveWorldSwapPayload payload)
+		{
+			if (payload == null || MultiplayerSession.IsHost || !MultiplayerSession.InActiveSession || !Utils.IsInGame())
+				return;
+
+			_pendingClientSwaps.Enqueue(payload);
+			if (!_isSwapRunning)
+			{
+				_isSwapRunning = true;
+				CoroutineRunner.RunOne(DrainClientSwapQueueCoroutine());
+			}
+		}
+
+		public static void ReportClientSwapOutcome(int swapId, int worldId, bool success, string? error)
+		{
+			if (MultiplayerSession.IsHost || !MultiplayerSession.InActiveSession)
+				return;
+			try
+			{
+				PacketSender.SendToHost(new SingleWorldSwapAckPacket
+				{
+					SwapId = swapId,
+					WorldId = worldId,
+					Success = success,
+					Error = error ?? string.Empty,
+				}, PacketSendMode.ReliableImmediatePriority);
+			}
+			catch (Exception ex)
+			{
+				DebugConsole.LogWarning($"[LiveWorldSwap] Failed to send ACK for swap #{swapId} w{worldId}: {ex.Message}");
+			}
+		}
+
+		public static void OnHostReceivedClientAck(ulong peerId, int swapId, int worldId, bool success, string error)
+		{
+			if (_pendingAcksByWorld.TryGetValue(worldId, out var state) && state.SwapId == swapId)
+			{
+				state.PendingClients.Remove(peerId);
+				if (state.PendingClients.Count == 0)
+					_pendingAcksByWorld.Remove(worldId);
+			}
+
+			string actor = DedicatedDiagnostics.FormatActor(peerId);
+			if (success)
+			{
+				DebugConsole.Log($"[LiveWorldSwap] Client {actor} completed live swap #{swapId} on w{worldId}.");
+				try
+				{
+					OxySyncManager.SendDirtyCatchUpToPlayer(peerId);
+					ConduitFlowSyncer.ForceRefreshForPlayer(peerId);
+					SolidConduitSyncer.ForceRefreshForPlayer(peerId);
+					CellDeltaSyncer.ForceViewportCatchUpForPlayer(peerId);
+				}
+				catch (Exception ex)
+				{
+					DebugConsole.LogWarning($"[LiveWorldSwap] Post-ACK catch-up for {actor} failed: {ex.Message}");
+				}
+			}
+			else
+			{
+				DebugConsole.LogWarning($"[LiveWorldSwap] Client {actor} reported live swap #{swapId} w{worldId} failure ('{error}'); triggering solo zero-pause Hot-Join recovery for ONLY this client.");
+				if (MultiplayerSession.ConnectedPlayers.TryGetValue(peerId, out var player) && player?.Connection != null)
+				{
+					ReadyManager.SetPlayerReadyState(player, Networking.States.ClientReadyState.Loading);
+					NetworkConfig.TransportServer?.MarkClientLoading(peerId, player.PlayerName);
+					SaveFileRequestPacket.SendSaveFile(peerId, forceStandardPause: false);
+				}
+			}
+		}
+
+		// ---- Host & Client Coroutine Drivers ----------------------------------------------------------------
+
+		private static IEnumerator ExecuteHostSwapCoroutine(
+			LiveWorldSwapPayload payload,
+			string fallbackSplicedSavePath,
+			string overlayLabel)
+		{
+			var sw = Stopwatch.StartNew();
+			byte[]? compressedPayload = null;
+			uint adler32 = 0;
+			Exception? failure = null;
+
+			try
+			{
+				compressedPayload = payload.ToCompressedBytes();
+				if (compressedPayload.Length > LiveWorldSwapRules.MaxWireCompressedBytes)
+					throw new InvalidOperationException($"Compressed swap payload ({compressedPayload.Length} B) exceeds limit.");
+				adler32 = SingleWorldSaveSplicer.ComputeAdler32(compressedPayload);
+			}
+			catch (Exception ex)
+			{
+				failure = ex;
+			}
+
+			if (failure == null)
+			{
+				var swapEnum = ExecuteFivePhaseSwapCore(payload, isHost: true, err => failure = err);
+				while (failure == null)
+				{
+					bool hasNext;
+					try { hasNext = swapEnum.MoveNext(); }
+					catch (Exception ex)
+					{
+						failure = ex;
+						break;
+					}
+					if (!hasNext)
+						break;
+					yield return swapEnum.Current;
+				}
+			}
+
+			LiveWorldSwapGuard.EndSwap();
+			_isSwapRunning = false;
+
+			if (failure != null)
+			{
+				DebugConsole.LogError($"[LiveWorldSwap] Host live swap #{payload.SwapId} on w{payload.WorldId} failed ({failure.GetType().Name}: {failure.Message}); falling back atomically to QuickCheckpointService.ReloadSplicedCheckpoint!\n{failure}");
+				JoinReplayManager.InvalidateAll("live-swap-fallback-reload");
+				if (!string.IsNullOrEmpty(fallbackSplicedSavePath) && File.Exists(fallbackSplicedSavePath))
+				{
+					QuickCheckpointService.ReloadSplicedCheckpoint(fallbackSplicedSavePath, overlayLabel, out _);
+				}
+				yield break;
+			}
+
+			// Host live swap succeeded cleanly: remove temporary spliced fallback save file.
+			try
+			{
+				if (!string.IsNullOrEmpty(fallbackSplicedSavePath) && File.Exists(fallbackSplicedSavePath))
+					File.Delete(fallbackSplicedSavePath);
+			}
+			catch { }
+
+			// Invalidate any in-flight hot-join sessions whose snapshot predates this swap (they will
+			// cleanly retry a fresh zero-pause snapshot on Ready without pausing teammates).
+			JoinReplayManager.InvalidateAll($"live-world-swap-w{payload.WorldId}");
+
+			// Collect ready remote clients to receive the exact same live swap payload over Channel 2.
+			var targetClients = new List<ulong>();
+			ulong hostId = MultiplayerSession.HostUserID;
+			foreach (var kv in MultiplayerSession.ConnectedPlayers)
+			{
+				if (kv.Key != hostId && kv.Value?.Connection != null && kv.Value.ProtocolVerified
+					&& kv.Value.readyState == Networking.States.ClientReadyState.Ready)
+				{
+					targetClients.Add(kv.Key);
+				}
+			}
+
+			DebugConsole.Log(string.Format(
+				CultureInfo.InvariantCulture,
+				"[LiveWorldSwap] Host completed live swap #{0} on w{1} ('{2}') in {3:F1} ms (payload={4:F1} KiB compressed, targets={5}, timeShift=+{6:F1}s).",
+				payload.SwapId,
+				payload.WorldId,
+				payload.WorldName,
+				sw.Elapsed.TotalMilliseconds,
+				(compressedPayload?.Length ?? 0) / 1024.0,
+				targetClients.Count,
+				payload.TimeDeltaT1MinusT0));
+
+			try
+			{
+				OxySyncChat.AddSystemMessage($"{payload.RequesterName} 已无感热回档星球「{payload.WorldName}」至 {payload.CheckpointLabel}（其他星球零中断，按空格即可恢复运行）。");
+			}
+			catch { }
+
+			if (targetClients.Count > 0 && compressedPayload != null && compressedPayload.Length > 0)
+			{
+				_pendingAcksByWorld[payload.WorldId] = new PendingHostAckState
+				{
+					SwapId = payload.SwapId,
+					WorldId = payload.WorldId,
+					StartedAt = MonotonicClock.Seconds,
+					PendingClients = new HashSet<ulong>(targetClients),
+				};
+				CoroutineRunner.RunOne(StreamSwapPayloadToClientsCoroutine(payload.SwapId, payload.WorldId, compressedPayload, adler32, targetClients));
+			}
+		}
+
+		private static IEnumerator StreamSwapPayloadToClientsCoroutine(
+			int swapId,
+			int worldId,
+			byte[] compressed,
+			uint adler32,
+			List<ulong> clients)
+		{
+			const int chunkSize = LiveWorldSwapRules.DefaultChunkBytes;
+			int totalChunks = (compressed.Length + chunkSize - 1) / chunkSize;
+			const int chunksPerFrame = 4; // ~128 KiB/frame on Channel 2 (BulkTransfer)
+
+			int sentThisFrame = 0;
+			for (int idx = 0; idx < totalChunks; idx++)
+			{
+				if (!MultiplayerSession.IsHostInSession)
+					yield break;
+
+				int offset = idx * chunkSize;
+				int len = Math.Min(chunkSize, compressed.Length - offset);
+				byte[] slice = new byte[len];
+				Buffer.BlockCopy(compressed, offset, slice, 0, len);
+
+				var pkt = new SingleWorldSwapChunkPacket
+				{
+					SwapId = swapId,
+					WorldId = worldId,
+					ChunkIndex = idx,
+					TotalChunks = totalChunks,
+					TotalCompressedBytes = compressed.Length,
+					Adler32 = adler32,
+					Data = slice,
+				};
+
+				bool anyAlive = false;
+				for (int c = 0; c < clients.Count; c++)
+				{
+					ulong cid = clients[c];
+					if (!MultiplayerSession.ConnectedPlayers.TryGetValue(cid, out var p) || p?.Connection == null)
+						continue;
+					anyAlive = true;
+					PacketSender.SendToPlayer(cid, pkt, PacketSendMode.ReliableImmediateBulkTransfer);
+				}
+
+				if (!anyAlive)
+					yield break;
+
+				sentThisFrame++;
+				if (sentThisFrame >= chunksPerFrame)
+				{
+					sentThisFrame = 0;
+					yield return null;
+				}
+			}
+
+			DebugConsole.Log($"[LiveWorldSwap] Streamed swap #{swapId} w{worldId} ({totalChunks} chunks, {compressed.Length / 1024.0:F1} KiB) to {clients.Count} client(s) on Channel 2.");
+		}
+
+		private static IEnumerator DrainClientSwapQueueCoroutine()
+		{
+			try
+			{
+				while (_pendingClientSwaps.Count > 0)
+				{
+					var payload = _pendingClientSwaps.Dequeue();
+					var sw = Stopwatch.StartNew();
+					Exception? failure = null;
+
+					var swapEnum = ExecuteFivePhaseSwapCore(payload, isHost: false, err => failure = err);
+					while (failure == null)
+					{
+						bool hasNext;
+						try { hasNext = swapEnum.MoveNext(); }
+						catch (Exception ex)
+						{
+							failure = ex;
+							break;
+						}
+						if (!hasNext)
+							break;
+						yield return swapEnum.Current;
+					}
+
+					LiveWorldSwapGuard.EndSwap();
+
+					if (failure != null)
+					{
+						DebugConsole.LogError($"[LiveWorldSwap] Client live swap #{payload.SwapId} on w{payload.WorldId} failed: {failure}");
+						ReportClientSwapOutcome(payload.SwapId, payload.WorldId, success: false, $"{failure.GetType().Name}: {failure.Message}");
+					}
+					else
+					{
+						DebugConsole.Log(string.Format(
+							CultureInfo.InvariantCulture,
+							"[LiveWorldSwap] Client completed live swap #{0} on w{1} ('{2}') in {3:F1} ms.",
+							payload.SwapId,
+							payload.WorldId,
+							payload.WorldName,
+							sw.Elapsed.TotalMilliseconds));
+						ReportClientSwapOutcome(payload.SwapId, payload.WorldId, success: true, null);
+						if (ClusterManager.Instance != null && ClusterManager.Instance.activeWorldId == payload.WorldId)
+							WorldTimelineService.ShowLocalToast($"星球「{payload.WorldName}」已完成无感热回档（按空格恢复运行）。");
+					}
+				}
+			}
+			finally
+			{
+				LiveWorldSwapGuard.EndSwap();
+				_isSwapRunning = false;
+			}
+		}
+
+		// ---- Shared 5-Phase Multi-Frame Swap Engine (Host & Client Identical) -------------------------------
+
+		private static IEnumerator ExecuteFivePhaseSwapCore(
+			LiveWorldSwapPayload payload,
+			bool isHost,
+			Action<Exception> onError)
+		{
+			int worldId = payload.WorldId;
+			WorldRect rect = payload.Rect;
+			if (Grid.WidthInCells != payload.GridWidth || Grid.HeightInCells != payload.GridHeight)
+			{
+				onError(new InvalidOperationException($"Grid size mismatch during live swap: live={Grid.WidthInCells}x{Grid.HeightInCells}, payload={payload.GridWidth}x{payload.GridHeight}."));
+				yield break;
+			}
+
+			var world = ClusterManager.Instance?.GetWorld(worldId);
+			if (world == null || world.IsModuleInterior)
+			{
+				onError(new InvalidOperationException($"Invalid target WorldContainer w{worldId}."));
+				yield break;
+			}
+
+			// ==================== PHASE 1: CLEAN TEARDOWN OF PLANET W ====================
+			LiveWorldSwapGuard.BeginSwap(worldId, rect);
+			LiveWorldSwapGuard.SetSyncWorkScope(true);
+			try
+			{
+				Phase1TeardownWorld(world, worldId, rect, isHost);
+			}
+			catch (Exception ex)
+			{
+				LiveWorldSwapGuard.SetSyncWorkScope(false);
+				onError(ex);
+				yield break;
+			}
+			LiveWorldSwapGuard.SetSyncWorkScope(false);
+
+			// ==================== PHASE 2: DRAIN DESTROYED OBJECTS & SCRUB GRID ====================
+			// Yield 2 frames so Unity finishes all OnDestroy/OnCleanUp callbacks and SimDLL drains native handle removals
+			// while other planets (W_other) keep running smoothly at full frame rate!
+			yield return null;
+			yield return null;
+
+			LiveWorldSwapGuard.SetSyncWorkScope(true);
+			try
+			{
+				Phase2ScrubGridAfterDrain(rect);
+			}
+			catch (Exception ex)
+			{
+				LiveWorldSwapGuard.SetSyncWorkScope(false);
+				onError(ex);
+				yield break;
+			}
+			LiveWorldSwapGuard.SetSyncWorkScope(false);
+
+			// ==================== PHASE 3: APPLY HISTORICAL SIMSAVE + PREFIX ====================
+			LiveWorldSwapGuard.SetSyncWorkScope(true);
+			try
+			{
+				Phase3ApplyHistoricalSimAndPrefix(payload);
+			}
+			catch (Exception ex)
+			{
+				LiveWorldSwapGuard.SetSyncWorkScope(false);
+				onError(ex);
+				yield break;
+			}
+			LiveWorldSwapGuard.SetSyncWorkScope(false);
+
+			// Yield 1 frame so native SimDLL commits all ModifyCell / SetBackwallData / Radiation messages
+			// BEFORE Phase 4 spawns SimCellOccupier tiles & buildings on top of them.
+			yield return null;
+
+			// ==================== PHASE 4: DESERIALIZE HISTORICAL W ENTITIES (1 FRAME) ====================
+			LiveWorldSwapGuard.SetSyncWorkScope(true);
+			LiveWorldSwapGuard.SetSpawningPhase(true);
+			try
+			{
+				Phase4DeserializeHistoricalEntities(payload);
+			}
+			catch (Exception ex)
+			{
+				LiveWorldSwapGuard.SetSpawningPhase(false);
+				LiveWorldSwapGuard.SetSyncWorkScope(false);
+				onError(ex);
+				yield break;
+			}
+			LiveWorldSwapGuard.SetSpawningPhase(false);
+			LiveWorldSwapGuard.SetSyncWorkScope(false);
+
+			// ==================== PHASE 5: YIELD FOR OnSpawn() & REBUILD DERIVED STATE ====================
+			// Yield 1 frame so Unity executes Start() -> KMonoBehaviour.OnSpawn() on every deserialized entity
+			// (SimCellOccupier, MinionAssignablesProxy, Geyser, Conduit, SolidConduit, BuildingComplete, NetworkIdentity).
+			yield return null;
+
+			LiveWorldSwapGuard.SetSyncWorkScope(true);
+			try
+			{
+				Phase5RebuildDerivedSystems(payload, world, isHost);
+			}
+			catch (Exception ex)
+			{
+				LiveWorldSwapGuard.SetSyncWorkScope(false);
+				onError(ex);
+				yield break;
+			}
+			LiveWorldSwapGuard.SetSyncWorkScope(false);
+		}
+
+		private static void Phase1TeardownWorld(WorldContainer world, int worldId, WorldRect rect, bool isHost)
+		{
+			// 1. Ensure planet W is frozen immediately (never touches W_other!).
+			var timeline = WorldTimelineState.Instance;
+			if (timeline != null)
+			{
+				double now = GameClock.Instance != null ? GameClock.Instance.GetTime() : 0.0;
+				timeline.Model.PauseWorld(worldId, WorldPauseReason.Player, now, now);
+				WorldTimelineService.RebuildFastLookupFromModel(timeline.Model, timeline.IsEnabled);
+			}
+
+			// 2. Deselect ONLY if local player currently selected an entity inside W (never disturbs W_other!).
+			if (SelectTool.Instance != null && SelectTool.Instance.selected != null)
+			{
+				int selWorld = WorldTimelineService.TryResolveGameObjectWorldId(SelectTool.Instance.selected.gameObject);
+				if (selWorld == worldId)
+					SelectTool.Instance.Select(null, true);
+			}
+
+			// 3. Cancel chores and purge GameScheduler timers for W.
+			try { world.CancelChores(); }
+			catch (Exception ex) { DebugConsole.LogWarning($"[LiveWorldSwap] CancelChores(w{worldId}) warning: {ex.Message}"); }
+			WorldTimelineService.PurgeWorldSchedulerState(worldId);
+
+			// 4. Empty all gas/liquid/solid conduits inside W BEFORE destroying conduit buildings so OnCleanUp spills ZERO matter!
+			var game = Game.Instance;
+			if (game != null)
+			{
+				int width = Grid.WidthInCells;
+				int minX = Math.Max(0, rect.OffsetX);
+				int maxX = Math.Min(Grid.WidthInCells, rect.MaxXExclusive);
+				int minY = Math.Max(0, rect.OffsetY);
+				int maxY = Math.Min(Grid.HeightInCells, rect.MaxYExclusive);
+
+				if (!isHost)
+					SolidConduitSyncer.OnWorldLiveSwapped(rect, clearClientVisualsInRect: true);
+
+				for (int y = minY; y < maxY; y++)
+				{
+					int row = y * width;
+					for (int x = minX; x < maxX; x++)
+					{
+						int cell = row + x;
+						if (game.gasConduitFlow != null)
+							game.gasConduitFlow.SetContents(cell, ConduitFlow.ConduitContents.Empty);
+						if (game.liquidConduitFlow != null)
+							game.liquidConduitFlow.SetContents(cell, ConduitFlow.ConduitContents.Empty);
+						if (game.solidConduitFlow != null)
+						{
+							var scContents = game.solidConduitFlow.GetContents(cell);
+							if (scContents.pickupableHandle.IsValid())
+							{
+								var p = game.solidConduitFlow.RemovePickupable(cell);
+								if (p != null && p.gameObject != null && !p.gameObject.IsNullOrDestroyed())
+								{
+									LiveWorldSwapGuard.TrackDestroying(p.gameObject);
+									Util.KDestroyGameObject(p.gameObject);
+								}
+							}
+						}
+					}
+				}
+			}
+
+			// 5. Collect EVERY live SaveLoadRoot belonging to W (matching SingleWorldSaveSplicer ownership rules!).
+			var targetObjects = CollectLiveWorldEntities(worldId, rect);
+
+			// 6. Prepare teardown suppression on all collected entities (prevent SimCellOccupier vacuum replace,
+			//    KAnimGraphTileVisualizer cleanup churn, Assignment unassign spam, and Storage.DropAll spills).
+			var proxiesToDestroyLast = new List<GameObject>();
+			var primaryToDestroy = new List<GameObject>(targetObjects.Count);
+			bool prevAssignApplying = ONI_Together.Networking.Packets.World.AssignmentPacket.IsApplying;
+			ONI_Together.Networking.Packets.World.AssignmentPacket.IsApplying = true;
+			try
+			{
+				for (int i = 0; i < targetObjects.Count; i++)
+				{
+					var go = targetObjects[i];
+					if (go == null || go.IsNullOrDestroyed())
+						continue;
+
+					LiveWorldSwapGuard.TrackDestroying(go);
+
+					if (go.TryGetComponent<SimCellOccupier>(out var sco) && sco != null && SimCellOccupierCallDestroyRef != null)
+						SimCellOccupierCallDestroyRef(sco) = false;
+
+					if (go.TryGetComponent<KAnimGraphTileVisualizer>(out var tileVis) && tileVis != null)
+						tileVis.skipCleanup = true;
+
+					if (go.TryGetComponent<Equippable>(out var eq) && eq != null && eq.assignee != null)
+					{
+						try { eq.Unassign(); }
+						catch { }
+					}
+
+					var storages = go.GetComponents<Storage>();
+					if (storages != null)
+					{
+						for (int s = 0; s < storages.Length; s++)
+						{
+							var st = storages[s];
+							if (st == null || st.items == null || st.items.Count == 0)
+								continue;
+							for (int k = st.items.Count - 1; k >= 0; k--)
+							{
+								var item = st.items[k];
+								if (item != null && !item.IsNullOrDestroyed())
+								{
+									LiveWorldSwapGuard.TrackDestroying(item);
+									Util.KDestroyGameObject(item);
+								}
+							}
+							st.items.Clear();
+						}
+					}
+
+					if (go.GetComponent<MinionAssignablesProxy>() != null)
+						proxiesToDestroyLast.Add(go);
+					else
+						primaryToDestroy.Add(go);
+				}
+
+				for (int i = 0; i < primaryToDestroy.Count; i++)
+				{
+					var go = primaryToDestroy[i];
+					if (go != null && !go.IsNullOrDestroyed())
+						Util.KDestroyGameObject(go);
+				}
+
+				for (int i = 0; i < proxiesToDestroyLast.Count; i++)
+				{
+					var go = proxiesToDestroyLast[i];
+					if (go != null && !go.IsNullOrDestroyed())
+						Util.KDestroyGameObject(go);
+				}
+			}
+			finally
+			{
+				ONI_Together.Networking.Packets.World.AssignmentPacket.IsApplying = prevAssignApplying;
+			}
+
+			// 7. Clear W entries from global scene managers (EntombedItemManager, WorldGenSpawner, FallingWater, BubbleManager, UnstableGroundManager).
+			ClearLiveGlobalManagersForWorld(worldId, rect);
+
+			// 8. Clear mod-side syncers/caches for W.
+			EntityReconciler.OnWorldLiveSwapped();
+			StorageReconciler.OnWorldLiveSwapped();
+		}
+
+		private static List<GameObject> CollectLiveWorldEntities(int worldId, WorldRect rect)
+		{
+			var result = new List<GameObject>(1024);
+			var seenIds = new HashSet<int>();
+			var targetDupeInstanceIds = new HashSet<int>();
+			var targetProxyInstanceIds = new HashSet<int>();
+			var targetStoredMinionInstanceIds = new HashSet<int>();
+
+			// Collect all live SaveLoadRoots via SaveManager.GetLists() or Unity FindObjectsByType (includes inactive stored minions/proxies).
+			var allRoots = UnityEngine.Object.FindObjectsByType<SaveLoadRoot>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+
+			// First pass: identify dupes & StoredMinionIdentity IDs inside W.
+			for (int i = 0; i < allRoots.Length; i++)
+			{
+				var slr = allRoots[i];
+				if (slr == null || slr.gameObject == null || slr.gameObject.IsNullOrDestroyed())
+					continue;
+				var go = slr.gameObject;
+				if (IsProtectedSingletonOrStarmap(go))
+					continue;
+
+				var pos = go.transform.position;
+				if (!rect.ContainsPosition(pos.x, pos.y))
+					continue;
+
+				if (go.GetComponent<MinionIdentity>() != null && go.TryGetComponent<KPrefabID>(out var dk) && dk != null && dk.InstanceID != 0)
+					targetDupeInstanceIds.Add(dk.InstanceID);
+
+				if (go.TryGetComponent<MinionStorage>(out var ms) && ms != null && ms.serializedMinions != null)
+				{
+					for (int k = 0; k < ms.serializedMinions.Count; k++)
+					{
+						var r = ms.serializedMinions[k].serializedMinion;
+						if (r != null && r.id > 0)
+						{
+							targetStoredMinionInstanceIds.Add(r.id);
+							targetDupeInstanceIds.Add(r.id);
+						}
+					}
+				}
+			}
+
+			// Second pass: collect MinionAssignablesProxy IDs belonging to W's dupes.
+			for (int i = 0; i < allRoots.Length; i++)
+			{
+				var slr = allRoots[i];
+				if (slr == null || slr.gameObject == null || slr.gameObject.IsNullOrDestroyed())
+					continue;
+				var go = slr.gameObject;
+				if (go.TryGetComponent<MinionAssignablesProxy>(out var proxy) && proxy != null)
+				{
+					int tid = proxy.target_instance_id;
+					bool belongs = targetDupeInstanceIds.Contains(tid);
+					if (!belongs)
+					{
+						var tgo = proxy.GetTargetGameObject();
+						if (tgo != null && rect.ContainsPosition(tgo.transform.position.x, tgo.transform.position.y))
+							belongs = true;
+					}
+					if (belongs && go.TryGetComponent<KPrefabID>(out var pk) && pk != null && pk.InstanceID != 0)
+						targetProxyInstanceIds.Add(pk.InstanceID);
+				}
+			}
+
+			// Third pass: collect all live roots owned by W.
+			for (int i = 0; i < allRoots.Length; i++)
+			{
+				var slr = allRoots[i];
+				if (slr == null || slr.gameObject == null || slr.gameObject.IsNullOrDestroyed())
+					continue;
+				var go = slr.gameObject;
+				if (IsProtectedSingletonOrStarmap(go))
+					continue;
+
+				bool owned = false;
+				if (go.TryGetComponent<MinionAssignablesProxy>(out var proxy) && proxy != null)
+				{
+					owned = go.TryGetComponent<KPrefabID>(out var pk) && pk != null && targetProxyInstanceIds.Contains(pk.InstanceID);
+				}
+				else if (go.GetComponent<StoredMinionIdentity>() != null)
+				{
+					owned = go.TryGetComponent<KPrefabID>(out var sk) && sk != null && targetStoredMinionInstanceIds.Contains(sk.InstanceID);
+				}
+				else if (go.TryGetComponent<Equippable>(out var eq) && eq != null && eq.assignee != null)
+				{
+					var ownerGo = eq.assignee.GetSoleOwner()?.gameObject;
+					if (ownerGo != null)
+					{
+						if (ownerGo.TryGetComponent<KPrefabID>(out var ok) && ok != null
+							&& (targetProxyInstanceIds.Contains(ok.InstanceID) || targetDupeInstanceIds.Contains(ok.InstanceID)))
+						{
+							owned = true;
+						}
+						else
+						{
+							int ownerWorld = WorldTimelineService.TryResolveGameObjectWorldId(ownerGo);
+							owned = ownerWorld == worldId;
+						}
+					}
+				}
+				else
+				{
+					var pos = go.transform.position;
+					if (pos.x == 0f && pos.y == 0f && pos.z == 0f
+						&& go.GetComponent<PrimaryElement>() == null
+						&& go.GetComponent<BuildingComplete>() == null
+						&& go.GetComponent<BuildingUnderConstruction>() == null
+						&& go.GetComponent<MinionIdentity>() == null
+						&& go.GetComponent<Equippable>() == null
+						&& go.GetComponent<Pickupable>() == null
+						&& go.GetComponent<Diggable>() == null)
+					{
+						owned = false;
+					}
+					else
+					{
+						owned = rect.ContainsPosition(pos.x, pos.y);
+					}
+				}
+
+				if (owned && seenIds.Add(go.GetInstanceID()))
+					result.Add(go);
+			}
+
+			return result;
+		}
+
+		private static bool IsProtectedSingletonOrStarmap(GameObject go)
+		{
+			if (go == null)
+				return true;
+			if (SaveGame.Instance != null && ReferenceEquals(go, SaveGame.Instance.gameObject))
+				return true;
+			if (Game.Instance != null && ReferenceEquals(go, Game.Instance.gameObject))
+				return true;
+			if (ClusterManager.Instance != null && ReferenceEquals(go, ClusterManager.Instance.gameObject))
+				return true;
+			if (go.GetComponent<WorldContainer>() != null
+				|| go.GetComponent<ClusterGridEntity>() != null
+				|| go.GetComponent<Clustercraft>() != null
+				|| go.GetComponent<ClusterTraveler>() != null
+				|| go.GetComponent<StarmapHexCellInventory>() != null)
+			{
+				return true;
+			}
+			return false;
+		}
+
+		private static void ClearLiveGlobalManagersForWorld(int worldId, WorldRect rect)
+		{
+			int gridWidth = Grid.WidthInCells;
+
+			// 1. EntombedItemManager
+			try
+			{
+				var eim = SaveGame.Instance != null ? SaveGame.Instance.GetComponent<EntombedItemManager>() : null;
+				if (eim != null && eim.cells != null)
+				{
+					for (int i = eim.cells.Count - 1; i >= 0; i--)
+					{
+						if (rect.ContainsCell(eim.cells[i], gridWidth))
+						{
+							if (EntombedRemoveItemMethod != null)
+								EntombedRemoveItemMethod.Invoke(eim, new object[] { i });
+							else
+							{
+								eim.cells.RemoveAt(i);
+								if (i < eim.elementIds.Count) eim.elementIds.RemoveAt(i);
+								if (i < eim.masses.Count) eim.masses.RemoveAt(i);
+								if (i < eim.temperatures.Count) eim.temperatures.RemoveAt(i);
+								if (i < eim.diseaseIndices.Count) eim.diseaseIndices.RemoveAt(i);
+								if (i < eim.diseaseCounts.Count) eim.diseaseCounts.RemoveAt(i);
+							}
+						}
+					}
+				}
+			}
+			catch (Exception ex) { DebugConsole.LogWarning($"[LiveWorldSwap] Clear EntombedItemManager w{worldId} warning: {ex.Message}"); }
+
+			// 2. WorldGenSpawner
+			try
+			{
+				var wgs = SaveGame.Instance != null ? SaveGame.Instance.worldGenSpawner : null;
+				if (wgs != null && wgs.spawnables != null)
+				{
+					for (int i = wgs.spawnables.Count - 1; i >= 0; i--)
+					{
+						var sp = wgs.spawnables[i];
+						if (sp != null && rect.ContainsCell(sp.cell, gridWidth))
+						{
+							try { sp.FreeResources(); } catch { }
+							wgs.spawnables.RemoveAt(i);
+						}
+					}
+				}
+			}
+			catch (Exception ex) { DebugConsole.LogWarning($"[LiveWorldSwap] Clear WorldGenSpawner w{worldId} warning: {ex.Message}"); }
+
+			// 3. FallingWater
+			try
+			{
+				var fw = GetFallingWaterInstance();
+				if (fw != null && fw.physics != null && fw.particleProperties != null)
+				{
+					for (int i = fw.physics.Count - 1; i >= 0; i--)
+					{
+						var pos = fw.physics[i].position;
+						if (rect.ContainsPosition(pos.x, pos.y))
+						{
+							fw.physics.RemoveAt(i);
+							if (i < fw.particleProperties.Count)
+								fw.particleProperties.RemoveAt(i);
+						}
+					}
+				}
+			}
+			catch (Exception ex) { DebugConsole.LogWarning($"[LiveWorldSwap] Clear FallingWater w{worldId} warning: {ex.Message}"); }
+
+			// 4. BubbleManager
+			try
+			{
+				var bm = BubbleManager.instance;
+				if (bm != null && bm.bubbles != null)
+				{
+					var toRemove = new List<BubbleManager.WorldArchetype>();
+					foreach (var kv in bm.bubbles)
+					{
+						if (kv.Key.worldIdx == worldId)
+							toRemove.Add(kv.Key);
+					}
+					for (int i = 0; i < toRemove.Count; i++)
+						bm.bubbles.Remove(toRemove[i]);
+				}
+			}
+			catch (Exception ex) { DebugConsole.LogWarning($"[LiveWorldSwap] Clear BubbleManager w{worldId} warning: {ex.Message}"); }
+
+			// 5. UnstableGroundManager
+			try
+			{
+				var ugm = Game.Instance != null ? Game.Instance.GetComponent<UnstableGroundManager>() : null;
+				if (ugm != null)
+				{
+					if (ugm.fallingObjects != null)
+					{
+						for (int i = ugm.fallingObjects.Count - 1; i >= 0; i--)
+						{
+							var fo = ugm.fallingObjects[i];
+							if (fo == null || fo.IsNullOrDestroyed() || rect.ContainsPosition(fo.transform.position.x, fo.transform.position.y))
+							{
+								ugm.fallingObjects.RemoveAt(i);
+								if (fo != null && !fo.IsNullOrDestroyed())
+								{
+									LiveWorldSwapGuard.TrackDestroying(fo);
+									Util.KDestroyGameObject(fo);
+								}
+							}
+						}
+					}
+					if (ugm.pendingCells != null)
+					{
+						for (int i = ugm.pendingCells.Count - 1; i >= 0; i--)
+						{
+							if (rect.ContainsCell(ugm.pendingCells[i], gridWidth))
+								ugm.pendingCells.RemoveAt(i);
+						}
+					}
+				}
+			}
+			catch (Exception ex) { DebugConsole.LogWarning($"[LiveWorldSwap] Clear UnstableGroundManager w{worldId} warning: {ex.Message}"); }
+		}
+
+		private static void Phase2ScrubGridAfterDrain(WorldRect rect)
+		{
+			NetworkIdentityRegistry.PurgeDestroyedEntries();
+
+			int width = Grid.WidthInCells;
+			int minX = Math.Max(0, rect.OffsetX);
+			int maxX = Math.Min(Grid.WidthInCells, rect.MaxXExclusive);
+			int minY = Math.Max(0, rect.OffsetY);
+			int maxY = Math.Min(Grid.HeightInCells, rect.MaxYExclusive);
+			int numLayers = (int)ObjectLayer.NumLayers;
+			var solidDestroyEvent = CellEventLogger.Instance != null ? CellEventLogger.Instance.SimCellOccupierDestroy : default;
+
+			for (int y = minY; y < maxY; y++)
+			{
+				int row = y * width;
+				for (int x = minX; x < maxX; x++)
+				{
+					int cell = row + x;
+					Grid.Foundation[cell] = false;
+					Grid.RenderedByWorld[cell] = true;
+					Grid.HasDoor[cell] = false;
+					Grid.HasLadder[cell] = false;
+					Grid.HasPole[cell] = false;
+					Grid.HasTube[cell] = false;
+					Grid.HasNavTeleporter[cell] = false;
+					Grid.HasTubeEntrance[cell] = false;
+					Grid.HasSuitMarker[cell] = false;
+					Grid.PreventIdleTraversal[cell] = false;
+					Grid.BuildMasks[cell] &= ~Grid.BuildFlags.FakeFloor;
+					Grid.DupePassable[cell] = false;
+					Grid.DupeImpassable[cell] = false;
+					Grid.CritterImpassable[cell] = false;
+					Grid.IsTileUnderConstruction[cell] = false;
+					Grid.SetSolid(cell, false, solidDestroyEvent);
+
+					for (int layer = 0; layer < numLayers; layer++)
+					{
+						var existing = Grid.Objects[cell, layer];
+						if (existing != null && !IsProtectedSingletonOrStarmap(existing))
+							Grid.Objects[cell, layer] = null;
+					}
+
+					SimMessages.ClearCellProperties(cell, 0xFF);
+					SimMessages.SetInsulation(cell, 1f);
+					SimMessages.SetStrength(cell, 1, 1f);
+				}
+			}
+		}
+
+		private static void Phase3ApplyHistoricalSimAndPrefix(LiveWorldSwapPayload payload)
+		{
+			WorldRect rect = payload.Rect;
+			int w = rect.Width;
+			int h = rect.Height;
+			int gridWidth = Grid.WidthInCells;
+			int minX = Math.Max(0, rect.OffsetX);
+			int maxX = Math.Min(Grid.WidthInCells, rect.MaxXExclusive);
+			int minY = Math.Max(0, rect.OffsetY);
+			int maxY = Math.Min(Grid.HeightInCells, rect.MaxYExclusive);
+
+			byte[] mainRect = payload.SimMainRect;
+			byte[] diseaseRect = payload.SimDiseaseRect;
+			byte[] backwallRect = payload.SimBackwallRect;
+			byte[] visRect = payload.GridVisibleRect;
+			byte[] spawnRect = payload.GridSpawnableRect;
+			byte[] dmgRect = payload.GridDamageRect;
+
+			bool hasVis = visRect != null && visRect.Length == w * h;
+			bool hasSpawn = spawnRect != null && spawnRect.Length == w * h;
+			bool hasDmg = dmgRect != null && dmgRect.Length == w * h * 4;
+			bool hasBackwall = backwallRect != null && backwallRect.Length == w * h * SimSaveSection.BytesPerCellBackwall;
+
+			var diseases = Db.Get()?.Diseases;
+			var worldDamage = WorldDamage.Instance;
+			ushort vacuumIdx = ElementLoader.GetElementIndex(SimHashes.Vacuum);
+
+			// Cache hash -> Element & diseaseHash -> byte index so inner loop is allocation-free & ultra-fast.
+			var elemByHash = new Dictionary<int, Element>(ElementLoader.elements.Count);
+			for (int i = 0; i < ElementLoader.elements.Count; i++)
+			{
+				var el = ElementLoader.elements[i];
+				if (el != null)
+					elemByHash[(int)el.id] = el;
+			}
+
+			var diseaseIdxByHash = new Dictionary<int, byte>();
+			byte ResolveDiseaseIdx(int hash)
+			{
+				if (hash == 0 || hash == -1 || diseases == null)
+					return byte.MaxValue;
+				if (diseaseIdxByHash.TryGetValue(hash, out byte cached))
+					return cached;
+				byte idx = diseases.GetIndex(hash);
+				diseaseIdxByHash[hash] = idx;
+				return idx;
+			}
+
+			bool prevBackwallApplying = BackwallSyncPacket.IsApplying;
+			BackwallSyncPacket.IsApplying = true;
+			try
+			{
+				for (int y = minY; y < maxY; y++)
+				{
+					int gridRow = y * gridWidth;
+					int localRow = (y - rect.OffsetY) * w;
+					for (int x = minX; x < maxX; x++)
+					{
+						int cell = gridRow + x;
+						int localIdx = localRow + (x - rect.OffsetX);
+
+						int mOff = localIdx * SimSaveSection.BytesPerCellMain;
+						int elemHash = BitConverter.ToInt32(mainRect, mOff);
+						float rawTemp = BitConverter.ToSingle(mainRect, mOff + 4);
+						float rawMass = BitConverter.ToSingle(mainRect, mOff + 8);
+						float rawRad = BitConverter.ToSingle(mainRect, mOff + 12);
+
+						Element? elem = elemByHash.TryGetValue(elemHash, out var resolvedEl) ? resolvedEl : null;
+						ushort elemIdx = elem != null ? elem.idx : vacuumIdx;
+						float mass = (rawMass < 0f || float.IsNaN(rawMass) || float.IsInfinity(rawMass)) ? 0f : rawMass;
+						bool isZeroTempAllowed = elem != null
+							&& (elem.id == SimHashes.Unobtanium || elem.id == SimHashes.Vacuum || elem.id == SimHashes.Void);
+						float defaultTemp = elem != null ? elem.defaultValues.temperature : Shared.Sync.CellSyncSanitizer.FallbackTemperatureK;
+						float temp = Shared.Sync.CellSyncSanitizer.SanitizeTemperature(isZeroTempAllowed, mass, rawTemp, defaultTemp);
+
+						int dOff = localIdx * SimSaveSection.BytesPerCellDisease;
+						int disHash = BitConverter.ToInt32(diseaseRect, dOff);
+						int disCount = BitConverter.ToInt32(diseaseRect, dOff + 4);
+						byte disIdx = disCount > 0 ? ResolveDiseaseIdx(disHash) : byte.MaxValue;
+						if (disIdx == byte.MaxValue)
+							disCount = 0;
+
+						if (!Shared.Sync.CellSyncSanitizer.ShouldSkipUnchangedZeroKPositiveMassCell(
+							isZeroTempAllowed,
+							Grid.ElementIdx[cell],
+							elemIdx,
+							Grid.Mass[cell],
+							mass,
+							Grid.Temperature[cell],
+							temp))
+						{
+							SimMessages.ModifyCell(
+								cell,
+								elemIdx,
+								temp,
+								mass,
+								disIdx,
+								disCount,
+								SimMessages.ReplaceType.Replace,
+								do_vertical_solid_displacement: false,
+								callbackIdx: -1);
+						}
+
+						if (!float.IsNaN(rawRad) && !float.IsInfinity(rawRad))
+						{
+							float radDelta = rawRad - Grid.Radiation[cell];
+							if (Mathf.Abs(radDelta) > 0.01f)
+								SimMessages.ModifyRadiationOnCell(cell, radDelta);
+						}
+
+						if (hasBackwall)
+						{
+							int bOff = localIdx * SimSaveSection.BytesPerCellBackwall;
+							int bwHash = BitConverter.ToInt32(backwallRect, bOff);
+							float bwMass = BitConverter.ToSingle(backwallRect, bOff + 4);
+							float bwTemp = BitConverter.ToSingle(backwallRect, bOff + 8);
+							if (bwMass < 0f || float.IsNaN(bwMass) || float.IsInfinity(bwMass))
+								bwMass = 0f;
+							ushort bwElemIdx = bwMass > 0f && elemByHash.TryGetValue(bwHash, out var bwEl) ? bwEl.idx : vacuumIdx;
+							if (bwMass > 0f && (bwTemp <= 1f || float.IsNaN(bwTemp) || float.IsInfinity(bwTemp)))
+								bwTemp = 293.15f;
+							else if (bwMass <= 0f)
+								bwTemp = 0f;
+							SimMessages.SetBackwallData(cell, bwElemIdx, bwMass, bwTemp);
+						}
+
+						if (hasVis && Grid.Visible != null && cell < Grid.Visible.Length)
+						{
+							byte vis = visRect[localIdx];
+							Grid.Visible[cell] = vis;
+							Grid.Revealed[cell] = vis > 0;
+						}
+
+						if (hasSpawn && Grid.Spawnable != null && cell < Grid.Spawnable.Length)
+							Grid.Spawnable[cell] = spawnRect[localIdx];
+
+						if (hasDmg && worldDamage != null && Grid.Damage != null && cell < Grid.Damage.Length)
+						{
+							float dmg = BitConverter.ToSingle(dmgRect, localIdx * 4);
+							if (float.IsNaN(dmg) || float.IsInfinity(dmg) || dmg < 0f)
+								dmg = 0f;
+							if (Mathf.Abs(Grid.Damage[cell] - dmg) > 0.0001f)
+								worldDamage.RestoreDamageToValue(cell, dmg);
+						}
+					}
+				}
+			}
+			finally
+			{
+				BackwallSyncPacket.IsApplying = prevBackwallApplying;
+			}
+		}
+
+		private static void Phase4DeserializeHistoricalEntities(LiveWorldSwapPayload payload)
+		{
+			// 1. Load merged KSerialization directory (strict superset of live templates!).
+			if (payload.MergedKSerializationDirectory != null && payload.MergedKSerializationDirectory.Length > 0)
+				KSerialization.Manager.DeserializeDirectory(new FastReader(payload.MergedKSerializationDirectory));
+
+			// 2. Bump KPrefabID.NextUniqueID strictly above all deduplicated IDs so future runtime spawns never collide.
+			int minNext = payload.OutputMaxInstanceId + 256;
+			if (KPrefabID.NextUniqueID < minNext)
+				KPrefabID.NextUniqueID = minNext;
+
+			// 3. Stage WorldTimelineState entry + PendingTimeShiftSeconds BEFORE spawning so Geyser.OnSpawn() and
+			//    RecreationTimeMonitor.StartSM() pre-shift automatically on Frame 5 BEFORE StartSM() runs!
+			var timeline = WorldTimelineState.Instance;
+			if (timeline != null)
+			{
+				double liveNow = GameClock.Instance != null ? GameClock.Instance.GetTime() : payload.GlobalTimeAtSwap;
+				var entry = timeline.Model.GetOrCreate(payload.WorldId, payload.TargetActiveSeconds);
+				entry.ActiveSeconds = payload.TargetActiveSeconds;
+				entry.TotalPausedSeconds = payload.TargetTotalPausedSeconds;
+				entry.PauseReason = WorldPauseReason.Player;
+				entry.PausedSinceGlobalTime = liveNow;
+				entry.PendingTimeShiftSeconds = Math.Max(0.0, payload.TimeDeltaT1MinusT0);
+				WorldTimelineService.RebuildFastLookupFromModel(timeline.Model, timeline.IsEnabled);
+			}
+
+			// 4. Spawn Pass 1 (SimCellOccupier) + Pass 2 (Minion -> Proxy -> Regular/Equippable -> Sticker -> UnderConstruction)
+			//    in ONE frame via Klei's native SaveLoadRoot.Load(prefab, reader).
+			var saveManager = SaveLoader.Instance?.saveManager;
+			using var recMs = new MemoryStream(4096);
+			using var recW = new BinaryWriter(recMs, Encoding.UTF8, leaveOpen: true);
+
+			int spawnedCount = 0;
+			int skippedMissingPrefab = 0;
+			for (int g = 0; g < payload.EntityGroups.Count; g++)
+			{
+				var group = payload.EntityGroups[g];
+				if (group.Records == null || group.Records.Count == 0)
+					continue;
+
+				Tag tag = TagManager.Create(group.PrefabTag);
+				GameObject? prefab = saveManager != null ? saveManager.GetPrefab(tag) : null;
+				if (prefab == null)
+					prefab = Assets.GetPrefab(tag);
+				if (prefab == null)
+				{
+					skippedMissingPrefab += group.Records.Count;
+					DebugConsole.LogWarning($"[LiveWorldSwap] Missing prefab '{group.PrefabTag}' ({group.Records.Count} record(s) skipped).");
+					continue;
+				}
+
+				for (int i = 0; i < group.Records.Count; i++)
+				{
+					recMs.SetLength(0);
+					SingleWorldSaveSplicer.WriteSaveLoadRoot(recW, group.Records[i]);
+					recW.Flush();
+
+					var reader = new FastReader(recMs.ToArray());
+					var root = SaveLoadRoot.Load(prefab, reader);
+					if (root != null && root.gameObject != null)
+					{
+						LiveWorldSwapGuard.TrackSpawning(root.gameObject);
+						spawnedCount++;
+					}
+				}
+			}
+
+			DebugConsole.Log($"[LiveWorldSwap] Phase 4 deserialized {spawnedCount} entities on w{payload.WorldId} (missingPrefabs={skippedMissingPrefab}).");
+		}
+
+		private static void Phase5RebuildDerivedSystems(LiveWorldSwapPayload payload, WorldContainer world, bool isHost)
+		{
+			int worldId = payload.WorldId;
+			WorldRect rect = payload.Rect;
+			var game = Game.Instance;
+
+			// 1. Rebuild utility & conduit networks, then restore W's gas, liquid, and solid conduit contents!
+			if (game != null)
+			{
+				game.gasConduitSystem?.ForceRebuildNetworks();
+				game.liquidConduitSystem?.ForceRebuildNetworks();
+				game.solidConduitSystem?.ForceRebuildNetworks();
+				game.electricalConduitSystem?.ForceRebuildNetworks();
+				game.logicCircuitSystem?.ForceRebuildNetworks();
+				game.travelTubeSystem?.ForceRebuildNetworks();
+
+				if (game.gasConduitFlow != null)
+				{
+					game.gasConduitFlow.ForceRebuildNetworks();
+					ApplySwappedConduitCells(game.gasConduitFlow, payload.GasConduitsForW);
+				}
+				if (game.liquidConduitFlow != null)
+				{
+					game.liquidConduitFlow.ForceRebuildNetworks();
+					ApplySwappedConduitCells(game.liquidConduitFlow, payload.LiquidConduitsForW);
+				}
+				if (game.solidConduitFlow != null)
+				{
+					game.solidConduitFlow.ForceRebuildNetworks();
+					ApplySwappedSolidConduits(game.solidConduitFlow, payload.SolidConduitEntriesForW);
+				}
+			}
+
+			// Re-apply stateless ConduitTemperatureManager freeze for all paused worlds (including W and any other paused worlds).
+			WorldTimelineService.SyncNativeConduitFreezeState();
+
+			// 2. Restore EntombedItemManager, WorldGenSpawner, FallingWater, BubbleManager, UnstableGroundManager, SpaceScannerNetworkManager.
+			RestoreGlobalManagersForWorld(payload);
+
+			// 3. Restore WorldImmigrationState for W.
+			if (payload.HasImmigrationData && WorldImmigrationState.Instance != null)
+			{
+				var imm = WorldImmigrationState.Instance;
+				int idx = imm.worldIds != null ? imm.worldIds.IndexOf(worldId) : -1;
+				if (idx >= 0 && imm.timeRemaining != null && idx < imm.timeRemaining.Count)
+				{
+					imm.timeRemaining[idx] = payload.ImmigrationTimeRemaining;
+					if (imm.spawnIdx != null && idx < imm.spawnIdx.Count)
+						imm.spawnIdx[idx] = payload.ImmigrationSpawnIdx;
+				}
+				if (imm.availableWorldIds != null)
+				{
+					bool has = imm.availableWorldIds.Contains(worldId);
+					if (payload.ImmigrationAvailable && !has)
+						imm.availableWorldIds.Add(worldId);
+					else if (!payload.ImmigrationAvailable && has)
+						imm.availableWorldIds.Remove(worldId);
+				}
+			}
+
+			// 4. Rebind restored W duplicants to their historical schedules without touching W_other schedules!
+			RestoreSchedulesForWorld(payload.ScheduleBindingsForW);
+
+			// 5. Apply remaining post-rollback timestamp shift (Geysers & RecreationTimeMonitor already pre-shifted pre-StartSM!).
+			var timeline = WorldTimelineState.Instance;
+			if (timeline != null && timeline.Model.TryGetEntry(worldId, out var entry) && entry != null)
+			{
+				double shift = entry.PendingTimeShiftSeconds;
+				entry.PendingTimeShiftSeconds = 0.0;
+				if (shift > 0.01)
+					WorldTimelineService.ApplyTimeShiftToWorld(worldId, shift, shiftScheduler: false, shiftPersisted: true, isRollback: true);
+				WorldTimelineService.ClearPreShiftedOnSpawn();
+				WorldClockService.ResetBaselines(worldId);
+				timeline.MarkDirty();
+				if (isHost)
+				{
+					WorldTimelineService.SyncAutoGlobalPauseWhenAllWorldsFrozen(timeline.Model);
+					timeline.BroadcastNow();
+				}
+				WorldTimelineUi.MarkDirty();
+			}
+
+			// 6. Refresh visual chunks, tile meshes, nav grid, rooms, and WorldInventory for W.
+			RefreshWorldVisualsAndNavigation(rect, world);
+
+			// 7. Reset mod syncer shadows for W.
+			if (isHost)
+				CellDeltaSyncer.OnWorldLiveSwapped(worldId);
+			ConduitFlowSyncer.OnWorldLiveSwapped(worldId);
+			SolidConduitSyncer.OnWorldLiveSwapped(rect, clearClientVisualsInRect: false);
+			EntityReconciler.OnWorldLiveSwapped();
+			StorageReconciler.OnWorldLiveSwapped();
+		}
+
+		private static void ApplySwappedConduitCells(ConduitFlow flow, List<SwappedConduitCell> cells)
+		{
+			if (flow == null || cells == null || cells.Count == 0)
+				return;
+			var diseases = Db.Get()?.Diseases;
+			for (int i = 0; i < cells.Count; i++)
+			{
+				var c = cells[i];
+				if (!Grid.IsValidCell(c.Cell) || c.Mass <= 0f)
+					continue;
+				byte disIdx = (c.DiseaseCount > 0 && c.DiseaseHash != 0 && c.DiseaseHash != -1 && diseases != null)
+					? diseases.GetIndex(c.DiseaseHash)
+					: byte.MaxValue;
+				int disCnt = disIdx == byte.MaxValue ? 0 : c.DiseaseCount;
+				var contents = new ConduitFlow.ConduitContents((SimHashes)c.ElementHash, c.Mass, c.Temperature, disIdx, disCnt);
+				flow.SetContents(c.Cell, contents);
+			}
+		}
+
+		private static void ApplySwappedSolidConduits(SolidConduitFlow flow, byte[] rawEntries)
+		{
+			if (flow == null || rawEntries == null || rawEntries.Length < 4)
+				return;
+			var saveManager = SaveLoader.Instance?.saveManager;
+			var entries = SingleWorldSaveSplicer.ReadSolidConduitEntries(rawEntries);
+			using var ms = new MemoryStream(2048);
+			using var w = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true);
+
+			for (int i = 0; i < entries.Count; i++)
+			{
+				var (cell, tagStr, rootRec) = entries[i];
+				if (!Grid.IsValidCell(cell))
+					continue;
+				Tag tag = TagManager.Create(tagStr);
+				GameObject? prefab = saveManager != null ? saveManager.GetPrefab(tag) : Assets.GetPrefab(tag);
+				if (prefab == null)
+					continue;
+
+				ms.SetLength(0);
+				SingleWorldSaveSplicer.WriteSaveLoadRoot(w, rootRec);
+				w.Flush();
+
+				var root = SaveLoadRoot.Load(prefab, new FastReader(ms.ToArray()));
+				if (root != null && root.TryGetComponent<Pickupable>(out var pickupable) && pickupable != null)
+				{
+					LiveWorldSwapGuard.TrackSpawning(root.gameObject);
+					flow.SetContents(cell, pickupable);
+				}
+			}
+		}
+
+		private static void RestoreGlobalManagersForWorld(LiveWorldSwapPayload payload)
+		{
+			var diseases = Db.Get()?.Diseases;
+
+			// 1. EntombedItemManager
+			try
+			{
+				var eim = SaveGame.Instance != null ? SaveGame.Instance.GetComponent<EntombedItemManager>() : null;
+				if (eim != null && payload.EntombedItemsForW != null && payload.EntombedItemsForW.Count > 0)
+				{
+					for (int i = 0; i < payload.EntombedItemsForW.Count; i++)
+					{
+						var e = payload.EntombedItemsForW[i];
+						byte disIdx = (e.DiseaseCount > 0 && e.DiseaseHash != 0 && e.DiseaseHash != -1 && diseases != null)
+							? diseases.GetIndex(e.DiseaseHash)
+							: byte.MaxValue;
+						eim.cells.Add(e.Cell);
+						eim.elementIds.Add(e.ElementId);
+						eim.masses.Add(e.Mass);
+						eim.temperatures.Add(e.Temperature);
+						eim.diseaseIndices.Add(disIdx);
+						eim.diseaseCounts.Add(disIdx == byte.MaxValue ? 0 : e.DiseaseCount);
+					}
+					EntombedPopulateVisualizersMethod?.Invoke(eim, null);
+				}
+			}
+			catch (Exception ex) { DebugConsole.LogWarning($"[LiveWorldSwap] Restore EntombedItemManager warning: {ex.Message}"); }
+
+			// 2. WorldGenSpawner
+			try
+			{
+				var wgs = SaveGame.Instance != null ? SaveGame.Instance.worldGenSpawner : null;
+				if (wgs != null && payload.WorldGenSpawnersForW != null && payload.WorldGenSpawnersForW.Length > 0 && WorldGenAddSpawnableMethod != null)
+				{
+					bool prevSplicing = SingleWorldRollbackService.IsSplicingSave;
+					SingleWorldRollbackService.IsSplicingSave = true;
+					try
+					{
+						var temp = (WorldGenSpawner)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(WorldGenSpawner));
+						Deserializer.DeserializeTypeless(typeof(WorldGenSpawner), temp, new FastReader(payload.WorldGenSpawnersForW));
+						if (temp.spawnInfos != null)
+						{
+							for (int i = 0; i < temp.spawnInfos.Length; i++)
+							{
+								if (temp.spawnInfos[i] != null)
+									WorldGenAddSpawnableMethod.Invoke(wgs, new object[] { temp.spawnInfos[i] });
+							}
+						}
+					}
+					finally
+					{
+						SingleWorldRollbackService.IsSplicingSave = prevSplicing;
+					}
+				}
+			}
+			catch (Exception ex) { DebugConsole.LogWarning($"[LiveWorldSwap] Restore WorldGenSpawner warning: {ex.Message}"); }
+
+			// 3. FallingWater
+			try
+			{
+				var fw = GetFallingWaterInstance();
+				if (fw != null && payload.FallingWaterForW != null && payload.FallingWaterForW.Count > 0)
+				{
+					for (int i = 0; i < payload.FallingWaterForW.Count; i++)
+					{
+						var f = payload.FallingWaterForW[i];
+						ushort elemIdx = ElementLoader.GetElementIndex((SimHashes)f.ElementHash);
+						byte disIdx = (f.DiseaseCount > 0 && f.DiseaseHash != 0 && f.DiseaseHash != -1 && diseases != null)
+							? diseases.GetIndex(f.DiseaseHash)
+							: byte.MaxValue;
+						fw.AddParticle(
+							new Vector2(f.PosX, f.PosY),
+							elemIdx,
+							f.Mass,
+							f.Temperature,
+							disIdx,
+							disIdx == byte.MaxValue ? 0 : f.DiseaseCount,
+							skip_sound: true,
+							skip_decor: true,
+							debug_track: false,
+							disable_randomness: true);
+					}
+				}
+			}
+			catch (Exception ex) { DebugConsole.LogWarning($"[LiveWorldSwap] Restore FallingWater warning: {ex.Message}"); }
+
+			// 4. BubbleManager
+			try
+			{
+				var bm = BubbleManager.instance;
+				if (bm != null && payload.BubbleManagerForW != null && payload.BubbleManagerForW.Length > 0)
+				{
+					bool prevSplicing = SingleWorldRollbackService.IsSplicingSave;
+					SingleWorldRollbackService.IsSplicingSave = true;
+					try
+					{
+						var temp = (BubbleManager)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(BubbleManager));
+						Deserializer.DeserializeTypeless(typeof(BubbleManager), temp, new FastReader(payload.BubbleManagerForW));
+						if (temp.bubbles != null)
+						{
+							foreach (var kv in temp.bubbles)
+							{
+								if (kv.Key.worldIdx != payload.WorldId)
+									continue;
+								bm.bubbles[kv.Key] = kv.Value;
+								if (bm.archetypes != null && temp.archetypes != null
+									&& !bm.archetypes.ContainsKey(kv.Key.archetype)
+									&& temp.archetypes.TryGetValue(kv.Key.archetype, out var arch))
+								{
+									bm.archetypes[kv.Key.archetype] = arch;
+								}
+							}
+						}
+					}
+					finally
+					{
+						SingleWorldRollbackService.IsSplicingSave = prevSplicing;
+					}
+				}
+			}
+			catch (Exception ex) { DebugConsole.LogWarning($"[LiveWorldSwap] Restore BubbleManager warning: {ex.Message}"); }
+
+			// 5. UnstableGroundManager
+			try
+			{
+				var ugm = Game.Instance != null ? Game.Instance.GetComponent<UnstableGroundManager>() : null;
+				if (ugm != null && payload.UnstableGroundForW != null && payload.UnstableGroundForW.Count > 0 && UnstableGroundSpawnOldMethod != null)
+				{
+					for (int i = 0; i < payload.UnstableGroundForW.Count; i++)
+					{
+						var u = payload.UnstableGroundForW[i];
+						var el = ElementLoader.FindElementByHash((SimHashes)u.ElementHash);
+						if (el == null)
+							continue;
+						byte disIdx = (u.DiseaseCount > 0 && u.DiseaseHash != 0 && u.DiseaseHash != -1 && diseases != null)
+							? diseases.GetIndex(u.DiseaseHash)
+							: byte.MaxValue;
+						UnstableGroundSpawnOldMethod.Invoke(ugm, new object[]
+						{
+							new Vector3(u.PosX, u.PosY, u.PosZ),
+							el,
+							u.Mass,
+							u.Temperature,
+							disIdx,
+							disIdx == byte.MaxValue ? 0 : u.DiseaseCount
+						});
+					}
+				}
+			}
+			catch (Exception ex) { DebugConsole.LogWarning($"[LiveWorldSwap] Restore UnstableGroundManager warning: {ex.Message}"); }
+
+			// 6. SpaceScannerNetworkManager
+			try
+			{
+				var ssnm = Game.Instance?.spaceScannerNetworkManager;
+				if (ssnm != null && payload.SpaceScannerForW != null && payload.SpaceScannerForW.Length > 0)
+				{
+					bool prevSplicing = SingleWorldRollbackService.IsSplicingSave;
+					SingleWorldRollbackService.IsSplicingSave = true;
+					try
+					{
+						var temp = (SpaceScannerNetworkManager)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(SpaceScannerNetworkManager));
+						Deserializer.DeserializeTypeless(typeof(SpaceScannerNetworkManager), temp, new FastReader(payload.SpaceScannerForW));
+						if (temp.worldIdToDataMap != null && temp.worldIdToDataMap.TryGetValue(payload.WorldId, out var data))
+							ssnm.worldIdToDataMap[payload.WorldId] = data;
+						else
+							ssnm.worldIdToDataMap?.Remove(payload.WorldId);
+					}
+					finally
+					{
+						SingleWorldRollbackService.IsSplicingSave = prevSplicing;
+					}
+				}
+			}
+			catch (Exception ex) { DebugConsole.LogWarning($"[LiveWorldSwap] Restore SpaceScannerNetworkManager warning: {ex.Message}"); }
+		}
+
+		private static void RestoreSchedulesForWorld(List<SwappedScheduleBinding> bindings)
+		{
+			if (bindings == null || bindings.Count == 0 || ScheduleManager.Instance == null)
+				return;
+
+			var schedules = ScheduleManager.Instance.GetSchedules();
+			if (schedules == null || schedules.Count == 0)
+				return;
+
+			var tracker = KPrefabIDTracker.Get();
+			if (tracker == null)
+				return;
+
+			for (int i = 0; i < bindings.Count; i++)
+			{
+				var b = bindings[i];
+				var kpid = tracker.GetInstance(b.DupeInstanceId);
+				if (kpid == null || !kpid.TryGetComponent<Schedulable>(out var schedulable) || schedulable == null)
+					continue;
+
+				Schedule? target = null;
+				if (!string.IsNullOrEmpty(b.ScheduleName))
+				{
+					for (int s = 0; s < schedules.Count; s++)
+					{
+						if (string.Equals(schedules[s].name, b.ScheduleName, StringComparison.Ordinal))
+						{
+							target = schedules[s];
+							break;
+						}
+					}
+				}
+				if (target == null && b.ScheduleIndex >= 0 && b.ScheduleIndex < schedules.Count)
+					target = schedules[b.ScheduleIndex];
+
+				if (target != null && !target.IsAssigned(schedulable))
+					target.Assign(schedulable);
+			}
+		}
+
+		private static void RefreshWorldVisualsAndNavigation(WorldRect rect, WorldContainer world)
+		{
+			int width = Grid.WidthInCells;
+			int minX = Math.Max(0, rect.OffsetX);
+			int maxX = Math.Min(Grid.WidthInCells, rect.MaxXExclusive);
+			int minY = Math.Max(0, rect.OffsetY);
+			int maxY = Math.Min(Grid.HeightInCells, rect.MaxYExclusive);
+
+			var groundRenderer = global::World.Instance?.groundRenderer;
+			var blockTileRenderer = global::World.Instance?.blockTileRenderer;
+			var pathfinding = Pathfinding.Instance;
+
+			for (int y = minY; y < maxY; y++)
+			{
+				int row = y * width;
+				for (int x = minX; x < maxX; x++)
+				{
+					int cell = row + x;
+					groundRenderer?.MarkDirty(cell);
+					if (blockTileRenderer != null && Grid.Objects[cell, (int)ObjectLayer.FoundationTile] != null)
+						blockTileRenderer.Rebuild(ObjectLayer.FoundationTile, cell);
+					pathfinding?.AddDirtyNavGridCell(cell);
+				}
+			}
+
+			try { pathfinding?.UpdateNavGrids(update_all: false); }
+			catch (Exception ex) { DebugConsole.LogWarning($"[LiveWorldSwap] UpdateNavGrids warning: {ex.Message}"); }
+
+			try { Game.Instance?.roomProber?.Refresh(); }
+			catch (Exception ex) { DebugConsole.LogWarning($"[LiveWorldSwap] RoomProber.Refresh warning: {ex.Message}"); }
+
+			try
+			{
+				if (world.worldInventory != null)
+					world.worldInventory.StartCoroutine("InitialRefresh");
+			}
+			catch { }
+		}
+
+		private static FallingWater? GetFallingWaterInstance()
+		{
+			try
+			{
+				if (FallingWaterInstanceField != null)
+					return FallingWaterInstanceField.GetValue(null) as FallingWater;
+			}
+			catch { }
+			return Game.Instance != null ? Game.Instance.GetComponent<FallingWater>() : null;
+		}
+
+		private static AccessTools.FieldRef<T, F>? TryFieldRef<T, F>(string fieldName)
+		{
+			try { return AccessTools.FieldRefAccess<T, F>(fieldName); }
+			catch { return null; }
+		}
+	}
+}

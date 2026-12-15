@@ -606,6 +606,15 @@ namespace Shared.SharedUniverse
                         if (accrued > 0.01 && !double.IsNaN(accrued) && !double.IsInfinity(accrued))
                             flushedWhilePaused.Add((copy.WorldId, accrued));
                     }
+                    else if (!old.IsPaused && !copy.IsPaused)
+                    {
+                        // Hot-join case: the planet was running at snapshot T_snap, paused briefly, and resumed
+                        // BEFORE the joining client reached Ready -> TotalPausedSeconds grew monotonically, so
+                        // the client still needs the exact pause timestamp shift to match host Geyser/Morale timers.
+                        double missedShift = copy.TotalPausedSeconds - old.TotalPausedSeconds;
+                        if (missedShift > 0.05 && !double.IsNaN(missedShift) && !double.IsInfinity(missedShift))
+                            resumed.Add((copy.WorldId, missedShift));
+                    }
                 }
                 else
                 {

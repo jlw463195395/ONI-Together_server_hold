@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text;
 using System.Threading;
@@ -28,6 +29,37 @@ namespace ONI_Together.Networking.Transfer
 		private const byte HandlerErrMissing = 1;
 		private const byte HandlerErrBadToken = 2;
 		private const byte HandlerErrException = 3;
+
+		private static readonly System.Collections.Generic.List<(IPAddress Address, IPAddress Mask)> CachedLocalSubnets = BuildLocalIpv4Subnets();
+
+		private static System.Collections.Generic.List<(IPAddress Address, IPAddress Mask)> BuildLocalIpv4Subnets()
+		{
+			var list = new System.Collections.Generic.List<(IPAddress, IPAddress)>();
+			try
+			{
+				foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
+				{
+					if (nic.OperationalStatus != OperationalStatus.Up)
+						continue;
+					// Exclude virtual tunnel/PPP adapters so ZeroTier/WireGuard/Tailscale WAN overlays are still paced.
+					if (nic.NetworkInterfaceType == NetworkInterfaceType.Tunnel
+						|| nic.NetworkInterfaceType == NetworkInterfaceType.Ppp)
+						continue;
+					var props = nic.GetIPProperties();
+					foreach (var ua in props.UnicastAddresses)
+					{
+						if (ua.Address != null && ua.IPv4Mask != null
+							&& ua.Address.AddressFamily == AddressFamily.InterNetwork
+							&& !IPAddress.IsLoopback(ua.Address))
+						{
+							list.Add((ua.Address, ua.IPv4Mask));
+						}
+					}
+				}
+			}
+			catch { }
+			return list;
+		}
 
 		private const long PendingTransferTtlTicks = 120L * TimeSpan.TicksPerSecond;
 
@@ -314,14 +346,22 @@ namespace ONI_Together.Networking.Transfer
 					stream.Write(fileSizeBytes, 0, 4);
 
 					// P2-2: Pace chunk writes on dedicated servers so 3-5 MB hot-join save downloads
-					// never saturate a home uplink or spike online players' RTT (0 = unlimited for LAN).
-					// Share the server-wide cap across concurrent active downloads so coalesced joins stay within cap.
-					// Automatically exempt local LAN/loopback peers so gigabit LAN joins finish in <0.2s.
+					// never saturate a home uplink or spike online players' RTT (0 = unlimited for direct LAN).
+					// Only exempt loopback or same local NIC IPv4 subnet (not remote RFC1918 VPN tunnels), and
+					// coordinate TCP cap with live UDP gameplay bandwidth so online teammates stay lag-free.
 					IPAddress remoteAddr = (client.Client?.RemoteEndPoint as IPEndPoint)?.Address;
-					bool isLanPeer = TcpTransferPacer.IsPrivateOrLoopbackAddress(remoteAddr);
-					int serverCapBytesPerSec = (MultiplayerSession.IsDedicatedServer && !isLanPeer)
+					bool isLanPeer = TcpTransferPacer.IsSameLanSubnetOrLoopback(remoteAddr, CachedLocalSubnets);
+					int baseServerCap = (MultiplayerSession.IsDedicatedServer && !isLanPeer)
 						? DedicatedServerConfig.Current.TcpTransferMaxBytesPerSecond
 						: 0;
+					int totalUploadCap = DedicatedServerConfig.Current.BandwidthCapBytesPerSecTotal;
+					int otherActivePlayers = Math.Max(0, MultiplayerSession.RemotePlayerCount - 1);
+					int currentUdpOutBps = (int)Math.Max(0f, NetworkConfig.TransportServer?.OutgoingBandwidth ?? 0f);
+					int serverCapBytesPerSec = TcpTransferPacer.ComputeCoordinatedTcpCap(
+						baseServerCap,
+						totalUploadCap,
+						currentUdpOutBps,
+						otherActivePlayers);
 					totalBytes = payload.Length;
 					offset = 0;
 					int activeAtStart = Interlocked.Increment(ref _activeDownloads);

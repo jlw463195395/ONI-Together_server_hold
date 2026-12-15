@@ -328,8 +328,6 @@ namespace ONI_Together.Networking
 				return;
 			}
 
-			ReadyManager.SendReadyStatusPacket(ClientReadyState.Unready);
-
 			if (Utils.IsInMenu())
 			{
 				DebugConsole.Log("[GameClient] Client is in menu - requesting save file or sending ready status");

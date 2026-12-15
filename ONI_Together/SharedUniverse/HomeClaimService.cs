@@ -279,7 +279,10 @@ namespace ONI_Together.SharedUniverse
 				return false;
 			if (!MultiplayerSession.IsHostInSession)
 				return true;
-			return ReadyManager.IsEveryoneReady();
+			if (ReadyManager.IsEveryoneReady())
+				return true;
+			// Do not stall active teammates' planet claims while someone else is zero-pause hot-joining.
+			return ONI_Together.ServerMode.JoinReplayManager.ShouldSuppressHostWaitingOverlay();
 		}
 
 		private static void ProcessQueue()
