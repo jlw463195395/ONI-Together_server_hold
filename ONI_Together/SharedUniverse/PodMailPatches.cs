@@ -62,6 +62,8 @@ namespace ONI_Together.SharedUniverse
 				filterable.tintOnNoFiltersSet = false;
 				filterable.showUserMenu = false;
 				filterable.copySettingsEnabled = false;
+				// The filter is shown on the mail card (PodMailCard), under the destination and send controls: keep it short.
+				filterable.uiHeight = TreeFilterable.UISideScreenHeight.Short;
 				go.AddOrGet<Prioritizable>();
 				go.AddOrGet<PodMailbox>();
 			}
@@ -124,12 +126,14 @@ namespace ONI_Together.SharedUniverse
 				: value.ToString("0.#");
 		}
 
+		// The pod's filter and capacity screens live on the mail card (PodMailCard embeds its own instances), never in the
+		// Printing Pod's side screen column, where they pushed the mail controls and the search box out of view.
 		[HarmonyPatch(typeof(TreeFilterableSideScreen), nameof(TreeFilterableSideScreen.IsValidForTarget))]
 		internal static class TreeFilterableSideScreen_IsValidForTarget_PodMailPatch
 		{
 			public static void Postfix(GameObject target, ref bool __result)
 			{
-				if (__result && target != null && target.TryGetComponent<PodMailbox>(out var box) && !box.IsUiExpanded)
+				if (__result && target != null && target.TryGetComponent<PodMailbox>(out _))
 					__result = false;
 			}
 		}
@@ -139,7 +143,7 @@ namespace ONI_Together.SharedUniverse
 		{
 			public static void Postfix(GameObject target, ref bool __result)
 			{
-				if (__result && target != null && target.TryGetComponent<PodMailbox>(out var box) && !box.IsUiExpanded)
+				if (__result && target != null && target.TryGetComponent<PodMailbox>(out _))
 					__result = false;
 			}
 		}

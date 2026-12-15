@@ -9,10 +9,11 @@ using POD_MAIL = ONI_Together.STRINGS.UI.POD_MAIL;
 namespace ONI_Together.SharedUniverse
 {
 	/// <summary>
-	/// The pod's mail side screen (PLib): outbox fill, destination (cycles through the other claimed homes), auto-send,
-	/// send now, and the shipments to and from this pod. Shown only for an active mailbox. The outbox's filter, capacity and
-	/// priority use vanilla's storage-locker screens. Built on first use, refreshed twice a second while visible; every UI
-	/// path catches its exceptions and warns once (the game shows an error as a crash screen).
+	/// The pod mail row in the Printing Pod's side screen (PLib): the outbox fill and destination on one line, a button that
+	/// opens or closes the mail card (<see cref="PodMailCard"/>, the separate card on the left), and a one-line summary
+	/// of the mail in transit. Everything else lives on the card, so the pod's own screen stays short. Shown only for an
+	/// active mailbox; the card reopens by itself when a pod whose card was left open is selected again. Every UI path
+	/// catches its exceptions and warns once (the game shows an error as a crash screen).
 	/// </summary>
 	internal sealed class PodMailSideScreen : SideScreenContent
 	{
@@ -22,12 +23,7 @@ namespace ONI_Together.SharedUniverse
 		private PodMailbox _target;
 		private bool _built;
 		private GameObject _status;
-		private GameObject _toggleExpand;
-		private GameObject _expandedBody;
-		private GameObject _hint;
-		private GameObject _destination;
-		private GameObject _autoSend;
-		private GameObject _sendNow;
+		private GameObject _toggleCard;
 		private GameObject _shipments;
 
 		public override bool IsValidForTarget(GameObject target)
@@ -46,7 +42,8 @@ namespace ONI_Together.SharedUniverse
 
 		public override string GetTitle() => POD_MAIL.TITLE;
 
-		public override int GetSideScreenSortOrder() => 0;
+		/// <summary>Below the pod's own screen: the first screen of a tab names the tab.</summary>
+		public override int GetSideScreenSortOrder() => -5;
 
 		public override void SetTarget(GameObject target)
 		{
@@ -56,6 +53,8 @@ namespace ONI_Together.SharedUniverse
 				_target = target != null ? target.GetComponent<PodMailbox>() : null;
 				_live = this;
 				Build();
+				if (_target != null && _target.IsUiExpanded)
+					PodMailCard.Open(_target);
 				Refresh();
 			}
 			catch (System.Exception ex)
@@ -66,13 +65,28 @@ namespace ONI_Together.SharedUniverse
 
 		public override void ClearTarget()
 		{
+			PodMailCard.Close();
 			_target = null;
 			if (_live == this)
 				_live = null;
 			base.ClearTarget();
 		}
 
-		/// <summary>Redraws the open screen (PodMailState calls it twice a second, and when a host snapshot arrives).</summary>
+		/// <summary>DetailsScreen hides this screen when another object is selected or the panel closes.</summary>
+		public override void OnCmpDisable()
+		{
+			try
+			{
+				PodMailCard.Close();
+			}
+			catch (System.Exception ex)
+			{
+				Warn("disable", ex);
+			}
+			base.OnCmpDisable();
+		}
+
+		/// <summary>Redraws the open row and card (PodMailState calls it twice a second, and when a host snapshot arrives).</summary>
 		public static void RefreshOpen()
 		{
 			if (ONI_Together.Misc.Utils.IsAnyTextInputFocused())
@@ -80,6 +94,7 @@ namespace ONI_Together.SharedUniverse
 			var live = _live;
 			if (live != null && live._target != null && live.gameObject.activeInHierarchy)
 				live.Refresh();
+			PodMailCard.RefreshOpen();
 		}
 
 		private void Build()
@@ -95,93 +110,30 @@ namespace ONI_Together.SharedUniverse
 				Margin = new RectOffset(8, 8, 6, 6),
 				FlexSize = Vector2.right,
 			};
-
-			// Compact header row (always visible): status summary + expand/collapse toggle.
-			var headerRow = new PPanel("HeaderRow")
+			var row = new PPanel("Row")
 			{
 				Direction = PanelDirection.Horizontal,
 				Alignment = TextAnchor.MiddleLeft,
 				Spacing = 6,
 				FlexSize = Vector2.right,
 			};
-			headerRow.AddChild(new PLabel("Status")
+			row.AddChild(new PLabel("Status")
 			{
 				Text = " ",
 				TextStyle = PUITuning.Fonts.TextDarkStyle,
 				TextAlignment = TextAnchor.MiddleLeft,
 				FlexSize = Vector2.right,
 			}.AddOnRealize(go => _status = go));
-			var toggleBtn = new PButton("ToggleExpand")
+			var toggle = new PButton("ToggleCard")
 			{
-				Text = POD_MAIL.EXPAND,
-				ToolTip = POD_MAIL.EXPAND_TOOLTIP,
-				Margin = new RectOffset(8, 8, 3, 3),
-				OnClick = _ => OnToggleExpand(),
+				Text = POD_MAIL.OPEN_CARD,
+				ToolTip = POD_MAIL.OPEN_CARD_TOOLTIP,
+				Margin = new RectOffset(10, 10, 5, 5),
+				OnClick = _ => OnToggleCard(),
 			};
-			toggleBtn.SetKleiBlueStyle();
-			headerRow.AddChild(toggleBtn.AddOnRealize(go => _toggleExpand = go));
-			panel.AddChild(headerRow);
-
-			// Expanded controls body (hidden while collapsed so Printing Pod stays short).
-			var body = new PPanel("ExpandedBody")
-			{
-				Direction = PanelDirection.Vertical,
-				Alignment = TextAnchor.UpperLeft,
-				Spacing = 4,
-				FlexSize = Vector2.right,
-			};
-			var destination = new PButton("Destination")
-			{
-				Text = " ",
-				ToolTip = POD_MAIL.DESTINATION_TOOLTIP,
-				Margin = new RectOffset(8, 8, 4, 4),
-				FlexSize = Vector2.right,
-				OnClick = _ => OnDestination(),
-			};
-			destination.SetKleiBlueStyle();
-			body.AddChild(destination.AddOnRealize(go => _destination = go));
-
-			// 2-column horizontal row for Auto-Send + Send Now to save vertical height.
-			var actionRow = new PPanel("ActionRow")
-			{
-				Direction = PanelDirection.Horizontal,
-				Alignment = TextAnchor.MiddleCenter,
-				Spacing = 6,
-				FlexSize = Vector2.right,
-			};
-			var auto = new PButton("AutoSend")
-			{
-				Text = " ",
-				ToolTip = POD_MAIL.AUTO_TOOLTIP,
-				Margin = new RectOffset(6, 6, 4, 4),
-				FlexSize = Vector2.right,
-				OnClick = _ => OnAutoSend(),
-			};
-			auto.SetKleiBlueStyle();
-			actionRow.AddChild(auto.AddOnRealize(go => _autoSend = go));
-
-			var send = new PButton("SendNow")
-			{
-				Text = POD_MAIL.SEND_NOW,
-				ToolTip = POD_MAIL.SEND_NOW_TOOLTIP,
-				Margin = new RectOffset(6, 6, 4, 4),
-				FlexSize = Vector2.right,
-				OnClick = _ => OnSendNow(),
-			};
-			send.SetKleiPinkStyle();
-			actionRow.AddChild(send.AddOnRealize(go => _sendNow = go));
-			body.AddChild(actionRow);
-
-			body.AddChild(new PLabel("Hint")
-			{
-				Text = " ",
-				TextStyle = PUITuning.Fonts.TextDarkStyle,
-				TextAlignment = TextAnchor.UpperLeft,
-				FlexSize = Vector2.right,
-			}.AddOnRealize(go => _hint = go));
-
-			panel.AddChild(body.AddOnRealize(go => _expandedBody = go));
-
+			toggle.SetKleiPinkStyle();
+			row.AddChild(toggle.AddOnRealize(go => _toggleCard = go));
+			panel.AddChild(row);
 			panel.AddChild(new PLabel("Shipments")
 			{
 				Text = " ",
@@ -192,67 +144,28 @@ namespace ONI_Together.SharedUniverse
 			panel.AddTo(gameObject, 0);
 		}
 
-		private void OnToggleExpand()
+		private void OnToggleCard()
 		{
 			try
 			{
-				if (_target == null)
+				var box = _target;
+				if (box == null)
 					return;
-				_target.IsUiExpanded = !_target.IsUiExpanded;
+				if (PodMailCard.IsOpenFor(box))
+				{
+					box.IsUiExpanded = false;
+					PodMailCard.Close();
+				}
+				else
+				{
+					box.IsUiExpanded = true;
+					PodMailCard.Open(box);
+				}
 				Refresh();
-				if (DetailsScreen.Instance != null)
-					DetailsScreen.Instance.Refresh(_target.gameObject);
 			}
 			catch (System.Exception ex)
 			{
 				Warn("toggle", ex);
-			}
-		}
-
-		private void OnDestination()
-		{
-			try
-			{
-				var state = PodMailState.Instance;
-				if (_target == null || state == null)
-					return;
-				int next = PodMailRules.NextDestination(_target.Destination, state.DestinationsFor(_target.WorldId));
-				PodMailActions.SetDestination(_target, next);
-				Refresh();
-			}
-			catch (System.Exception ex)
-			{
-				Warn("destination", ex);
-			}
-		}
-
-		private void OnAutoSend()
-		{
-			try
-			{
-				if (_target == null)
-					return;
-				PodMailActions.SetAutoSend(_target, !_target.AutoSend);
-				Refresh();
-			}
-			catch (System.Exception ex)
-			{
-				Warn("auto-send", ex);
-			}
-		}
-
-		private void OnSendNow()
-		{
-			try
-			{
-				if (_target == null)
-					return;
-				PodMailActions.SendNow(_target);
-				Refresh();
-			}
-			catch (System.Exception ex)
-			{
-				Warn("send", ex);
 			}
 		}
 
@@ -266,35 +179,14 @@ namespace ONI_Together.SharedUniverse
 					return;
 
 				box.RefreshUnitMode();
-				var refusal = state.CheckSend(box);
-				bool expanded = box.IsUiExpanded;
+				string fill = string.Format(POD_MAIL.STATUS, box.FormatAmount(box.AmountStored), box.FormatAmount(box.UserMaxCapacity));
+				string where = box.Destination >= 0
+					? string.Format(POD_MAIL.DESTINATION, state.DescribeHome(box.Destination))
+					: POD_MAIL.DESTINATION_NONE.ToString();
+				SetText(_status, fill + "\n" + where);
+				SetText(_toggleCard, PodMailCard.IsOpenFor(box) ? POD_MAIL.CLOSE_CARD : POD_MAIL.OPEN_CARD);
 
-				SetText(_status, string.Format(POD_MAIL.STATUS, box.FormatAmount(box.AmountStored), box.FormatAmount(box.UserMaxCapacity)));
-				SetText(_toggleExpand, expanded ? POD_MAIL.COLLAPSE : POD_MAIL.EXPAND);
-
-				if (_expandedBody != null && _expandedBody.activeSelf != expanded)
-					_expandedBody.SetActive(expanded);
-
-				if (expanded)
-				{
-					SetText(_destination, box.Destination >= 0
-						? string.Format(POD_MAIL.DESTINATION, state.DescribeHome(box.Destination))
-						: POD_MAIL.DESTINATION_NONE.ToString());
-					SetText(_autoSend, box.AutoSend ? POD_MAIL.AUTO_ON : POD_MAIL.AUTO_OFF);
-					if (_sendNow != null)
-						PButton.SetButtonEnabled(_sendNow, refusal == PodMailRefusal.None);
-
-					if (_hint != null)
-					{
-						bool showHint = refusal != PodMailRefusal.None;
-						if (_hint.activeSelf != showHint)
-							_hint.SetActive(showHint);
-						if (showHint)
-							SetText(_hint, RefusalText(refusal));
-					}
-				}
-
-				string shipText = ShipmentText(state, box.WorldId, expanded);
+				string shipText = ShipmentText(state, box.WorldId, false, 0);
 				if (_shipments != null)
 				{
 					bool showShips = !string.IsNullOrEmpty(shipText);
@@ -310,7 +202,8 @@ namespace ONI_Together.SharedUniverse
 			}
 		}
 
-		private static string ShipmentText(PodMailState state, int world, bool expanded)
+		/// <summary>Mail to and from <paramref name="world"/>: one summary line, or up to <paramref name="maxVisible"/> lines.</summary>
+		internal static string ShipmentText(PodMailState state, int world, bool detailed, int maxVisible)
 		{
 			var matching = state.ShipmentViews()
 				.Where(s => s.From == world || s.To == world)
@@ -319,14 +212,13 @@ namespace ONI_Together.SharedUniverse
 			if (matching.Count == 0)
 				return string.Empty;
 
-			if (!expanded)
+			if (!detailed || maxVisible <= 0)
 			{
 				var next = matching[0];
 				string when = GameUtil.GetFormattedCycles(PodMailRules.Remaining(next.ArriveAt, state.Now));
 				return string.Format(POD_MAIL.SHIPMENTS_SUMMARY, matching.Count, when);
 			}
 
-			const int maxVisible = 3;
 			var lines = new List<string>(System.Math.Min(matching.Count, maxVisible) + 1);
 			for (int i = 0; i < matching.Count && i < maxVisible; i++)
 			{

@@ -1153,6 +1153,66 @@ msgctxt "ONI_Together.STRINGS.UI.POD_MAIL.SHIPMENTS_MORE"
 msgid "...and {0} more in transit"
 msgstr "…以及其余 {0} 笔在途"
 
+#. ONI_Together.STRINGS.UI.POD_MAIL.OPEN_CARD
+msgctxt "ONI_Together.STRINGS.UI.POD_MAIL.OPEN_CARD"
+msgid "Open mail card"
+msgstr "打开寄件卡片"
+
+#. ONI_Together.STRINGS.UI.POD_MAIL.CLOSE_CARD
+msgctxt "ONI_Together.STRINGS.UI.POD_MAIL.CLOSE_CARD"
+msgid "Close mail card"
+msgstr "收起寄件卡片"
+
+#. ONI_Together.STRINGS.UI.POD_MAIL.OPEN_CARD_TOOLTIP
+msgctxt "ONI_Together.STRINGS.UI.POD_MAIL.OPEN_CARD_TOOLTIP"
+msgid "Open the mail card beside this panel: where to send, sending, the mail in transit, the outbox capacity and the items to send (with search)."
+msgstr "在本面板旁打开寄件卡片：选择寄往哪颗母星、发送、查看在途邮件、调整发件箱容量，以及可搜索的寄送物品筛选。"
+
+#. ONI_Together.STRINGS.UI.POD_MAIL.CARD_TITLE
+msgctxt "ONI_Together.STRINGS.UI.POD_MAIL.CARD_TITLE"
+msgid "Pod Mail: {0}"
+msgstr "打印舱寄件：{0}"
+
+#. ONI_Together.STRINGS.UI.POD_MAIL.SECTION_DESTINATION
+msgctxt "ONI_Together.STRINGS.UI.POD_MAIL.SECTION_DESTINATION"
+msgid "Send to"
+msgstr "寄往"
+
+#. ONI_Together.STRINGS.UI.POD_MAIL.SECTION_SEND
+msgctxt "ONI_Together.STRINGS.UI.POD_MAIL.SECTION_SEND"
+msgid "Sending"
+msgstr "发送"
+
+#. ONI_Together.STRINGS.UI.POD_MAIL.SECTION_TRANSIT
+msgctxt "ONI_Together.STRINGS.UI.POD_MAIL.SECTION_TRANSIT"
+msgid "In transit"
+msgstr "在途邮件"
+
+#. ONI_Together.STRINGS.UI.POD_MAIL.SECTION_CAPACITY
+msgctxt "ONI_Together.STRINGS.UI.POD_MAIL.SECTION_CAPACITY"
+msgid "Outbox capacity"
+msgstr "发件箱容量"
+
+#. ONI_Together.STRINGS.UI.POD_MAIL.SECTION_FILTER
+msgctxt "ONI_Together.STRINGS.UI.POD_MAIL.SECTION_FILTER"
+msgid "Items to send"
+msgstr "寄送物品"
+
+#. ONI_Together.STRINGS.UI.POD_MAIL.NO_DESTINATIONS
+msgctxt "ONI_Together.STRINGS.UI.POD_MAIL.NO_DESTINATIONS"
+msgid "No home can receive mail yet: another player has to claim one first."
+msgstr "暂无可寄送的母星：需要其他玩家先认领一颗母星。"
+
+#. ONI_Together.STRINGS.UI.POD_MAIL.DESTINATION_CURRENT
+msgctxt "ONI_Together.STRINGS.UI.POD_MAIL.DESTINATION_CURRENT"
+msgid "{0} (chosen)"
+msgstr "{0}（已选）"
+
+#. ONI_Together.STRINGS.UI.POD_MAIL.DESTINATION_PICK_TOOLTIP
+msgctxt "ONI_Together.STRINGS.UI.POD_MAIL.DESTINATION_PICK_TOOLTIP"
+msgid "Send this pod's mail to this home. Only other players' claimed homes can receive mail."
+msgstr "把这个打印舱的邮件寄往这颗母星。只有其他玩家已认领的母星能收件。"
+
 #. ONI_Together.STRINGS.UI.MAINMENU.MULTIPLAYER.LABEL
 msgctxt "ONI_Together.STRINGS.UI.MAINMENU.MULTIPLAYER.LABEL"
 msgid "MULTIPLAYER"

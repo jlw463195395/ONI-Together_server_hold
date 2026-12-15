@@ -1198,6 +1198,18 @@ namespace ONI_Together
 				public static LocString EXPAND_TOOLTIP = "Show or hide the cross-asteroid mail item filter, capacity slider, and send controls.";
 				public static LocString SHIPMENTS_SUMMARY = "In transit: {0} (next in {1})";
 				public static LocString SHIPMENTS_MORE = "...and {0} more in transit";
+				public static LocString OPEN_CARD = "Open mail card";
+				public static LocString CLOSE_CARD = "Close mail card";
+				public static LocString OPEN_CARD_TOOLTIP = "Open the mail card beside this panel: where to send, sending, the mail in transit, the outbox capacity and the items to send (with search).";
+				public static LocString CARD_TITLE = "Pod Mail: {0}";
+				public static LocString SECTION_DESTINATION = "Send to";
+				public static LocString SECTION_SEND = "Sending";
+				public static LocString SECTION_TRANSIT = "In transit";
+				public static LocString SECTION_CAPACITY = "Outbox capacity";
+				public static LocString SECTION_FILTER = "Items to send";
+				public static LocString NO_DESTINATIONS = "No home can receive mail yet: another player has to claim one first.";
+				public static LocString DESTINATION_CURRENT = "{0} (chosen)";
+				public static LocString DESTINATION_PICK_TOOLTIP = "Send this pod's mail to this home. Only other players' claimed homes can receive mail.";
 			}
 
 			public class SERVER_MODE
