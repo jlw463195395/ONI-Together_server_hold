@@ -107,7 +107,7 @@ namespace ONI_Together.DebugTools
 				}
 				if (go.GetComponent<ElementChunk>() != null && primary != null) record.State = primary.ElementID.ToString();
 			}
-			else if (go.TryGetComponent<KPrefabID>(out var kpid) && kpid.HasTag(GameTags.Plant)) record.Kind = "plant";
+			else if (ONI_Together.Networking.OxySync.Components.PlantLifecycleSyncer.IsPlantObject(go)) record.Kind = "plant";
 			else record.Kind = "other";
 
 			if (record.Kind == "building" || record.Kind == "construction")

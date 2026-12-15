@@ -45,9 +45,7 @@ namespace ONI_Together.Patches.World.Plants
 				var occupant = plot.Occupant;
 				if (occupant == null || occupant.GetComponent<EntityPreview>() != null)
 					return;
-				if (!occupant.TryGetComponent<KPrefabID>(out var kpid) || kpid == null)
-					return;
-				if (occupant.GetComponent<Growing>() == null && !kpid.HasTag(GameTags.Plant))
+				if (!PlantLifecycleSyncer.IsPlantObject(occupant))
 					return;
 
 				// PositionOccupyingObject() has now placed the plant at its final cell; refresh its deterministic NetId
@@ -296,7 +294,7 @@ namespace ONI_Together.Patches.World.Plants
 					return;
 				if (__instance.GetComponent<EntityPreview>() != null)
 					return;
-				if (__instance.GetComponent<Growing>() == null && !__instance.HasTag(GameTags.Plant))
+				if (!PlantLifecycleSyncer.IsPlantObject(__instance.gameObject))
 					return;
 
 				PlantLifecycleSyncer.Instance?.BroadcastRemove(__instance.gameObject);

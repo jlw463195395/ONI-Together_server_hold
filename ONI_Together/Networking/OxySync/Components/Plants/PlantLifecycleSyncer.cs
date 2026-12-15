@@ -349,6 +349,19 @@ namespace ONI_Together.Networking.OxySync.Components
             }
         }
 
+        /// <summary>
+        /// True for any live plant prefab, including ColdBreather (Wheezewort), which is the only ONI plant that
+        /// skips EntityTemplates.ExtendEntityToBasicPlant and therefore has ReceptacleMonitor without Growing or GameTags.Plant.
+        /// </summary>
+        internal static bool IsPlantObject(GameObject go)
+        {
+            if (go == null)
+                return false;
+            if (go.GetComponent<Growing>() != null || go.GetComponent<ReceptacleMonitor>() != null)
+                return true;
+            return go.TryGetComponent<KPrefabID>(out var kpid) && kpid != null && kpid.HasTag(GameTags.Plant);
+        }
+
         public static bool TryBuildPlantData(Growing growing, out PlantData data, SingleEntityReceptacle receptacleOverride = null)
         {
             return TryBuildPlantData(growing != null ? growing.gameObject : null, out data, receptacleOverride);
@@ -547,9 +560,7 @@ namespace ONI_Together.Networking.OxySync.Components
                 foreach (var layer in plantLayers)
                 {
                     var obj = Grid.Objects[data.Cell, (int)layer];
-                    if (obj != null && MatchesPlant(obj, data) &&
-                        (obj.GetComponent<Growing>() != null ||
-                         (obj.TryGetComponent<KPrefabID>(out var kpid) && kpid != null && kpid.HasTag(GameTags.Plant))))
+                    if (obj != null && MatchesPlant(obj, data) && IsPlantObject(obj))
                     {
                         plantGo = obj;
                         return true;
