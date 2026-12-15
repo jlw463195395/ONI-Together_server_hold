@@ -207,7 +207,7 @@ namespace ONI_Together.SharedUniverse
 					AccessTools.Method(typeof(TimeOfDay), "UpdateVisuals"),
 					AccessTools.Method(typeof(MusicManager), "Update"),
 					AccessTools.Method(typeof(MusicManager), nameof(MusicManager.SetDynamicMusicTimeOfDay)),
-					AccessTools.Method(typeof(MusicManager), nameof(MusicManager.SetDynamicMusicPlayHook)),
+					AccessTools.Method(typeof(MusicManager), nameof(MusicManager.ShouldPlayDynamicMusicLoadedGame)),
 					AccessTools.Method(typeof(global::DateTime), "Update"),
 					AccessTools.Method(typeof(global::DateTime), "Days"),
 				};
@@ -313,6 +313,21 @@ namespace ONI_Together.SharedUniverse
 		internal static class Schedulable_IsAllowed_Patch
 		{
 			private static void Prefix(Schedulable __instance, out bool __state) => __state = WorldClockService.PushFor(__instance);
+			private static void Finalizer(bool __state) { if (__state) WorldClockService.Pop(); }
+		}
+
+		// Called directly by the mingle / balloon cell sensors and the bionic oxygen tank monitor.
+		[HarmonyPatch(typeof(ScheduleManager), nameof(ScheduleManager.IsAllowed))]
+		internal static class ScheduleManager_IsAllowed_Patch
+		{
+			private static void Prefix(Schedulable schedulable, out bool __state) => __state = schedulable != null && WorldClockService.PushFor(schedulable);
+			private static void Finalizer(bool __state) { if (__state) WorldClockService.Pop(); }
+		}
+
+		[HarmonyPatch(typeof(RecreationTimeMonitor.Instance), nameof(RecreationTimeMonitor.Instance.OnScheduleBlocksTick))]
+		internal static class RecreationTimeMonitor_OnScheduleBlocksTick_Patch
+		{
+			private static void Prefix(RecreationTimeMonitor.Instance __instance, out bool __state) => __state = WorldClockService.PushFor(__instance);
 			private static void Finalizer(bool __state) { if (__state) WorldClockService.Pop(); }
 		}
 

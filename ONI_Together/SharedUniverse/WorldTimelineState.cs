@@ -407,9 +407,13 @@ namespace ONI_Together.SharedUniverse
 			foreach (var e in Model.LiveEntries)
 			{
 				double hostNow = e.ActiveSeconds + (e.IsPaused ? 0.0 : sinceSample);
-				e.ActiveSeconds = localBefore.TryGetValue(e.WorldId, out var local)
+				double blended = localBefore.TryGetValue(e.WorldId, out var local)
 					? WorldClockMath.BlendClient(local.Seconds, hostNow, local.Paused != e.IsPaused)
 					: hostNow;
+				// A snap (migration, rollback, resume, long lag) is a new baseline, not a day of events in one frame.
+				if (!localBefore.ContainsKey(e.WorldId) || System.Math.Abs(blended - local.Seconds) > 1.5)
+					WorldClockService.ResetBaselines(e.WorldId);
+				e.ActiveSeconds = blended;
 			}
 		}
 	}

@@ -499,6 +499,13 @@ namespace ONI_Together.SharedUniverse
 			_lastEventSeconds.Clear();
 		}
 
+		/// <summary>One planet's clock was snapped (client correction): its next sample is a new baseline.</summary>
+		public static void ResetBaselines(int clockWorld)
+		{
+			_lastHour.Remove(clockWorld);
+			_lastEventSeconds.Remove(clockWorld);
+		}
+
 		internal static void WarnOnce(string what, Exception ex)
 		{
 			if (_warned)
