@@ -34,6 +34,7 @@
     <Compile Include="../../Shared/ServerMode/DiagnosticLogRateLimiter.cs" Link="Production/DiagnosticLogRateLimiter.cs" />
     <Compile Include="../../Shared/ServerMode/DedicatedHealthFormatter.cs" Link="Production/DedicatedHealthFormatter.cs" />
     <Compile Include="../../Shared/ServerMode/WorkshopModSyncRules.cs" Link="Production/WorkshopModSyncRules.cs" />
+    <Compile Include="../../Shared/ServerMode/CheckpointCommandRules.cs" Link="Production/CheckpointCommandRules.cs" />
     <Compile Include="../../Shared/Diagnostics/EntityRecord.cs" Link="Production/EntityRecord.cs" />
     <Compile Include="../../Shared/Diagnostics/EntityDiff.cs" Link="Production/EntityDiff.cs" />
     <Compile Include="../../Shared/Diagnostics/EntityOrigin.cs" Link="Production/EntityOrigin.cs" />

@@ -1236,6 +1236,9 @@ namespace ONI_Together
 				public static LocString QUICK_SL_CLIENT_WAITING = "Host is rolling back to checkpoint {0}. Waiting to auto-reconnect...";
 				public static LocString QUICK_SL_CLIENT_DOWNLOADING = "Host finished rollback. Downloading checkpoint save...";
 				public static LocString QUICK_SL_CLIENT_TIMEOUT = "Timed out waiting for the host to finish rolling back. You can rejoin manually from the Multiplayer menu.";
+				public static LocString QUICK_SL_CLIENT_SAVE_NOW_BUTTON = "Save Checkpoint Now";
+				public static LocString QUICK_SL_CLIENT_SAVE_REQUESTED = "Asked the host to save a checkpoint. The list refreshes once it is saved; the host's reply is shown in chat.";
+				public static LocString QUICK_SL_CLIENT_SAVE_UNAVAILABLE = "Chat is not ready yet, so the checkpoint request could not be sent.";
 				public static LocString QUICK_SL_KIND_AUTO = "Auto";
 				public static LocString QUICK_SL_KIND_MANUAL = "Manual";
 				public static LocString QUICK_SL_KIND_PRERELOAD = "Pre-SL";
