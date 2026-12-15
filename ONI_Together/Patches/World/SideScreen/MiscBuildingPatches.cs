@@ -19,6 +19,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			using var _ = Profiler.Scope();
 
 			if (BuildingConfigPacket.IsApplyingPacket) return;
+			if (ONI_Together.SharedUniverse.LiveWorldSwapGuard.IsTrackedSwapObject(__instance.gameObject)) return;
 			if (!MultiplayerSession.InActiveSession) return;
 
 			var identity = __instance.gameObject.AddOrGet<NetworkIdentity>();
@@ -46,6 +47,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			using var _ = Profiler.Scope();
 
 			if (BuildingConfigPacket.IsApplyingPacket) return;
+			if (ONI_Together.SharedUniverse.LiveWorldSwapGuard.IsTrackedSwapObject(__instance.gameObject)) return;
 			if (!MultiplayerSession.InActiveSession) return;
 
 			var identity = __instance.gameObject.AddOrGet<NetworkIdentity>();
@@ -75,6 +77,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			using var _ = Profiler.Scope();
 
 			if (BuildingConfigPacket.IsApplyingPacket) return;
+			if (ONI_Together.SharedUniverse.LiveWorldSwapGuard.IsTrackedSwapObject(__instance.gameObject)) return;
 			if (!MultiplayerSession.InActiveSession) return;
 
 			var identity = __instance.gameObject.AddOrGet<NetworkIdentity>();
@@ -104,6 +107,7 @@ namespace ONI_Together.Patches.World.SideScreen
 			using var _ = Profiler.Scope();
 
 			if (BuildingConfigPacket.IsApplyingPacket) return;
+			if (ONI_Together.SharedUniverse.LiveWorldSwapGuard.IsTrackedSwapObject(__instance.gameObject)) return;
 			if (!MultiplayerSession.InActiveSession) return;
 
 			var identity = __instance.gameObject.AddOrGet<NetworkIdentity>();

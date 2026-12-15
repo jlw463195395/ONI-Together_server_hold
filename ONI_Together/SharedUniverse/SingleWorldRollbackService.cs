@@ -293,6 +293,112 @@ namespace ONI_Together.SharedUniverse
 					GetExtraDirectoryBytes = CaptureCurrentKSerializationDirectory,
 				};
 
+				string worldName = PodMailState.WorldName(resolvedWorld);
+				string cpLabel = histMeta != null
+					? histMeta.FormatForWorld(resolvedWorld, QuickCheckpointService.KindLabel(histMeta.Kind))
+					: QuickCheckpointService.FormatLabel(histPath);
+				string overlayLabel = $"单星回档「{worldName}」→ {cpLabel}（其他星球保留）";
+
+				// Fast-path check for zero-disruption live in-place Home Planet rollback:
+				// SKIP the expensive ~5.5s full-cluster Splice() & disk write on the hot path! Validate cross-world
+				// invariants + build ONLY Planet W's compact payload directly, and run Splice() lazily ONLY if an
+				// emergency fallback reload is ever required.
+				bool isHomeWorld = WorldTimelineService.IsClaimableHomeWorld(resolvedWorld);
+				bool eligibleForLiveSwap = LiveWorldSwapRules.CanUseLiveSwap(
+					isHomeWorld: isHomeWorld,
+					isModuleInterior: world.IsModuleInterior,
+					hasCrossWorldConflicts: false,
+					liveSwapEnabled: true,
+					hasActiveReloadOrSwap: QuickCheckpointService.IsReloading || GameServerHardSync.IsHardSyncInProgress || LiveWorldSwapService.IsSwapInProgress,
+					out string liveFallbackReason);
+
+				if (eligibleForLiveSwap)
+				{
+					float t0Fast = Time.realtimeSinceStartup;
+					var liveDoc = SingleWorldSaveSplicer.Parse(liveBytes);
+					var histDoc = SingleWorldSaveSplicer.Parse(histBytes);
+					if (liveDoc.SimSave.SimWidth != histDoc.SimSave.SimWidth || liveDoc.SimSave.SimHeight != histDoc.SimSave.SimHeight)
+					{
+						message = $"存档网格尺寸不一致 (Live={liveDoc.SimSave.GridWidth}x{liveDoc.SimSave.GridHeight}, Hist={histDoc.SimSave.GridWidth}x{histDoc.SimSave.GridHeight})";
+						return false;
+					}
+
+					var conflict = SingleWorldSaveSplicer.ValidateCrossWorldSafety(
+						liveDoc,
+						histDoc,
+						options.TargetWorld,
+						options.LiveInteriorParentByWorld,
+						options.HistoricalInteriorParentByWorld,
+						options.ReadMinionStorageTargetIds);
+
+					if (options.ValidatePodMailConflict != null)
+					{
+						var liveSg = FindSaveGameRootRecord(liveDoc.Ksav);
+						var histSg = FindSaveGameRootRecord(histDoc.Ksav);
+						var liveMailBytes = liveSg?.FindComponent(typeof(PodMailState).FullName)?.RawBytes;
+						var histMailBytes = histSg?.FindComponent(typeof(PodMailState).FullName)?.RawBytes;
+						string mailErr = options.ValidatePodMailConflict(liveDoc.DirectoryRawBytes, histDoc.DirectoryRawBytes, liveMailBytes, histMailBytes, resolvedWorld);
+						if (!string.IsNullOrEmpty(mailErr))
+							conflict.Conflicts.Add(mailErr);
+					}
+
+					if (conflict.HasConflict)
+					{
+						string conflictText = string.Join("\n", conflict.Conflicts);
+						message = $"单星回档被安全校验拦截：\n{conflictText}";
+						DebugConsole.LogWarning($"[WorldRollback] Blocked w{resolvedWorld} live rollback to {safeName}: {conflictText}");
+						return false;
+					}
+
+					try
+					{
+						var swapPayload = BuildLiveWorldSwapPayloadFromDocs(
+							liveDoc,
+							histDoc,
+							options,
+							rect,
+							gridWidth,
+							Grid.HeightInCells,
+							liveGlobalTime,
+							timeDeltaT1MinusT0,
+							histGlobalTime,
+							worldName,
+							cpLabel,
+							requesterName);
+
+						float prepMs = (Time.realtimeSinceStartup - t0Fast) * 1000f;
+						DebugConsole.Log($"[WorldRollback] Prepared live swap payload for w{resolvedWorld} ('{worldName}') from {safeName} in {prepMs:F0} ms (timeShift=+{swapPayload.TimeDeltaT1MinusT0:F1}s, skipped full-cluster splice).");
+
+						Func<string> lazyBuildFallbackSplicedSave = () =>
+						{
+							SingleWorldSpliceResult fbRes;
+							IsSplicingSave = true;
+							try { fbRes = SingleWorldSaveSplicer.Splice(liveBytes, histBytes, options); }
+							finally { IsSplicingSave = false; }
+							if (!fbRes.Success || fbRes.OutputSaveBytes == null)
+								return null;
+							string fbPath = Path.Combine(cpDir, $"{SplicedFilePrefix}w{resolvedWorld}_{System.DateTime.Now:yyyyMMdd_HHmmss}.sav");
+							File.WriteAllBytes(fbPath, fbRes.OutputSaveBytes);
+							return fbPath;
+						};
+
+						if (LiveWorldSwapService.TryStartHostLiveSwap(swapPayload, lazyBuildFallbackSplicedSave, overlayLabel, out string swapErr))
+						{
+							message = $"正在无感热回档母星「{worldName}」（其他星球不受影响）...";
+							return true;
+						}
+						DebugConsole.LogWarning($"[WorldRollback] Live swap declined for w{resolvedWorld} ({swapErr}); falling back to full spliced reload.");
+					}
+					catch (Exception swapEx)
+					{
+						DebugConsole.LogWarning($"[WorldRollback] Building live swap payload for w{resolvedWorld} failed ({swapEx.Message}); falling back to full spliced reload.");
+					}
+				}
+				else
+				{
+					DebugConsole.Log($"[WorldRollback] Using full spliced reload for w{resolvedWorld} (liveSwap skipped: {liveFallbackReason}).");
+				}
+
 				float t0 = Time.realtimeSinceStartup;
 				SingleWorldSpliceResult spliceResult;
 				IsSplicingSave = true;
@@ -316,63 +422,9 @@ namespace ONI_Together.SharedUniverse
 				string splicedPath = Path.Combine(cpDir, $"{SplicedFilePrefix}w{resolvedWorld}_{System.DateTime.Now:yyyyMMdd_HHmmss}.sav");
 				File.WriteAllBytes(splicedPath, spliceResult.OutputSaveBytes);
 
-				string worldName = PodMailState.WorldName(resolvedWorld);
-				string cpLabel = histMeta != null
-					? histMeta.FormatForWorld(resolvedWorld, QuickCheckpointService.KindLabel(histMeta.Kind))
-					: QuickCheckpointService.FormatLabel(histPath);
-
 				DebugConsole.Log($"[WorldRollback] Spliced w{resolvedWorld} ('{worldName}') from {safeName} in {spliceMs:F0} ms " +
 					$"(simCells={spliceResult.SplicedSimCells}, replacedEnts={spliceResult.ReplacedEntityCount}, keptOther={spliceResult.KeptOtherWorldEntityCount}, " +
 					$"dedupIds={spliceResult.DeduplicatedInstanceIds}, maxId={spliceResult.OutputMaxInstanceId}, timeShift=+{timeDeltaT1MinusT0:F1}s)");
-
-				string overlayLabel = $"单星回档「{worldName}」→ {cpLabel}（其他星球保留）";
-
-				// Zero-disruption live in-place Home Planet rollback: keep all other planets running without
-				// reloading the server or disconnecting teammates! Any ineligible world or runtime error
-				// falls back atomically to QuickCheckpointService.ReloadSplicedCheckpoint(splicedPath).
-				bool isHomeWorld = WorldTimelineService.IsClaimableHomeWorld(resolvedWorld);
-				bool canLiveSwap = LiveWorldSwapRules.CanUseLiveSwap(
-					isHomeWorld: isHomeWorld,
-					isModuleInterior: world.IsModuleInterior,
-					hasCrossWorldConflicts: spliceResult.ConflictReport.HasConflict,
-					liveSwapEnabled: true,
-					hasActiveReloadOrSwap: QuickCheckpointService.IsReloading || GameServerHardSync.IsHardSyncInProgress || LiveWorldSwapService.IsSwapInProgress,
-					out string liveFallbackReason);
-
-				if (canLiveSwap)
-				{
-					try
-					{
-						var swapPayload = BuildLiveWorldSwapPayload(
-							liveBytes,
-							histBytes,
-							options,
-							rect,
-							gridWidth,
-							Grid.HeightInCells,
-							liveGlobalTime,
-							timeDeltaT1MinusT0,
-							histGlobalTime,
-							worldName,
-							cpLabel,
-							requesterName);
-
-						if (LiveWorldSwapService.TryStartHostLiveSwap(swapPayload, splicedPath, overlayLabel, out string swapErr))
-						{
-							message = $"正在无感热回档母星「{worldName}」（其他星球不受影响）...";
-							return true;
-						}
-						DebugConsole.LogWarning($"[WorldRollback] Live swap declined for w{resolvedWorld} ({swapErr}); falling back to full spliced reload.");
-					}
-					catch (Exception swapEx)
-					{
-						DebugConsole.LogWarning($"[WorldRollback] Building live swap payload for w{resolvedWorld} failed ({swapEx.Message}); falling back to full spliced reload.");
-					}
-				}
-				else
-				{
-					DebugConsole.Log($"[WorldRollback] Using full spliced reload for w{resolvedWorld} (liveSwap skipped: {liveFallbackReason}).");
-				}
 
 				try
 				{
@@ -1016,9 +1068,21 @@ namespace ONI_Together.SharedUniverse
 
 		// ---- Live In-Place Home Planet Swap Payload Builder ------------------------------------------------
 
-		private static LiveWorldSwapPayload BuildLiveWorldSwapPayload(
-			byte[] liveBytes,
-			byte[] histBytes,
+		private static SaveLoadRootRecord FindSaveGameRootRecord(KsavSection ksav)
+		{
+			if (ksav?.Groups == null)
+				return null;
+			for (int i = 0; i < ksav.Groups.Count; i++)
+			{
+				if (string.Equals(ksav.Groups[i].PrefabTag, "SaveGame", StringComparison.Ordinal) && ksav.Groups[i].Records.Count > 0)
+					return ksav.Groups[i].Records[0];
+			}
+			return null;
+		}
+
+		private static LiveWorldSwapPayload BuildLiveWorldSwapPayloadFromDocs(
+			SaveFileDocument liveDoc,
+			SaveFileDocument histDoc,
 			SingleWorldSpliceOptions options,
 			WorldRect rect,
 			int gridWidth,
@@ -1030,9 +1094,6 @@ namespace ONI_Together.SharedUniverse
 			string cpLabel,
 			string requesterName)
 		{
-			var liveDoc = SingleWorldSaveSplicer.Parse(liveBytes);
-			var histDoc = SingleWorldSaveSplicer.Parse(histBytes);
-
 			var mergedTemplates = SingleWorldSaveSplicer.MergeDirectories(
 				liveDoc.DirectoryTemplates,
 				histDoc.DirectoryTemplates,

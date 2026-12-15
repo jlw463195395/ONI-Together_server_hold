@@ -100,7 +100,20 @@ namespace ONI_Together.SharedUniverse
 				return false;
 			if (InSyncWorkScope)
 				return true;
-			return IsDestroyingSwapObject(obj) || IsSpawningSwapObject(obj);
+			if (IsDestroyingSwapObject(obj) || IsSpawningSwapObject(obj))
+				return true;
+			try
+			{
+				GameObject? go = obj as GameObject ?? (obj as Component)?.gameObject;
+				if (go != null)
+				{
+					var pos = go.transform.position;
+					if ((pos.x != 0f || pos.y != 0f) && SwappingRect.ContainsPosition(pos.x, pos.y))
+						return true;
+				}
+			}
+			catch { }
+			return false;
 		}
 
 		public static bool ShouldSuppressCell(int cell)
@@ -169,6 +182,57 @@ namespace ONI_Together.SharedUniverse
 					return true;
 				__instance.items?.Clear();
 				return false;
+			}
+		}
+
+		[HarmonyPatch(
+			typeof(Storage),
+			nameof(Storage.DropAll),
+			new[] { typeof(Vector3), typeof(bool), typeof(bool), typeof(Vector3), typeof(bool), typeof(List<GameObject>) })]
+		internal static class Storage_DropAll_Guard
+		{
+			private static bool Prefix(Storage __instance)
+			{
+				if (!LiveWorldSwapGuard.IsSwapping || __instance == null)
+					return true;
+				if (!LiveWorldSwapGuard.IsDestroyingSwapObject(__instance.gameObject))
+					return true;
+				__instance.items?.Clear();
+				return false;
+			}
+		}
+
+		[HarmonyPatch(typeof(Equipment), nameof(Equipment.UnequipAll))]
+		internal static class Equipment_UnequipAll_Guard
+		{
+			private static bool Prefix(Equipment __instance)
+			{
+				if (!LiveWorldSwapGuard.IsSwapping || __instance == null)
+					return true;
+				return !LiveWorldSwapGuard.IsDestroyingSwapObject(__instance.gameObject);
+			}
+		}
+
+		[HarmonyPatch(typeof(Ownables), nameof(Ownables.UnassignAll))]
+		internal static class Ownables_UnassignAll_Guard
+		{
+			private static bool Prefix(Ownables __instance)
+			{
+				if (!LiveWorldSwapGuard.IsSwapping || __instance == null)
+					return true;
+				return !LiveWorldSwapGuard.IsDestroyingSwapObject(__instance.gameObject);
+			}
+		}
+
+		[HarmonyPatch(typeof(NameDisplayScreen), "OnEquipmentAdded")]
+		internal static class NameDisplayScreen_OnEquipmentAdded_Guard
+		{
+			private static bool Prefix()
+			{
+				// Phase 4 activates MinionAssignablesProxy before KSerialization restores target_instance_id
+				// and before OnSpawn() calls RestoreTargetFromInstanceID(). Phase 5 registers all respawned
+				// Equipment with NameDisplayScreen cleanly once OnSpawn() completes.
+				return !LiveWorldSwapGuard.IsSpawningPhase;
 			}
 		}
 

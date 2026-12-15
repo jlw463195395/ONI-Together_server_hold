@@ -110,7 +110,7 @@ namespace ONI_Together.SharedUniverse
 
 		public static bool TryStartHostLiveSwap(
 			LiveWorldSwapPayload payload,
-			string fallbackSplicedSavePath,
+			Func<string?> buildFallbackSplicedSavePath,
 			string overlayLabel,
 			out string error)
 		{
@@ -132,7 +132,7 @@ namespace ONI_Together.SharedUniverse
 			}
 
 			_isSwapRunning = true;
-			CoroutineRunner.RunOne(ExecuteHostSwapCoroutine(payload, fallbackSplicedSavePath, overlayLabel));
+			CoroutineRunner.RunOne(ExecuteHostSwapCoroutine(payload, buildFallbackSplicedSavePath, overlayLabel));
 			return true;
 		}
 
@@ -210,7 +210,7 @@ namespace ONI_Together.SharedUniverse
 
 		private static IEnumerator ExecuteHostSwapCoroutine(
 			LiveWorldSwapPayload payload,
-			string fallbackSplicedSavePath,
+			Func<string?> buildFallbackSplicedSavePath,
 			string overlayLabel)
 		{
 			var sw = Stopwatch.StartNew();
@@ -255,20 +255,15 @@ namespace ONI_Together.SharedUniverse
 			{
 				DebugConsole.LogError($"[LiveWorldSwap] Host live swap #{payload.SwapId} on w{payload.WorldId} failed ({failure.GetType().Name}: {failure.Message}); falling back atomically to QuickCheckpointService.ReloadSplicedCheckpoint!\n{failure}");
 				JoinReplayManager.InvalidateAll("live-swap-fallback-reload");
-				if (!string.IsNullOrEmpty(fallbackSplicedSavePath) && File.Exists(fallbackSplicedSavePath))
+				string? fallbackPath = null;
+				try { fallbackPath = buildFallbackSplicedSavePath != null ? buildFallbackSplicedSavePath() : null; }
+				catch (Exception fbEx) { DebugConsole.LogError($"[LiveWorldSwap] Building fallback spliced save failed: {fbEx}"); }
+				if (!string.IsNullOrEmpty(fallbackPath) && File.Exists(fallbackPath))
 				{
-					QuickCheckpointService.ReloadSplicedCheckpoint(fallbackSplicedSavePath, overlayLabel, out _);
+					QuickCheckpointService.ReloadSplicedCheckpoint(fallbackPath, overlayLabel, out _);
 				}
 				yield break;
 			}
-
-			// Host live swap succeeded cleanly: remove temporary spliced fallback save file.
-			try
-			{
-				if (!string.IsNullOrEmpty(fallbackSplicedSavePath) && File.Exists(fallbackSplicedSavePath))
-					File.Delete(fallbackSplicedSavePath);
-			}
-			catch { }
 
 			// Invalidate any in-flight hot-join sessions whose snapshot predates this swap (they will
 			// cleanly retry a fresh zero-pause snapshot on Ready without pausing teammates).
@@ -605,9 +600,11 @@ namespace ONI_Together.SharedUniverse
 			var targetObjects = CollectLiveWorldEntities(worldId, rect);
 
 			// 6. Prepare teardown suppression on all collected entities (prevent SimCellOccupier vacuum replace,
-			//    KAnimGraphTileVisualizer cleanup churn, Assignment unassign spam, and Storage.DropAll spills).
-			var proxiesToDestroyLast = new List<GameObject>();
+			//    KAnimGraphTileVisualizer cleanup churn, Assignment unassign spam, Equipment.UnequipAll, and Storage.DropAll spills).
+			//    Destroy order: (1) Equippables & stored Pickupables first, (2) buildings/dupes/world objects, (3) MinionAssignablesProxy last.
+			var equipAndItemsFirst = new List<GameObject>();
 			var primaryToDestroy = new List<GameObject>(targetObjects.Count);
+			var proxiesToDestroyLast = new List<GameObject>();
 			bool prevAssignApplying = ONI_Together.Networking.Packets.World.AssignmentPacket.IsApplying;
 			ONI_Together.Networking.Packets.World.AssignmentPacket.IsApplying = true;
 			try
@@ -626,12 +623,6 @@ namespace ONI_Together.SharedUniverse
 					if (go.TryGetComponent<KAnimGraphTileVisualizer>(out var tileVis) && tileVis != null)
 						tileVis.skipCleanup = true;
 
-					if (go.TryGetComponent<Equippable>(out var eq) && eq != null && eq.assignee != null)
-					{
-						try { eq.Unassign(); }
-						catch { }
-					}
-
 					var storages = go.GetComponents<Storage>();
 					if (storages != null)
 					{
@@ -644,10 +635,7 @@ namespace ONI_Together.SharedUniverse
 							{
 								var item = st.items[k];
 								if (item != null && !item.IsNullOrDestroyed())
-								{
 									LiveWorldSwapGuard.TrackDestroying(item);
-									Util.KDestroyGameObject(item);
-								}
 							}
 							st.items.Clear();
 						}
@@ -655,8 +643,17 @@ namespace ONI_Together.SharedUniverse
 
 					if (go.GetComponent<MinionAssignablesProxy>() != null)
 						proxiesToDestroyLast.Add(go);
+					else if (go.GetComponent<Equippable>() != null || go.GetComponent<Pickupable>() != null)
+						equipAndItemsFirst.Add(go);
 					else
 						primaryToDestroy.Add(go);
+				}
+
+				for (int i = 0; i < equipAndItemsFirst.Count; i++)
+				{
+					var go = equipAndItemsFirst[i];
+					if (go != null && !go.IsNullOrDestroyed())
+						Util.KDestroyGameObject(go);
 				}
 
 				for (int i = 0; i < primaryToDestroy.Count; i++)
@@ -808,6 +805,71 @@ namespace ONI_Together.SharedUniverse
 
 				if (owned && seenIds.Add(go.GetInstanceID()))
 					result.Add(go);
+			}
+
+			// Fourth pass (BFS closure): recursively include EVERY item inside Storage.items, Equipment.Slots,
+			// and child SaveLoadRoot transforms owned by W's collected objects (e.g. worn Atmo Suit internal O2/CO2
+			// canisters positioned at (0,0,0) under MinionAssignablesProxy!). Prevents ANY stored/worn item from
+			// escaping teardown and spilling into world 0 at (0,0,0).
+			var queue = new Queue<GameObject>(result);
+			while (queue.Count > 0)
+			{
+				var cur = queue.Dequeue();
+				if (cur == null || cur.IsNullOrDestroyed())
+					continue;
+
+				var storages = cur.GetComponents<Storage>();
+				if (storages != null)
+				{
+					for (int s = 0; s < storages.Length; s++)
+					{
+						var st = storages[s];
+						if (st == null || st.items == null)
+							continue;
+						for (int k = 0; k < st.items.Count; k++)
+						{
+							var item = st.items[k];
+							if (item != null && !item.IsNullOrDestroyed() && !IsProtectedSingletonOrStarmap(item) && seenIds.Add(item.GetInstanceID()))
+							{
+								result.Add(item);
+								queue.Enqueue(item);
+							}
+						}
+					}
+				}
+
+				if (cur.TryGetComponent<Equipment>(out var equip) && equip != null && equip.Slots != null)
+				{
+					for (int s = 0; s < equip.Slots.Count; s++)
+					{
+						var a = equip.Slots[s]?.assignable;
+						if (a != null && a.gameObject != null && !a.gameObject.IsNullOrDestroyed()
+							&& !IsProtectedSingletonOrStarmap(a.gameObject) && seenIds.Add(a.gameObject.GetInstanceID()))
+						{
+							result.Add(a.gameObject);
+							queue.Enqueue(a.gameObject);
+						}
+					}
+				}
+
+				var tr = cur.transform;
+				if (tr != null)
+				{
+					int childCount = tr.childCount;
+					for (int c = 0; c < childCount; c++)
+					{
+						var childTr = tr.GetChild(c);
+						if (childTr == null || childTr.gameObject == null || childTr.gameObject.IsNullOrDestroyed())
+							continue;
+						var childGo = childTr.gameObject;
+						if ((childGo.GetComponent<SaveLoadRoot>() != null || childGo.GetComponent<Pickupable>() != null || childGo.GetComponent<Equippable>() != null)
+							&& !IsProtectedSingletonOrStarmap(childGo) && seenIds.Add(childGo.GetInstanceID()))
+						{
+							result.Add(childGo);
+							queue.Enqueue(childGo);
+						}
+					}
+				}
 			}
 
 			return result;
@@ -1003,6 +1065,86 @@ namespace ONI_Together.SharedUniverse
 					SimMessages.SetInsulation(cell, 1f);
 					SimMessages.SetStrength(cell, 1, 1f);
 				}
+			}
+
+			// Scrub all 6 UtilityNetworkManagers for rect so ZERO stale endpoints/items survive into Phase 4.
+			ScrubAllUtilityNetworkManagersForRect(rect);
+		}
+
+		private static void ScrubAllUtilityNetworkManagersForRect(WorldRect rect)
+		{
+			var game = Game.Instance;
+			if (game == null)
+				return;
+
+			ScrubUtilityNetworkManagerForRect(game.gasConduitSystem, rect);
+			ScrubUtilityNetworkManagerForRect(game.liquidConduitSystem, rect);
+			ScrubUtilityNetworkManagerForRect(game.solidConduitSystem, rect);
+			ScrubUtilityNetworkManagerForRect(game.electricalConduitSystem, rect);
+			ScrubUtilityNetworkManagerForRect(game.logicCircuitSystem, rect);
+			ScrubUtilityNetworkManagerForRect(game.travelTubeSystem, rect);
+		}
+
+		private static void ScrubUtilityNetworkManagerForRect(IUtilityNetworkMgr? mgr, WorldRect rect)
+		{
+			if (mgr == null)
+				return;
+			try
+			{
+				int width = Grid.WidthInCells;
+				var type = mgr.GetType();
+				const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
+
+				void RemoveDictEntries(string fieldName, bool isEndpoint)
+				{
+					var dict = type.GetField(fieldName, flags)?.GetValue(mgr) as IDictionary;
+					if (dict == null || dict.Count == 0)
+						return;
+					var doomed = new List<KeyValuePair<int, object?>>();
+					foreach (DictionaryEntry de in dict)
+					{
+						if (de.Key is int cell && rect.ContainsCell(cell, width))
+							doomed.Add(new KeyValuePair<int, object?>(cell, de.Value));
+					}
+					for (int i = 0; i < doomed.Count; i++)
+					{
+						int cell = doomed[i].Key;
+						try { mgr.RemoveFromNetworks(cell, doomed[i].Value, isEndpoint); }
+						catch { }
+						if (dict.Contains(cell))
+							dict.Remove(cell);
+					}
+				}
+
+				RemoveDictEntries("endpoints", isEndpoint: true);
+				RemoveDictEntries("items", isEndpoint: false);
+
+				void ClearNodeSet(string fieldName, bool isPhysical)
+				{
+					var nodes = type.GetField(fieldName, flags)?.GetValue(mgr) as HashSet<int>;
+					if (nodes == null || nodes.Count == 0)
+						return;
+					var doomed = new List<int>();
+					foreach (int cell in nodes)
+					{
+						if (rect.ContainsCell(cell, width))
+							doomed.Add(cell);
+					}
+					for (int i = 0; i < doomed.Count; i++)
+					{
+						try { mgr.ClearCell(doomed[i], isPhysical); }
+						catch { }
+					}
+				}
+
+				ClearNodeSet("physicalNodes", isPhysical: true);
+				ClearNodeSet("visualNodes", isPhysical: false);
+
+				mgr.ForceRebuildNetworks();
+			}
+			catch (Exception ex)
+			{
+				DebugConsole.LogWarning($"[LiveWorldSwap] ScrubUtilityNetworkManagerForRect({mgr.GetType().Name}) warning: {ex.Message}");
 			}
 		}
 
@@ -1291,6 +1433,33 @@ namespace ONI_Together.SharedUniverse
 
 			// 4. Rebind restored W duplicants to their historical schedules without touching W_other schedules!
 			RestoreSchedulesForWorld(payload.ScheduleBindingsForW);
+
+			// 4b. Re-register respawned W duplicants' Equipment with NameDisplayScreen now that MinionAssignablesProxy.OnSpawn()
+			//     has resolved RestoreTargetFromInstanceID() (skipped in Phase 4 before deserialization).
+			try
+			{
+				var nds = NameDisplayScreen.Instance;
+				if (nds != null)
+				{
+					var dupes = global::Components.LiveMinionIdentities.GetWorldItems(worldId);
+					if (dupes != null)
+					{
+						for (int i = 0; i < dupes.Count; i++)
+						{
+							var mi = dupes[i];
+							if (mi == null || mi.gameObject == null)
+								continue;
+							var eq = mi.GetEquipment();
+							if (eq != null)
+								nds.RegisterComponent(mi.gameObject, eq, force_new_entry: false);
+						}
+					}
+				}
+			}
+			catch (Exception ex)
+			{
+				DebugConsole.LogWarning($"[LiveWorldSwap] NameDisplayScreen Equipment re-register warning on w{worldId}: {ex.Message}");
+			}
 
 			// 5. Apply remaining post-rollback timestamp shift (Geysers & RecreationTimeMonitor already pre-shifted pre-StartSM!).
 			var timeline = WorldTimelineState.Instance;
