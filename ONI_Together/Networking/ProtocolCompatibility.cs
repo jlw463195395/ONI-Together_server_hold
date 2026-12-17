@@ -226,7 +226,15 @@ namespace ONI_Together.Networking
 		//   - Adds SingleWorldSwapChunkPacket + SingleWorldSwapAckPacket + LiveWorldSwapService so Home Planet
 		//     independent rollback swaps ONLY the target planet live in-place on Host and all Clients without
 		//     reloading the server or interrupting players on other planets (with automatic full-reload fallback).
-		public const int CurrentProtocolVersion = 37;
+		// 38 (2026-12-18): 3-layer vacuum/thin-gas desync fix + LiveWorldSwap ack-wait broadcast filter:
+		//   - Layer 1: downgrades client-side SimMessages.ModifyCell ReplaceAndDisplace -> Replace so building tiles
+		//     (SimCellOccupier.OnSpawn) and closing airlocks (Door.SetSimState) never shove stale gas into vacuum rooms;
+		//   - Layer 2: adds bounded, deduplicated VacuumEchoQueue in CellDeltaSyncer to re-confirm Vacuum cells and
+		//     adjacent already-Vacuum neighbors, breaking the client SimDLL backflow deadlock when pumping rooms down;
+		//   - Layer 3: appends position-sensitive VacuumCells (ushort) + VacuumHash (uint) and CellResyncReason.Vacuum
+		//     to CellResyncDigest (74 B/digest, wire format change) with host motion suppression, plus per-world
+		//     LiveWorldSwap ack-wait broadcast suppression for un-ACKed clients (eliminating post-swap NetId lookup spam).
+		public const int CurrentProtocolVersion = 38;
 
 		private static int? _packetFingerprint;
 		private static string _modVersion;

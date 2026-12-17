@@ -26,6 +26,8 @@ namespace Shared.Sync
         World = 64,
         /// <summary>Asked for by the harness.</summary>
         Manual = 128,
+        /// <summary>Protocol 38: vacuum cell count or position/element hash differs (catches thin ghost gas in vacuum chambers).</summary>
+        Vacuum = 256,
     }
 
     public static class CellResyncReasons
@@ -34,7 +36,7 @@ namespace Shared.Sync
         {
             (CellResyncReason.Cells, "cells"), (CellResyncReason.Solid, "solid"), (CellResyncReason.Liquid, "liquid"),
             (CellResyncReason.Gas, "gas"), (CellResyncReason.Mass, "mass"), (CellResyncReason.Temperature, "temperature"),
-            (CellResyncReason.World, "world"), (CellResyncReason.Manual, "manual"),
+            (CellResyncReason.World, "world"), (CellResyncReason.Manual, "manual"), (CellResyncReason.Vacuum, "vacuum"),
         };
 
         public static IEnumerable<(CellResyncReason Flag, string Name)> All => Names;
@@ -56,13 +58,16 @@ namespace Shared.Sync
     /// </summary>
     public struct CellResyncDigest
     {
-        public const int WireBytes = 2 + 4 + 2 + 4 + 4 * 8 + 6 * 4;
+        public const int WireBytes = 2 + 4 + 2 + 4 + 2 + 4 + 4 * 8 + 6 * 4;
 
         public ushort Cells;
         public uint SolidHash;
         /// <summary>Protocol 20: count and position/element hash of liquid cells >= 10g (catches 700g vent water &amp; bead liquid locks).</summary>
         public ushort LiquidCells;
         public uint LiquidHash;
+        /// <summary>Protocol 38: count and position/element hash of Vacuum cells (catches thin ghost gas &lt; 500g in vacuum chambers).</summary>
+        public ushort VacuumCells;
+        public uint VacuumHash;
         public ulong LiquidStrong, LiquidWeak, GasStrong, GasWeak;
         public float GasMass, LiquidMass, SolidMass;
         public float GasTemperature, LiquidTemperature, SolidTemperature;
@@ -73,6 +78,8 @@ namespace Shared.Sync
             w.Write(SolidHash);
             w.Write(LiquidCells);
             w.Write(LiquidHash);
+            w.Write(VacuumCells);
+            w.Write(VacuumHash);
             w.Write(LiquidStrong);
             w.Write(LiquidWeak);
             w.Write(GasStrong);
@@ -91,6 +98,8 @@ namespace Shared.Sync
             SolidHash = r.ReadUInt32(),
             LiquidCells = r.ReadUInt16(),
             LiquidHash = r.ReadUInt32(),
+            VacuumCells = r.ReadUInt16(),
+            VacuumHash = r.ReadUInt32(),
             LiquidStrong = r.ReadUInt64(),
             LiquidWeak = r.ReadUInt64(),
             GasStrong = r.ReadUInt64(),
@@ -121,20 +130,26 @@ namespace Shared.Sync
 
         private readonly int[] _liquidElement = new int[MaxElements], _gasElement = new int[MaxElements];
         private readonly double[] _liquidMassOf = new double[MaxElements], _gasMassOf = new double[MaxElements];
-        private int _liquids, _gases, _cells, _liquidCells;
-        private ulong _solid, _liquid;
+        private int _liquids, _gases, _cells, _liquidCells, _vacuumCells;
+        private ulong _solid, _liquid, _vacuum;
         private double _gasMass, _liquidMass, _solidMass, _gasHeat, _liquidHeat, _solidHeat, _gasThermal, _liquidThermal, _solidThermal;
 
         public void Reset()
         {
-            _liquids = _gases = _cells = _liquidCells = 0;
-            _solid = _liquid = 0;
+            _liquids = _gases = _cells = _liquidCells = _vacuumCells = 0;
+            _solid = _liquid = _vacuum = 0;
             _gasMass = _liquidMass = _solidMass = _gasHeat = _liquidHeat = _solidHeat = _gasThermal = _liquidThermal = _solidThermal = 0;
         }
 
         public void Add(int cell, int element, CellPhase phase, float mass, float temperature)
         {
             _cells++;
+            if (phase == CellPhase.Vacuum)
+            {
+                _vacuumCells++;
+                _vacuum += EntityDigest.Mix(((ulong)(uint)cell << 16) ^ (uint)element);
+                return;
+            }
             if (phase == CellPhase.Solid)
                 _solid += EntityDigest.Mix(((ulong)(uint)cell << 16) ^ (uint)element);
             if (!(mass > 0f) || float.IsInfinity(mass))
@@ -179,6 +194,8 @@ namespace Shared.Sync
                 SolidHash = (uint)(_solid ^ (_solid >> 32)),
                 LiquidCells = (ushort)Math.Min(_liquidCells, ushort.MaxValue),
                 LiquidHash = (uint)(_liquid ^ (_liquid >> 32)),
+                VacuumCells = (ushort)Math.Min(_vacuumCells, ushort.MaxValue),
+                VacuumHash = (uint)(_vacuum ^ (_vacuum >> 32)),
                 GasMass = (float)_gasMass,
                 LiquidMass = (float)_liquidMass,
                 SolidMass = (float)_solidMass,

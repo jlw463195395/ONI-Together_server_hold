@@ -18,12 +18,24 @@ namespace ONI_Together.Patches.World
 				float mass,
 				byte disease_idx,
 				int disease_count,
-				SimMessages.ReplaceType replace_type,
+				ref SimMessages.ReplaceType replace_type,
 				bool do_vertical_solid_displacement,
 				int callbackIdx
 		)
 		{
 			using var _ = Profiler.Scope();
+
+			// Protocol 38 (Layer 1): Clients must never locally displace ambient gas/liquid into adjacent
+			// cells when building tiles (SimCellOccupier.OnSpawn) or closing airlocks (Door.SetSimState).
+			// Downgrading ReplaceAndDisplace -> Replace preserves the tile/door cell's solid element and
+			// completion callback while preventing clients from shoving stale/phantom gas into vacuum rooms;
+			// any real host displacement arrives authoritatively via CellDeltaSyncer.
+			if (MultiplayerSession.IsClientOrLoadingMultiplayer)
+			{
+				if (replace_type == SimMessages.ReplaceType.ReplaceAndDisplace)
+					replace_type = SimMessages.ReplaceType.Replace;
+				return;
+			}
 
 			if (!MultiplayerSession.IsHost || !Grid.IsValidCell(gameCell)) return;
 

@@ -437,6 +437,9 @@ namespace ONI_Together.Networking.Components
 
 						foreach (ulong playerId in _recipientScratch)
 						{
+							if (ONI_Together.SharedUniverse.LiveWorldSwapService.HasAnyPendingClientAcks
+								&& ONI_Together.SharedUniverse.LiveWorldSwapService.IsClientPendingSwapForCell(playerId, cell))
+								continue;
 							if (snapshot.FlowDirection != SolidConduitCellFlags.FlowNone)
 								_clientsWithVisibleMoving.Add(playerId);
 

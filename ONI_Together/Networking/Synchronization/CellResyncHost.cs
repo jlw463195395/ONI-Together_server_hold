@@ -42,7 +42,7 @@ namespace ONI_Together.Networking.Synchronization
             public string MassPhase, TemperaturePhase;
         }
 
-        private struct LiquidMotionState
+        private struct MotionState
         {
             public uint Hash;
             public byte SuppressedCount;
@@ -62,7 +62,8 @@ namespace ONI_Together.Networking.Synchronization
             public double NextRequestAt;
             public int LastWorld = int.MinValue;
             public readonly Dictionary<int, CellResyncErrors> Errors = new Dictionary<int, CellResyncErrors>();
-            public readonly Dictionary<int, LiquidMotionState> LastHostLiquidHash = new Dictionary<int, LiquidMotionState>();
+            public readonly Dictionary<int, MotionState> LastHostLiquidHash = new Dictionary<int, MotionState>();
+            public readonly Dictionary<int, MotionState> LastHostVacuumHash = new Dictionary<int, MotionState>();
             public readonly LatencyHistogram RttMs = new LatencyHistogram(2.0, 2500);
             public readonly LatencyHistogram MassScore = new LatencyHistogram(0.05, 400);
             public readonly LatencyHistogram TemperatureScore = new LatencyHistogram(0.05, 400);
@@ -130,6 +131,8 @@ namespace ONI_Together.Networking.Synchronization
             s.NextRequestAt = now + HighTickSettings.CellResyncIntervalSeconds;
             int world = WorldViewRegistry.GetActiveWorld(id);
             if (world >= 0 && WorldTimelineService.HasAnyPausedWorld && WorldTimelineService.IsWorldPaused(world))
+                return;
+            if (world >= 0 && LiveWorldSwapService.HasAnyPendingClientAcks && LiveWorldSwapService.IsClientPendingSwapForWorld(id, world))
                 return;
             if (world != s.LastWorld)
             {
@@ -215,6 +218,8 @@ namespace ONI_Together.Networking.Synchronization
                     var host = CellResyncGrid.Digest(reply.WorldId, chunk, HostBuilder);
                     bool hadPrevLiquid = s.LastHostLiquidHash.TryGetValue(chunk, out var prevLiquid);
                     bool hostLiquidMoving = hadPrevLiquid && prevLiquid.Hash != host.LiquidHash;
+                    bool hadPrevVacuum = s.LastHostVacuumHash.TryGetValue(chunk, out var prevVacuum);
+                    bool hostVacuumMoving = hadPrevVacuum && prevVacuum.Hash != host.VacuumHash;
                     var reasons = CellResyncCompare.Classify(host, clientDigest, tolerances, out var errors);
                     byte nextSuppressed = 0;
                     if ((reasons & CellResyncReason.Liquid) != 0)
@@ -230,10 +235,29 @@ namespace ONI_Together.Networking.Synchronization
                             nextSuppressed = (byte)(prevLiquid.SuppressedCount + 1);
                         }
                     }
-                    s.LastHostLiquidHash[chunk] = new LiquidMotionState
+                    s.LastHostLiquidHash[chunk] = new MotionState
                     {
                         Hash = host.LiquidHash,
                         SuppressedCount = nextSuppressed,
+                    };
+                    byte nextVacuumSuppressed = 0;
+                    if ((reasons & CellResyncReason.Vacuum) != 0)
+                    {
+                        int vacuumCellDelta = Math.Abs(host.VacuumCells - clientDigest.VacuumCells);
+                        if (hostVacuumMoving
+                            && prevVacuum.SuppressedCount < 3
+                            && vacuumCellDelta <= 4)
+                        {
+                            // Host vacuum boundary is actively moving (pumping down / space venting):
+                            // suppress transient cell-level vacuum hash noise up to 3 rounds while it settles.
+                            reasons &= ~CellResyncReason.Vacuum;
+                            nextVacuumSuppressed = (byte)(prevVacuum.SuppressedCount + 1);
+                        }
+                    }
+                    s.LastHostVacuumHash[chunk] = new MotionState
+                    {
+                        Hash = host.VacuumHash,
+                        SuppressedCount = nextVacuumSuppressed,
                     };
                     s.Compared++;
                     s.MassScore.Record(errors.MassScore);
@@ -272,7 +296,9 @@ namespace ONI_Together.Networking.Synchronization
                     return;
                 }
                 s.Tracker.TryDequeue(out var repair);
-                if (!_map.Contains(repair.Chunk, repair.World))
+                if (!_map.Contains(repair.Chunk, repair.World)
+                    || (LiveWorldSwapService.HasAnyPendingClientAcks
+                        && LiveWorldSwapService.IsClientPendingSwapForWorld(client.Player.PlayerId, repair.World)))
                 {
                     s.Tracker.OnRepairDropped(repair.Chunk);
                     continue;
@@ -313,6 +339,8 @@ namespace ONI_Together.Networking.Synchronization
                     client.Temperature[cell] = temperature;
                     client.DiseaseIdx[cell] = diseaseIdx;
                     client.DiseaseCount[cell] = diseaseCount;
+                    if (client.VacuumEcho.Count > 0)
+                        client.VacuumEcho.Cancel(cell);
                 }
             int attempt = s.Tracker.Repairs(repair.Chunk) + 1;
             var payload = CellResyncPayload.Encode(RepairCells);

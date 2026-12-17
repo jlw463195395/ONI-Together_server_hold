@@ -295,6 +295,22 @@ namespace ONI_Together.Networking
 			return true;
 		}
 
+		/// <summary>
+		/// Silent registry lookup for internal routing/filtering (e.g., LiveWorldSwap ack-wait broadcast filter):
+		/// never mutates lookup failure counters or logs warnings when an entity is absent.
+		/// </summary>
+		internal static bool TryGetQuiet(int netId, out NetworkIdentity entity)
+		{
+			if (!identities.TryGetValue(netId, out entity))
+				return false;
+			if (entity.IsNullOrDestroyed() || entity.gameObject.IsNullOrDestroyed())
+			{
+				entity = null;
+				return false;
+			}
+			return true;
+		}
+
 		public static bool TryGet(int netId, out NetworkIdentity entity)
 		{
 			using var _ = Profiler.Scope();

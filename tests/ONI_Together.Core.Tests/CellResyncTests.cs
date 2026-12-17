@@ -50,6 +50,8 @@ static class CellResyncTests
         b.Add(42, 70, CellPhase.Gas, float.NaN, 300f);
         var d = b.Finish();
         Equal((ushort)17, d.Cells);
+        Equal((ushort)1, d.VacuumCells);
+        True(d.VacuumHash != 0u);
         Near(1000.0, d.LiquidMass, 1e-3);
         Near(10.04, d.GasMass, 1e-4);
         Near(2000.0, d.SolidMass, 1e-3);
@@ -182,12 +184,12 @@ static class CellResyncTests
         clientPool.Add(10, 70, CellPhase.Gas, 2.0f, 295f);
         Equal(CellResyncReason.Liquid, CellResyncCompare.Classify(hostPool.Finish(), clientPool.Finish(), t, out _));
 
-        // 3. 30g micro bead liquid lock -> caught by LiquidCells/LiquidHash even when below 50g strong threshold.
+        // 3. 30g micro bead liquid lock -> caught by LiquidCells/LiquidHash (and VacuumCells/VacuumHash) even when below 50g strong threshold.
         var hostBead = new CellResyncDigestBuilder();
         hostBead.Add(20, 6, CellPhase.Liquid, 0.03f, 295f);
         var clientBead = new CellResyncDigestBuilder();
         clientBead.Add(20, 0, CellPhase.Vacuum, 0f, 0f);
-        Equal(CellResyncReason.Liquid, CellResyncCompare.Classify(hostBead.Finish(), clientBead.Finish(), t, out _));
+        Equal(CellResyncReason.Liquid | CellResyncReason.Vacuum, CellResyncCompare.Classify(hostBead.Finish(), clientBead.Finish(), t, out _));
 
         // 4. Same 700g water displaced by 1 cell -> LiquidHash catches the position drift.
         var moved = new CellResyncDigestBuilder();
@@ -195,12 +197,15 @@ static class CellResyncTests
         moved.Add(10, 70, CellPhase.Gas, 2.0f, 295f);
         Equal(CellResyncReason.Liquid, CellResyncCompare.Classify(hd, moved.Finish(), t, out _));
 
-        // 5. Sub-4g trace evaporation dust stays below thresholds (no false-positive churn).
+        // 5. Sub-4g trace evaporation dust stays below Liquid thresholds (no liquid false-positive churn against gas; Vacuum check still flags Vacuum vs non-Vacuum).
         var hostDust = new CellResyncDigestBuilder();
         hostDust.Add(10, 5, CellPhase.Liquid, 0.004f, 295f);
-        var clientDust = new CellResyncDigestBuilder();
-        clientDust.Add(10, 0, CellPhase.Vacuum, 0f, 0f);
-        Equal(CellResyncReason.None, CellResyncCompare.Classify(hostDust.Finish(), clientDust.Finish(), t, out _));
+        var clientDustGas = new CellResyncDigestBuilder();
+        clientDustGas.Add(10, 70, CellPhase.Gas, 0.1f, 295f);
+        Equal(CellResyncReason.None, CellResyncCompare.Classify(hostDust.Finish(), clientDustGas.Finish(), t, out _));
+        var clientDustVac = new CellResyncDigestBuilder();
+        clientDustVac.Add(10, 0, CellPhase.Vacuum, 0f, 0f);
+        Equal(CellResyncReason.Vacuum, CellResyncCompare.Classify(hostDust.Finish(), clientDustVac.Finish(), t, out _));
     }
 
     static void TrackerCooldown()

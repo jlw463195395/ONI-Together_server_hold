@@ -401,24 +401,24 @@ namespace ONI_Together.Networking.OxySync.Components
             if (groupId == -1)
             {
                 foreach (var player in MultiplayerSession.ConnectedPlayers.Values)
-                    QueueFrameFor(player, packet, sendMode, isBatch, lane, ref body, ref full);
+                    QueueFrameFor(player, packet, sendMode, isBatch, lane, groupId, ref body, ref full);
             }
             else
             {
                 foreach (var playerId in InterestGroupManager.GetGroupMembersDirect(groupId))
                 {
                     if (MultiplayerSession.ConnectedPlayers.TryGetValue(playerId, out var player))
-                        QueueFrameFor(player, packet, sendMode, isBatch, lane, ref body, ref full);
+                        QueueFrameFor(player, packet, sendMode, isBatch, lane, groupId, ref body, ref full);
                 }
             }
             return true;
         }
 
-        private void QueueFrameFor(MultiplayerPlayer player, IPacket packet, PacketSendMode sendMode, bool isBatch, int lane, ref byte[] body, ref byte[] full)
+        private void QueueFrameFor(MultiplayerPlayer player, IPacket packet, PacketSendMode sendMode, bool isBatch, int lane, int groupId, ref byte[] body, ref byte[] full)
         {
             if (player == null || player.PlayerId == MultiplayerSession.HostUserID || player.Connection == null)
                 return;
-            if (!PacketSender.CanBroadcastTo(player, packet))
+            if (!PacketSender.CanBroadcastTo(player, packet, groupId))
                 return;
             body ??= packet.SerializeToByteArray();
             if (!_frameLanes.TryGetValue(player.PlayerId, out var lanes))

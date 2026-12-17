@@ -452,7 +452,7 @@ namespace ONI_Together.Networking
 			return SendToConnection(player.Connection, packet, sendType);
 		}
 
-		internal static bool CanBroadcastTo(MultiplayerPlayer player, IPacket packet = null)
+		internal static bool CanBroadcastTo(MultiplayerPlayer player, IPacket packet = null, int groupId = -1)
 		{
 			using var _ = Profiler.Scope();
 
@@ -474,6 +474,14 @@ namespace ONI_Together.Networking
 			if (ONI_Together.ServerMode.JoinReplayManager.HasActiveSessions
 				&& !(packet is IAllowedWithoutWorldPacket)
 				&& ONI_Together.ServerMode.JoinReplayManager.IsHotJoinActiveFor(player.PlayerId, player.PlayerName))
+			{
+				return false;
+			}
+
+			// Protocol 38: suppress broadcasts belonging to a planet undergoing LiveWorldSwap until this client ACKs it,
+			// avoiding transient NetId lookup storms while keeping all other planets' traffic 100% live.
+			if (ONI_Together.SharedUniverse.LiveWorldSwapService.HasAnyPendingClientAcks
+				&& ONI_Together.SharedUniverse.LiveWorldSwapService.ShouldSuppressBroadcastToClient(player.PlayerId, packet, groupId))
 			{
 				return false;
 			}
@@ -582,7 +590,7 @@ namespace ONI_Together.Networking
             {
                 if (playerId == MultiplayerSession.HostUserID) continue;
                 if (!MultiplayerSession.ConnectedPlayers.TryGetValue(playerId, out var player)) continue;
-                if (!CanBroadcastTo(player, packet)) continue;
+                if (!CanBroadcastTo(player, packet, groupId)) continue;
                 TrySendToConnection(player, packet, ref cachedBytes, sendType);
             }
         }

@@ -77,6 +77,7 @@ namespace ONI_Together.Networking.OxySync
             foreach (var player in MultiplayerSession.ConnectedPlayers.Values)
             {
                 if (!IsRecipient(player)) continue;
+                if (LiveWorldSwapService.HasAnyPendingClientAcks && LiveWorldSwapService.IsClientPendingSwapForWorld(player.PlayerId, world)) continue;
                 if (ViewerTier.FullRate(WorldViewRegistry.GetActiveWorld(player.PlayerId), world))
                 {
                     if (track.IsTransform && ws != null && Grid.IsValidCell(entityCell)
@@ -218,6 +219,7 @@ namespace ONI_Together.Networking.OxySync
                 byte[] cachedSnapshotBytes = null;
                 foreach (var player in Recipients)
                 {
+                    if (LiveWorldSwapService.HasAnyPendingClientAcks && LiveWorldSwapService.IsClientPendingSwapForWorld(player.PlayerId, world)) continue;
                     bool offWorld = !ViewerTier.FullRate(WorldViewRegistry.GetActiveWorld(player.PlayerId), world);
                     bool switched = SwitchedTo.TryGetValue(player.PlayerId, out int to) && to == world;
                     if (!(due && offWorld) && !switched) continue;
@@ -253,6 +255,8 @@ namespace ONI_Together.Networking.OxySync
             byte[] reliableBytes = null, unreliableBytes = null;
             foreach (var player in Recipients)
             {
+                if (LiveWorldSwapService.HasAnyPendingClientAcks && LiveWorldSwapService.IsClientPendingSwapForWorld(player.PlayerId, world))
+                    continue;
                 if (!ViewerTier.FullRate(WorldViewRegistry.GetActiveWorld(player.PlayerId), world)
                     || !ws.ClientViewports.ContainsKey(player.PlayerId))
                     continue;

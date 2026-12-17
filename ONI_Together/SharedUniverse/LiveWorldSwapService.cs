@@ -14,9 +14,13 @@ using ONI_Together.Misc;
 using ONI_Together.Networking;
 using ONI_Together.Networking.Components;
 using ONI_Together.Networking.OxySync.Components;
+using ONI_Together.Networking.OxySync.Packets;
+using ONI_Together.Networking.Packets.Architecture;
 using ONI_Together.Networking.Packets.World;
 using ONI_Together.Networking.Synchronization;
 using ONI_Together.ServerMode;
+using Shared.Interfaces.Networking;
+using Shared.OxySync;
 using Shared.SharedUniverse;
 using Shared.Time;
 using UnityEngine;
@@ -82,6 +86,76 @@ namespace ONI_Together.SharedUniverse
 			_pendingClientSwaps.Clear();
 			_pendingAcksByWorld.Clear();
 			LiveWorldSwapGuard.EndSwap();
+		}
+
+		public static bool HasAnyPendingClientAcks => _pendingAcksByWorld.Count > 0;
+
+		public static bool IsClientPendingSwapForWorld(ulong clientId, int worldId)
+		{
+			if (_pendingAcksByWorld.Count == 0 || worldId < 0)
+				return false;
+			if (!_pendingAcksByWorld.TryGetValue(worldId, out var state))
+				return false;
+			if (state.PendingClients.Count == 0 || MonotonicClock.Seconds - state.StartedAt > MaxAckWaitSeconds)
+			{
+				_pendingAcksByWorld.Remove(worldId);
+				return false;
+			}
+			return state.PendingClients.Contains(clientId);
+		}
+
+		public static bool IsClientPendingSwapForCell(ulong clientId, int cell)
+		{
+			if (_pendingAcksByWorld.Count == 0 || !Grid.IsValidCell(cell))
+				return false;
+			int worldId = Grid.WorldIdx[cell];
+			return worldId != byte.MaxValue && IsClientPendingSwapForWorld(clientId, worldId);
+		}
+
+		public static bool IsClientPendingSwapForNetId(ulong clientId, int netId)
+		{
+			if (_pendingAcksByWorld.Count == 0 || netId == 0)
+				return false;
+			if (!NetworkIdentityRegistry.TryGetQuiet(netId, out var identity))
+				return false;
+			int worldId = identity.gameObject.GetMyWorldId();
+			if (worldId < 0)
+			{
+				int cell = Grid.PosToCell(identity.transform.position);
+				if (Grid.IsValidCell(cell))
+				{
+					int cw = Grid.WorldIdx[cell];
+					if (cw != byte.MaxValue)
+						worldId = cw;
+				}
+			}
+			return worldId >= 0 && IsClientPendingSwapForWorld(clientId, worldId);
+		}
+
+		/// <summary>
+		/// Protocol 38: suppresses host broadcasts targeting a planet undergoing LiveWorldSwap strictly for
+		/// clients that have not yet ACKed that planet's swap payload. Other planets (W_other) and control
+		/// packets remain completely unaffected. Post-ACK catch-up refreshes the client immediately on ACK.
+		/// </summary>
+		public static bool ShouldSuppressBroadcastToClient(ulong clientId, IPacket? packet, int groupId = -1)
+		{
+			if (_pendingAcksByWorld.Count == 0 || packet == null)
+				return false;
+			if (packet is IAllowedWithoutWorldPacket || LiveWorldSwapGuard.IsControlPacketAllowedDuringSyncScope(packet))
+				return false;
+			if (groupId != -1 && InterestGroupIds.TryUnpack(groupId, out int groupWorld, out _, out _))
+				return IsClientPendingSwapForWorld(clientId, groupWorld);
+			if (packet is BuildingConfigPacket bcp)
+				return IsClientPendingSwapForCell(clientId, bcp.Cell) || IsClientPendingSwapForNetId(clientId, bcp.NetId);
+			if (packet is SyncVarPacket svp)
+				return IsClientPendingSwapForNetId(clientId, svp.NetId);
+			if (packet is SyncVarBatchPacket svbp)
+				return IsClientPendingSwapForNetId(clientId, svbp.NetId);
+			if (packet is ClientRpcPacket rpc)
+				return IsClientPendingSwapForNetId(clientId, rpc.NetId);
+			if (packet is IViewportCullable vp)
+				return IsClientPendingSwapForCell(clientId, vp.GetViewportCell());
+			return false;
 		}
 
 		public static bool IsWorldWaitingForClientAcks(int worldId)

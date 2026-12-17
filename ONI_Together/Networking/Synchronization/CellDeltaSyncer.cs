@@ -65,11 +65,19 @@ namespace ONI_Together.Networking.Synchronization
             public int ViewX0, ViewY0, ViewX1 = -1, ViewY1 = -1;
             /// <summary>Chunk resync state (CellResyncHost.cs); null while CellResync is off.</summary>
             public ResyncState Resync;
+            /// <summary>Protocol 38: bounded delayed vacuum re-confirmation queue to break client SimDLL backflow deadlocks.</summary>
+            public readonly VacuumEchoQueue VacuumEcho = new VacuumEchoQueue();
+            /// <summary>Worlds that just transitioned to paused and get one immediate echo flush before going silent.</summary>
+            public HashSet<int> PendingEchoFlushWorlds;
             public readonly List<WorldUpdatePacket.CellUpdate> Reliable = new List<WorldUpdatePacket.CellUpdate>();
             public readonly List<WorldUpdatePacket.CellUpdate> Unreliable = new List<WorldUpdatePacket.CellUpdate>();
-            public long Chunks0, Chunks1, Chunks2, Cells, ReliableUpdates, UnreliableUpdates, TemperatureOnly, DiseaseOnly, Packets, EstimatedBytes, StarvedTicks, Ticks;
+            public long Chunks0, Chunks1, Chunks2, Cells, ReliableUpdates, UnreliableUpdates, TemperatureOnly, DiseaseOnly, VacuumEchoUpdates, Packets, EstimatedBytes, StarvedTicks, Ticks;
 
-            public void ResetCounters() => Chunks0 = Chunks1 = Chunks2 = Cells = ReliableUpdates = UnreliableUpdates = TemperatureOnly = DiseaseOnly = Packets = EstimatedBytes = StarvedTicks = Ticks = 0;
+            public void ResetCounters()
+            {
+                Chunks0 = Chunks1 = Chunks2 = Cells = ReliableUpdates = UnreliableUpdates = TemperatureOnly = DiseaseOnly = VacuumEchoUpdates = Packets = EstimatedBytes = StarvedTicks = Ticks = 0;
+                VacuumEcho.ResetCounters();
+            }
         }
 
         private static readonly Dictionary<ulong, Client> Clients = new Dictionary<ulong, Client>();
@@ -99,8 +107,26 @@ namespace ONI_Together.Networking.Synchronization
         private static string _lastError = "";
         private static Client _scanClient;
         private static CellDeltaThresholds _scanThresholds;
+        private static double _scanNow;
+        private static ushort _scanVacuumIdx = ushort.MaxValue;
+        private static CellPhase[] _scanPhases;
+        private static ushort _cachedVacuumIdx = ushort.MaxValue;
+        private static int _cachedVacuumElementCount = -1;
+        private static readonly List<int> _echoScratch = new List<int>(VacuumEchoQueue.DefaultMaxDrainPerTick);
         private static readonly Func<int, int> ScanChunkCallback = ScanActiveChunk;
         private static readonly Func<int, bool> IsChunkFrozenCallback = IsChunkFrozen;
+
+        private static ushort GetVacuumIdx()
+        {
+            int count = ElementLoader.elements?.Count ?? 0;
+            if (count <= 0) return ushort.MaxValue;
+            if (_cachedVacuumElementCount != count || _cachedVacuumIdx == ushort.MaxValue)
+            {
+                _cachedVacuumIdx = ElementLoader.GetElementIndex(SimHashes.Vacuum);
+                _cachedVacuumElementCount = count;
+            }
+            return _cachedVacuumIdx;
+        }
 
         private static int ScanActiveChunk(int chunk) => ScanChunk(_scanClient, chunk, _scanThresholds);
 
@@ -160,6 +186,15 @@ namespace ONI_Together.Networking.Synchronization
                 }
                 client.Scheduler?.MarkWorldDueNow(worldId, now);
                 client.Scheduler?.InvalidateView();
+                if (client.VacuumEcho.Count > 0)
+                {
+                    int marked = client.VacuumEcho.MarkDueWhere(c => c >= 0 && c < Grid.CellCount && Grid.WorldIdx[c] == worldId, now);
+                    if (marked > 0)
+                    {
+                        client.PendingEchoFlushWorlds ??= new HashSet<int>();
+                        client.PendingEchoFlushWorlds.Add(worldId);
+                    }
+                }
             }
         }
 
@@ -216,6 +251,11 @@ namespace ONI_Together.Networking.Synchronization
                 client.Scheduler?.MarkWorldDueNow(worldId, now);
                 client.Scheduler?.InvalidateView();
                 client.Resync?.Planner.InvalidateMap();
+                client.Resync?.LastHostLiquidHash.Clear();
+                client.Resync?.LastHostVacuumHash.Clear();
+                if (client.VacuumEcho.Count > 0)
+                    client.VacuumEcho.CancelWhere(c => c >= 0 && c < Grid.CellCount && Grid.WorldIdx[c] == worldId);
+                client.PendingEchoFlushWorlds?.Remove(worldId);
             }
         }
 
@@ -499,6 +539,8 @@ namespace ONI_Together.Networking.Synchronization
             int activePlayers = Math.Max(1, Clients.Count);
             var transportServer = NetworkConfig.TransportServer;
             bool lan = NetworkConfig.IsLanConfig();
+            ushort vacuumIdx = GetVacuumIdx();
+            var phases = CellResyncGrid.Phases();
             foreach (var client in Clients.Values)
             {
                 int peerRttMs = 0;
@@ -516,9 +558,14 @@ namespace ONI_Together.Networking.Synchronization
                 UpdateView(client, now);
                 ResyncTick(client, now);
                 _scanClient = client;
+                _scanNow = now;
+                _scanVacuumIdx = vacuumIdx;
+                _scanPhases = phases;
                 var pausedFilter = WorldTimelineService.HasAnyPausedWorld ? IsChunkFrozenCallback : null;
                 var result = client.Scheduler.Run(now, Intervals, client.Budget, MaxChunksPerTick, ScanChunkCallback, pausedFilter);
                 _scanClient = null;
+                _scanPhases = null;
+                FlushVacuumEchoes(client, now, vacuumIdx, ref tickBytes);
                 client.Ticks++;
                 client.Chunks0 += result.Tier0;
                 client.Chunks1 += result.Tier1;
@@ -652,9 +699,108 @@ namespace ONI_Together.Networking.Synchronization
             return wB < 0 || WorldTimelineService.IsWorldPaused(wB);
         }
 
+        private static bool IsChunkPendingSwapForClient(Client client, int chunk)
+        {
+            if (!LiveWorldSwapService.HasAnyPendingClientAcks || client == null)
+                return false;
+            ulong playerId = client.Player.PlayerId;
+            int wA = _map.PrimaryWorld(chunk);
+            if (wA >= 0 && LiveWorldSwapService.IsClientPendingSwapForWorld(playerId, wA))
+                return true;
+            int wB = _map.SecondaryWorld(chunk);
+            return wB >= 0 && LiveWorldSwapService.IsClientPendingSwapForWorld(playerId, wB);
+        }
+
+        private static void ScheduleVacuumEcho(Client client, int cell, int width, int height, ushort vacuumIdx, CellPhase[] phases, double now)
+        {
+            int world = Grid.WorldIdx[cell];
+            int cx = cell % width;
+            int cy = cell / width;
+            bool hasFluidNeighbor = false;
+
+            void CheckNeighbor(int nCell)
+            {
+                if (Grid.WorldIdx[nCell] != world) return;
+                ushort nElem = Grid.ElementIdx[nCell];
+                if (nElem == vacuumIdx)
+                {
+                    if (client.Element[nCell] == vacuumIdx)
+                        client.VacuumEcho.Schedule(nCell, now, echoCount: 1);
+                }
+                else if (phases != null && nElem < phases.Length && (phases[nElem] == CellPhase.Gas || phases[nElem] == CellPhase.Liquid))
+                {
+                    hasFluidNeighbor = true;
+                }
+            }
+
+            if (cx > 0) CheckNeighbor(cell - 1);
+            if (cx + 1 < width) CheckNeighbor(cell + 1);
+            if (cy > 0) CheckNeighbor(cell - width);
+            if (cy + 1 < height) CheckNeighbor(cell + width);
+
+            client.VacuumEcho.Schedule(cell, now, echoCount: hasFluidNeighbor ? 2 : 1);
+        }
+
+        private static void FlushVacuumEchoes(Client client, double now, ushort vacuumIdx, ref int tickBytes)
+        {
+            if (vacuumIdx == ushort.MaxValue || client.VacuumEcho.Count == 0 || !client.Budget.CanSpend)
+            {
+                if (client.VacuumEcho.Count == 0)
+                    client.PendingEchoFlushWorlds?.Clear();
+                return;
+            }
+            _echoScratch.Clear();
+            bool hasPaused = WorldTimelineService.HasAnyPausedWorld;
+            bool hasPendingSwap = LiveWorldSwapService.HasAnyPendingClientAcks;
+            ulong playerId = client.Player.PlayerId;
+            var flushWorlds = client.PendingEchoFlushWorlds;
+            int drained = client.VacuumEcho.DrainDue(
+                now,
+                VacuumEchoQueue.DefaultMaxDrainPerTick,
+                _echoScratch,
+                c => c >= 0 && c < Grid.CellCount && Grid.ElementIdx[c] == vacuumIdx,
+                c =>
+                {
+                    if (c < 0 || c >= Grid.CellCount) return false;
+                    int w = Grid.WorldIdx[c];
+                    if (w == byte.MaxValue) return false;
+                    if (hasPendingSwap && LiveWorldSwapService.IsClientPendingSwapForWorld(playerId, w)) return true;
+                    if (hasPaused && WorldTimelineService.IsWorldPaused(w))
+                        return flushWorlds == null || !flushWorlds.Contains(w);
+                    return false;
+                });
+            if (drained > 0)
+            {
+                for (int i = 0; i < _echoScratch.Count; i++)
+                {
+                    int cell = _echoScratch[i];
+                    client.Reliable.Add(new WorldUpdatePacket.CellUpdate
+                    {
+                        Cell = cell,
+                        ElementIdx = vacuumIdx,
+                        Mass = 0f,
+                        Temperature = 0f,
+                        DiseaseIdx = byte.MaxValue,
+                        DiseaseCount = 0,
+                    });
+                    client.ReliableUpdates++;
+                    client.VacuumEchoUpdates++;
+                }
+                int estBytes = client.Cost.Estimate(drained);
+                client.Budget.Spend(estBytes);
+                tickBytes += estBytes;
+                _echoScratch.Clear();
+            }
+            if (flushWorlds != null && flushWorlds.Count > 0 && drained < VacuumEchoQueue.DefaultMaxDrainPerTick)
+                flushWorlds.Clear();
+        }
+
         /// <summary>Scans one chunk against the player's shadow, queues its updates and returns their estimated bytes.</summary>
         private static int ScanChunk(Client client, int chunk, CellDeltaThresholds t)
         {
+            if (IsChunkPendingSwapForClient(client, chunk))
+                return 0;
+
             bool oneShotPausedBaseline = client.PendingBaselinePausedChunks != null && client.PendingBaselinePausedChunks.Remove(chunk);
             if (oneShotPausedBaseline && client.PendingBaselinePausedChunks.Count == 0)
                 client.PendingBaselinePausedChunks = null;
@@ -663,6 +809,8 @@ namespace ONI_Together.Networking.Synchronization
 
             _map.CellRect(chunk, out int x0, out int y0, out int x1, out int y1);
             int width = _map.GridWidth;
+            int height = _map.GridHeight;
+            ushort vacuumIdx = _scanVacuumIdx;
             int queued = 0;
             for (int y = y0; y < y1; y++)
             {
@@ -688,6 +836,13 @@ namespace ONI_Together.Networking.Synchronization
                     client.Temperature[cell] = temperature;
                     client.DiseaseIdx[cell] = diseaseIdx;
                     client.DiseaseCount[cell] = diseaseCount;
+                    if (vacuumIdx != ushort.MaxValue)
+                    {
+                        if (element == vacuumIdx && oldElement != vacuumIdx)
+                            ScheduleVacuumEcho(client, cell, width, height, vacuumIdx, _scanPhases, _scanNow);
+                        else if (element != vacuumIdx && client.VacuumEcho.Count > 0)
+                            client.VacuumEcho.Cancel(cell);
+                    }
                     var update = new WorldUpdatePacket.CellUpdate
                     {
                         Cell = cell,
@@ -780,6 +935,8 @@ namespace ONI_Together.Networking.Synchronization
                     ["unreliableUpdates"] = c.UnreliableUpdates,
                     ["temperatureOnly"] = c.TemperatureOnly,
                     ["diseaseOnly"] = c.DiseaseOnly,
+                    ["vacuumEchoUpdates"] = c.VacuumEchoUpdates,
+                    ["vacuumEchoPending"] = c.VacuumEcho.Count,
                     ["packets"] = c.Packets,
                     ["estimatedBytes"] = c.EstimatedBytes,
                     ["bytesPerUpdate"] = Math.Round(c.Cost.Value, 2),

@@ -164,6 +164,7 @@ namespace ONI_Together.Networking.Synchronization
             TemperatureK = Mathf.Max(0f, Server?.CellResyncTemperatureToleranceK ?? 3f),
             Liquids = Server?.CellResyncLiquidElements ?? true,
             Gases = Server?.CellResyncGasElements ?? true,
+            Vacuum = Server?.CellResyncVacuum ?? true,
         };
 
         public static int CellResyncConfirmRounds => Mathf.Clamp(Server?.CellResyncConfirmRounds ?? 2, 1, 10);
@@ -204,6 +205,7 @@ namespace ONI_Together.Networking.Synchronization
                 ["cellResyncTemperatureToleranceK"] = s?.CellResyncTemperatureToleranceK ?? 0f,
                 ["cellResyncLiquidElements"] = s?.CellResyncLiquidElements ?? false,
                 ["cellResyncGasElements"] = s?.CellResyncGasElements ?? false,
+                ["cellResyncVacuum"] = s?.CellResyncVacuum ?? false,
                 ["cellResyncConfirmRounds"] = CellResyncConfirmRounds,
                 ["cellResyncCooldownMs"] = s?.CellResyncCooldownMs ?? 0,
                 ["cellResyncBudgetShare"] = CellResyncBudgetShare,
@@ -266,6 +268,7 @@ namespace ONI_Together.Networking.Synchronization
                     s.CellResyncTemperatureToleranceK = d.CellResyncTemperatureToleranceK;
                     s.CellResyncLiquidElements = d.CellResyncLiquidElements;
                     s.CellResyncGasElements = d.CellResyncGasElements;
+                    s.CellResyncVacuum = d.CellResyncVacuum;
                     s.CellResyncConfirmRounds = d.CellResyncConfirmRounds;
                     s.CellResyncCooldownMs = d.CellResyncCooldownMs;
                     s.CellResyncBudgetShare = d.CellResyncBudgetShare;
@@ -302,6 +305,7 @@ namespace ONI_Together.Networking.Synchronization
                     case "resynctempk": s.CellResyncTemperatureToleranceK = number; break;
                     case "resyncliquid": s.CellResyncLiquidElements = flag; break;
                     case "resyncgas": s.CellResyncGasElements = flag; break;
+                    case "resyncvacuum": s.CellResyncVacuum = flag; break;
                     case "resyncconfirm": s.CellResyncConfirmRounds = (int)number; break;
                     case "resynccooldownms": s.CellResyncCooldownMs = (int)number; break;
                     case "resyncshare": s.CellResyncBudgetShare = number; break;

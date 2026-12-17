@@ -55,6 +55,7 @@ tests = tests.Concat(CheckpointCommandTests.All).ToArray(); // own line, as abov
 tests = tests.Concat(SolidConduitSyncTests.All).ToArray(); // own line, as above (solid conveyor sync 12-16)
 tests = tests.Concat(WorldPinnedResourceTests.All).ToArray(); // own line, as above (pinned resources sync 12-16)
 tests = tests.Concat(Protocol37LiveWorldSwapTests.All).ToArray(); // own line, as above (zero-disruption hot-join + live home swap 12-16)
+tests = tests.Concat(Protocol38VacuumSyncTests.All).ToArray(); // own line, as above (3-layer vacuum sync + VacuumEchoQueue 12-18)
 
 var failures = 0;
 foreach (var test in tests)

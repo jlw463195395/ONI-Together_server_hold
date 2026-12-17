@@ -396,6 +396,9 @@ namespace ONI_Together.Networking.Components
 
 						foreach (ulong playerId in _recipientScratch)
 						{
+							if (ONI_Together.SharedUniverse.LiveWorldSwapService.HasAnyPendingClientAcks
+								&& ONI_Together.SharedUniverse.LiveWorldSwapService.IsClientPendingSwapForCell(playerId, cell))
+								continue;
 							var shadow = GetOrCreateClientShadow(playerId);
 							_cellUpdateScratch.Clear();
 

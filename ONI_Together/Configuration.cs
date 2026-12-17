@@ -524,6 +524,7 @@ namespace ONI_Together
         [JsonProperty] public float CellResyncTemperatureToleranceK { get; set; } = 3f;
         [JsonProperty] public bool CellResyncLiquidElements { get; set; } = true;
         [JsonProperty] public bool CellResyncGasElements { get; set; } = true;
+        [JsonProperty] public bool CellResyncVacuum { get; set; } = true;
         [JsonProperty] public int CellResyncConfirmRounds { get; set; } = 2;
         [JsonProperty] public int CellResyncCooldownMs { get; set; } = 15000;
         [JsonProperty] public float CellResyncBudgetShare { get; set; } = 0.25f;

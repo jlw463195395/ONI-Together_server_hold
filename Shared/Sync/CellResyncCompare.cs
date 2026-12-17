@@ -18,6 +18,8 @@ namespace Shared.Sync
         public float TemperatureK;
         /// <summary>Compare which liquids / gases are present (<see cref="CellResyncReason.Liquid"/>, <see cref="CellResyncReason.Gas"/>).</summary>
         public bool Liquids, Gases;
+        /// <summary>Protocol 38: compare Vacuum cell count and layout hash (<see cref="CellResyncReason.Vacuum"/>).</summary>
+        public bool Vacuum;
 
         /// <summary>Mass errors below these never count (a few cells of gas, a fraction of a liquid cell, a part of a tile).</summary>
         public const float GasFloorKg = 2f, LiquidFloorKg = 20f, SolidFloorKg = 50f;
@@ -27,7 +29,7 @@ namespace Shared.Sync
 
         public static CellResyncTolerances Default => new CellResyncTolerances
         {
-            MassRelative = 0.05f, GasMassRelative = 0.25f, TemperatureK = 3f, Liquids = true, Gases = false,
+            MassRelative = 0.05f, GasMassRelative = 0.25f, TemperatureK = 3f, Liquids = true, Gases = false, Vacuum = true,
         };
     }
 
@@ -53,6 +55,8 @@ namespace Shared.Sync
                 reasons |= CellResyncReason.Liquid;
             if (t.Gases && PresenceDiffers(host.GasStrong, host.GasWeak, client.GasStrong, client.GasWeak))
                 reasons |= CellResyncReason.Gas;
+            if (t.Vacuum && (host.VacuumCells != client.VacuumCells || host.VacuumHash != client.VacuumHash))
+                reasons |= CellResyncReason.Vacuum;
 
             Mass(host.GasMass, client.GasMass, CellResyncTolerances.GasFloorKg, t.GasMassRelative, CellPhase.Gas, ref e);
             Mass(host.LiquidMass, client.LiquidMass, CellResyncTolerances.LiquidFloorKg, t.MassRelative, CellPhase.Liquid, ref e);
