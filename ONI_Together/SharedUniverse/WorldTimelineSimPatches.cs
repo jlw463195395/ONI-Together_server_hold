@@ -330,7 +330,34 @@ namespace ONI_Together.SharedUniverse
 			}
 		}
 
-		// ---- 5. GameScheduler / Scheduler: hold due callbacks for paused worlds instead of firing ----
+		// ---- 5. GameScheduler / Scheduler: park paused-world callbacks and hold due callbacks instead of firing ----
+
+		[HarmonyPatch(typeof(Scheduler), "Schedule", new[] { typeof(SchedulerEntry) })]
+		internal static class Scheduler_ScheduleEntry_Patch
+		{
+			private static bool Prefix(Scheduler __instance, SchedulerEntry entry, ref SchedulerHandle __result)
+			{
+				if (!WorldTimelineService.HasAnyPausedWorld)
+					return true;
+				if (__instance == null || __instance.clock == null || entry.details == null || entry.details.callback == null)
+					return true;
+
+				var gameSched = GameScheduler.Instance?.GetScheduler();
+				if (gameSched == null || !ReferenceEquals(__instance, gameSched))
+					return true;
+
+				int wid = WorldTimelineService.TryResolveSchedulerEntryWorldId(entry);
+				if (wid >= 0 && WorldTimelineService.IsWorldPaused(wid) && !WorldTimelineService.IsCarePackageSchedulerEntry(entry))
+				{
+					double now = __instance.clock.GetTimeAsDouble();
+					double remaining = Math.Max(0.0, entry.time - now);
+					WorldTimelineService.SuspendNewSchedulerEntry(wid, entry, remaining);
+					__result = new SchedulerHandle(__instance, entry);
+					return false;
+				}
+				return true;
+			}
+		}
 
 		[HarmonyPatch(typeof(Scheduler), nameof(Scheduler.Update))]
 		internal static class Scheduler_Update_Patch

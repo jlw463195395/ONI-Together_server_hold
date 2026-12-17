@@ -803,5 +803,85 @@ namespace Shared.SharedUniverse
                 return false;
             return effectiveSchedulerDelta > 0.01 || hasSuspendedEntries;
         }
+
+        /// <summary>
+        /// Computes the resumed target timestamp for a suspended <c>GameScheduler</c> entry.
+        /// Entries scheduled <b>while</b> a world is already paused carry <paramref name="isRelativeDelay"/> = true
+        /// with their remaining delay so prior pause debt never pushes them into the far future;
+        /// entries scheduled before pause shift strictly ONCE by <paramref name="effectiveSchedulerDelta"/>.
+        /// </summary>
+        public static double ComputeSuspendedResumeTime(
+            double originalTime,
+            double remainingSeconds,
+            bool isRelativeDelay,
+            double resumeGlobalTime,
+            double effectiveSchedulerDelta,
+            bool isCarePackage)
+        {
+            if (isCarePackage)
+                return isRelativeDelay ? Math.Max(0.0, resumeGlobalTime) : originalTime;
+
+            if (isRelativeDelay)
+            {
+                double rem = double.IsNaN(remainingSeconds) || double.IsInfinity(remainingSeconds)
+                    ? 0.0
+                    : Math.Max(0.0, remainingSeconds);
+                double now = double.IsNaN(resumeGlobalTime) || double.IsInfinity(resumeGlobalTime)
+                    ? 0.0
+                    : Math.Max(0.0, resumeGlobalTime);
+                return now + rem;
+            }
+
+            double delta = double.IsNaN(effectiveSchedulerDelta) || double.IsInfinity(effectiveSchedulerDelta)
+                ? 0.0
+                : Math.Max(0.0, effectiveSchedulerDelta);
+            return originalTime + delta;
+        }
+
+        /// <summary>
+        /// Pure two-phase live-resume scheduler model: live entries in <c>scheduler.entries</c>
+        /// are shifted FIRST, and suspended entries are re-inserted ONCE AFTER so suspended
+        /// callbacks (e.g. <c>Door.Controller.closedelay</c> <c>ScheduleGoTo(0.5f, closing)</c>)
+        /// are never double-shifted by <c>2 * effectiveSchedulerDelta</c>.
+        /// </summary>
+        public static (List<double> LiveShifted, List<double> SuspendedResumed) PlanSchedulerResume(
+            IReadOnlyList<(double DueTime, bool TargetWorld, bool IsCarePackage)> liveEntries,
+            IReadOnlyList<(double OriginalTime, double RemainingSeconds, bool IsRelativeDelay, bool IsCarePackage)> suspendedEntries,
+            double resumeGlobalTime,
+            double effectiveSchedulerDelta)
+        {
+            double delta = double.IsNaN(effectiveSchedulerDelta) || double.IsInfinity(effectiveSchedulerDelta)
+                ? 0.0
+                : Math.Max(0.0, effectiveSchedulerDelta);
+
+            var liveOut = new List<double>(liveEntries?.Count ?? 0);
+            if (liveEntries != null)
+            {
+                for (int i = 0; i < liveEntries.Count; i++)
+                {
+                    var item = liveEntries[i];
+                    bool shift = item.TargetWorld && !item.IsCarePackage && delta > 0.0;
+                    liveOut.Add(shift ? item.DueTime + delta : item.DueTime);
+                }
+            }
+
+            var suspendedOut = new List<double>(suspendedEntries?.Count ?? 0);
+            if (suspendedEntries != null)
+            {
+                for (int i = 0; i < suspendedEntries.Count; i++)
+                {
+                    var item = suspendedEntries[i];
+                    suspendedOut.Add(ComputeSuspendedResumeTime(
+                        item.OriginalTime,
+                        item.RemainingSeconds,
+                        item.IsRelativeDelay,
+                        resumeGlobalTime,
+                        delta,
+                        item.IsCarePackage));
+                }
+            }
+
+            return (liveOut, suspendedOut);
+        }
     }
 }

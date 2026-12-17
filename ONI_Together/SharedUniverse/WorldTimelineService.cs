@@ -42,11 +42,13 @@ namespace ONI_Together.SharedUniverse
 		// Cached FieldInfo[] for compiler-generated closure types inspected by TryResolveSchedulerEntryWorldId.
 		private static readonly Dictionary<Type, System.Reflection.FieldInfo[]> _closureFieldCache = new Dictionary<Type, System.Reflection.FieldInfo[]>();
 
-		// Suspended GameScheduler entries belonging to paused worlds, restored with +elapsedPausedSeconds on unfreeze.
+		// Suspended GameScheduler entries belonging to paused worlds, restored cleanly on unfreeze.
 		private sealed class SuspendedSchedulerItem
 		{
 			public SchedulerEntry Entry;
 			public double OriginalTime;
+			public double RemainingSeconds;
+			public bool IsRelativeDelay;
 		}
 
 		private static readonly Dictionary<int, List<SuspendedSchedulerItem>> _suspendedSchedulerByWorld = new Dictionary<int, List<SuspendedSchedulerItem>>();
@@ -368,6 +370,10 @@ namespace ONI_Together.SharedUniverse
 			}
 			if (obj is AmountInstance ai)
 				return ai.gameObject != null ? TryResolveGameObjectWorldId(ai.gameObject) : -1;
+			if (obj is IStateMachineTarget target)
+				return !target.isNull && target.gameObject != null ? TryResolveGameObjectWorldId(target.gameObject) : -1;
+			if (obj is Chore chore)
+				return chore.target != null && !chore.target.isNull && chore.gameObject != null ? TryResolveGameObjectWorldId(chore.gameObject) : -1;
 			return -1;
 		}
 
@@ -395,6 +401,8 @@ namespace ONI_Together.SharedUniverse
 						|| ft == typeof(GameObject)
 						|| typeof(StateMachine.Instance).IsAssignableFrom(ft)
 						|| typeof(AmountInstance).IsAssignableFrom(ft)
+						|| typeof(IStateMachineTarget).IsAssignableFrom(ft)
+						|| typeof(Chore).IsAssignableFrom(ft)
 						|| ft.IsDefined(typeof(System.Runtime.CompilerServices.CompilerGeneratedAttribute), false)
 						|| ft.Name.Contains("DisplayClass"))
 					{
@@ -437,7 +445,7 @@ namespace ONI_Together.SharedUniverse
 			return -1;
 		}
 
-		private static bool IsCarePackageSchedulerEntry(SchedulerEntry entry)
+		internal static bool IsCarePackageSchedulerEntry(SchedulerEntry entry)
 		{
 			if (entry.details == null)
 				return false;
@@ -454,7 +462,33 @@ namespace ONI_Together.SharedUniverse
 				list = new List<SuspendedSchedulerItem>();
 				_suspendedSchedulerByWorld[worldId] = list;
 			}
-			list.Add(new SuspendedSchedulerItem { Entry = entry, OriginalTime = originalTime });
+			list.Add(new SuspendedSchedulerItem
+			{
+				Entry = entry,
+				OriginalTime = originalTime,
+				RemainingSeconds = 0.0,
+				IsRelativeDelay = false,
+			});
+		}
+
+		/// <summary>
+		/// Parks a newly-scheduled <c>GameScheduler</c> callback targeting an already-paused world
+		/// using its relative delay so prior accrued pause debt never shifts it into the far future.
+		/// </summary>
+		public static void SuspendNewSchedulerEntry(int worldId, SchedulerEntry entry, double remainingSeconds)
+		{
+			if (!_suspendedSchedulerByWorld.TryGetValue(worldId, out var list))
+			{
+				list = new List<SuspendedSchedulerItem>();
+				_suspendedSchedulerByWorld[worldId] = list;
+			}
+			list.Add(new SuspendedSchedulerItem
+			{
+				Entry = entry,
+				OriginalTime = entry.time,
+				RemainingSeconds = Math.Max(0.0, remainingSeconds),
+				IsRelativeDelay = true,
+			});
 		}
 
 		// ---- Ownership helpers (home + secondary asteroids) ------------------------------------------------
@@ -756,7 +790,7 @@ namespace ONI_Together.SharedUniverse
 
 			float deltaF = (float)deltaSeconds;
 			float deltaCycles = (float)(deltaSeconds / WorldTimelineModel.SecondsPerCycle);
-			int shiftedSuits = 0, shiftedGeysers = 0, shiftedCritters = 0, shiftedDupes = 0, shiftedScheduler = 0, shiftedSeasons = 0;
+			int shiftedSuits = 0, shiftedGeysers = 0, shiftedCritters = 0, shiftedDupes = 0, shiftedScheduler = 0, shiftedLiveScheduler = 0, resumedSuspendedScheduler = 0, shiftedSeasons = 0;
 
 			if (doPersisted)
 			{
@@ -948,29 +982,14 @@ namespace ONI_Together.SharedUniverse
 			{
 				try
 				{
-					// 5. GameScheduler: re-insert suspended entries AND shift remaining live entries for targetWorlds by +schedDelta.
+					// 5. GameScheduler (STRICT TWO-PHASE ORDER):
+					//    Pass 1: Shift pre-existing live scheduler.entries for targetWorlds by +schedDelta FIRST.
+					//    Pass 2: Re-insert _suspendedSchedulerByWorld entries ONCE AFTER Pass 1 so suspended
+					//            timers (e.g. Door.Controller.closedelay 0.5s ScheduleGoTo) are NEVER double-shifted!
 					var scheduler = GameScheduler.Instance?.GetScheduler();
 					if (scheduler != null)
 					{
-						foreach (int wid in targetWorlds)
-						{
-							if (_suspendedSchedulerByWorld.TryGetValue(wid, out var held))
-							{
-								for (int i = 0; i < held.Count; i++)
-								{
-									var item = held[i];
-									if (item.Entry.details == null || item.Entry.details.callback == null)
-										continue;
-									var shifted = item.Entry;
-									shifted.time = item.OriginalTime + schedDelta;
-									scheduler.entries.Enqueue(shifted.time, shifted);
-									shiftedScheduler++;
-								}
-								_suspendedSchedulerByWorld.Remove(wid);
-							}
-						}
-
-						if (scheduler.entries != null && scheduler.entries.Count > 0)
+						if (schedDelta > 0.0 && scheduler.entries != null && scheduler.entries.Count > 0)
 						{
 							var temp = new List<KeyValuePair<double, SchedulerEntry>>(scheduler.entries.Count);
 							while (scheduler.entries.Count > 0)
@@ -994,19 +1013,49 @@ namespace ONI_Together.SharedUniverse
 								{
 									key += schedDelta;
 									entry.time += schedDelta;
-									shiftedScheduler++;
+									shiftedLiveScheduler++;
 								}
 								scheduler.entries.Enqueue(key, entry);
 							}
 							if (resolveErrors > 0)
 								DebugConsole.LogWarning($"[WorldTimeline] Skipped world-resolve for {resolveErrors} scheduler entries on w{worldId} (all {temp.Count} entries safely preserved).");
 						}
+
+						double resumeNow = scheduler.clock != null
+							? scheduler.clock.GetTimeAsDouble()
+							: (GameClock.Instance != null ? GameClock.Instance.GetTimeAsDouble() : 0.0);
+
+						foreach (int wid in targetWorlds)
+						{
+							if (_suspendedSchedulerByWorld.TryGetValue(wid, out var held))
+							{
+								for (int i = 0; i < held.Count; i++)
+								{
+									var item = held[i];
+									if (item.Entry.details == null || item.Entry.details.callback == null)
+										continue;
+									var shifted = item.Entry;
+									shifted.time = WorldTimelineShiftRules.ComputeSuspendedResumeTime(
+										item.OriginalTime,
+										item.RemainingSeconds,
+										item.IsRelativeDelay,
+										resumeNow,
+										schedDelta,
+										IsCarePackageSchedulerEntry(shifted));
+									scheduler.entries.Enqueue(shifted.time, shifted);
+									resumedSuspendedScheduler++;
+								}
+								_suspendedSchedulerByWorld.Remove(wid);
+							}
+						}
+
+						shiftedScheduler = shiftedLiveScheduler + resumedSuspendedScheduler;
 					}
 				}
 				catch (Exception ex) { DebugConsole.LogWarning($"[WorldTimeline] Scheduler shift error on w{worldId}: {ex.Message}"); }
 			}
 
-			DebugConsole.Log($"[WorldTimeline] Shifted w{worldId} timestamps (persisted={doPersisted}:+{deltaSeconds:F1}s, sched={doScheduler}:+{schedDelta:F1}s, rollback={isRollback}; suits={shiftedSuits}, geysers={shiftedGeysers}, critters={shiftedCritters}, dupes={shiftedDupes}, schedEntries={shiftedScheduler}, seasons={shiftedSeasons}).");
+			DebugConsole.Log($"[WorldTimeline] Shifted w{worldId} timestamps (persisted={doPersisted}:+{deltaSeconds:F1}s, sched={doScheduler}:+{schedDelta:F1}s, rollback={isRollback}; suits={shiftedSuits}, geysers={shiftedGeysers}, critters={shiftedCritters}, dupes={shiftedDupes}, schedEntries={shiftedScheduler}[live={shiftedLiveScheduler},susp={resumedSuspendedScheduler}], seasons={shiftedSeasons}).");
 		}
 
 		// ---- High-level User / Network / Offline Actions ---------------------------------------------------
@@ -1287,7 +1336,10 @@ namespace ONI_Together.SharedUniverse
 		{
 			if (targetPaused)
 			{
-				return model.PauseWorld(worldId, flag, now, now);
+				bool newlyPaused = model.PauseWorld(worldId, flag, now, now);
+				if (newlyPaused)
+					ONI_Together.Networking.Synchronization.CellDeltaSyncer.OnWorldFrozen(worldId);
+				return newlyPaused;
 			}
 			else
 			{
@@ -1663,6 +1715,8 @@ namespace ONI_Together.SharedUniverse
 
 			double now = GameClock.Instance != null ? GameClock.Instance.GetTime() : 0.0;
 			var newlyPaused = state.Model.FreezePlayerOffline(owned, now, now);
+			for (int i = 0; i < newlyPaused.Count; i++)
+				ONI_Together.Networking.Synchronization.CellDeltaSyncer.OnWorldFrozen(newlyPaused[i]);
 			AfterHostPauseMutation(state, state.Model);
 
 			var names = new List<string>(owned.Count);

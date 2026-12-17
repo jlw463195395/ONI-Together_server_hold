@@ -44,15 +44,27 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 				var smi = ControllerRef(door);
 				if (smi != null)
 				{
-					smi.sm.isOpen.Set(shouldBeOpen, smi);
-					if (door.IsOpen() != shouldBeOpen)
+					if (shouldBeOpen)
 					{
-						if (shouldBeOpen)
+						// Short automation pulses (e.g. 0.4s magma dropper): if a slightly delayed
+						// DoorOpenState=true arrives after the client's Door already entered closedelay
+						// under ControlState.Locked, do not yank closedelay back into root.open.
+						if (smi.IsInsideState(smi.sm.closedelay) && door.CurrentState == Door.ControlState.Locked)
+							return true;
+						smi.sm.isOpen.Set(true, smi);
+						if (!door.IsOpen())
 							smi.GoTo(smi.sm.open);
-						else if (door.CurrentState == Door.ControlState.Locked)
-							smi.GoTo(smi.sm.locked);
-						else
-							smi.GoTo(smi.sm.closed);
+					}
+					else
+					{
+						smi.sm.isOpen.Set(false, smi);
+						if (door.IsOpen())
+						{
+							if (door.CurrentState == Door.ControlState.Locked)
+								smi.GoTo(smi.sm.locked);
+							else
+								smi.GoTo(smi.sm.closed);
+						}
 					}
 				}
 				return true;

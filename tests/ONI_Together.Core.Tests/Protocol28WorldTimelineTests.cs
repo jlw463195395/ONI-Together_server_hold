@@ -36,6 +36,8 @@ internal static class Protocol28WorldTimelineTests
         ("P28: WorldTimelineBucketDispatch matches derived generic StateMachine buckets (invariance regression guard)", GenericStateMachineBucketDispatchMatchesDerivedTypes),
         ("P28: DedicatedCommandParser /rollback requires admin and blocks path traversal", DedicatedRollbackCommandParsingAndSecurity),
         ("P28: Rollback post-load shift never double-shifts GameScheduler while live resume includes flushed debt", RollbackNeverDoubleShiftsGameScheduler),
+        ("P28: Live resume shifts suspended GameScheduler entries ONCE (fixes Door.closedelay stuck open)", SuspendedSchedulerEntriesNeverDoubleShifted),
+        ("P28: Timers scheduled while already paused preserve exact relative delay across long pause debt", SchedulerEntriesCreatedWhilePausedUseRelativeDelay),
     };
 
     private static void PerPlanetPauseAdvancesOnlyUnpausedWorlds()
@@ -1020,6 +1022,78 @@ internal static class Protocol28WorldTimelineTests
                 effectiveSchedulerDelta: 0.0,
                 hasSuspendedEntries: true),
             "live unpause with suspended entries must re-enqueue them even when delta == 0");
+    }
+
+    private static void SuspendedSchedulerEntriesNeverDoubleShifted()
+    {
+        // Reproduces the 2026-12-17 production volcano PressureDoor stuck-open bug:
+        // w4 paused at T=100.0 while Door.Controller.closedelay had a 0.3s remaining ScheduleGoTo(closing)
+        // due at 100.3; w4 stayed paused for 9959.9s (16.6 cycles) and resumed at T=10059.9.
+        // Previously ApplyTimeShiftToWorld re-enqueued suspended entries BEFORE shifting scheduler.entries,
+        // double-shifting them to 100.3 + 2 * 9959.9 = 20020.1 (+16.6 cycles in the future).
+        var live = new (double DueTime, bool TargetWorld, bool IsCarePackage)[]
+        {
+            (15000.0, true, false),  // w4 long timer (e.g. geyser) still in scheduler.entries
+            (10070.0, false, false), // w0 running timer (must remain untouched)
+            (10065.0, true, true),   // CarePackage on w4 (never shifted)
+        };
+        var suspended = new (double OriginalTime, double RemainingSeconds, bool IsRelativeDelay, bool IsCarePackage)[]
+        {
+            (100.3, 0.0, false, false), // PressureDoor closedelay ScheduleGoTo(0.5f, closing)
+            (105.0, 0.0, false, true),  // CarePackage suspended while paused
+        };
+
+        var (liveOut, suspOut) = WorldTimelineShiftRules.PlanSchedulerResume(
+            live,
+            suspended,
+            resumeGlobalTime: 10059.9,
+            effectiveSchedulerDelta: 9959.9);
+
+        AssertEqual(3, liveOut.Count);
+        AssertTrue(Math.Abs(liveOut[0] - 24959.9) < 1e-6, $"w4 live timer expected 24959.9, got {liveOut[0]}");
+        AssertTrue(Math.Abs(liveOut[1] - 10070.0) < 1e-6, $"w0 timer must be untouched, got {liveOut[1]}");
+        AssertTrue(Math.Abs(liveOut[2] - 10065.0) < 1e-6, $"CarePackage live timer must not shift, got {liveOut[2]}");
+
+        AssertEqual(2, suspOut.Count);
+        // Must fire 0.3s after resume (10060.2), NEVER 20020.1!
+        AssertTrue(Math.Abs(suspOut[0] - 10060.2) < 1e-6, $"Door closedelay expected 10060.2 (0.3s after resume), got {suspOut[0]}");
+        AssertTrue(Math.Abs(suspOut[1] - 105.0) < 1e-6, $"Suspended CarePackage expected original 105.0 so it fires immediately, got {suspOut[1]}");
+    }
+
+    private static void SchedulerEntriesCreatedWhilePausedUseRelativeDelay()
+    {
+        // w4 paused at T=100.0; at T=6100.0 (after 6000s of flushed pause debt), a 0.5s timer is
+        // scheduled while w4 is still paused (e.g. LiveWorldSwap respawn of Door in closedelay or
+        // player action while paused). When w4 resumes at T=10100.0 (schedDelta=10000.0), it MUST
+        // fire at 10100.5 (0.5s after resume), NOT 16100.5!
+        double resumed = WorldTimelineShiftRules.ComputeSuspendedResumeTime(
+            originalTime: 6100.5,
+            remainingSeconds: 0.5,
+            isRelativeDelay: true,
+            resumeGlobalTime: 10100.0,
+            effectiveSchedulerDelta: 10000.0,
+            isCarePackage: false);
+        AssertTrue(Math.Abs(resumed - 10100.5) < 1e-6, $"Relative-delay timer expected 10100.5, got {resumed}");
+
+        // Zero-delta pause/resume still preserves relative delay cleanly.
+        double zeroDelta = WorldTimelineShiftRules.ComputeSuspendedResumeTime(
+            originalTime: 500.5,
+            remainingSeconds: 0.5,
+            isRelativeDelay: true,
+            resumeGlobalTime: 500.0,
+            effectiveSchedulerDelta: 0.0,
+            isCarePackage: false);
+        AssertTrue(Math.Abs(zeroDelta - 500.5) < 1e-6, $"Zero-delta relative timer expected 500.5, got {zeroDelta}");
+
+        // CarePackage relative delay fires immediately upon resume.
+        double carePkg = WorldTimelineShiftRules.ComputeSuspendedResumeTime(
+            originalTime: 500.5,
+            remainingSeconds: 0.5,
+            isRelativeDelay: true,
+            resumeGlobalTime: 10100.0,
+            effectiveSchedulerDelta: 10000.0,
+            isCarePackage: true);
+        AssertTrue(Math.Abs(carePkg - 10100.0) < 1e-6, $"Relative CarePackage expected resumeNow 10100.0, got {carePkg}");
     }
 
     private static void AssertTrue(bool cond, string? msg = null)

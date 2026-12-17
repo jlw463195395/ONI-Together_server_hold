@@ -125,6 +125,44 @@ namespace ONI_Together.Networking.Synchronization
             }
         }
 
+        /// <summary>
+        /// Called when a running planet transitions to paused: grants connected clients ONE final scan
+        /// of that world's chunks so cells changed in the last ~250ms before pause (e.g. magma entering
+        /// an automated airlock right as the player presses Space) flush cleanly before the frozen world goes silent.
+        /// </summary>
+        internal static void OnWorldFrozen(int worldId)
+        {
+            if (Clients.Count == 0 || _map == null || worldId < 0)
+                return;
+            int totalChunks = EntityDigest.ChunkCount(_map.GridWidth, _map.GridHeight);
+            List<int> worldChunks = null;
+            for (int c = 0; c < totalChunks; c++)
+            {
+                if (_map.PrimaryWorld(c) == worldId || _map.SecondaryWorld(c) == worldId)
+                {
+                    worldChunks ??= new List<int>();
+                    worldChunks.Add(c);
+                }
+            }
+            if (worldChunks == null || worldChunks.Count == 0)
+                return;
+
+            double now = MonotonicClock.Seconds;
+            _nextTick = 0.0;
+            foreach (var client in Clients.Values)
+            {
+                if (client.PendingBaselinePausedChunks == null)
+                    client.PendingBaselinePausedChunks = new HashSet<int>(worldChunks);
+                else
+                {
+                    for (int i = 0; i < worldChunks.Count; i++)
+                        client.PendingBaselinePausedChunks.Add(worldChunks[i]);
+                }
+                client.Scheduler?.MarkWorldDueNow(worldId, now);
+                client.Scheduler?.InvalidateView();
+            }
+        }
+
         /// <summary>Called when a frozen planet resumes so viewport/world chunks catch up immediately.</summary>
         internal static void OnWorldUnfrozen(int worldId)
         {
