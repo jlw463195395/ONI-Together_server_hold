@@ -34,6 +34,13 @@ namespace ONI_Together.Networking.Synchronization
         public static bool HostStreams => Enabled && MultiplayerSession.IsHostInSession && MultiplayerSession.SessionHasPlayers;
 
         public static long FramesFrozen, FramesZero, FramesDuringSwap, FramesTestMode, TurnedOn, TurnedOff;
+
+        /// <summary>
+        /// The native frame of the current Game.UnsafeSim200ms call went out with elapsed 0 because of B0. ClientSimFlush
+        /// then does not treat it as a native step: a step frame is skipped only because a 0 s call after it would wait
+        /// for its physics, and a B0 frame has none (188, 2026-12-19: without this the cells showed one frame later).
+        /// </summary>
+        public static bool LastFrameFrozen { get; private set; }
         private static double _since = MonotonicClock.Seconds;
 
         internal static void SetEnabled(bool on)
@@ -41,6 +48,7 @@ namespace ONI_Together.Networking.Synchronization
             if (Enabled == on) return;
             Enabled = on;
             if (on) TurnedOn++; else TurnedOff++;
+            LastFrameFrozen = false;
             try
             {
                 if (MultiplayerSession.IsHostInSession)
@@ -63,6 +71,7 @@ namespace ONI_Together.Networking.Synchronization
         /// <summary>SimMessages.NewGameFrame prefix body (client): B0.</summary>
         internal static void OnNewGameFrame(ref float elapsedSeconds)
         {
+            LastFrameFrozen = false;
             if (!Active) return;
             if (SimMirror.Mode != SimMirrorMode.Off)
             {
@@ -81,6 +90,7 @@ namespace ONI_Together.Networking.Synchronization
             }
             elapsedSeconds = 0f;
             FramesFrozen++;
+            LastFrameFrozen = true;
         }
 
         internal static void ResetOnLevelLoad()

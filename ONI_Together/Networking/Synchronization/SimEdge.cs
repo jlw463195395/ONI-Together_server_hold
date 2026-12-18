@@ -65,8 +65,9 @@ namespace ONI_Together.Networking.Synchronization
                     CellDeltaSyncer.OnSimEdge();
                     return;
                 }
+                // Slice 4a: a step the native mirror sent with elapsed 0 has no physics to wait for (not a step for the flush).
                 if (MultiplayerSession.InActiveSession)
-                    ClientSimFlush.OnNativeCall(step);
+                    ClientSimFlush.OnNativeCall(step && !ClientNativeMirror.LastFrameFrozen);
             }
             catch (Exception ex)
             {
