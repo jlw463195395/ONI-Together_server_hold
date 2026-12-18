@@ -12,8 +12,11 @@
 # -RunHome -ModSource DIR (the owner's PC while 188 is away): both instances on OniMoono, headless, each in its own run
 # home (launch_moono_runhome.ps1): no window, the user's Documents\Klei (installed mods, mods.json, saves) untouched,
 # oni_mods.ps1 never called. The Phase 0 gates (camera, native textures) are skipped there; Phase 1 runs as usual.
+# -ClientFps N runs the client at N fps (vsync off): above 60 fps at 1x some frames hold less than one 1/60 s sim sub-tick
+# and the game makes its own 0 s native call there, the case the pipelined flush must skip. -SkipExtras drops the b0
+# preview and the lowmass comparison.
 param([int]$ProbeSeconds = 25, [int[]]$Speeds = @(1, 3), [switch]$Server, [switch]$SkipGates, [switch]$RunHome, [string]$ModSource = '',
-    [string[]]$AllowErrorPattern = @())
+    [string[]]$AllowErrorPattern = @(), [int]$ClientFps = 0, [switch]$SkipExtras)
 $ErrorActionPreference = 'Continue'
 . "$PSScriptRoot\oni_ctl.ps1"
 
@@ -111,7 +114,7 @@ if (-not $RunHome -and (Test-Path $engineCfg)) {
     }
 }
 
-"MODE server=$Server runHome=$RunHome probe=${ProbeSeconds}s speeds=$($Speeds -join ',') gates=$(-not $SkipGates)"
+"MODE server=$Server runHome=$RunHome probe=${ProbeSeconds}s speeds=$($Speeds -join ',') gates=$(-not $SkipGates) clientFps=$ClientFps extras=$(-not $SkipExtras)"
 $aborted = $false
 Clear-OniTest
 Start-OniLogWatch $AllowErrorPattern
@@ -126,6 +129,7 @@ try {
     $s = Wait-Status client 'client=InGame' 300
     if ($s -notmatch 'client=InGame') { throw 'client did not get into the game' }
     "SYNCCFG host: " + (Invoke-Oni host 'synccfg' 20)
+    if ($ClientFps -gt 0) { "CLIENTFPS :: " + (Invoke-Oni client "fps $ClientFps 0" 20) }
 
     if (-not $SkipGates) {
         # --- Phase 0, paused (host paused: only 0 s native calls on the client) ---
@@ -210,6 +214,7 @@ try {
         Check "logic tick digest passes run on the host at ${speed}x" ($n -and $n.logicTick.digestPasses -gt 0) $hooks
     }
 
+    if ($SkipExtras) { return }
     # --- route B preview at 1x: client physics frozen (mirror=b0) + the pipelined 0 s flush; G4 and latency there ---
     Invoke-Oni host 'speed 0' 20 | Out-Null
     Invoke-Oni client 'synccfg mirror=b0 clientflush=1' 20 | Out-Null
