@@ -95,6 +95,66 @@ function Show-Fields([string]$Tag, $hf, $cf) {
     "FIELDS $Tag host :: $($hf.Line)"
     "FIELDS $Tag client :: $($cf.Line)"
 }
+$script:GridWidth = 0
+function Compare-Thermal($h, $c) {
+    # thermal_TAG.json (Slice 4b harness): buildings "cell:layer" -> K, items NetId -> [K, level, atmosphere, held],
+    # radiation cell -> rads (non-zero only) over each side's camera area; compared where both have the key / area.
+    if (-not $h -or -not $c) { return $null }
+    $r = @{ B = 0; BOver = 0; BMax = 0.0; I = 0; IOver = 0; IMax = 0.0; Rot = 0; RotMiss = 0; R = 0; RZeroMiss = 0; ROver = 0 }
+    foreach ($p in $h.buildings.PSObject.Properties) {
+        $cv = $c.buildings.($p.Name)
+        if ($null -eq $cv) { continue }
+        $d = [math]::Abs([double]$p.Value - [double]$cv); $r.B++
+        if ($d -gt $r.BMax) { $r.BMax = $d }
+        if ($d -gt 1.05) { $r.BOver++ }
+    }
+    foreach ($p in $h.items.PSObject.Properties) {
+        $cv = $c.items.($p.Name)
+        if ($null -eq $cv) { continue }
+        $hv = @($p.Value); $cw = @($cv)
+        $d = [math]::Abs([double]$hv[0] - [double]$cw[0]); $r.I++
+        if ($d -gt $r.IMax) { $r.IMax = $d }
+        if ($d -gt 1.05) { $r.IOver++ }
+        if ([int]$hv[1] -ge 0) {
+            $r.Rot++
+            if ([int]$hv[1] -ne [int]$cw[1] -or [int]$hv[2] -ne [int]$cw[2]) { $r.RotMiss++ }
+        }
+    }
+    $ha = @($h.area); $ca = @($c.area); $gw = $script:GridWidth
+    if ($gw -gt 0 -and $ha.Count -eq 4 -and $ca.Count -eq 4) {
+        $x0 = [math]::Max([int]$ha[0], [int]$ca[0]); $y0 = [math]::Max([int]$ha[1], [int]$ca[1])
+        $x1 = [math]::Min([int]$ha[2], [int]$ca[2]); $y1 = [math]::Min([int]$ha[3], [int]$ca[3])
+        for ($y = $y0; $y -le $y1; $y++) {
+            for ($x = $x0; $x -le $x1; $x++) {
+                $key = [string]($y * $gw + $x)
+                $hv = $h.radiation.$key; $cv = $c.radiation.$key
+                $hr = if ($null -eq $hv) { 0.0 } else { [double]$hv }
+                $cr = if ($null -eq $cv) { 0.0 } else { [double]$cv }
+                if ($hr -eq 0 -and $cr -eq 0) { continue }
+                $r.R++
+                if (($hr -eq 0) -ne ($cr -eq 0)) { $r.RZeroMiss++ }
+                elseif ([math]::Abs($hr - $cr) -gt [math]::Max(5.5, 0.055 * $hr)) { $r.ROver++ }
+            }
+        }
+    }
+    return $r
+}
+function Measure-Thermal([string]$Tag) {
+    # paused: both sides hold still and the last packets land; the host's paused scan still goes out once
+    Invoke-Oni host 'toggle' 20 | Out-Null
+    [void](Wait-Status client '\bpaused=True' 15)
+    Start-Sleep -Seconds 3
+    $hl = Invoke-Oni host "thermal $Tag" 30; $cl = Invoke-Oni client "thermal $Tag" 30
+    Write-Host "THERMAL $Tag host :: $hl" # Write-Host: the caller keeps the return value
+    Write-Host "THERMAL $Tag client :: $cl"
+    $h = Get-OniJson host "thermal_$Tag"; $c = Get-OniJson client "thermal_$Tag"
+    Invoke-Oni host 'toggle' 20 | Out-Null
+    [void](Wait-Status client '\bpaused=False' 15)
+    $t = Compare-Thermal $h $c
+    if ($t) { Write-Host "THERMAL $Tag compare :: buildings=$($t.B) over1K=$($t.BOver) max=$([math]::Round($t.BMax, 3)) | items=$($t.I) over1K=$($t.IOver) max=$([math]::Round($t.IMax, 3)) | rottables=$($t.Rot) mismatched=$($t.RotMiss) | radiation cells=$($t.R) zeroMismatch=$($t.RZeroMiss) over=$($t.ROver)" }
+    else { Write-Host (Check "$Tag thermal dumps on both" $false 'missing thermal json') }
+    return $t
+}
 function Wait-ClientMirror([bool]$Want, [int]$TimeoutSec) {
     $deadline = (Get-Date).AddSeconds($TimeoutSec); $r = ''
     while ((Get-Date) -lt $deadline) {
@@ -152,6 +212,7 @@ try {
     $fw = [int](Get-Field $find 'world'); $sun = [int](Get-Field $find 'sun'); $sunCells = [int](Get-Field $find 'sunCells')
     $rad = [int](Get-Field $find 'rad'); $radCells = [int](Get-Field $find 'radCells')
     $gw = [int](Get-Field $find 'gridWidth')
+    $script:GridWidth = $gw
     function Set-Rect([int]$Cell) {
         if ($gw -le 0) { $script:Rect = ''; return }
         $cx = $Cell % $gw; $cy = [math]::Floor($Cell / $gw)
@@ -183,22 +244,36 @@ try {
         Check 'B0: client sunlight exposure follows its cells (roof removed)' ($h2.SunHash -eq $c2.SunHash) "host n=$($h2.SunN) sum=$($h2.SunSum) hash=$($h2.SunHash) | client n=$($c2.SunN) sum=$($c2.SunSum) hash=$($c2.SunHash)"
     } else { "SKIP sunlight roof test :: no sunlit cell in world $fw ($find)" }
 
-    # --- 3b. radiation hold test (DLC1) ---
+    # --- 3b. radiation (DLC1): the Slice 4b stream brings the host's field (the B0 client's own holds still) ---
     if ($rad -ge 0 -and $radCells -gt 0) {
         Set-Rect $rad
         foreach ($i in 'host', 'client') { Invoke-Oni $i "world $fw" 20 | Out-Null; Invoke-Oni $i "camera $rad 12" 20 | Out-Null }
-        Start-Sleep -Seconds 4
+        Start-Sleep -Seconds 6
         Invoke-Oni host 'speed 2' 20 | Out-Null
-        $hr0 = Read-Fields host 'rad0'; $cr0 = Read-Fields client 'rad0'
-        Show-Fields 'rad0' $hr0 $cr0
         Start-Sleep -Seconds $ProbeSeconds
         $hr1 = Read-Fields host 'rad1'; $cr1 = Read-Fields client 'rad1'
         Show-Fields 'rad1' $hr1 $cr1
-        "INFO radiation host changed=$($hr0.RadHash -ne $hr1.RadHash) (sum $($hr0.RadSum) -> $($hr1.RadSum)) client changed=$($cr0.RadHash -ne $cr1.RadHash) (sum $($cr0.RadSum) -> $($cr1.RadSum))"
-        "INFO radiation in the rect: host nonzero=$($hr1.RadN) sum=$($hr1.RadSum) | client nonzero=$($cr1.RadN) sum=$($cr1.RadSum) (equal only with the Slice 4b stream)"
-        "INFO radiation: without the Slice 4b stream a B0 client's field holds still (its emitters' RadiationGridEmitter deltas are blocked, the native step is 0 s)"
+        $nOk = [math]::Abs($hr1.RadN - $cr1.RadN) -le [math]::Max(2, [int]($hr1.RadN * 0.02))
+        $sumOk = [math]::Abs($hr1.RadSum - $cr1.RadSum) -le [math]::Max(50, 0.06 * $hr1.RadSum)
+        Check 'B0 + Slice 4b: client radiation field = host (irradiated cells, total)' ($hr1.RadN -gt 0 -and $nOk -and $sumOk) "host nonzero=$($hr1.RadN) sum=$($hr1.RadSum) | client nonzero=$($cr1.RadN) sum=$($cr1.RadSum)"
         Invoke-Oni host 'speed 0' 20 | Out-Null
-    } else { "SKIP radiation hold test :: no irradiated cell in world $fw ($find)" }
+    } else { "SKIP radiation test :: no irradiated cell in world $fw ($find)" }
+
+    # --- 3c. Slice 4b at the base: building / item temperatures, rot states, radiation in view, mirror on (and off: control) ---
+    $pf = Invoke-Oni host 'pipes find' 30
+    $base = [int](Get-Field $pf 'best'); $bw = [int](Get-Field $pf 'world')
+    if ($base -lt 0) { $base = $sun; $bw = $fw }
+    foreach ($i in 'host', 'client') { Invoke-Oni $i "world $bw" 20 | Out-Null; Invoke-Oni $i "camera $base 14" 20 | Out-Null }
+    Invoke-Oni host 'speed 2' 20 | Out-Null
+    Start-Sleep -Seconds ([math]::Max(12, $ProbeSeconds))
+    $t = Measure-Thermal 'th1'
+    if ($t) {
+        Check 'B0 + Slice 4b: building temperatures = host within 1 K' ($t.B -gt 0 -and $t.BOver -eq 0) "buildings=$($t.B) over1K=$($t.BOver) max=$([math]::Round($t.BMax, 3)) K"
+        Check 'B0 + Slice 4b: item / food temperatures = host within 1 K' ($t.I -eq 0 -or $t.IOver -eq 0) "items=$($t.I) over1K=$($t.IOver) max=$([math]::Round($t.IMax, 3)) K"
+        Check 'B0 + Slice 4b: food refrigeration level and atmosphere = host' ($t.RotMiss -eq 0) "rottables=$($t.Rot) mismatched=$($t.RotMiss)"
+        Check 'B0 + Slice 4b: radiation in view = host (0 <-> >0 exact, values within max(5, 5 %))' ($t.RZeroMiss -eq 0 -and $t.ROver -le [math]::Max(1, [int]($t.R * 0.01))) "cells=$($t.R) zeroMismatch=$($t.RZeroMiss) overThreshold=$($t.ROver)"
+    }
+    Invoke-Oni host 'speed 0' 20 | Out-Null
 
     # --- 4. A/B ---
     if (-not $SkipAB) {
@@ -207,6 +282,11 @@ try {
         Check 'host nativemirror=0 turns the client mirror off' ((Get-Field $r 'active') -eq 'False') $r
         $w = Measure-Mirror 'off1x' ([math]::Max(10, [int]($ProbeSeconds / 2)))
         Test-Mirror 'off 1x' $w $false
+        Invoke-Oni host 'speed 2' 20 | Out-Null
+        Start-Sleep -Seconds ([math]::Max(12, $ProbeSeconds))
+        $t0 = Measure-Thermal 'th0'
+        if ($t0) { "INFO mirror off (the client's own sim, Slice 3): buildings=$($t0.B) over1K=$($t0.BOver) max=$([math]::Round($t0.BMax, 3)) K | items=$($t0.I) over1K=$($t0.IOver) | rottables=$($t0.Rot) mismatched=$($t0.RotMiss) | radiation cells=$($t0.R) zeroMismatch=$($t0.RZeroMiss) over=$($t0.ROver)" }
+        Invoke-Oni host 'speed 0' 20 | Out-Null
         "SYNCCFG host on: " + (Invoke-Oni host 'synccfg nativemirror=1' 20)
         $r = Wait-ClientMirror $true 15
         Check 'host nativemirror=1 turns it back on' ((Get-Field $r 'active') -eq 'True') $r
