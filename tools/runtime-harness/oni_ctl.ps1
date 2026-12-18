@@ -65,10 +65,30 @@ function Stop-OniTest([string]$Why) {
     & "$script:OniRoot\scripts\oni_mods.ps1" -Mode restore
 }
 
+# Test-root processes only, fail-closed: never by name alone. 188 also runs the live dedicated server (OniMoono.exe under
+# D:\oni-dedicated) and the owner's PC its own game, so a Restarter / OxygenNotIncluded / OniMoono process counts only when
+# its exe lives under <root>\ or its command line names <root>\ (a Moono client's --game "<root>\client"), and never when
+# either mentions oni-dedicated. A process whose path and command line cannot be read (another session, access denied)
+# is skipped, as is everything when the root is a bare drive.
+function Get-OniTestProcesses {
+    $root = $script:OniRoot.TrimEnd('\') + '\'
+    if ($root.Length -le 3) { Write-Warning "test root '$($script:OniRoot)' is a drive root: no process counts as a test process"; return }
+    Get-CimInstance Win32_Process -Filter "Name = 'Restarter.exe' OR Name = 'OxygenNotIncluded.exe' OR Name = 'OniMoono.exe'" |
+        Where-Object {
+            $exe = [string]$_.ExecutablePath; $cmd = [string]$_.CommandLine
+            if (-not $exe -and -not $cmd) { return $false }
+            if ($exe.IndexOf('oni-dedicated', [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+                $cmd.IndexOf('oni-dedicated', [StringComparison]::OrdinalIgnoreCase) -ge 0) { return $false }
+            $exe.StartsWith($root, [StringComparison]::OrdinalIgnoreCase) -or $cmd.IndexOf($root, [StringComparison]::OrdinalIgnoreCase) -ge 0
+        }
+}
+
 # Kill pending Restarter.exe first: once its game exits it starts a new instance with the same harness settings.
 function Stop-OniProcesses {
-    foreach ($name in 'Restarter', 'OxygenNotIncluded') {
-        Get-Process $name -ErrorAction SilentlyContinue | ForEach-Object { "force stopping $name pid=$($_.Id)"; Stop-Process -Id $_.Id -Force }
+    $all = @(Get-OniTestProcesses)
+    foreach ($p in @($all | Where-Object { $_.Name -eq 'Restarter.exe' }) + @($all | Where-Object { $_.Name -ne 'Restarter.exe' })) {
+        "force stopping $($p.Name) pid=$($p.ProcessId) path=$($p.ExecutablePath)"
+        Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
     }
 }
 
@@ -136,7 +156,8 @@ function Get-OniFileStamp([string]$Path) {
 
 function Start-OniLogWatch([string[]]$AllowErrorPattern = @()) {
     # Clear-OniTest has just killed leftovers: let them die before the starting offsets are taken.
-    Get-Process OxygenNotIncluded -ErrorAction SilentlyContinue | Wait-Process -Timeout 15 -ErrorAction SilentlyContinue
+    $left = @(Get-OniTestProcesses | ForEach-Object { [int]$_.ProcessId })
+    if ($left.Count -gt 0) { Wait-Process -Id $left -Timeout 15 -ErrorAction SilentlyContinue }
     $script:OniLogWatch = @{ Allow = @($AllowErrorPattern | Where-Object { $_ -ne $null -and $_ -ne '' }); Instances = (New-Object Collections.ArrayList) }
     foreach ($instance in $script:OniInstances) { Add-OniLogWatchEntry $instance }
     $allow = if ($script:OniLogWatch.Allow.Count -gt 0) { $script:OniLogWatch.Allow -join ' ; ' } else { 'none' }

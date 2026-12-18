@@ -41,20 +41,8 @@ param([int]$ProbeSeconds = 25, [int[]]$Speeds = @(1, 3), [switch]$Server, [switc
 $ErrorActionPreference = 'Continue'
 . "$PSScriptRoot\oni_ctl.ps1"
 
-# Test-root process stop: never by name alone (a live OniMoono.exe dedicated server may run on the same machine, the user's
-# own Moono game shares the player exe): the exe lives under the test root, or the command line names it (--game <root>\...).
-function Get-OniTestProcesses {
-    $root = $script:OniRoot.TrimEnd('\') + '\'
-    Get-CimInstance Win32_Process -Filter "Name = 'Restarter.exe' OR Name = 'OxygenNotIncluded.exe' OR Name = 'OniMoono.exe'" |
-        Where-Object { ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) -or
-            ($_.CommandLine -and $_.CommandLine.IndexOf($root, [StringComparison]::OrdinalIgnoreCase) -ge 0) }
-}
-function Stop-OniProcesses {
-    foreach ($p in @(Get-OniTestProcesses)) {
-        "force stopping $($p.Name) pid=$($p.ProcessId) path=$($p.ExecutablePath)"
-        Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
-    }
-}
+# Get-OniTestProcesses / Stop-OniProcesses (oni_ctl.ps1): test-root processes only, never by name alone (188 runs the
+# live OniMoono.exe dedicated server too).
 if ($RunHome) {
     if (-not $ModSource -or -not (Test-Path "$ModSource\ONI_Together.dll")) { "ABORT: -RunHome needs -ModSource <dir with ONI_Together.dll>"; exit 2 }
     $SkipGates = $true

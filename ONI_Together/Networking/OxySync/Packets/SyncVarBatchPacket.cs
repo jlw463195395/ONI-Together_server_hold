@@ -75,15 +75,10 @@ namespace ONI_Together.Networking.OxySync.Packets
 
             if (MultiplayerSession.IsHost) return;
 
-            if (!SyncBehaviourResolver.TryResolve(NetId, BehaviourId, out var behaviour))
-            {
-                // Protocol 39: spawns ride the event lane (channel 3) while SyncVars stay on channel 0, so a batch can
-                // arrive before its entity; it waits briefly instead of being lost.
-                SyncVarHold.TryHold(this);
+            // Protocol 39: spawns ride the event lane (channel 3) while SyncVars stay on channel 0, so a batch can arrive
+            // before its entity; it waits briefly instead of being lost.
+            if (!SyncVarHold.ResolveOrHold(this, NetId, BehaviourId, out var behaviour))
                 return;
-            }
-            if (SyncVarHold.Count > 0)
-                SyncVarHold.FlushFor(NetId); // older held batches of this entity first, in arrival order
             Apply(behaviour);
         }
 
@@ -111,45 +106,57 @@ namespace ONI_Together.Networking.OxySync.Packets
     }
 
     /// <summary>
-    /// Protocol 39, client: SyncVar batches whose entity is not known yet (its spawn is still on the event lane) wait up
-    /// to <see cref="HoldSeconds"/> and are applied once it exists, in arrival order and before any newer batch of the
-    /// same entity. A batch for a known entity whose behaviour is missing is not held (no lane race; it would never
-    /// resolve). Bounded: at most <see cref="MaxHeld"/> batches.
+    /// Protocol 39, client: SyncVar packets (<see cref="SyncVarBatchPacket"/> and single-field <see cref="SyncVarPacket"/>)
+    /// whose entity is not registered yet (its spawn is still on the event lane) wait up to <see cref="HoldSeconds"/> and are
+    /// applied once it exists, in arrival order and before any newer packet of the same entity
+    /// (<see cref="Shared.OxySync.SyncVarHoldQueue{T}"/>). Both the dispatch and the per-frame retry ask the registry quietly
+    /// first, so an entity on the way is not a lookup failure ([Registry] Lookup failed, the failure counter). A packet for a
+    /// known entity whose behaviour is missing is not held (no lane race; it would never resolve). Bounded: at most
+    /// <see cref="MaxHeld"/> packets.
     /// </summary>
     internal static class SyncVarHold
     {
         public const int MaxHeld = 512;
         public const double HoldSeconds = 2.0;
-        private static readonly List<(SyncVarBatchPacket Packet, double Since)> Held = new List<(SyncVarBatchPacket, double)>();
-        public static long HeldTotal, AppliedLate, Expired, Overflow;
+        private static readonly Shared.OxySync.SyncVarHoldQueue<IPacket> Held = new Shared.OxySync.SyncVarHoldQueue<IPacket>(MaxHeld, HoldSeconds);
+        private static readonly System.Func<int, bool> IsKnown = netId => NetworkIdentityRegistry.TryGetQuiet(netId, out _);
+        private static readonly System.Func<IPacket, bool> TryApply = TryApplyHeld;
 
         public static int Count => Held.Count;
 
-        public static void TryHold(SyncVarBatchPacket packet)
+        /// <summary>
+        /// Dispatch of a SyncVar packet: resolves its behaviour without counting a lookup failure when the entity is not
+        /// registered yet. True = <paramref name="behaviour"/> is ready (held packets of the entity were applied first);
+        /// false = the packet is held (unknown entity) or dropped (known entity without that behaviour).
+        /// </summary>
+        public static bool ResolveOrHold(IPacket packet, int netId, int behaviourId, out ISyncBehaviour behaviour)
         {
-            if (NetworkIdentityRegistry.TryGetQuiet(packet.NetId, out _))
-                return;
-            if (Held.Count >= MaxHeld)
+            if (!NetworkIdentityRegistry.TryGetQuiet(netId, out _)
+                && !OxySyncManager.TryGetSyncBehaviour(netId, behaviourId, out _))
             {
-                Overflow++;
-                return;
+                behaviour = null;
+                Held.TryHold(packet, netId, entityKnown: false, Shared.Time.MonotonicClock.Seconds);
+                return false;
             }
-            Held.Add((packet, Shared.Time.MonotonicClock.Seconds));
-            HeldTotal++;
+            if (!SyncBehaviourResolver.TryResolve(netId, behaviourId, out behaviour))
+                return false;
+            if (Held.Count > 0)
+                Held.FlushFor(netId, TryApply); // older held packets of this entity first, in arrival order
+            return true;
         }
 
-        public static void FlushFor(int netId)
+        private static bool TryApplyHeld(IPacket packet)
         {
-            for (int i = 0; i < Held.Count;)
+            switch (packet)
             {
-                var p = Held[i].Packet;
-                if (p.NetId != netId) { i++; continue; }
-                Held.RemoveAt(i);
-                if (SyncBehaviourResolver.TryResolve(p.NetId, p.BehaviourId, out var behaviour))
-                {
-                    p.Apply(behaviour);
-                    AppliedLate++;
-                }
+                case SyncVarBatchPacket batch when SyncBehaviourResolver.TryResolve(batch.NetId, batch.BehaviourId, out var b1):
+                    batch.Apply(b1);
+                    return true;
+                case SyncVarPacket single when SyncBehaviourResolver.TryResolve(single.NetId, single.BehaviourId, out var b2):
+                    single.Apply(b2);
+                    return true;
+                default:
+                    return false;
             }
         }
 
@@ -157,25 +164,7 @@ namespace ONI_Together.Networking.OxySync.Packets
         public static void Tick()
         {
             if (Held.Count == 0) return;
-            double now = Shared.Time.MonotonicClock.Seconds;
-            for (int i = 0; i < Held.Count;)
-            {
-                var (p, since) = Held[i];
-                if (SyncBehaviourResolver.TryResolve(p.NetId, p.BehaviourId, out var behaviour))
-                {
-                    Held.RemoveAt(i);
-                    p.Apply(behaviour);
-                    AppliedLate++;
-                    continue;
-                }
-                if (now - since > HoldSeconds)
-                {
-                    Held.RemoveAt(i);
-                    Expired++;
-                    continue;
-                }
-                i++;
-            }
+            Held.Tick(Shared.Time.MonotonicClock.Seconds, IsKnown, TryApply);
         }
 
         public static void Reset() => Held.Clear();
@@ -183,10 +172,11 @@ namespace ONI_Together.Networking.OxySync.Packets
         public static Dictionary<string, object> Describe() => new Dictionary<string, object>
         {
             ["held"] = Held.Count,
-            ["heldTotal"] = HeldTotal,
-            ["appliedLate"] = AppliedLate,
-            ["expired"] = Expired,
-            ["overflow"] = Overflow,
+            ["heldTotal"] = Held.HeldTotal,
+            ["appliedLate"] = Held.AppliedLate,
+            ["expired"] = Held.Expired,
+            ["overflow"] = Held.Overflow,
+            ["quietWaits"] = Held.QuietWaits,
         };
     }
 }

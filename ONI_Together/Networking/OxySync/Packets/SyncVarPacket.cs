@@ -42,9 +42,14 @@ namespace ONI_Together.Networking.OxySync.Packets
 
             if (MultiplayerSession.IsHost) return;
 
-            if (!SyncBehaviourResolver.TryResolve(NetId, BehaviourId, out var behaviour))
+            // Protocol 39: like SyncVarBatchPacket, a single field can overtake its entity's spawn (event lane, ch3): held.
+            if (!SyncVarHold.ResolveOrHold(this, NetId, BehaviourId, out var behaviour))
                 return;
+            Apply(behaviour);
+        }
 
+        internal void Apply(ISyncBehaviour behaviour)
+        {
             behaviour.RefreshSyncVars();
             int fieldCount = behaviour.SyncVarCount;
             for (int i = 0; i < fieldCount; i++)

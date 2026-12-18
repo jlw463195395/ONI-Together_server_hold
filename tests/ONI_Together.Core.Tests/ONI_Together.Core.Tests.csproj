@@ -56,6 +56,7 @@
     <Compile Include="../../Shared/Sync/CellOrderFilter.cs" Link="Production/CellOrderFilter.cs" />
     <Compile Include="../../Shared/Sync/ReliableLatestTracker.cs" Link="Production/ReliableLatestTracker.cs" />
     <Compile Include="../../Shared/Sync/CompactCodecs.cs" Link="Production/CompactCodecs.cs" />
+    <Compile Include="../../Shared/OxySync/SyncVarHoldQueue.cs" Link="Production/SyncVarHoldQueue.cs" />
     <Compile Include="../../Shared/Sync/StorageReconcile.cs" Link="Production/StorageReconcile.cs" />
     <Compile Include="../../Shared/Sync/SyncCadence.cs" Link="Production/SyncCadence.cs" />
     <Compile Include="../../Shared/Sync/AdaptiveInterpolationBuffer.cs" Link="Production/AdaptiveInterpolationBuffer.cs" />

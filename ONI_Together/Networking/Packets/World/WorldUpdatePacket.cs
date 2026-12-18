@@ -123,7 +123,7 @@ namespace ONI_Together.Networking.Packets.World
 			int compressedLength = r.ReadInt32();
 			if (compressedLength < 0 || compressedLength > MaxCompressedBytes)
 			{
-				Updates = new List<CellUpdate>(0);
+				Updates = EmptyUpdates;
 				return;
 			}
 			// Protocol 39 (Slice 2): the compressed bytes and the inflated body go through per-thread buffers and the update
@@ -132,13 +132,13 @@ namespace ONI_Together.Networking.Packets.World
 			byte[] compressedData = Rent(ref _compressedBuffer, compressedLength);
 			if (ReadFully(r, compressedData, compressedLength) < compressedLength)
 			{
-				Updates = new List<CellUpdate>(0);
+				Updates = EmptyUpdates;
 				return;
 			}
 			int inflatedLength = Inflate(compressedData, compressedLength);
 			if (inflatedLength < 0)
 			{
-				Updates = new List<CellUpdate>(0);
+				Updates = EmptyUpdates;
 				return;
 			}
 
@@ -148,7 +148,7 @@ namespace ONI_Together.Networking.Packets.World
 				int count = compact ? (int)Shared.Perf.CellUpdateCodec.ReadVarUInt(reader) : reader.ReadInt32();
 				if (count < 0 || count > MaxUpdatesPerPacket)
 				{
-					Updates = new List<CellUpdate>(0);
+					Updates = EmptyUpdates;
 					return;
 				}
 				Updates = RentList(count);
@@ -189,6 +189,9 @@ namespace ONI_Together.Networking.Packets.World
 		private const int MaxInflatedBytes = 8 * 1024 * 1024;
 		private static readonly Stack<List<CellUpdate>> ListPool = new Stack<List<CellUpdate>>();
 		private const int ListPoolMax = 32;
+		/// <summary>What a received packet holds once its pooled list went back (or when it carried nothing): one shared,
+		/// never-filled list instead of a new empty one per packet. Only receive paths assign it; senders build fresh packets.</summary>
+		private static readonly List<CellUpdate> EmptyUpdates = new List<CellUpdate>(0);
 		private bool _pooledList;
 
 		private static byte[] Rent(ref byte[] buffer, int length)
@@ -255,7 +258,7 @@ namespace ONI_Together.Networking.Packets.World
 			if (Updates == null || ONI_Together.DebugTools.PacketTracker.CapturingDetails)
 				return;
 			var list = Updates;
-			Updates = new List<CellUpdate>(0);
+			Updates = EmptyUpdates;
 			lock (ListPool)
 			{
 				if (ListPool.Count < ListPoolMax) ListPool.Push(list);
