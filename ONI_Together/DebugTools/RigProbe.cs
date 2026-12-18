@@ -87,10 +87,12 @@ namespace ONI_Together.DebugTools
         }
 
         /// <summary>
-        /// A dripping rig drops DripKg of its element every DripPeriod seconds of game time, alternating over its drip cells:
+        /// A dripping rig drops DripKg of its element every DripPeriod seconds of game time, cycling over its drip cells:
         /// Dumpable's own call (a duplicant emptying a bottle), FallingWater.AddParticle, so the host's falling-water patch
         /// sends it to the clients that look there. 188 (2026-12-19): the native sim moves magma through an open airlock cell
         /// by cell and spawns no falling-liquid particle (a 0.4 s pulse passes nothing, 0.6 s pours the whole reservoir).
+        /// A drip cell that turned solid is skipped: 2 kg drops freeze on the cold plates into igneous rock that grows up the
+        /// column, and a drop added inside that rock lands above the closed airlock, in the reservoir.
         /// </summary>
         private void Drip()
         {
@@ -106,8 +108,18 @@ namespace ONI_Together.DebugTools
                 for (int guard = 0; rig.DripClock >= rig.DripPeriod && guard < 8; guard++)
                 {
                     rig.DripClock -= rig.DripPeriod;
-                    int cell = rig.DripCells[(int)(rig.DripsAdded % rig.DripCells.Count)];
-                    if (element == null || !Grid.IsValidCell(cell)) continue;
+                    int cell = -1;
+                    for (int k = 0; k < rig.DripCells.Count && cell < 0; k++)
+                    {
+                        int candidate = rig.DripCells[rig.DripNext];
+                        rig.DripNext = (rig.DripNext + 1) % rig.DripCells.Count;
+                        if (Grid.IsValidCell(candidate) && !Grid.Solid[candidate]) cell = candidate;
+                    }
+                    if (element == null || cell < 0)
+                    {
+                        rig.DripsBlocked++;
+                        continue;
+                    }
                     fw.AddParticle(cell, element.idx, rig.DripKg, rig.DripTempK, byte.MaxValue, 0, skip_sound: true);
                     rig.DripsAdded++;
                     rig.DripMassKg += rig.DripKg;

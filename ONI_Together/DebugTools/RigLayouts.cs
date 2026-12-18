@@ -205,8 +205,9 @@ namespace ONI_Together.DebugTools
 
         /// <summary>
         /// 4: 2000 K magma over a horizontal airlock (built at 1900 K) pulsed 0.4 s by a timer; under it a dripper drops
-        /// 2 kg of 2000 K magma every 0.4 s (alternating under the two door cells), 4 cells onto two tempshift plates on two
-        /// steel tiles (steel wires: the drops pass the airlock's port cell). 188 (2026-12-19): the native sim passes no
+        /// 2 kg of 2000 K magma every 0.4 s, cycling over the five shaft columns of the row under the airlock (a column whose
+        /// drip cell froze shut is skipped), 4 cells onto two tempshift plates on two steel tiles and the Unobtanium floor
+        /// beside them (steel wires: the drops pass the airlock's port cell). 188 (2026-12-19): the native sim passes no
         /// magma through a 0.4 s airlock pulse, pours the whole reservoir at 0.6 s, and spawns no falling-liquid particle
         /// for that flow (vacuum or CO2 shaft), so the droplets come from Dumpable's call (FallingWater.AddParticle).
         /// </summary>
@@ -232,7 +233,7 @@ namespace ONI_Together.DebugTools
             .W("LogicWire", "Steel", 5, 6, 4, 6, 3, 6, 2, 6, 2, 7)
             .W("Wire", "Steel", 5, 5, 5, 6, 4, 6, 3, 6, 2, 6, 2, 7)
             .Timer(0.4f, 4.0f)
-            .Dripper(SimHashes.Magma, 2f, 2000f, 0.4f, 2, 6, 3, 6)
+            .Dripper(SimHashes.Magma, 2f, 2000f, 0.4f, 2, 6, 4, 6, 1, 6, 3, 6, 5, 6)
             .R("reservoir", 1, 8, 5, 10, solids: true).R("shaft", 1, 2, 5, 6, solids: true)
             .Camera(3, 6, 8f);
 

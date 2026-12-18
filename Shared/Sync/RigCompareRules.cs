@@ -583,7 +583,10 @@ namespace Shared.Sync
                     if (r.NearPhaseCells > 0)
                         Add(list, "cells within 3 K of a phase point: |dT| <= 0.3 K", r.NearPhaseBad == 0, false, $"bad={r.NearPhaseBad}/{r.NearPhaseCells} maxDT={F(r.NearPhaseMaxDeltaK, 3)}K");
                     else Skip(list, "cells within 3 K of a phase point: |dT| <= 0.3 K", "no cell within 3 K of a phase point at this moment");
-                    if (!t0) Add(list, "water flashes to steam on the host", r.HostSteamCells > 0, true, $"host steam cells={r.HostSteamCells}");
+                    // checked at the end: whether a 0.2 s pulse lets water past the airlock is a race of the door's own state
+                    // machine (188: the host's chamber was still empty at mid in one of three runs)
+                    if (end) Add(list, "water flashes to steam on the host", r.HostSteamCells > 0, true, $"host steam cells={r.HostSteamCells}");
+                    else if (!t0) Skip(list, "water flashes to steam on the host", $"mid-run, checked at the end: host steam cells={r.HostSteamCells}");
                     DoorChecks(list, r, t0, end);
                     break;
                 default:

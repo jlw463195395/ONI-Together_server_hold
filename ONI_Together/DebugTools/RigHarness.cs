@@ -44,7 +44,8 @@ namespace ONI_Together.DebugTools
             internal SimHashes DripElement;
             internal float DripKg, DripTempK, DripPeriod, DripClock;
             internal bool Dripping;
-            internal long DripsAdded;
+            internal int DripNext;
+            internal long DripsAdded, DripsBlocked;
             internal double DripMassKg;
         }
 
@@ -164,7 +165,7 @@ namespace ONI_Together.DebugTools
                     if (rig.DripCells.Count > 0)
                     {
                         RigRuntime.Ensure().SetDripping(rig, sub == "run");
-                        results.Add($"dripper {(sub == "run" ? "on" : "off")} {rig.DripElement} {rig.DripKg.ToString(CultureInfo.InvariantCulture)} kg every {rig.DripPeriod.ToString(CultureInfo.InvariantCulture)} s, dropped {rig.DripsAdded} ({rig.DripMassKg.ToString("F1", CultureInfo.InvariantCulture)} kg)");
+                        results.Add($"dripper {(sub == "run" ? "on" : "off")} {rig.DripElement} {rig.DripKg.ToString(CultureInfo.InvariantCulture)} kg every {rig.DripPeriod.ToString(CultureInfo.InvariantCulture)} s, dropped {rig.DripsAdded} ({rig.DripMassKg.ToString("F1", CultureInfo.InvariantCulture)} kg) blocked {rig.DripsBlocked}");
                     }
                     return $"{sub} {rig.Name}: " + (results.Count > 0 ? string.Join("; ", results) : "no timers");
                 }
@@ -177,7 +178,7 @@ namespace ONI_Together.DebugTools
             $"rig={rig.Kind} name={rig.Name} world={rig.World} rect={rig.X0},{rig.Y0},{rig.X1},{rig.Y1} camera={rig.Camera} size={rig.CameraSize.ToString(CultureInfo.InvariantCulture)}"
             + $" built={rig.Built}/{rig.Parts} timers=[{string.Join(",", rig.Timers)}] doors=[{string.Join(",", rig.Doors)}] plates=[{string.Join(",", rig.Plates)}]"
             + $" items={rig.ItemsStocked}/{rig.ItemsPlanned} spaceZoneCells={rig.SpaceZoneCells}"
-            + (rig.DripCells.Count > 0 ? $" drips={rig.DripsAdded}/{rig.DripMassKg.ToString("F1", CultureInfo.InvariantCulture)}kg dripping={rig.Dripping}" : string.Empty)
+            + (rig.DripCells.Count > 0 ? $" drips={rig.DripsAdded}/{rig.DripMassKg.ToString("F1", CultureInfo.InvariantCulture)}kg blocked={rig.DripsBlocked} dripping={rig.Dripping}" : string.Empty)
             + (rig.Failures.Count > 0 ? " failed=[" + string.Join("; ", rig.Failures) + "]" : string.Empty);
 
         internal static int ActiveWorld() => ClusterManager.Instance != null ? ClusterManager.Instance.activeWorldId : 0;
