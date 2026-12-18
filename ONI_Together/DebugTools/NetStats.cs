@@ -174,6 +174,7 @@ namespace ONI_Together.DebugTools
             LogicTickBundleSync.ResetCounters(); // ---- Slice 3c: logic tick bundle ----
             ONI_Together.Networking.Components.ConduitClientFreeze.ResetCounters(); // ---- Slice 3b: conduit freeze ----
             ClientNativeMirror.ResetCounters(); // ---- Slice 4a: native mirror ----
+            ThermalSync.ResetCounters(); // ---- Slice 4b: thermal streams ----
         }
 
         private static void ResolveIds()
@@ -318,6 +319,7 @@ namespace ONI_Together.DebugTools
             // ---- Slice 3b: conduit freeze (client re-phases / phase fights; the host's ticks and pulses under "host") ----
             report["conduitFreeze"] = ONI_Together.Networking.Components.ConduitClientFreeze.Describe();
             report["nativeMirror"] = ClientNativeMirror.Describe(); // ---- Slice 4a: B0 frames, write filter ----
+            report["thermalSync"] = ThermalSync.Describe(); // ---- Slice 4b: building / item temperatures, rot states, radiation ----
             report["netPerf"] = NetPerf.Describe();
             if (MultiplayerSession.IsHost)
                 report["interest"] = ONI_Together.Networking.OxySync.Components.OxySyncManager.DescribeInterest();

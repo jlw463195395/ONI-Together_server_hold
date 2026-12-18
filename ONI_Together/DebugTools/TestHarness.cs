@@ -413,6 +413,10 @@ namespace ONI_Together.DebugTools
 				case "nativemirror":
 					// nativemirror [NAME] (B0 frames + write filter -> nativemirror_NAME.json) | nativemirror reset
 					return NativeMirrorHarness.Mirror(a, WriteJson);
+				// ---- Slice 4b: thermal streams ----
+				case "thermal":
+					// thermal [TAG]: host / client stream counters; TAG: camera-area buildings, items (+ rot state), radiation -> thermal_TAG.json
+					return Networking.Synchronization.ThermalSync.Harness(a, WriteJson);
 				case "fields":
 					// fields [TAG]: camera-area radiation / sunlight exposure / light sums and hashes (TAG: per cell -> fields_TAG.json)
 					return NativeMirrorHarness.Fields(a, WriteJson);
