@@ -21,6 +21,15 @@ namespace ONI_Together.Networking.Synchronization
         /// <summary>Host: native steps since load (the step number of the latency probe).</summary>
         public static uint HostStep { get; private set; }
         /// <summary>
+        /// Slice 2 (protocol 39): native calls (200 ms steps and 0 s frames) since the process started, counted in the
+        /// prefix, so code inside a call sees the number of the Grid that call rebinds. The host stamps it on cell data
+        /// (<see cref="CellOrder"/>). Never reset: a client keeps its per-cell order until it reloads, so the host's
+        /// numbers must never go back (a host reload makes every client reload too).
+        /// </summary>
+        public static uint HostFrame { get; private set; }
+
+        internal static void BeforeNativeCall() => HostFrame++;
+        /// <summary>
         /// QPC timestamp (<see cref="SyncLatencyProbe.Now"/>) at the end of the last native step, both roles; only
         /// updated while the latency probe is on.
         /// </summary>
@@ -208,6 +217,7 @@ namespace ONI_Together.Networking.Synchronization
         [HarmonyPriority(Priority.Low)]
         private static void Prefix(out long __state)
         {
+            SimEdge.BeforeNativeCall();
             __state = SimNativeProbe.Enabled ? Stopwatch.GetTimestamp() : 0L;
             if (__state != 0L)
                 SimNativeProbe.BeginCall();

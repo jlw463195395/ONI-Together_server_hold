@@ -69,6 +69,8 @@ namespace ONI_Together.Networking.Synchronization
             public readonly VacuumEchoQueue VacuumEcho = new VacuumEchoQueue();
             /// <summary>Worlds that just transitioned to paused and get one immediate echo flush before going silent.</summary>
             public HashSet<int> PendingEchoFlushWorlds;
+            /// <summary>Protocol 39: sequence of the next cell packet to this client (WorldUpdatePacket.Seq).</summary>
+            public ushort NextSeq;
             public readonly List<WorldUpdatePacket.CellUpdate> Reliable = new List<WorldUpdatePacket.CellUpdate>();
             public readonly List<WorldUpdatePacket.CellUpdate> Unreliable = new List<WorldUpdatePacket.CellUpdate>();
             public long Chunks0, Chunks1, Chunks2, Cells, ReliableUpdates, UnreliableUpdates, TemperatureOnly, DiseaseOnly, VacuumEchoUpdates, Packets, EstimatedBytes, StarvedTicks, StarvedViewportTicks, Ticks;
@@ -957,20 +959,42 @@ namespace ONI_Together.Networking.Synchronization
             SendBatches(client, client.Unreliable, lan ? 80 : 96, PacketSendMode.Unreliable, allowElementChange: false);
         }
 
+        /// <summary>Protocol 39: one world per packet (the client filters by world epoch), cells ascending inside it.</summary>
+        private static readonly Comparison<WorldUpdatePacket.CellUpdate> ByWorldThenCell = (a, b) =>
+        {
+            int wa = Grid.WorldIdx[a.Cell], wb = Grid.WorldIdx[b.Cell];
+            return wa != wb ? wa.CompareTo(wb) : a.Cell.CompareTo(b.Cell);
+        };
+
         private static void SendBatches(Client client, List<WorldUpdatePacket.CellUpdate> updates, int perPacket, PacketSendMode mode, bool allowElementChange)
         {
             if (updates.Count == 0) return;
             int packets = 0;
             long bytes = 0;
             bool sizeCapped = (mode & PacketSendMode.Reliable) == 0;
+            // Everything queued this tick was read from the same host Grid: one native frame number for all of it.
+            uint hostFrame = SimEdge.HostFrame;
+            updates.Sort(ByWorldThenCell);
             for (int i = 0; i < updates.Count;)
             {
-                int count = Math.Min(perPacket, updates.Count - i);
+                int world = Grid.WorldIdx[updates[i].Cell];
+                int runEnd = i + 1;
+                while (runEnd < updates.Count && Grid.WorldIdx[updates[runEnd].Cell] == world)
+                    runEnd++;
+                int count = Math.Min(perPacket, runEnd - i);
                 WorldUpdatePacket packet;
                 byte[] serialized;
                 while (true)
                 {
-                    packet = new WorldUpdatePacket { AllowElementChange = allowElementChange };
+                    packet = new WorldUpdatePacket
+                    {
+                        AllowElementChange = allowElementChange,
+                        Ordered = true,
+                        HostFrame = hostFrame,
+                        Seq = client.NextSeq,
+                        WorldId = (byte)world,
+                        WorldEpoch = CellOrder.HostEpoch(world),
+                    };
                     for (int j = 0; j < count; j++)
                         packet.Updates.Add(updates[i + j]);
                     // Serialized here once: the size teaches the budget its real per-update cost.
@@ -982,6 +1006,7 @@ namespace ONI_Together.Networking.Synchronization
                     _unreliableSplits++;
                 }
                 PacketSender.SendPreSerializedToPlayer(client.Player, packet, ref serialized, mode);
+                client.NextSeq++;
                 bytes += serialized.Length;
                 packets++;
                 i += count;

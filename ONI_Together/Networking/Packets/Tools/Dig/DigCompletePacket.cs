@@ -13,6 +13,9 @@ public class DigCompletePacket : IPacket
 	public byte DiseaseIdx;
 	public int DiseaseCount;
 	public bool Backwall;
+	/// <summary>Protocol 39: the host's native frame number when the dig completed (SimEdge.HostFrame); host cell data
+	/// that cannot contain the dig yet is dropped on the client (CellOrderFilter.MarkEvent).</summary>
+	public uint HostFrame = ONI_Together.Networking.Synchronization.SimEdge.HostFrame;
 
 	public void Serialize(BinaryWriter writer)
 	{
@@ -25,6 +28,7 @@ public class DigCompletePacket : IPacket
 		writer.Write(DiseaseIdx);
 		writer.Write(DiseaseCount);
 		writer.Write(Backwall);
+		writer.Write(HostFrame);
 	}
 
 	public void Deserialize(BinaryReader reader)
@@ -38,6 +42,7 @@ public class DigCompletePacket : IPacket
 		DiseaseIdx = reader.ReadByte();
 		DiseaseCount = reader.ReadInt32();
 		Backwall = reader.ReadBoolean();
+		HostFrame = reader.ReadUInt32();
 	}
 
 	public void OnDispatched()
@@ -65,9 +70,9 @@ public class DigCompletePacket : IPacket
 			}
 		}
 
-		// Bump the reliable element-change guard so an out-of-order unreliable mass delta
-		// cannot restore the just-destroyed solid tile back onto the client grid.
-		ONI_Together.Networking.Packets.World.WorldUpdatePacket.MarkReliableElementChange(Cell);
+		// Protocol 39: host cell data from before the dig (an out-of-order unreliable delta) can no longer restore
+		// the just-destroyed solid tile onto the client grid.
+		ONI_Together.Networking.Packets.World.WorldUpdatePacket.MarkCellEvent(Cell, HostFrame);
 
 		if (Backwall)
 		{

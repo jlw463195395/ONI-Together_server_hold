@@ -10,35 +10,46 @@ namespace ONI_Together.Networking.Packets.World
 	{
 		private const int MaxUpdatesPerPacket = 65536;
 		private const int MaxCompressedBytes = 4 * 1024 * 1024;
-		private const float ReliableElemGuardSeconds = 2.0f;
-		private static float[] _lastReliableElemChange;
 
 		public static void ResetOnLevelLoad()
 		{
-			_lastReliableElemChange = null;
+			ONI_Together.Networking.Synchronization.CellOrder.ResetOnLevelLoad();
 		}
 
 		/// <summary>
-		/// Marks <paramref name="cell"/> as having just received an authoritative reliable element change
-		/// (e.g. via <see cref="DigCompletePacket"/>) so out-of-order unreliable mass updates cannot roll it back.
+		/// Slice 2 (protocol 39): a reliable event (<see cref="DigCompletePacket"/>) changed <paramref name="cell"/> at host
+		/// native frame <paramref name="hostFrame"/>; host cell data that cannot contain it yet is dropped from now on
+		/// (replaces the 2 s ReliableElemGuard).
 		/// </summary>
-		public static void MarkReliableElementChange(int cell)
+		public static void MarkCellEvent(int cell, uint hostFrame)
 		{
 			if (!Grid.IsValidCell(cell) || Grid.CellCount <= 0)
 				return;
-			if (_lastReliableElemChange == null || _lastReliableElemChange.Length != Grid.CellCount)
-				_lastReliableElemChange = new float[Grid.CellCount];
-			float now = UnityEngine.Time.unscaledTime;
-			_lastReliableElemChange[cell] = now > 0f ? now : 0.001f;
+			var order = ONI_Together.Networking.Synchronization.CellOrder.Client;
+			order.EnsureSize(Grid.CellCount);
+			order.MarkEvent(cell, hostFrame);
 		}
 
 		public List<CellUpdate> Updates = new List<CellUpdate>();
 
 		/// <summary>
-		/// Protocol 20: false for Unreliable mass/temperature deltas so an out-of-order unreliable packet
-		/// can never roll back a newer Reliable element change (e.g. Gas -> 700g Water on a Gas Vent).
+		/// Protocol 20: false for Unreliable mass/temperature deltas. Since protocol 39 the order of host frames keeps an
+		/// out-of-order packet from rolling back a newer element change; the flag only tells which lane the host used.
 		/// </summary>
 		public bool AllowElementChange = true;
+
+		/// <summary>
+		/// Protocol 39: the packet carries <see cref="HostFrame"/>, <see cref="Seq"/>, <see cref="WorldId"/> and
+		/// <see cref="WorldEpoch"/>, and every update in it belongs to that one world. False for the legacy batcher.
+		/// </summary>
+		public bool Ordered;
+		/// <summary>The host's native frame number (SimEdge.HostFrame) of the Grid these values were read from.</summary>
+		public uint HostFrame;
+		/// <summary>Per-client packet sequence of the host's cell stream (acknowledged by the client).</summary>
+		public ushort Seq;
+		public byte WorldId = byte.MaxValue;
+		/// <summary>Changes with each live swap of <see cref="WorldId"/> (CellOrder.EpochOfSwap).</summary>
+		public byte WorldEpoch;
 
 		public struct CellUpdate
 		{
@@ -52,6 +63,7 @@ namespace ONI_Together.Networking.Packets.World
 		// perf/net M5 (G3): first byte = flags; bit 0 AllowElementChange (the old bool), bit 7 compact entries
 		// (Shared.Perf.CellUpdateCodec). Old payloads (0 / 1) still read. Wire change.
 		private const byte FlagAllowElementChange = 1;
+		private const byte FlagOrdered = 2;
 		private const byte FlagCompact = 0x80;
 		private static readonly System.Comparison<CellUpdate> ByCell = (a, b) => a.Cell.CompareTo(b.Cell);
 
@@ -80,7 +92,14 @@ namespace ONI_Together.Networking.Packets.World
 				var u = Updates[i];
 				Shared.Perf.CellUpdateCodec.WriteEntry(raw, ref previous, u.Cell, u.ElementIdx, u.Mass, u.Temperature, u.DiseaseIdx, u.DiseaseCount);
 			}
-			w.Write((byte)((AllowElementChange ? FlagAllowElementChange : 0) | FlagCompact));
+			w.Write((byte)((AllowElementChange ? FlagAllowElementChange : 0) | (Ordered ? FlagOrdered : 0) | FlagCompact));
+			if (Ordered)
+			{
+				Shared.Perf.CellUpdateCodec.WriteVarUInt(w, HostFrame);
+				w.Write(Seq);
+				w.Write(WorldId);
+				w.Write(WorldEpoch);
+			}
 			PooledDeflate.WriteCompressed(w);
 		}
 
@@ -90,6 +109,14 @@ namespace ONI_Together.Networking.Packets.World
 
 			byte flags = r.ReadByte();
 			AllowElementChange = (flags & FlagAllowElementChange) != 0;
+			Ordered = (flags & FlagOrdered) != 0;
+			if (Ordered)
+			{
+				HostFrame = Shared.Perf.CellUpdateCodec.ReadVarUInt(r);
+				Seq = r.ReadUInt16();
+				WorldId = r.ReadByte();
+				WorldEpoch = r.ReadByte();
+			}
 			bool compact = (flags & FlagCompact) != 0;
 			int compressedLength = r.ReadInt32();
 			if (compressedLength < 0 || compressedLength > MaxCompressedBytes)
@@ -151,10 +178,17 @@ namespace ONI_Together.Networking.Packets.World
 
 			if (MultiplayerSession.IsHost) return;
 
-			float now = UnityEngine.Time.unscaledTime;
-			float stamp = now > 0f ? now : 0.001f;
 			int applied = 0;
 			bool probe = ONI_Together.Networking.Synchronization.SyncLatencyProbe.Enabled;
+			// Protocol 39: drop data of a world from before this client's last swap of it, then per cell what is older
+			// than the cell already holds (CellOrderFilter).
+			var order = Ordered ? ONI_Together.Networking.Synchronization.CellOrder.Client : null;
+			if (order != null)
+			{
+				order.EnsureSize(Grid.CellCount);
+				if (!order.AcceptPacket(WorldId, WorldEpoch, UnityEngine.Time.unscaledTime))
+					return;
+			}
 
 			foreach (var u in Updates)
 			{
@@ -189,21 +223,11 @@ namespace ONI_Together.Networking.Packets.World
 					continue;
 				}
 
-				// Unreliable mass/temperature packets must never overwrite a cell that just received
-				// a newer reliable element change (prevents out-of-order UDP mass deltas from erasing
-				// a 700g liquid/solid update), while still allowing genuine client drift to self-heal
-				// once the guard window expires.
-				bool elementDiffers = Grid.ElementIdx[u.Cell] != u.ElementIdx;
-				if (!AllowElementChange && elementDiffers)
-				{
-					if (_lastReliableElemChange != null
-						&& u.Cell < _lastReliableElemChange.Length
-						&& _lastReliableElemChange[u.Cell] > 0f
-						&& (now - _lastReliableElemChange[u.Cell]) < ReliableElemGuardSeconds)
-					{
-						continue;
-					}
-				}
+				// Protocol 39: older host data than the cell already holds (an out-of-order unreliable delta behind a
+				// newer element change, or a delta from before a completed dig) is dropped; genuine drift heals with the
+				// next update, without the old 2 s guard window.
+				if (order != null && !order.Accept(u.Cell, HostFrame))
+					continue;
 
 				// Do not overwrite constructed solid tiles / joint plates with solid natural elements via Replace;
 				// doing so clears the tile's SolidImpermeable sim properties and makes tiles/joint plates
@@ -236,13 +260,6 @@ namespace ONI_Together.Networking.Packets.World
 				}
 
 				bool isDoorCell = Grid.HasDoor[u.Cell];
-
-				if (AllowElementChange && elementDiffers)
-				{
-					if (_lastReliableElemChange == null || _lastReliableElemChange.Length != Grid.CellCount)
-						_lastReliableElemChange = new float[Grid.CellCount];
-					_lastReliableElemChange[u.Cell] = stamp;
-				}
 
 				SimMessages.ModifyCell(
 						u.Cell, u.ElementIdx,

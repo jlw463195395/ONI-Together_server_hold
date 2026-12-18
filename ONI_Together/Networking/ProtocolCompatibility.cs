@@ -234,7 +234,12 @@ namespace ONI_Together.Networking
 		//   - Layer 3: appends position-sensitive VacuumCells (ushort) + VacuumHash (uint) and CellResyncReason.Vacuum
 		//     to CellResyncDigest (74 B/digest, wire format change) with host motion suppression, plus per-world
 		//     LiveWorldSwap ack-wait broadcast suppression for un-ACKed clients (eliminating post-swap NetId lookup spam).
-		public const int CurrentProtocolVersion = 38;
+		// 39 (2026-12-18, Slice 2 of the sync deep update, feat/sim-edge-p2): ordered cell stream. WorldUpdatePacket flag
+		//   bit 1 = ordered header (varuint host native frame number, ushort per-client Seq, byte WorldId, byte WorldEpoch;
+		//   one world per packet); CellChunkResyncPacket and DigCompletePacket append the host frame (the repair also the
+		//   epoch). The client drops cell data older than what the cell holds and packets from before its last live swap
+		//   of the world (CellOrderFilter), replacing the 2 s ReliableElemGuard. Old and new builds must not mix.
+		public const int CurrentProtocolVersion = 39;
 
 		private static int? _packetFingerprint;
 		private static string _modVersion;

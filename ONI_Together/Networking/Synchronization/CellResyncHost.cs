@@ -352,6 +352,8 @@ namespace ONI_Together.Networking.Synchronization
                 Reasons = (ushort)repair.Reasons,
                 Attempt = (byte)Math.Min(attempt, byte.MaxValue),
                 Payload = payload,
+                HostFrame = SimEdge.HostFrame,
+                WorldEpoch = CellOrder.HostEpoch(repair.World),
             }, PacketSendMode.Reliable);
             int bytes = payload.Length + RepairHeaderBytes;
             s.Repairs++;

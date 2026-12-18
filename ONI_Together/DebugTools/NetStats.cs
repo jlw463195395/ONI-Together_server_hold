@@ -307,6 +307,7 @@ namespace ONI_Together.DebugTools
             report["dupeInterest"] = DupeWorldInterest.Describe();
             report["cellSync"] = CellDeltaSyncer.Describe();
             report["cellResync"] = MultiplayerSession.IsHost ? CellDeltaSyncer.DescribeResync(10) : CellResyncClient.Describe();
+            report["cellOrder"] = CellOrder.Describe();
             report["config"] = HighTickSettings.Describe();
             report["features"] = FeatureFlags.DescribeJson();
             report["netPerf"] = NetPerf.Describe();

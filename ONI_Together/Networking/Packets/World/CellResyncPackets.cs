@@ -105,7 +105,8 @@ namespace ONI_Together.Networking.Packets.World
     /// Wire format: int WorldId, int Chunk, int GridWidth, ushort Reasons (<see cref="CellResyncReason"/>), byte Attempt
     /// (repairs of this chunk in a row), int PayloadLength, byte[] Payload (<see cref="CellResyncPayload"/>: deflated
     /// ushort count, then per cell byte index in the chunk, ushort element, float mass, float temperature, byte disease,
-    /// int disease count).
+    /// int disease count). Protocol 39 appends uint HostFrame and byte WorldEpoch (the order of the host cell stream,
+    /// CellOrder), so a repair and the deltas around it pass the same per-cell order filter on the client.
     /// </summary>
     public class CellChunkResyncPacket : IPacket
     {
@@ -117,6 +118,9 @@ namespace ONI_Together.Networking.Packets.World
         public ushort Reasons;
         public byte Attempt;
         public byte[] Payload = new byte[0];
+        /// <summary>The host's native frame number of the Grid the repair was read from (SimEdge.HostFrame).</summary>
+        public uint HostFrame;
+        public byte WorldEpoch;
 
         public void Serialize(BinaryWriter writer)
         {
@@ -127,6 +131,8 @@ namespace ONI_Together.Networking.Packets.World
             writer.Write(Attempt);
             writer.Write(Payload.Length);
             writer.Write(Payload);
+            writer.Write(HostFrame);
+            writer.Write(WorldEpoch);
         }
 
         public void Deserialize(BinaryReader reader)
@@ -138,6 +144,8 @@ namespace ONI_Together.Networking.Packets.World
             Attempt = reader.ReadByte();
             int length = reader.ReadInt32();
             Payload = length < 0 || length > MaxPayloadBytes ? new byte[0] : reader.ReadBytes(length);
+            HostFrame = reader.ReadUInt32();
+            WorldEpoch = reader.ReadByte();
         }
 
         public void OnDispatched()

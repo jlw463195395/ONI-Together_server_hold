@@ -1691,7 +1691,9 @@ namespace ONI_Together.SharedUniverse
 			// 6. Refresh visual chunks, tile meshes, nav grid, rooms, and WorldInventory for W.
 			RefreshWorldVisualsAndNavigation(rect, world);
 
-			// 7. Reset mod syncer shadows for W.
+			// 7. Reset mod syncer shadows for W. Protocol 39: W's cell packets get the swap's epoch (host), and the
+			// client drops the ones from before the swap and starts W's per-cell order over.
+			CellOrder.OnWorldLiveSwapped(worldId, payload.SwapId, rect, isHost);
 			if (isHost)
 				CellDeltaSyncer.OnWorldLiveSwapped(worldId);
 			ConduitFlowSyncer.OnWorldLiveSwapped(worldId);

@@ -105,7 +105,15 @@ namespace ONI_Together.Networking.Synchronization
             {
                 CellResyncGrid.ChunkRect(repair.Chunk, width, height, out int x0, out int y0, out int x1, out int y1);
                 var cells = CellResyncPayload.Decode(repair.Payload);
-                var updates = new WorldUpdatePacket { Updates = new List<WorldUpdatePacket.CellUpdate>(cells.Count) };
+                // Protocol 39: the repair is host data of frame HostFrame and goes through the same per-cell order.
+                var updates = new WorldUpdatePacket
+                {
+                    Updates = new List<WorldUpdatePacket.CellUpdate>(cells.Count),
+                    Ordered = true,
+                    HostFrame = repair.HostFrame,
+                    WorldId = repair.WorldId >= 0 && repair.WorldId < byte.MaxValue ? (byte)repair.WorldId : byte.MaxValue,
+                    WorldEpoch = repair.WorldEpoch,
+                };
                 foreach (var c in cells)
                 {
                     int x = x0 + c.Index % EntityDigest.ChunkSize, y = y0 + c.Index / EntityDigest.ChunkSize;
