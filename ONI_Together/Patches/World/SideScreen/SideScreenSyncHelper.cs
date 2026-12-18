@@ -237,7 +237,8 @@ namespace ONI_Together.Patches.World.SideScreen
 				ConfigType = BuildingConfigType.Boolean
 			};
 
-			PacketSender.SendToAllClients(packet);
+			// Protocol 39: a door event rides the event lane (channel 3) and carries its host frame (BuildingConfigPacket.HostFrame).
+			PacketSender.SendToAllClients(packet, PacketSendMode.ReliableEventLane);
 		}
 
         public static void SyncQueueToggleable(GameObject target, bool expectedQueue, int targetIdx = 0)

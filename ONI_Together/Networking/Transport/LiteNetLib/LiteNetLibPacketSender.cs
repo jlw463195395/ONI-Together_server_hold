@@ -31,6 +31,9 @@ namespace ONI_Together.Networking.Transport.Lan
             // do not carry the marker interface; the flag on the send mode does.
             if (packet is IPriorityPacket)
                 sendType |= PacketSendMode.Priority;
+            // Protocol 39: world events keep their lane through chunking too (the chunks carry no marker).
+            if (packet is IEventLanePacket)
+                sendType |= PacketSendMode.EventLane;
 
             return SendChunkedIfNeeded(peer, bytes, packet, sendType, SendRaw);
         }
@@ -98,13 +101,15 @@ namespace ONI_Together.Networking.Transport.Lan
 
         /// <summary>
         /// LiteNetLib orders reliable packets per channel, so a second channel is a lane the
-        /// world stream cannot block. Both server and client open four (ChannelsCount = 4).
+        /// world stream cannot block. Both server and client open four (ChannelsCount = 4): 0 world state, 1 control,
+        /// 2 bulk transfer, 3 world events (protocol 39).
         /// Unreliable sends ignore the channel number; they never queue behind reliable
         /// traffic anyway.
         /// </summary>
         private const byte DefaultChannel = 0;
         private const byte PriorityChannel = 1;
         private const byte BulkTransferChannel = 2;
+        private const byte EventChannel = 3;
 
         private static byte ResolveChannel(PacketSendMode sendType, IPacket packet)
         {
@@ -112,6 +117,8 @@ namespace ONI_Together.Networking.Transport.Lan
                 return BulkTransferChannel;
             if (IsPriority(sendType, packet))
                 return PriorityChannel;
+            if ((sendType & PacketSendMode.EventLane) != 0 || packet is IEventLanePacket)
+                return EventChannel;
             return DefaultChannel;
         }
 

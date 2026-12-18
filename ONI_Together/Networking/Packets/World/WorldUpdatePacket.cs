@@ -126,16 +126,24 @@ namespace ONI_Together.Networking.Packets.World
 				Updates = new List<CellUpdate>(0);
 				return;
 			}
-			byte[] compressedData = r.ReadBytes(compressedLength);
-			if (compressedData.Length < compressedLength)
+			// Protocol 39 (Slice 2): the compressed bytes and the inflated body go through per-thread buffers and the update
+			// list comes from a pool (returned after dispatch): 100-200 cell packets/s at 3x were all short-lived garbage
+			// for Mono's non-moving Boehm GC.
+			byte[] compressedData = Rent(ref _compressedBuffer, compressedLength);
+			if (ReadFully(r, compressedData, compressedLength) < compressedLength)
+			{
+				Updates = new List<CellUpdate>(0);
+				return;
+			}
+			int inflatedLength = Inflate(compressedData, compressedLength);
+			if (inflatedLength < 0)
 			{
 				Updates = new List<CellUpdate>(0);
 				return;
 			}
 
-			using (var ms = new MemoryStream(compressedData))
-			using (var deflate = new DeflateStream(ms, CompressionMode.Decompress))
-			using (var reader = new BinaryReader(deflate))
+			using (var ms = new MemoryStream(_inflatedBuffer, 0, inflatedLength, false))
+			using (var reader = new BinaryReader(ms))
 			{
 				int count = compact ? (int)Shared.Perf.CellUpdateCodec.ReadVarUInt(reader) : reader.ReadInt32();
 				if (count < 0 || count > MaxUpdatesPerPacket)
@@ -143,7 +151,8 @@ namespace ONI_Together.Networking.Packets.World
 					Updates = new List<CellUpdate>(0);
 					return;
 				}
-				Updates = new List<CellUpdate>(count);
+				Updates = RentList(count);
+				_pooledList = true;
 				int previous = -1;
 				for (int i = 0; i < count; i++)
 				{
@@ -174,7 +183,99 @@ namespace ONI_Together.Networking.Packets.World
 			}
 		}
 
+		[System.ThreadStatic] private static byte[] _compressedBuffer;
+		[System.ThreadStatic] private static byte[] _inflatedBuffer;
+		/// <summary>Inflated bodies above this are refused (a corrupt or hostile stream; 65536 entries need about 1.3 MB).</summary>
+		private const int MaxInflatedBytes = 8 * 1024 * 1024;
+		private static readonly Stack<List<CellUpdate>> ListPool = new Stack<List<CellUpdate>>();
+		private const int ListPoolMax = 32;
+		private bool _pooledList;
+
+		private static byte[] Rent(ref byte[] buffer, int length)
+		{
+			if (buffer == null || buffer.Length < length)
+				buffer = new byte[System.Math.Max(length, buffer == null ? 4096 : buffer.Length * 2)];
+			return buffer;
+		}
+
+		private static int ReadFully(BinaryReader r, byte[] into, int length)
+		{
+			int total = 0;
+			while (total < length)
+			{
+				int n = r.Read(into, total, length - total);
+				if (n <= 0) break;
+				total += n;
+			}
+			return total;
+		}
+
+		/// <summary>Inflates into <see cref="_inflatedBuffer"/>; returns the length, or -1 when it grows past the limit.</summary>
+		private static int Inflate(byte[] compressed, int length)
+		{
+			var output = Rent(ref _inflatedBuffer, System.Math.Max(4096, length * 4));
+			int total = 0;
+			using (var src = new MemoryStream(compressed, 0, length, false))
+			using (var deflate = new DeflateStream(src, CompressionMode.Decompress))
+			{
+				while (true)
+				{
+					if (total == output.Length)
+					{
+						if (output.Length >= MaxInflatedBytes) return -1;
+						var grown = new byte[System.Math.Min(MaxInflatedBytes, output.Length * 2)];
+						System.Buffer.BlockCopy(output, 0, grown, 0, total);
+						_inflatedBuffer = output = grown;
+					}
+					int n = deflate.Read(output, total, output.Length - total);
+					if (n <= 0) break;
+					total += n;
+				}
+			}
+			return total;
+		}
+
+		private static List<CellUpdate> RentList(int capacity)
+		{
+			List<CellUpdate> list = null;
+			lock (ListPool)
+			{
+				if (ListPool.Count > 0) list = ListPool.Pop();
+			}
+			if (list == null) return new List<CellUpdate>(capacity);
+			list.Clear();
+			if (list.Capacity < capacity) list.Capacity = capacity;
+			return list;
+		}
+
+		/// <summary>Returns the pooled update list after dispatch, unless the packet window keeps this packet object.</summary>
+		private void ReleaseList()
+		{
+			_pooledList = false;
+			if (Updates == null || ONI_Together.DebugTools.PacketTracker.CapturingDetails)
+				return;
+			var list = Updates;
+			Updates = new List<CellUpdate>(0);
+			lock (ListPool)
+			{
+				if (ListPool.Count < ListPoolMax) ListPool.Push(list);
+			}
+		}
+
 		public void OnDispatched()
+		{
+			try
+			{
+				DispatchCells();
+			}
+			finally
+			{
+				if (_pooledList)
+					ReleaseList();
+			}
+		}
+
+		private void DispatchCells()
 		{
 			using var _ = Profiler.Scope();
 

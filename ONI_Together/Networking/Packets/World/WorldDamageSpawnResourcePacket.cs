@@ -10,7 +10,7 @@ using TemplateClasses;
 
 namespace ONI_Together.Networking.Packets.World
 {
-	public class WorldDamageSpawnResourcePacket : IPacket
+	public class WorldDamageSpawnResourcePacket : IPacket, IEventLanePacket
 	{
 		public static bool ProcessingIncoming;
 

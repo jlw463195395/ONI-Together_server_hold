@@ -9,7 +9,7 @@ using UnityEngine;
 
 namespace ONI_Together.Networking.Packets.World
 {
-    public class LogicStatePacket : IPacket
+    public class LogicStatePacket : IPacket, IEventLanePacket
     {
         private const int MaxOptBlobBytes = 512 * 1024;
         private const int MaxOptEntries = 256;

@@ -6,7 +6,7 @@ using System.IO;
 
 namespace ONI_Together.Networking.Packets.World
 {
-	public class CritterRemovedPacket : IPacket
+	public class CritterRemovedPacket : IPacket, IEventLanePacket
 	{
 		public List<int> NetIds = new List<int>();
 

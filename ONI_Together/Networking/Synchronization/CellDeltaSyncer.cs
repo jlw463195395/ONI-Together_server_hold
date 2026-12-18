@@ -615,13 +615,20 @@ namespace ONI_Together.Networking.Synchronization
                 int peerRttMs = 0;
                 int reliableQueueDepth = 0;
                 transportServer?.TryGetPeerMetrics(client.Player.PlayerId, out peerRttMs, out reliableQueueDepth);
+                // Protocol 39: the bulk (2) and event (3) lanes share the uplink too, and the measured cell loss caps the scale.
+                if (transportServer != null)
+                {
+                    if (transportServer.TryGetChannelQueueDepth(client.Player.PlayerId, 2, out int bulkDepth)) reliableQueueDepth += bulkDepth;
+                    if (transportServer.TryGetChannelQueueDepth(client.Player.PlayerId, 3, out int eventDepth)) reliableQueueDepth += eventDepth;
+                }
                 int effectiveBudget = client.Governor.ComputeBudget(
                     baseBudget,
                     activePlayers,
                     totalUploadCap,
                     peerRttMs,
                     reliableQueueDepth,
-                    now);
+                    now,
+                    client.Rl != null ? client.Rl.LossRate : 0.0);
                 if (Math.Abs(client.Budget.RatePerSecond - effectiveBudget) > 0.5)
                     client.Budget.SetRate(effectiveBudget, BurstSeconds);
                 if (!_edgeTick)

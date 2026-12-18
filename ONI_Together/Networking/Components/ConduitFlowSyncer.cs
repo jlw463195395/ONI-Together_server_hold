@@ -35,11 +35,8 @@ namespace ONI_Together.Networking.Components
 		public static ConduitFlowSyncer Instance { get; private set; }
 
 		private const double INITIAL_DELAY = 5.0;
-		// 31 bytes/update including visual flow direction/element/mass. Reliable packets may be chunked safely (35).
-		// Phase 1: unreliable ones stay under TransportPacketSender's 1000 B chunking line (30 x 31 B + header); 35 updates
-		// (about 1.09 KB) were always split in two chunks, and losing either chunk lost the whole packet.
-		private const int MAX_UPDATES_PER_PACKET = 35;
-		private const int MAX_UPDATES_PER_UNRELIABLE_PACKET = 30;
+		// Protocol 39: compact entries (about 8-9 B instead of 31); a packet fills up to ConduitContentsPacket.FullBytes of
+		// estimated size (unreliable ones stay under the 1000 B chunking line, where losing a chunk lost the whole packet).
 		private const float MASS_THRESHOLD = 0.01f;      // 10 g
 		private const float TEMP_THRESHOLD = 0.5f;       // 0.5 K
 
@@ -161,12 +158,22 @@ namespace ONI_Together.Networking.Components
 			inst._lastSyncTime = 0.0;
 			inst._lastForceRefreshGas = 0.0;
 			inst._lastForceRefreshLiquid = 0.0;
+			inst._gasFrame.Clear();
+			inst._liquidFrame.Clear();
 		}
+
+		// Protocol 39, client: the host frame of the contents each pipe cell shows; older (out-of-order) contents are dropped.
+		private readonly Dictionary<int, uint> _gasFrame = new Dictionary<int, uint>();
+		private readonly Dictionary<int, uint> _liquidFrame = new Dictionary<int, uint>();
+		public static long StaleConduitEntries;
 
 		public static void ResetOnLevelLoad()
 		{
 			var inst = Instance;
 			if (inst == null) return;
+			// Protocol 39: another session's host frames (a restarted host counts from 0 again).
+			inst._gasFrame.Clear();
+			inst._liquidFrame.Clear();
 			inst._initialized = false;
 			inst._lastSyncTime = 0.0;
 			inst._lastForceRefreshGas = 0.0;
@@ -498,9 +505,9 @@ namespace ONI_Together.Networking.Components
 								_perClientPackets[playerId] = clientPacket;
 							}
 							for (int u = 0; u < _cellUpdateScratch.Count; u++)
-								clientPacket.Updates.Add(_cellUpdateScratch[u]);
+								clientPacket.Add(_cellUpdateScratch[u]);
 
-							if (clientPacket.Updates.Count >= MAX_UPDATES_PER_UNRELIABLE_PACKET)
+							if (clientPacket.IsFull)
 							{
 								PacketSender.SendToPlayer(playerId, clientPacket, PacketSendMode.Unreliable);
 								totalSent += clientPacket.Updates.Count;
@@ -600,6 +607,13 @@ namespace ONI_Together.Networking.Components
 					var flow = u.ConduitType == ConduitContentsPacket.CONDUIT_GAS ? gasFlow : liquidFlow;
 					if (flow == null) continue;
 					if (!Grid.IsValidCell(u.Cell)) continue;
+					var frames = u.ConduitType == ConduitContentsPacket.CONDUIT_GAS ? _gasFrame : _liquidFrame;
+					if (frames.TryGetValue(u.Cell, out uint shownFrame) && packet.HostFrame < shownFrame)
+					{
+						StaleConduitEntries++;
+						continue;
+					}
+					frames[u.Cell] = packet.HostFrame;
 					int layer = u.ConduitType == ConduitContentsPacket.CONDUIT_GAS
 						? (int)ObjectLayer.GasConduit
 						: (int)ObjectLayer.LiquidConduit;
@@ -742,22 +756,18 @@ namespace ONI_Together.Networking.Components
 					var list = kvp.Value;
 					if (list.Count == 0) continue;
 
-					if (list.Count <= MAX_UPDATES_PER_PACKET)
+					var packet = new ConduitContentsPacket();
+					for (int j = 0; j < list.Count; j++)
 					{
-						var packet = new ConduitContentsPacket();
-						packet.Updates.AddRange(list);
-						PacketSender.SendToPlayer(playerId, packet, PacketSendMode.Reliable);
-					}
-					else
-					{
-						for (int i = 0; i < list.Count; i += MAX_UPDATES_PER_PACKET)
+						packet.Add(list[j]);
+						if (packet.IsFull)
 						{
-							var packet = new ConduitContentsPacket();
-							int end = Math.Min(i + MAX_UPDATES_PER_PACKET, list.Count);
-							for (int j = i; j < end; j++) packet.Updates.Add(list[j]);
 							PacketSender.SendToPlayer(playerId, packet, PacketSendMode.Reliable);
+							packet = new ConduitContentsPacket();
 						}
 					}
+					if (packet.Updates.Count > 0)
+						PacketSender.SendToPlayer(playerId, packet, PacketSendMode.Reliable);
 				}
 			}
 			catch (Exception ex)

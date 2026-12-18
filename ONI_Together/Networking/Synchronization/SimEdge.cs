@@ -199,6 +199,9 @@ namespace ONI_Together.Networking.Synchronization
             try
             {
                 ClientSimFlush.LateTick();
+                // Protocol 39: this frame's falling droplets, one batch per client.
+                if (MultiplayerSession.IsHost)
+                    ONI_Together.Networking.Packets.World.FallingParticleBatcher.Flush();
             }
             catch (Exception ex)
             {

@@ -29,6 +29,13 @@ namespace Shared.Sync
         private bool _hasBaselineRtt;
 
         public double CurrentScale => _scale;
+
+        /// <summary>The scale ceiling for a loss rate: 1 - 2 x loss, between 0.5 and 1.</summary>
+        public static double LossCeiling(double lossRate)
+        {
+            if (double.IsNaN(lossRate) || lossRate <= 0.0) return 1.0;
+            return Math.Max(0.5, 1.0 - 2.0 * Math.Min(1.0, lossRate));
+        }
         public int LastComputedBudget { get; private set; }
 
         public void Reset()
@@ -60,13 +67,17 @@ namespace Shared.Sync
         /// Updates AIMD congestion control for a peer and returns its dynamic byte budget in
         /// <c>[min(24 KiB/s, baseBudget), baseBudget]</c>.
         /// </summary>
+        /// <param name="lossRate">Protocol 39: the peer's measured loss of tracked cell packets (reliable latest, 0-1). It caps
+        /// the scale at 1 - 2 x loss (at least 0.5) instead of compounding the backoff every step, so steady random loss
+        /// (Wi-Fi) costs a proportional share, not the whole budget; queue depth and RTT still drive the AIMD backoff.</param>
         public int ComputeBudget(
             int baseBudgetBytesPerSec,
             int activeRemotePlayers,
             int totalServerUploadCapBytesPerSec,
             int peerRttMs,
             int reliableQueueDepth,
-            double nowSeconds)
+            double nowSeconds,
+            double lossRate = 0.0)
         {
             int safeBase = Math.Max(1024, baseBudgetBytesPerSec);
             int floor = Math.Min(MinPerPeerBytesPerSecond, safeBase);
@@ -131,6 +142,10 @@ namespace Shared.Sync
                     _scale = Math.Min(1.0, _scale + RecoveryScalePerSecond * cappedDt);
                 }
             }
+
+            double lossCeiling = LossCeiling(lossRate);
+            if (_scale > lossCeiling)
+                _scale = Math.Max(minScale, lossCeiling);
 
             int dynamicBudget = (int)Math.Round(fairShare * _scale);
             if (dynamicBudget < floor) dynamicBudget = floor;

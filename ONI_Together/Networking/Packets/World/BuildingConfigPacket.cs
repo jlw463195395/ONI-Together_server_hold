@@ -27,6 +27,8 @@ namespace ONI_Together.Networking.Packets.World
 		public int NetId;
 		public int Cell; // Deterministic location-based identification
 		public int ConfigHash; // Hash of the property name (e.g. "Threshold", "Logic")
+		/// <summary>Protocol 39: host native frame (SimEdge.HostFrame) at send; 0 from clients.</summary>
+		public uint HostFrame;
 		public float Value;
 		public BuildingConfigType ConfigType = BuildingConfigType.Float;
 		public int SliderIndex = 0; // For ISliderControl multi-sliders
@@ -91,6 +93,9 @@ namespace ONI_Together.Networking.Packets.World
 			writer.Write((byte)ConfigType);
 			writer.Write(SliderIndex);
 			writer.Write(StringValue ?? "");
+			// Protocol 39: the host's native frame number when the host sent it (door events order the door cells' data).
+			HostFrame = MultiplayerSession.IsHost ? ONI_Together.Networking.Synchronization.SimEdge.HostFrame : 0u;
+			writer.Write(HostFrame);
 		}
 
 		public void Deserialize(BinaryReader reader)
@@ -105,6 +110,7 @@ namespace ONI_Together.Networking.Packets.World
 			ConfigType = (BuildingConfigType)reader.ReadByte();
 			SliderIndex = reader.ReadInt32();
 			StringValue = reader.ReadString();
+			HostFrame = reader.ReadUInt32();
 		}
 
 		public void OnDispatched()

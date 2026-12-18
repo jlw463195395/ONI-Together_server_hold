@@ -62,24 +62,28 @@ namespace ONI_Together.Networking.Packets.World
 		private void Apply()
 		{
 			using var _ = Profiler.Scope();
+			ApplyParticle(Cell, ElementIndex, Mass, Temperature, DiseaseIndex, DiseaseCount);
+		}
 
-			if (!Grid.IsValidCell(Cell))
-				return;
-			if (ElementLoader.elements == null || ElementIndex >= ElementLoader.elements.Count)
-				return;
-			if (Mass <= 0f || float.IsNaN(Mass) || float.IsInfinity(Mass))
-				return;
-			float temperature = Temperature;
+		/// <summary>Shows one host droplet on this client (also used by FallingParticlesBatchPacket); false when invalid.</summary>
+		public static bool ApplyParticle(int cell, ushort elementIndex, float mass, float temperature, byte diseaseIndex, int diseaseCount)
+		{
+			if (!Grid.IsValidCell(cell))
+				return false;
+			if (ElementLoader.elements == null || elementIndex >= ElementLoader.elements.Count)
+				return false;
+			if (mass <= 0f || float.IsNaN(mass) || float.IsInfinity(mass))
+				return false;
 			if (temperature <= 1f || float.IsNaN(temperature) || float.IsInfinity(temperature))
 				temperature = 293.15f;
 
 			IsApplying = true;
 			try
 			{
-				if (FallingWater.instance != null)
-				{
-					FallingWater.instance.AddParticle(Cell, ElementIndex, Mass, temperature, DiseaseIndex, DiseaseCount, true, false, false, false);
-				}
+				if (FallingWater.instance == null)
+					return false;
+				FallingWater.instance.AddParticle(cell, elementIndex, mass, temperature, diseaseIndex, diseaseCount, true, false, false, false);
+				return true;
 			}
 			finally
 			{

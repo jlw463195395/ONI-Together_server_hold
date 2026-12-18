@@ -43,6 +43,16 @@ namespace ONI_Together.DebugTools
 
         private bool IsCapturingDetails => showWindow || (Time.frameCount - _lastTabFrame <= 2);
 
+        /// <summary>The packet window keeps incoming packet objects right now (pooled packet data must not be recycled).</summary>
+        public static bool CapturingDetails
+        {
+            get
+            {
+                var inst = _instance;
+                return inst != null && !inst._paused && inst.IsCapturingDetails;
+            }
+        }
+
         private void EnsureBuffersAllocated()
         {
             _incomingBuf ??= new PacketTrackData[BUFFER_CAPACITY];

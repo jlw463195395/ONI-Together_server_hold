@@ -80,6 +80,14 @@ namespace ONI_Together.Networking
 
         ReliableBulkTransfer = Reliable | BulkTransfer,
 
-        ReliableImmediateBulkTransfer = Reliable | Immediate | BulkTransfer
+        ReliableImmediateBulkTransfer = Reliable | Immediate | BulkTransfer,
+
+        /// <summary>
+        /// Protocol 39: ordered lane for discrete world events (LiteNetLib: channel 3), apart from the state traffic of
+        /// channel 0, the control lane and the bulk lane (IEventLanePacket sets it). Other transports ignore the flag.
+        /// </summary>
+        EventLane = 64,
+
+        ReliableEventLane = Reliable | EventLane
     }
 }

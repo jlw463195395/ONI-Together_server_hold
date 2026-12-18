@@ -426,6 +426,7 @@ namespace ONI_Together.Networking
 			// TODO Rope into 1
 			GroundItemPickedUpPacket.ClearPending();
 			StorageItemPacket.ClearPending();
+			ONI_Together.Networking.OxySync.Packets.SyncVarHold.Reset();
 
 			PlayAnimPacket.ClearState();
 			ColonyDiagnostic_Patches.ClearState();

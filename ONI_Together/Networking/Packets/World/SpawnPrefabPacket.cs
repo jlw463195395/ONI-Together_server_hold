@@ -14,7 +14,7 @@ using UnityEngine;
 
 namespace ONI_Together.Networking.Packets.World;
 
-public class SpawnPrefabPacket : IPacket
+public class SpawnPrefabPacket : IPacket, ONI_Together.Networking.Packets.Architecture.IEventLanePacket
 {
     public static bool ProcessingIncoming;
 

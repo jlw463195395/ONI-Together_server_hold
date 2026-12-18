@@ -33,11 +33,12 @@ namespace ONI_Together.Patches.World
 			{
 				// Host: Allow, and send visual droplet only to clients currently viewing this world.
 				// Sync liquid/solid droplets down to 5 g so micro bead locks & vent droplets replicate cleanly.
+				// Protocol 39: collected per client and frame, sent as FallingParticlesBatchPacket at the end of the frame.
 				if (base_mass > 0.005f && Grid.IsValidCell(cell) && elementIdx < ElementLoader.elements.Count)
 				{
 					int worldId = Grid.WorldIdx[cell];
-					FallingObjectPacket packet = null;
-					var mode = CellDeltaSyncer.Enabled ? PacketSendMode.Unreliable : PacketSendMode.Reliable;
+					bool built = false;
+					var particle = default(Shared.Sync.FallingParticle);
 					var syncer = ONI_Together.Networking.Components.WorldStateSyncer.Instance;
 					foreach (var player in MultiplayerSession.ConnectedPlayers.Values)
 					{
@@ -48,17 +49,21 @@ namespace ONI_Together.Patches.World
 							continue;
 						if (syncer != null && !syncer.IsCellInPlayerViewport(player.PlayerId, cell))
 							continue;
-						packet ??= new FallingObjectPacket
+						if (!built)
 						{
-							Cell = cell,
-							ElementIndex = elementIdx,
-							Mass = base_mass,
-							Temperature = temperature,
-							DiseaseIndex = disease_idx,
-							DiseaseCount = base_disease_count,
-							IsLiquid = ElementLoader.elements[elementIdx].IsLiquid
-						};
-						PacketSender.SendToPlayer(player.PlayerId, packet, mode);
+							particle = new Shared.Sync.FallingParticle
+							{
+								Cell = cell,
+								ElementIdx = elementIdx,
+								Mass = base_mass,
+								Temperature = temperature,
+								DiseaseIdx = disease_idx,
+								DiseaseCount = base_disease_count,
+								IsLiquid = ElementLoader.elements[elementIdx].IsLiquid,
+							};
+							built = true;
+						}
+						FallingParticleBatcher.Add(player.PlayerId, particle);
 					}
 				}
 				return true;

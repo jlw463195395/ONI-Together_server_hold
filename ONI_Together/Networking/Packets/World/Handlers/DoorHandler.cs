@@ -40,6 +40,10 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 
 			if (isOpenState)
 			{
+				// Protocol 39: host cell data from before the door moved can no longer re-open or re-close its cells.
+				if (packet.HostFrame != 0 && go.TryGetComponent<Building>(out var doorBuilding) && doorBuilding.PlacementCells != null)
+					foreach (int doorCell in doorBuilding.PlacementCells)
+						ONI_Together.Networking.Packets.World.WorldUpdatePacket.MarkCellEvent(doorCell, packet.HostFrame);
 				bool shouldBeOpen = packet.Value > 0.5f;
 				var smi = ControllerRef(door);
 				if (smi != null)

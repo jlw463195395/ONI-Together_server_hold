@@ -76,8 +76,19 @@ namespace ONI_Together.Networking.OxySync.Packets
             if (MultiplayerSession.IsHost) return;
 
             if (!SyncBehaviourResolver.TryResolve(NetId, BehaviourId, out var behaviour))
+            {
+                // Protocol 39: spawns ride the event lane (channel 3) while SyncVars stay on channel 0, so a batch can
+                // arrive before its entity; it waits briefly instead of being lost.
+                SyncVarHold.TryHold(this);
                 return;
+            }
+            if (SyncVarHold.Count > 0)
+                SyncVarHold.FlushFor(NetId); // older held batches of this entity first, in arrival order
+            Apply(behaviour);
+        }
 
+        internal void Apply(ISyncBehaviour behaviour)
+        {
             behaviour.RefreshSyncVars();
             int fieldCount = behaviour.SyncVarCount;
             for (int i = 0; i < Count; i++)
@@ -97,5 +108,85 @@ namespace ONI_Together.Networking.OxySync.Packets
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// Protocol 39, client: SyncVar batches whose entity is not known yet (its spawn is still on the event lane) wait up
+    /// to <see cref="HoldSeconds"/> and are applied once it exists, in arrival order and before any newer batch of the
+    /// same entity. A batch for a known entity whose behaviour is missing is not held (no lane race; it would never
+    /// resolve). Bounded: at most <see cref="MaxHeld"/> batches.
+    /// </summary>
+    internal static class SyncVarHold
+    {
+        public const int MaxHeld = 512;
+        public const double HoldSeconds = 2.0;
+        private static readonly List<(SyncVarBatchPacket Packet, double Since)> Held = new List<(SyncVarBatchPacket, double)>();
+        public static long HeldTotal, AppliedLate, Expired, Overflow;
+
+        public static int Count => Held.Count;
+
+        public static void TryHold(SyncVarBatchPacket packet)
+        {
+            if (NetworkIdentityRegistry.TryGetQuiet(packet.NetId, out _))
+                return;
+            if (Held.Count >= MaxHeld)
+            {
+                Overflow++;
+                return;
+            }
+            Held.Add((packet, Shared.Time.MonotonicClock.Seconds));
+            HeldTotal++;
+        }
+
+        public static void FlushFor(int netId)
+        {
+            for (int i = 0; i < Held.Count;)
+            {
+                var p = Held[i].Packet;
+                if (p.NetId != netId) { i++; continue; }
+                Held.RemoveAt(i);
+                if (SyncBehaviourResolver.TryResolve(p.NetId, p.BehaviourId, out var behaviour))
+                {
+                    p.Apply(behaviour);
+                    AppliedLate++;
+                }
+            }
+        }
+
+        /// <summary>Client, every frame before new packets: applies what can be applied, drops what waited too long.</summary>
+        public static void Tick()
+        {
+            if (Held.Count == 0) return;
+            double now = Shared.Time.MonotonicClock.Seconds;
+            for (int i = 0; i < Held.Count;)
+            {
+                var (p, since) = Held[i];
+                if (SyncBehaviourResolver.TryResolve(p.NetId, p.BehaviourId, out var behaviour))
+                {
+                    Held.RemoveAt(i);
+                    p.Apply(behaviour);
+                    AppliedLate++;
+                    continue;
+                }
+                if (now - since > HoldSeconds)
+                {
+                    Held.RemoveAt(i);
+                    Expired++;
+                    continue;
+                }
+                i++;
+            }
+        }
+
+        public static void Reset() => Held.Clear();
+
+        public static Dictionary<string, object> Describe() => new Dictionary<string, object>
+        {
+            ["held"] = Held.Count,
+            ["heldTotal"] = HeldTotal,
+            ["appliedLate"] = AppliedLate,
+            ["expired"] = Expired,
+            ["overflow"] = Overflow,
+        };
     }
 }

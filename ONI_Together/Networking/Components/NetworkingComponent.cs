@@ -49,6 +49,8 @@ namespace ONI_Together.Networking.Components
 			}
 			else
 			{
+				// Protocol 39: SyncVars that arrived before their entity, before this frame's new packets.
+				ONI_Together.Networking.OxySync.Packets.SyncVarHold.Tick();
 				GameClient.Poll();
 
 				if (MultiplayerSession.IsClient && MultiplayerSession.HostUserID.IsValid())

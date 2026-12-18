@@ -8,7 +8,7 @@ using UnityEngine;
 
 namespace ONI_Together.Networking.Packets.Tools.Deconstruct
 {
-	public class DeconstructCompletePacket : IPacket
+	public class DeconstructCompletePacket : IPacket, IEventLanePacket
 	{
 		internal static bool IsApplying;
 

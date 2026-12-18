@@ -31,6 +31,7 @@ namespace ONI_Together.Patches.GamePatches
             WorldPinnedResourcesSync.ResetOnLevelLoad();
             WorldStateSyncer.ResetOnLevelLoad();
             WorldUpdatePacket.ResetOnLevelLoad();
+            FallingParticlesBatchPacket.ResetOnLevelLoad();
             ONI_Together.Networking.Packets.Tools.Build.BuildCompletePacket.ResetOnLevelLoad();
             CellDeltaSyncer.ResetOnLevelLoad();
             ONI_Together.Networking.Synchronization.SimEdge.ResetOnLevelLoad();
