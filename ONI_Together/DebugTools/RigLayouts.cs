@@ -316,6 +316,10 @@ namespace ONI_Together.DebugTools
                 Name = name, Kind = kind, World = world, X0 = bx, Y0 = by, X1 = bx + w - 1, Y1 = by + h - 1,
                 Camera = Grid.XYToCell(bx + layout.CameraX, by + layout.CameraY), CameraSize = layout.CameraSize, TimerOn = on, TimerOff = off,
             };
+            // Open sky is a space zone, where the native step deletes gases and liquids (188, 2026-12-19: the CO2 chamber
+            // emptied in 15 s): zone 0 as under a backwall. Clients with their own sim need "rig zone" too.
+            rig.SpaceZoneCells = RigHarness.SpaceCells(rig.X0, rig.Y0, rig.X1, rig.Y1);
+            RigHarness.SetZone(rig.X0, rig.Y0, rig.X1, rig.Y1, 0);
             for (int y = 0; y < h; y++)
                 for (int x = 0; x < w; x++)
                 {
@@ -393,6 +397,7 @@ namespace ONI_Together.DebugTools
             ["built"] = rig.Built,
             ["failures"] = rig.Failures,
             ["items"] = rig.ItemsPlanned,
+            ["spaceZoneCells"] = rig.SpaceZoneCells,
             ["regions"] = rig.Regions,
             ["map"] = layout.Map,
         };

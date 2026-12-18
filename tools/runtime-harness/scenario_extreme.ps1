@@ -113,6 +113,9 @@ function Invoke-Rig([string]$Kind, [int]$Mirror) {
     $info = Get-OniJson host "rig_$name"
     if ($null -eq $info -or $make -notmatch '\bbuilt=') { Check "$name made on the host" $false $make; return }
     Check "$name built on the host (every part)" (@($info.failures).Count -eq 0 -and [int]$info.built -eq [int]$info.parts) "built=$($info.built)/$($info.parts) failures=$(@($info.failures) -join '; ')"
+    # Open sky is a space zone, where a stepping native sim deletes gases and liquids; rig make set the host's cells to
+    # zone 0 (as under a backwall), a client with its own sim (nativemirror=0) needs the same before its camera brings the cells.
+    "ZONE $name client :: " + (Invoke-Oni client "rig zone $(Get-RectText $info)" 20)
     foreach ($i in 'host', 'client') {
         Invoke-Oni $i "world $($info.world)" 20 | Out-Null
         Invoke-Oni $i "camera $($info.camera) $($info.cameraSize)" 20 | Out-Null

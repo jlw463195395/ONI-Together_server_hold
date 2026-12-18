@@ -17,7 +17,8 @@ namespace ONI_Together.DebugTools
     /// (BuildingDef.Build + the BuildCompletePacket a finished site sends; wires and pipes with their connections), and
     /// drops items; clients get all of it through the normal sync paths. Both sides measure ("rig watch", "rig dump"),
     /// the host compares ("rig compare", rules in Shared/Sync/RigCompareRules.cs). Commands (cells: index or "x,y"):
-    ///   rig find W H [WORLD] | rig box X0 Y0 X1 Y1 [WALL] [TEMPK] | rig paint X0 Y0 X1 Y1 ELEMENT KG [TEMPK]
+    ///   rig find W H [WORLD] | rig zone X0 Y0 X1 Y1 [ZONE] (both roles) | rig box X0 Y0 X1 Y1 [WALL] [TEMPK]
+    ///   rig paint X0 Y0 X1 Y1 ELEMENT KG [TEMPK]
     ///   rig item CELL PREFAB [TEMPK] [UNITS] | rig place PREFAB CELL ELEMENT [ORIENT 0-3] [TEMPK]
     ///   rig wire PREFAB ELEMENT CELL CELL ... (a connected Wire / LogicWire / LiquidConduit set)
     ///   rig door CELL auto|open|locked | rig timer CELL ON OFF
@@ -37,7 +38,7 @@ namespace ONI_Together.DebugTools
             internal readonly List<int> Doors = new List<int>(), Timers = new List<int>(), Plates = new List<int>(), Pipes = new List<int>();
             internal readonly List<RigRegion> Regions = new List<RigRegion>();
             internal readonly List<string> Failures = new List<string>();
-            internal int Parts, Built, ItemsPlanned, ItemsStocked;
+            internal int Parts, Built, ItemsPlanned, ItemsStocked, SpaceZoneCells;
         }
 
         private static readonly Dictionary<string, RigInstance> Rigs = new Dictionary<string, RigInstance>();
@@ -78,6 +79,15 @@ namespace ONI_Together.DebugTools
                         ? $"rect={fx},{fy},{fx + ParseInt(a[2]) - 1},{fy + ParseInt(a[3]) - 1} world={world} cost={cost}"
                         : $"no free rectangle in world {world}: {why}";
                 }
+                case "zone":
+                {
+                    // Both roles: the sim zone is native state no packet carries (a backwall's ZoneTile sets it on each side).
+                    if (!RigProbe.TryRect(a, 2, out int x0, out int y0, out int x1, out int y1)) return "usage: rig zone X0 Y0 X1 Y1 [ZONE 0-255]";
+                    byte zone = a.Length > 6 ? (byte)ParseInt(a[6]) : (byte)0;
+                    int space = SpaceCells(x0, y0, x1, y1);
+                    int cells = SetZone(x0, y0, x1, y1, zone);
+                    return $"zone {x0},{y0}..{x1},{y1}={zone} cells={cells} spaceZoneCells={space}";
+                }
             }
             if (MultiplayerSession.IsClient) return "host only: clients get the rig through the host's sync";
             switch (sub)
@@ -87,13 +97,14 @@ namespace ONI_Together.DebugTools
                     if (!RigProbe.TryRect(a, 2, out int x0, out int y0, out int x1, out int y1)) return "usage: rig box X0 Y0 X1 Y1 [WALL] [TEMPK]";
                     var wall = a.Length > 6 ? ParseElement(a[6]) : SimHashes.Unobtanium;
                     float temp = a.Length > 7 ? ParseFloat(a[7]) : 300f;
+                    SetZone(x0, y0, x1, y1, 0);
                     for (int y = y0; y <= y1; y++)
                         for (int x = x0; x <= x1; x++)
                         {
                             bool edge = x == x0 || x == x1 || y == y0 || y == y1;
                             Paint(Grid.XYToCell(x, y), edge ? wall : SimHashes.Vacuum, 1000f, temp);
                         }
-                    return $"box {x0},{y0}..{x1},{y1} wall={wall} interior=Vacuum";
+                    return $"box {x0},{y0}..{x1},{y1} wall={wall} interior=Vacuum zone=0 (clients: rig zone)";
                 }
                 case "paint":
                 {
@@ -153,7 +164,7 @@ namespace ONI_Together.DebugTools
         internal static string Describe(RigInstance rig) =>
             $"rig={rig.Kind} name={rig.Name} world={rig.World} rect={rig.X0},{rig.Y0},{rig.X1},{rig.Y1} camera={rig.Camera} size={rig.CameraSize.ToString(CultureInfo.InvariantCulture)}"
             + $" built={rig.Built}/{rig.Parts} timers=[{string.Join(",", rig.Timers)}] doors=[{string.Join(",", rig.Doors)}] plates=[{string.Join(",", rig.Plates)}]"
-            + $" items={rig.ItemsStocked}/{rig.ItemsPlanned}" + (rig.Failures.Count > 0 ? " failed=[" + string.Join("; ", rig.Failures) + "]" : string.Empty);
+            + $" items={rig.ItemsStocked}/{rig.ItemsPlanned} spaceZoneCells={rig.SpaceZoneCells}" + (rig.Failures.Count > 0 ? " failed=[" + string.Join("; ", rig.Failures) + "]" : string.Empty);
 
         internal static int ActiveWorld() => ClusterManager.Instance != null ? ClusterManager.Instance.activeWorldId : 0;
 
@@ -257,6 +268,40 @@ namespace ONI_Together.DebugTools
                     }
                 }
             return null;
+        }
+
+        /// <summary>
+        /// The native sim zone of every cell of the rectangle (ZoneTile's call: 0 under a backwall; 255 is space, where the
+        /// native step deletes gases and liquids). A box in the open sky needs 0 on every side whose sim steps: the host
+        /// ("rig make" / "rig box") and a client with its own sim ("rig zone" there; a mirror client never steps).
+        /// </summary>
+        internal static int SetZone(int x0, int y0, int x1, int y1, byte zone)
+        {
+            int n = 0;
+            for (int y = y0; y <= y1; y++)
+                for (int x = x0; x <= x1; x++)
+                {
+                    int cell = Grid.XYToCell(x, y);
+                    if (!Grid.IsValidCell(cell)) continue;
+                    SimMessages.ModifyCellWorldZone(cell, zone);
+                    n++;
+                }
+            return n;
+        }
+
+        /// <summary>Cells of the rectangle in a space zone by the world's zone map (what the sim had before "rig zone").</summary>
+        internal static int SpaceCells(int x0, int y0, int x1, int y1)
+        {
+            var zones = World.Instance != null ? World.Instance.zoneRenderData : null;
+            if (zones == null) return -1;
+            int n = 0;
+            for (int y = y0; y <= y1; y++)
+                for (int x = x0; x <= x1; x++)
+                {
+                    int cell = Grid.XYToCell(x, y);
+                    if (Grid.IsValidCell(cell) && zones.GetSubWorldZoneType(cell) == ProcGen.SubWorld.ZoneType.Space) n++;
+                }
+            return n;
         }
 
         /// <summary>One cell, the sandbox brush's own call (vacuum: mass and temperature 0).</summary>
