@@ -17,7 +17,8 @@ namespace ONI_Together.DebugTools
     /// open / close transitions: Door.IsOpen and the control state sampled every frame (a door needs at least its 0.5 s
     /// close delay between transitions). Droplets: FallingWater particles that appear in the watched box; a particle keeps
     /// its x for life (gravity only), so an x the last frame did not have is a new particle, and the new particles of one
-    /// frame and column are one AddParticle event. Also runs the rig builder's delayed steps.
+    /// frame and column are one AddParticle event. Also runs the rig builder's delayed steps and, on the host, the drippers
+    /// of running rigs (magmadrip).
     /// </summary>
     internal sealed class RigRuntime : MonoBehaviour
     {
@@ -73,8 +74,57 @@ namespace ONI_Together.DebugTools
             catch (Exception ex) { DropError = ex.GetType().Name + ": " + ex.Message; }
         }
 
+        private readonly List<RigHarness.RigInstance> _drippers = new List<RigHarness.RigInstance>();
+        private int _dripErrors;
+
+        /// <summary>"rig run" / "rig hold" (host): the rig's dripper on or off (its clock starts over).</summary>
+        internal void SetDripping(RigHarness.RigInstance rig, bool on)
+        {
+            rig.Dripping = on;
+            rig.DripClock = 0f;
+            _drippers.Remove(rig);
+            if (on) _drippers.Add(rig);
+        }
+
+        /// <summary>
+        /// A dripping rig drops DripKg of its element every DripPeriod seconds of game time, alternating over its drip cells:
+        /// Dumpable's own call (a duplicant emptying a bottle), FallingWater.AddParticle, so the host's falling-water patch
+        /// sends it to the clients that look there. 188 (2026-12-19): the native sim moves magma through an open airlock cell
+        /// by cell and spawns no falling-liquid particle (a 0.4 s pulse passes nothing, 0.6 s pours the whole reservoir).
+        /// </summary>
+        private void Drip()
+        {
+            if (SpeedControlScreen.Instance != null && SpeedControlScreen.Instance.IsPaused) return;
+            var fw = FallingWater.instance;
+            if (fw == null) return;
+            float dt = Time.deltaTime; // game time: the speed's time scale, 0 while paused
+            foreach (var rig in _drippers)
+            {
+                if (rig.DripCells.Count == 0 || rig.DripPeriod <= 0f) continue;
+                rig.DripClock += dt;
+                var element = ElementLoader.FindElementByHash(rig.DripElement);
+                for (int guard = 0; rig.DripClock >= rig.DripPeriod && guard < 8; guard++)
+                {
+                    rig.DripClock -= rig.DripPeriod;
+                    int cell = rig.DripCells[(int)(rig.DripsAdded % rig.DripCells.Count)];
+                    if (element == null || !Grid.IsValidCell(cell)) continue;
+                    fw.AddParticle(cell, element.idx, rig.DripKg, rig.DripTempK, byte.MaxValue, 0, skip_sound: true);
+                    rig.DripsAdded++;
+                    rig.DripMassKg += rig.DripKg;
+                }
+            }
+        }
+
         private void Update()
         {
+            if (_drippers.Count > 0)
+            {
+                try { Drip(); }
+                catch (Exception ex)
+                {
+                    if (_dripErrors++ == 0) DebugConsole.LogWarning("[RigHarness] dripper: " + ex.Message);
+                }
+            }
             if (_pending.Count == 0) return;
             float now = Time.realtimeSinceStartup;
             var due = _pending.Where(p => p.Key <= now).ToList();
