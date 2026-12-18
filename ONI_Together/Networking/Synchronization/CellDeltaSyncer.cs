@@ -77,6 +77,9 @@ namespace ONI_Together.Networking.Synchronization
             /// <summary>Reliable-ordered queue depth of LiteNetLib channel 0, sampled every tick (P95 in netstats).</summary>
             public readonly byte[] Ch0Depth = new byte[256];
             public int Ch0DepthNext, Ch0DepthCount;
+            /// <summary>Slice 3: the same for the event lane (LiteNetLib channel 3, reliable ordered).</summary>
+            public readonly byte[] Ch3Depth = new byte[256];
+            public int Ch3DepthNext, Ch3DepthCount;
             public long ResentUpdates, ResendSkippedSwap, ResendDeferred;
             /// <summary>The RTO used on the last tick (seconds).</summary>
             public double LastRto;
@@ -97,6 +100,7 @@ namespace ONI_Together.Networking.Synchronization
                 VacuumEcho.ResetCounters();
                 ResentUpdates = ResendSkippedSwap = ResendDeferred = 0;
                 Ch0DepthNext = Ch0DepthCount = 0;
+                Ch3DepthNext = Ch3DepthCount = 0;
                 Rl?.ResetCounters();
             }
         }
@@ -645,7 +649,11 @@ namespace ONI_Together.Networking.Synchronization
                 if (transportServer != null)
                 {
                     if (transportServer.TryGetChannelQueueDepth(client.Player.PlayerId, 2, out int bulkDepth)) reliableQueueDepth += bulkDepth;
-                    if (transportServer.TryGetChannelQueueDepth(client.Player.PlayerId, 3, out int eventDepth)) reliableQueueDepth += eventDepth;
+                    if (transportServer.TryGetChannelQueueDepth(client.Player.PlayerId, 3, out int eventDepth))
+                    {
+                        reliableQueueDepth += eventDepth;
+                        if (!_edgeTick) Sample(client.Ch3Depth, ref client.Ch3DepthNext, ref client.Ch3DepthCount, eventDepth);
+                    }
                 }
                 int effectiveBudget = client.Governor.ComputeBudget(
                     baseBudget,
@@ -1237,17 +1245,23 @@ namespace ONI_Together.Networking.Synchronization
         {
             if (transportServer == null || !transportServer.TryGetChannelQueueDepth(client.Player.PlayerId, 0, out int depth))
                 return;
-            client.Ch0Depth[client.Ch0DepthNext] = (byte)Math.Min(depth, byte.MaxValue);
-            client.Ch0DepthNext = (client.Ch0DepthNext + 1) % client.Ch0Depth.Length;
-            if (client.Ch0DepthCount < client.Ch0Depth.Length) client.Ch0DepthCount++;
+            Sample(client.Ch0Depth, ref client.Ch0DepthNext, ref client.Ch0DepthCount, depth);
         }
 
-        private static int Ch0DepthPercentile(Client client, double p)
+        private static void Sample(byte[] ring, ref int next, ref int count, int depth)
         {
-            int n = client.Ch0DepthCount;
+            ring[next] = (byte)Math.Min(depth, byte.MaxValue);
+            next = (next + 1) % ring.Length;
+            if (count < ring.Length) count++;
+        }
+
+        private static int Ch0DepthPercentile(Client client, double p) => DepthPercentile(client.Ch0Depth, client.Ch0DepthCount, p);
+
+        private static int DepthPercentile(byte[] ring, int n, double p)
+        {
             if (n == 0) return -1;
             var copy = new byte[n];
-            Array.Copy(client.Ch0Depth, copy, n);
+            Array.Copy(ring, copy, n);
             Array.Sort(copy);
             return copy[Math.Max(0, Math.Min(n - 1, (int)Math.Ceiling(p * n) - 1))];
         }
@@ -1286,6 +1300,9 @@ namespace ONI_Together.Networking.Synchronization
                 ["ch0DepthP50"] = Ch0DepthPercentile(c, 0.5),
                 ["ch0DepthP95"] = Ch0DepthPercentile(c, 0.95),
                 ["ch0DepthMax"] = Ch0DepthPercentile(c, 1.0),
+                ["ch3DepthP50"] = DepthPercentile(c.Ch3Depth, c.Ch3DepthCount, 0.5),
+                ["ch3DepthP95"] = DepthPercentile(c.Ch3Depth, c.Ch3DepthCount, 0.95),
+                ["ch3DepthMax"] = DepthPercentile(c.Ch3Depth, c.Ch3DepthCount, 1.0),
             };
         }
 
