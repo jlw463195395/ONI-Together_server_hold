@@ -16,8 +16,10 @@
 # Only processes of the test root are ever stopped (oni_ctl.ps1 Get-OniTestProcesses): 188 also runs the live dedicated
 # server (OniMoono.exe under D:\oni-dedicated). -Server: the host starts as a dedicated server. -RunHome -ModSource DIR:
 # both instances on headless OniMoono in their own run homes (launch_moono_runhome.ps1), Documents\Klei untouched.
+# -PerWorldPause: the host starts with ONI_TOGETHER_PER_WORLD_PAUSE=1 (host env.txt, one launch), so the s1pause window can
+# pause the rig's world alone on the bed's save (otherwise "worldpause" has no per-world timeline there and the window SKIPs).
 param([int]$WindowSeconds = 20, [switch]$Server, [switch]$RunHome, [string]$ModSource = '', [string[]]$AllowErrorPattern = @(),
-    [string]$DoorPrefab = 'Door', [string]$Material = 'Copper', [switch]$SkipWorldPause, [switch]$SkipOffControl)
+    [string]$DoorPrefab = 'Door', [string]$Material = 'Copper', [switch]$SkipWorldPause, [switch]$SkipOffControl, [switch]$PerWorldPause)
 $ErrorActionPreference = 'Continue'
 . "$PSScriptRoot\oni_ctl.ps1"
 
@@ -144,6 +146,7 @@ Clear-OniTest
 Start-OniLogWatch $AllowErrorPattern
 Remove-Item "$script:OniRoot\host\harness\*", "$script:OniRoot\client\harness\*" -Force -ErrorAction SilentlyContinue
 try {
+    if ($PerWorldPause) { [IO.File]::WriteAllLines("$script:OniRoot\host\env.txt", @('ONI_TOGETHER_PER_WORLD_PAUSE=1'), (New-Object Text.UTF8Encoding($false))) }
     Start-OniInstance host -Server:$Server
     if (-not (Wait-OniReady host 90)) { throw 'host harness not ready within 90 s (dev mod not loaded?)' }
     $s = Wait-Status host 'inSession=True.*inGame=True' 300
