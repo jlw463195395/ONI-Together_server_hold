@@ -10,9 +10,16 @@
 #     temperatures, rot states) and "fields" (sunlight, radiation); host vacuum cells that are not vacuum on the client
 #     must be 0; rot states must match; sunlight exposure must match; radiation compared when the save has any;
 #  4. quit both, artifacts, no [ERROR] in either Player.log.
+# Shared universe (2026-12-19, first 188 run): the live save keeps its per-planet pause states, and in a shared universe
+# the space bar ("toggle") pauses or resumes the CURRENT planet, not the game. The spot planet (w4) was paused in the copy,
+# so the windows measured a frozen planet and the spot "pause" resumed it. Now the spot planet is resumed first (so the
+# windows measure a running base) and the spot check uses the real global pause ("worldpause global"; "toggle" only on
+# saves without a world timeline).
 param([string]$Save = 'D:\oni-test\host\klei\OxygenNotIncluded\save_files\zhidong\zhidong.sav', [switch]$Server,
     [int]$ProbeSeconds = 40, [int]$SpotWorld = 4, [string]$SpotCell = '1094,239', [int]$SpotRadius = 12,
-    [string[]]$AllowErrorPattern = @())
+    [int]$NativeMirror = -1, [string[]]$AllowErrorPattern = @())
+# -NativeMirror 0: the A/B run (synccfg nativemirror=0 once the client is in; the client steps its own sim, no 4b
+# streams): the windows print the same lines, the mirror checks become INFO and the spot check is skipped.
 $ErrorActionPreference = 'Continue'
 . "$PSScriptRoot\oni_ctl.ps1"
 
@@ -31,6 +38,15 @@ function Wait-Status([string]$Instance, [string]$Pattern, [int]$TimeoutSec) {
     return $s
 }
 function Get-Field([string]$Text, [string]$Name) { if ($Text -match "\b$Name=([^ \]]+)") { return $Matches[1] } return '' }
+function Set-GlobalPause([bool]$On) {
+    # the game's global pause: "worldpause global" (WorldTimelineService.ToggleGlobalPause, space-bar intercept off) on a
+    # save with a world timeline, the plain "toggle" otherwise; returns the host's status once it shows the wanted state
+    $s = Invoke-Oni host 'status' 20
+    if (($s -match '\bpaused=True') -eq $On) { return $s }
+    $r = Invoke-Oni host 'worldpause global' 20
+    if ($r -match 'no WorldTimelineState') { Invoke-Oni host 'toggle' 20 | Out-Null }
+    return (Wait-Status host $(if ($On) { '\bpaused=True' } else { '\bpaused=False' }) 20)
+}
 function Format-Frame($f) { if (-not $f -or [double]$f.mean -le 0) { return 'n/a' } return "fps=$([math]::Round(1000.0 / [double]$f.mean, 1)) p50=$($f.p50) p95=$($f.p95) max=$($f.max)" }
 function Measure-Window([string]$Tag, [int]$Seconds) {
     foreach ($i in 'host', 'client') { Invoke-Oni $i 'netstats reset' 20 | Out-Null }
@@ -47,9 +63,13 @@ function Measure-Window([string]$Tag, [int]$Seconds) {
     "WINDOW $Tag mirror :: active=$($m.active) framesFrozen=$($m.framesFrozen) blockedTotal=$($f.blockedTotal) callbacks queued=$($f.callbacksQueued) delivered=$($f.callbacksDelivered) failed=$($f.callbacksFailed) pending=$($f.callbacksPending) errors=$($f.callbackErrors)"
     "WINDOW $Tag flush :: $probe"
     "WINDOW $Tag queues :: ch0P95=$($rl.ch0DepthP95) ch3P95=$($rl.ch3DepthP95) lossRate=$($rl.lossRate)"
-    Check "$Tag client is a native mirror" ($m.active -eq $true -and [long]$m.framesFrozen -gt 0) "active=$($m.active) framesFrozen=$($m.framesFrozen)"
     $q = [long]$f.callbacksQueued; $done = [long]$f.callbacksDelivered + [long]$f.callbacksFailed + [long]$f.callbacksPending
-    Check "$Tag every dropped call's completion handle honoured" ($q -eq $done -and [long]$f.callbackErrors -eq 0) "queued=$q delivered=$($f.callbacksDelivered) failed=$($f.callbacksFailed) pending=$($f.callbacksPending) errors=$($f.callbackErrors)"
+    if ($NativeMirror -eq 0) {
+        "INFO $Tag nativemirror=0 (A/B): client mirror active=$($m.active) framesFrozen=$($m.framesFrozen) blockedTotal=$($f.blockedTotal)"
+    } else {
+        Check "$Tag client is a native mirror" ($m.active -eq $true -and [long]$m.framesFrozen -gt 0) "active=$($m.active) framesFrozen=$($m.framesFrozen)"
+        Check "$Tag every dropped call's completion handle honoured" ($q -eq $done -and [long]$f.callbackErrors -eq 0) "queued=$q delivered=$($f.callbacksDelivered) failed=$($f.callbacksFailed) pending=$($f.callbacksPending) errors=$($f.callbackErrors)"
+    }
     Check "$Tag ch0 / ch3 queue depth P95 <= 8" ($rl -and $rl.ch0DepthP95 -le 8 -and $rl.ch3DepthP95 -le 8) "ch0P95=$($rl.ch0DepthP95) ch3P95=$($rl.ch3DepthP95)"
     if ($c.thermalSync) { "WINDOW $Tag thermal client :: " + ($c.thermalSync | ConvertTo-Json -Compress -Depth 4) }
     if ($h.thermalSync) { "WINDOW $Tag thermal host :: " + ($h.thermalSync | ConvertTo-Json -Compress -Depth 4) }
@@ -122,6 +142,11 @@ try {
     if ($s -notmatch 'client=InGame') { throw 'client did not get into the game' }
     Invoke-Oni client 'dialogs close' 20 | Out-Null
     Invoke-Oni client 'picker esc' 20 | Out-Null
+    if ($NativeMirror -ge 0) {
+        "NATIVEMIRROR host :: " + (Invoke-Oni host "synccfg nativemirror=$NativeMirror" 20)
+        Start-Sleep -Seconds 3
+        "NATIVEMIRROR client :: " + (Invoke-Oni client 'nativemirror' 20)
+    }
     "SYNCCFG host: " + (Invoke-Oni host 'synccfg' 20)
     $worlds = Invoke-Oni host 'worlds' 20
     "WORLDS host :: $worlds"
@@ -130,6 +155,18 @@ try {
     if ($s -match '\bpaused=True') { Invoke-Oni host 'toggle' 20 | Out-Null }
     Invoke-Oni host 'speed 0' 20 | Out-Null
     foreach ($i in 'host', 'client') { Invoke-Oni $i "world $SpotWorld" 20 | Out-Null; Invoke-Oni $i "camera $SpotCell 14" 20 | Out-Null }
+    $tl = Invoke-Oni host 'worldpause status' 20
+    "TIMELINE host :: $tl"
+    if ($tl -match "\bw${SpotWorld}:p=True") {
+        # the copy keeps the live planet's pause: resume it, the windows and the thermal streams need a running base
+        Invoke-Oni host "worldpause resume $SpotWorld" 20 | Out-Null
+        Start-Sleep -Seconds 2
+        $tl = Invoke-Oni host 'worldpause status' 20
+        "TIMELINE host after resume w$SpotWorld :: $tl"
+    }
+    Check "the spot planet w$SpotWorld runs during the windows" ($tl -notmatch "\bw${SpotWorld}:p=True") $tl
+    $s = Set-GlobalPause $false
+    "STATUS host :: $s"
     Start-Sleep -Seconds 5
 
     Measure-Window '1x' $ProbeSeconds
@@ -139,8 +176,11 @@ try {
     Invoke-Oni host 'speed 0' 20 | Out-Null
 
     # --- the spot check, paused (both sides hold still; the last packets land) ---
-    Invoke-Oni host 'toggle' 20 | Out-Null
-    [void](Wait-Status client '\bpaused=True' 20)
+    if ($NativeMirror -eq 0) { "SPOT skipped :: nativemirror=0 A/B run (the client steps its own sim, no 4b streams)" } else {
+    $s = Set-GlobalPause $true
+    $cs = Wait-Status client '\bpaused=True' 20
+    "SPOT pause :: host paused=$(Get-Field $s 'paused') client paused=$(Get-Field $cs 'paused') timeline=$(Invoke-Oni host 'worldpause status' 20)"
+    Check 'spot: the game is globally paused on both' ($s -match '\bpaused=True' -and $cs -match '\bpaused=True') "host [$s] client [$cs]"
     Start-Sleep -Seconds 3
     $xy = $SpotCell -split ','; $sx = [int]$xy[0]; $sy = [int]$xy[1]
     $rect = "$($sx - $SpotRadius) $($sy - $SpotRadius) $($sx + $SpotRadius) $($sy + $SpotRadius)"
@@ -180,8 +220,9 @@ try {
         Check 'spot: food refrigeration level and atmosphere = host' ($t.RotMiss -eq 0) "rottables=$($t.Rot) mismatched=$($t.RotMiss)"
         Check 'spot: radiation = host (0 <-> >0 exact, values within max(5, 5 %))' ($script:GridWidth -gt 0 -and $t.RZeroMiss -eq 0 -and $t.ROver -eq 0) "cells=$($t.R) zeroMismatch=$($t.RZeroMiss) overThreshold=$($t.ROver)"
     } else { Check 'spot thermal dumps on both' $false 'missing thermal_spot json' }
-    Invoke-Oni host 'toggle' 20 | Out-Null
+    [void](Set-GlobalPause $false)
     Start-Sleep -Seconds 5
+    } # spot check (nativemirror on)
 }
 catch {
     $aborted = $true
