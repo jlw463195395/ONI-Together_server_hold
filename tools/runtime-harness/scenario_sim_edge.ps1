@@ -108,7 +108,7 @@ function Test-Modify([string]$Label, [int]$Cell, [switch]$Callback) {
 function Get-RlLine($n) {
     $r = @($n.cellSync.clients)[0].reliableLatest
     if (-not $r) { return 'no reliableLatest stats' }
-    return "sent=$($r.sent) tracked=$($r.trackedSent) acked=$($r.acked) lost=$($r.lost) spurious=$($r.spuriousLosses) lossRate=$($r.lossRate) lostCells=$($r.lostCells) superseded=$($r.supersededCells) resent=$($r.resentCells) deferred=$($r.resendDeferred) inFlight=$($r.inFlight) awaiting=$($r.awaitingResend) reused=$($r.reusedUnacked) ackRttMs=$($r.ackRttMs) rtoMs=$($r.rtoMs) recoveries=$($r.recoveries) recoveryMs=$($r.recoveryMsP50)/$($r.recoveryMsP95)/$($r.recoveryMsMax) ch0Depth=$($r.ch0DepthP50)/$($r.ch0DepthP95)/$($r.ch0DepthMax) drops=$($n.cellSync.injectedDrops)"
+    return "sent=$($r.sent) tracked=$($r.trackedSent) acked=$($r.acked) lost=$($r.lost) spurious=$($r.spuriousLosses) lossRate=$($r.lossRate) lostCells=$($r.lostCells) superseded=$($r.supersededCells) resent=$($r.resentCells) deferred=$($r.resendDeferred) inFlight=$($r.inFlight) awaiting=$($r.awaitingResend) reused=$($r.reusedUnacked) ackRttMs=$($r.ackRttMs) rtoMs=$($r.rtoMs) acks=$($r.acksReceived) ackLatestAgeMs=$($r.ackLatestAgeMs) recoveries=$($r.recoveries) recoveryMs=$($r.recoveryMsP50)/$($r.recoveryMsP95)/$($r.recoveryMsMax) ch0Depth=$($r.ch0DepthP50)/$($r.ch0DepthP95)/$($r.ch0DepthMax) drops=$($n.cellSync.injectedDrops)"
 }
 function Get-CellTraffic([string]$Tag) {
     Invoke-Oni host "netstats $Tag" 30 | Out-Null
@@ -228,6 +228,9 @@ try {
         Check "logic tick digest passes run on the host at ${speed}x" ($n -and $n.logicTick.digestPasses -gt 0) $hooks
         $rlc = @($n.cellSync.clients)[0].reliableLatest
         "RL s$speed :: " + (Get-RlLine $n)
+        Invoke-Oni client "netstats rlclient$speed" 30 | Out-Null
+        $cn = Get-OniJson client "netstats_rlclient$speed"
+        "RLCLIENT s$speed :: acksSent=$($cn.cellOrder.acksSent) acksReceivedPackets=$($cn.cellOrder.acksReceived) dup=$($cn.cellOrder.ackDuplicates) newStreams=$($cn.cellOrder.ackNewStreams) staleCells=$($cn.cellOrder.staleCells) stalePackets=$($cn.cellOrder.stalePackets)"
         Check "cell stream acknowledged at ${speed}x (protocol 39 reliable latest)" ($rlc -and $rlc.acked -gt 0 -and $rlc.lossRate -lt 0.05) (Get-RlLine $n)
         Check "ch0 reliable queue depth P95 <= 8 at ${speed}x" ($rlc -and $rlc.ch0DepthP95 -ge 0 -and $rlc.ch0DepthP95 -le 8) (Get-RlLine $n)
         if ($BudgetAB) {

@@ -20,6 +20,9 @@ namespace ONI_Together.Networking.Synchronization
         /// <summary>Client: which cell packets arrived (sent back on PlayerCursorPacket for the host's reliable latest).</summary>
         public static readonly CellAckState Ack = new CellAckState();
 
+        /// <summary>Client: acknowledgements attached to cursor packets.</summary>
+        public static long AcksSent;
+
         /// <summary>Host: the epoch stamped on packets of <paramref name="world"/> (0 until its first live swap).</summary>
         public static byte HostEpoch(int world) => world >= 0 && world < HostEpochs.Length ? HostEpochs[world] : (byte)0;
 
@@ -54,6 +57,7 @@ namespace ONI_Together.Networking.Synchronization
             ["acksReceived"] = Ack.Received,
             ["ackDuplicates"] = Ack.Duplicates,
             ["ackNewStreams"] = Ack.NewStreams,
+            ["acksSent"] = AcksSent,
         };
 
         /// <summary>Level load (both roles): the client starts over with the new grid; host epochs restart at 0.</summary>

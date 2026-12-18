@@ -57,7 +57,12 @@ namespace Shared.Sync
         private double _srtt, _rttvar;
         private bool _hasRtt;
 
-        public long Sent, TrackedSent, Acked, Lost, LostCells, ResentCells, SupersededCells, ReusedUnacked, StaleAcks, SpuriousLosses;
+        public long Sent, TrackedSent, Acked, Lost, LostCells, ResentCells, SupersededCells, ReusedUnacked, StaleAcks, SpuriousLosses, AcksReceived;
+        private double _latestAgeEwma = double.NaN;
+
+        /// <summary>Smoothed age of the newest acknowledged packet when its acknowledgement arrived (seconds): the
+        /// acknowledgement path itself (client frame, cursor interval, host frame), without waiting packets.</summary>
+        public double AckLatestAgeSeconds => _latestAgeEwma;
 
         public ReliableLatestTracker(int cellCount, ushort initialSeq = 0)
         {
@@ -72,7 +77,7 @@ namespace Shared.Sync
         /// <summary>Zeroes the counters and the recovery samples (a netstats window); the stream state stays.</summary>
         public void ResetCounters()
         {
-            Sent = TrackedSent = Acked = Lost = LostCells = ResentCells = SupersededCells = ReusedUnacked = StaleAcks = SpuriousLosses = 0;
+            Sent = TrackedSent = Acked = Lost = LostCells = ResentCells = SupersededCells = ReusedUnacked = StaleAcks = SpuriousLosses = AcksReceived = 0;
             _recoveryNext = _recoveryCount = 0;
         }
 
@@ -179,6 +184,13 @@ namespace Shared.Sync
         /// </summary>
         public int OnAck(ushort latest, ulong bits, double now)
         {
+            AcksReceived++;
+            ref var newest = ref _slots[latest & (Slots - 1)];
+            if (newest.Seq == latest && (newest.InUse || newest.Expired))
+            {
+                double age = now - newest.SentAt;
+                _latestAgeEwma = double.IsNaN(_latestAgeEwma) ? age : _latestAgeEwma + (age - _latestAgeEwma) * 0.1;
+            }
             int n = AckOne(latest, now);
             for (int i = 0; i < 64; i++)
                 if (((bits >> i) & 1UL) != 0)

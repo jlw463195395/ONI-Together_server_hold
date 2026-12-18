@@ -288,6 +288,7 @@ namespace ONI_Together.Networking.Components
 					packet.HasCellAck = true;
 					packet.CellAckLatest = ackLatest;
 					packet.CellAckBits = ackBits;
+					ONI_Together.Networking.Synchronization.CellOrder.AcksSent++;
 				}
 				PacketSender.SendToHost(packet, PacketSendMode.Unreliable);
 			}

@@ -1104,6 +1104,8 @@ namespace ONI_Together.Networking.Synchronization
                 ["resendSkippedSwap"] = c.ResendSkippedSwap,
                 ["reusedUnacked"] = rl.ReusedUnacked,
                 ["spuriousLosses"] = rl.SpuriousLosses,
+                ["acksReceived"] = rl.AcksReceived,
+                ["ackLatestAgeMs"] = double.IsNaN(rl.AckLatestAgeSeconds) ? -1 : Math.Round(rl.AckLatestAgeSeconds * 1000.0, 1),
                 ["resendDeferred"] = c.ResendDeferred,
                 ["ackRttMs"] = double.IsNaN(rl.AckRttSeconds) ? -1 : Math.Round(rl.AckRttSeconds * 1000.0, 1),
                 ["rtoMs"] = Math.Round(c.LastRto * 1000.0, 1),
