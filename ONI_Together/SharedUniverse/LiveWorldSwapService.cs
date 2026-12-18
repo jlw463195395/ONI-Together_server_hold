@@ -1703,6 +1703,7 @@ namespace ONI_Together.SharedUniverse
 			if (isHost)
 				CellDeltaSyncer.OnWorldLiveSwapped(worldId);
 			ConduitFlowSyncer.OnWorldLiveSwapped(worldId);
+			Networking.Synchronization.ThermalSync.OnWorldLiveSwapped(worldId, rect, isHost); // ---- Slice 4b: thermal streams ----
 			SolidConduitSyncer.OnWorldLiveSwapped(rect, clearClientVisualsInRect: false);
 			EntityReconciler.OnWorldLiveSwapped();
 			StorageReconciler.OnWorldLiveSwapped();

@@ -241,6 +241,7 @@ namespace ONI_Together.Networking
 		//   of the world (CellOrderFilter), replacing the 2 s ReliableElemGuard. Old and new builds must not mix.
 		//   ---- Slice 3c: logic tick bundle ---- (still 39, unreleased) adds LogicTickBundlePacket (ch3, one per frame and
 		//   client: every host logic tick's sender changes) and the DoorLogicState door event; the packet fingerprint changes.
+		//   ---- Slice 4b: thermal streams ---- (still 39, unreleased) adds ThermalSyncPacket (unreliable, 1 Hz per stream and client: building / item temperatures + rot states, DLC1 radiation); the packet fingerprint changes.
 		// ---- Slice 3b: conduit freeze (still 39, unreleased) ----
 		//   ConduitContentsPacket gains a header before the compact body (ConduitTickHeader: flags tick edge / liquid / host
 		//   freeze, then tick sequence + elapsedTime remainder on a tick edge; 1 or 3 B). Clients freeze gas/liquid pipes and

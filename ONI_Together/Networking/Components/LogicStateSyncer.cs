@@ -102,6 +102,7 @@ namespace ONI_Together.Networking.Components
         {
             LogicTickBundleSync.ResetOnLevelLoad(); // Slice 3c
             ClientNativeMirror.ResetOnLevelLoad(); // Slice 4a
+            ThermalSync.ResetOnLevelLoad(); // Slice 4b
             var inst = Instance;
             if (inst == null) return;
             inst._tracked.Clear();
@@ -176,6 +177,7 @@ namespace ONI_Together.Networking.Components
             if (Game.Instance == null || !Game.Instance.isSpawned || Game.Instance.isLoading)
                 return;
             LogicTickBundleSync.AfterLogicFrame();
+            ThermalSync.OnLateUpdate(); // ---- Slice 4b: thermal streams ----
         }
 
         private void HostUpdate()
