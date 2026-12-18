@@ -45,6 +45,8 @@ namespace ONI_Together.Patches.World
             {
                 if (ClientNativeMirror.Active || ClientSimWriteFilter.Callbacks.Count > 0)
                     ClientSimWriteFilter.OnNativeFrame();
+                if (ClientNativeMirror.Active)
+                    ThermalSync.OnNativeFrame(); // Slice 4b: the host's radiation into the re-pointed Grid.radiation
             }
         }
 

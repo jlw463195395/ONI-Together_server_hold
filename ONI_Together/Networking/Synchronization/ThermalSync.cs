@@ -20,8 +20,9 @@ namespace ONI_Together.Networking.Synchronization
     /// unreliable packet is repaired); per-client caps keep the largest changes. Paused worlds and worlds a client has not
     /// acknowledged a live swap of send nothing; a globally paused game sends only the first scan after it ran.</item>
     /// <item>Client (<see cref="ClientNativeMirror.Active"/>): PrimaryElement.Temperature (buildings: the heat exchange goes to
-    /// the native sim; items: the chunk data), ModifyRadiationOnCell by the difference to what it expects the cell to hold
-    /// (RadiationExpectation), all inside the Thermal write scope; the host's rot state answers Rottable.RefrigerationLevel and
+    /// the native sim; items: the chunk data) inside the Thermal write scope; radiation: the host's values in RadiationOverlay,
+    /// written into Grid.radiation on arrival and after every StepTheSim (an elapsed-0 native field never takes
+    /// ModifyRadiationOnCell deltas, 188 2026-12-19); the host's rot state answers Rottable.RefrigerationLevel and
     /// Rottable.AtmosphereQuality for that item (ThermalRotPatches).</item>
     /// </list>
     /// </summary>

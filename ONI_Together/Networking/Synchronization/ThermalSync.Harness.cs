@@ -45,7 +45,7 @@ namespace ONI_Together.Networking.Synchronization
                 }
             }
             if (host) sb.Append(" | peers=").Append(Peers.Count);
-            else sb.Append(" | rotStates=").Append(RotStates.Count).Append(" rotOverrides=").Append(RotOverrides).Append(" radPending=").Append(Expected.Count);
+            else sb.Append(" | rotStates=").Append(RotStates.Count).Append(" rotOverrides=").Append(RotOverrides).Append(" radOverlay=").Append(Overlay.Count);
             sb.Append(" errors=").Append(Errors);
             return sb.ToString();
         }

@@ -37,7 +37,9 @@ namespace ONI_Together.Networking.Synchronization
         private static readonly ClientCounters[] Client = { new ClientCounters(), new ClientCounters(), new ClientCounters() };
         private static readonly Dictionary<int, RotHold> RotStates = new Dictionary<int, RotHold>();
         private static readonly List<int> RotScratch = new List<int>();
-        private static readonly RadiationExpectation Expected = new RadiationExpectation(ClientFlushState.NativeCallsToGrid + 1);
+        /// <summary>The host's radiation values this client holds; written into Grid.radiation (see <see cref="RadiationOverlay"/>).</summary>
+        private static readonly RadiationOverlay Overlay = new RadiationOverlay();
+        public static long OverlayFrames, OverlayCellWrites;
         private static readonly uint[] ClientLastSeq = new uint[ThermalSyncRules.StreamCount];
         private static readonly bool[] ClientHasSeq = new bool[ThermalSyncRules.StreamCount];
         private static double _clientRunSeconds, _nextClientSweep;
@@ -156,6 +158,11 @@ namespace ONI_Together.Networking.Synchronization
             }
         }
 
+        /// <summary>
+        /// The host's radiation goes into <see cref="Overlay"/> and straight into the current Grid.radiation buffer; the
+        /// overlay is written again after every StepTheSim (<see cref="OnNativeFrame"/>). Not ModifyRadiationOnCell: at elapsed
+        /// 0 the native field never takes those deltas (188, 2026-12-19), they would only wait for the next real step.
+        /// </summary>
         private static unsafe void ApplyRadiation(List<ThermalRecord> records, ClientCounters c)
         {
             if (Grid.radiation == null || !DlcManager.IsExpansion1Active())
@@ -163,8 +170,8 @@ namespace ONI_Together.Networking.Synchronization
                 c.Ignored++;
                 return;
             }
-            uint frame = SimEdge.HostFrame; // native calls (all roles): a write shows two calls later
-            int applied = 0;
+            float* field = Grid.radiation;
+            double now = _clientRunSeconds;
             for (int i = 0; i < records.Count; i++)
             {
                 var r = records[i];
@@ -183,19 +190,37 @@ namespace ONI_Together.Networking.Synchronization
                         c.SwapHeld++;
                         continue;
                     }
-                    float delta = Expected.DeltaTo(cell, target, Grid.radiation[cell], frame);
-                    if (Math.Abs(delta) < ApplyEpsilonRads)
+                    float current = field[cell];
+                    if (!Overlay.Set(cell, target, current, now))
+                    {
+                        c.Invalid++; // overlay full
+                        continue;
+                    }
+                    if (Math.Abs(current - target) < ApplyEpsilonRads)
                     {
                         c.Unchanged++;
                         continue;
                     }
-                    SimMessages.ModifyRadiationOnCell(cell, delta);
-                    Expected.Applied(cell, target, frame);
+                    field[cell] = target;
                     c.Applied++;
-                    applied++;
                 }
             }
-            if (applied > 0) ClientSimFlush.MarkApplied(applied);
+        }
+
+        /// <summary>BackwallManager.UpdateFromSim postfix (inside Game.StepTheSim, Grid.radiation just re-pointed): the overlay again.</summary>
+        internal static unsafe void OnNativeFrame()
+        {
+            int n = Overlay.Count;
+            if (n == 0 || Grid.radiation == null || !ClientNativeMirror.Active) return;
+            float* field = Grid.radiation;
+            int cells = Grid.CellCount;
+            for (int i = 0; i < n; i++)
+            {
+                int cell = Overlay.CellAt(i);
+                if ((uint)cell < (uint)cells) field[cell] = Overlay.ValueAt(i);
+            }
+            OverlayFrames++;
+            OverlayCellWrites += n;
         }
 
         private static void ClientTick()
@@ -210,7 +235,7 @@ namespace ONI_Together.Networking.Synchronization
             double now = MonotonicClock.Seconds;
             if (now < _nextClientSweep) return;
             _nextClientSweep = now + 1.0;
-            Expected.Expire(SimEdge.HostFrame);
+            Overlay.Expire(_clientRunSeconds);
             if (RotStates.Count == 0) return;
             RotScratch.Clear();
             foreach (var kv in RotStates)
@@ -225,7 +250,7 @@ namespace ONI_Together.Networking.Synchronization
         private static void ClientReset()
         {
             RotStates.Clear();
-            Expected.Clear();
+            Overlay.Clear();
             Array.Clear(ClientHasSeq, 0, ClientHasSeq.Length);
             _clientActive = false;
         }

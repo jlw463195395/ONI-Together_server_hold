@@ -24,7 +24,7 @@ namespace ONI_Together.Networking.Synchronization
 
         /// <summary>
         /// LiveWorldSwapService Phase 5 step 7. Host: every client's shadow entries of the world go (the client is sent nothing
-        /// of that world until it ACKs, then everything in view again). Client: the expected radiation values and host rot
+        /// of that world until it ACKs, then everything in view again). Client: the host radiation values (overlay) and host rot
         /// states inside the world's rect go.
         /// </summary>
         internal static void OnWorldLiveSwapped(int worldId, WorldRect rect, bool isHost)
@@ -44,7 +44,7 @@ namespace ONI_Together.Networking.Synchronization
                     DebugConsole.Log($"[ThermalSync] live swap w{worldId}: forgot {forgotten} shadow entries of {Peers.Count} clients");
                     return;
                 }
-                int pending = Expected.ForgetWhere(cell => rect.ContainsCell(cell, width));
+                int pending = Overlay.ForgetWhere(cell => rect.ContainsCell(cell, width));
                 RotScratch.Clear();
                 foreach (var kv in RotStates)
                 {
@@ -53,7 +53,7 @@ namespace ONI_Together.Networking.Synchronization
                 }
                 for (int i = 0; i < RotScratch.Count; i++) RotStates.Remove(RotScratch[i]);
                 SwapForgotten += pending + RotScratch.Count;
-                DebugConsole.Log($"[ThermalSync] live swap w{worldId}: dropped {pending} expected radiation values and {RotScratch.Count} host rot states");
+                DebugConsole.Log($"[ThermalSync] live swap w{worldId}: dropped {pending} host radiation values and {RotScratch.Count} host rot states");
                 RotScratch.Clear();
             }
             catch (Exception ex)
@@ -87,7 +87,7 @@ namespace ONI_Together.Networking.Synchronization
             for (int s = 0; s < Client.Length; s++) Client[s].Reset();
             HostResets = PeersDropped = SwapForgotten = LiveSwaps = Errors = 0;
             RotOverrides = RotExpired = RotDropped = 0;
-            Expected.PendingBases = 0;
+            OverlayFrames = OverlayCellWrites = 0;
         }
 
         private static readonly string[] StreamNames = { "buildings", "items", "radiation" };
@@ -162,8 +162,11 @@ namespace ONI_Together.Networking.Synchronization
             d["rotOverrides"] = RotOverrides;
             d["rotExpired"] = RotExpired;
             d["rotDropped"] = RotDropped;
-            d["radiationPending"] = Expected.Count;
-            d["radiationPendingBases"] = Expected.PendingBases;
+            d["radiationOverlay"] = Overlay.Count; // the host values written into Grid.radiation after every native frame
+            d["radiationOverlayFrames"] = OverlayFrames;
+            d["radiationOverlayWrites"] = OverlayCellWrites;
+            d["radiationOverlayExpired"] = Overlay.Expired;
+            d["radiationOverlayRefused"] = Overlay.Refused;
             return d;
         }
     }

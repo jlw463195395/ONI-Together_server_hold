@@ -26,6 +26,7 @@ static class TempRadCodecAndDeltaTests
         ("thermal caps: the largest |delta| first, the zero lane apart, capped entries stay unsent", CapsKeepLargest),
         ("thermal client: an older scan's packet is stale, a restarted host stream is not", StaleScans),
         ("thermal scan: a zoomed-out viewport's radiation is read in a rotating band of rows within the budget", RowWindowRotates),
+        ("thermal client: the radiation overlay holds the host values (no native deltas at elapsed 0), drops matching zeros, expires, forgets a rect", RadiationOverlayHolds),
     };
 
     static void Check(bool condition, string what)
@@ -514,5 +515,31 @@ static class TempRadCodecAndDeltaTests
         Check(ThermalSyncRules.RowWindow(0, 10, 100, ref cursor, out _) == 0 && ThermalSyncRules.RowWindow(10, 0, 100, ref cursor, out _) == 0, "empty viewports");
         cursor = 250;
         Check(ThermalSyncRules.RowWindow(100, 1000, 10000, ref cursor, out start) == 10 && start == 50 && cursor == 60, "the cursor wraps into the viewport of now");
+    }
+
+    static void RadiationOverlayHolds()
+    {
+        var o = new RadiationOverlay();
+        // The host's values: kept, also a zero where the native field still shows the B0 client's stale value.
+        Check(o.Set(10, 125f, 0f, 1.0) && o.Set(11, 0f, 37f, 1.0) && o.Set(12, 0f, 0f, 1.0), "sets");
+        Check(o.Count == 2 && o.TryGet(10, out float v10) && v10 == 125f && o.TryGet(11, out float v11) && v11 == 0f, "a host value and a host zero over a stale native value are held");
+        Check(!o.TryGet(12, out _), "a zero the native field already shows is not held");
+        // A refresh updates in place; a zero once the native field agrees drops the cell.
+        Check(o.Set(10, 118f, 125f, 2.0) && o.TryGet(10, out v10) && v10 == 118f && o.Count == 2, "refresh in place");
+        Check(o.Set(11, 0f, 0f, 2.0) && !o.TryGet(11, out _) && o.Count == 1, "the zero is dropped once the field holds it");
+        // Iteration covers exactly the held cells (what OnNativeFrame writes after every StepTheSim).
+        o.Set(20, 5f, 0f, 3.0); o.Set(21, 6f, 0f, 3.0); o.Set(22, 7f, 0f, 3.0);
+        var seen = new HashSet<int>();
+        for (int i = 0; i < o.Count; i++) seen.Add(o.CellAt(i));
+        Check(seen.SetEquals(new[] { 10, 20, 21, 22 }), "iteration = held cells");
+        // A live swap forgets its rect; an old cell expires after 90 s of client run time.
+        Check(o.ForgetWhere(c => c >= 20 && c <= 21) == 2 && o.Count == 2 && o.TryGet(22, out _) && !o.TryGet(20, out _), "forget a rect");
+        Check(o.Expire(2.0 + RadiationOverlay.MaxAgeSeconds + 0.5) == 1 && o.TryGet(22, out _) && !o.TryGet(10, out _), "cell 10 (seen at 2 s) expires, 22 (3 s) stays");
+        Check(o.Expire(3.0 + RadiationOverlay.MaxAgeSeconds + 0.5) == 1 && o.Count == 0, "then 22");
+        // Growth past the first arrays keeps the index right.
+        for (int c = 0; c < 5000; c++) o.Set(1000 + c, c + 1, 0f, 10.0);
+        Check(o.Count == 5000 && o.TryGet(1000 + 4321, out float vb) && vb == 4322f, "growth");
+        o.Clear();
+        Check(o.Count == 0 && !o.TryGet(1000, out _), "clear");
     }
 }

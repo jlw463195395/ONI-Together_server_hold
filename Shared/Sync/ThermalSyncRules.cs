@@ -854,6 +854,105 @@ namespace Shared.Sync
     }
 
     /// <summary>
+    /// Slice 4b, client: the host's radiation values of the cells it was told about. 188 (2026-12-19) showed that a native
+    /// sim stepped with elapsed 0 never folds SimMessages.ModifyRadiationOnCell into its field (228 deltas, no cell moved),
+    /// so the mirror client writes these values into Grid.radiation itself: at once when a packet arrives, and after every
+    /// Game.StepTheSim that re-points Grid.radiation at the native buffer (BackwallManager.UpdateFromSim postfix). A cell not
+    /// refreshed for <see cref="MaxAgeSeconds"/> leaves (the host refreshes the cells in view every 30 s and forgets the
+    /// others after 64 s); a zero the native field also holds is not kept.
+    /// </summary>
+    public sealed class RadiationOverlay
+    {
+        public const double MaxAgeSeconds = 90.0;
+        public const int MaxCells = 131072;
+
+        private readonly Dictionary<int, int> _index = new Dictionary<int, int>();
+        private int[] _cells = new int[1024];
+        private float[] _values = new float[1024];
+        private double[] _seen = new double[1024];
+        private int _count;
+
+        public int Count => _count;
+        public long Writes, Refused, Expired, Forgotten;
+
+        public int CellAt(int i) => _cells[i];
+        public float ValueAt(int i) => _values[i];
+
+        public bool TryGet(int cell, out float value)
+        {
+            if (_index.TryGetValue(cell, out int i)) { value = _values[i]; return true; }
+            value = 0f;
+            return false;
+        }
+
+        /// <summary>The host's value for a cell; a zero where the native field is zero too is dropped (nothing to hold).</summary>
+        public bool Set(int cell, float value, float native, double now)
+        {
+            if (_index.TryGetValue(cell, out int i))
+            {
+                if (value == 0f && native == 0f) { RemoveAt(i); return true; }
+                _values[i] = value;
+                _seen[i] = now;
+                return true;
+            }
+            if (value == 0f && native == 0f) return true;
+            if (_count >= MaxCells) { Refused++; return false; }
+            if (_count == _cells.Length)
+            {
+                Array.Resize(ref _cells, _count * 2);
+                Array.Resize(ref _values, _count * 2);
+                Array.Resize(ref _seen, _count * 2);
+            }
+            _cells[_count] = cell;
+            _values[_count] = value;
+            _seen[_count] = now;
+            _index[cell] = _count;
+            _count++;
+            return true;
+        }
+
+        private void RemoveAt(int i)
+        {
+            _index.Remove(_cells[i]);
+            int last = _count - 1;
+            if (i != last)
+            {
+                _cells[i] = _cells[last];
+                _values[i] = _values[last];
+                _seen[i] = _seen[last];
+                _index[_cells[i]] = i;
+            }
+            _count--;
+        }
+
+        /// <summary>Drops the cells not refreshed for <see cref="MaxAgeSeconds"/>.</summary>
+        public int Expire(double now)
+        {
+            int n = 0;
+            for (int i = _count - 1; i >= 0; i--)
+                if (now - _seen[i] > MaxAgeSeconds) { RemoveAt(i); n++; }
+            Expired += n;
+            return n;
+        }
+
+        /// <summary>Drops the cells that match (a live world swap restored them).</summary>
+        public int ForgetWhere(Func<int, bool> cellMatches)
+        {
+            int n = 0;
+            for (int i = _count - 1; i >= 0; i--)
+                if (cellMatches(_cells[i])) { RemoveAt(i); n++; }
+            Forgotten += n;
+            return n;
+        }
+
+        public void Clear()
+        {
+            _index.Clear();
+            _count = 0;
+        }
+    }
+
+    /// <summary>
     /// Slice 4b, host: a globally paused game sends nothing, except the first scan after the game ran (a resume, or the
     /// last moments before a pause): that one still goes out, so the client sees the state it paused in.
     /// </summary>
