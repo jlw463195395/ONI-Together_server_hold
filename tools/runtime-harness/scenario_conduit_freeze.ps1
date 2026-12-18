@@ -18,8 +18,11 @@
 # Prints FREEZE lines (one per window) and PASS/FAIL lines; RESULT failures=N at the end. Only processes of the test root
 # are ever stopped (oni_ctl.ps1); 188's live dedicated server under D:\oni-dedicated is never touched.
 # -RunHome -ModSource DIR: both instances headless on OniMoono, each in its own run home (launch_moono_runhome.ps1).
+# -NativeMirror 1|0 (Slice 4c, scenario_extreme.ps1 -Steps conduitfreeze): the host sets synccfg nativemirror=N once the client
+# is in, and at the end a paused "rig dump" of the pipes around the moving chunk on both sides checks every pipe's element and
+# the fine pipe cells (conduit temperature sensors, thermo aquatuners) within 0.1 K; default -1 leaves both alone.
 param([int]$ProbeSeconds = 20, [int[]]$Speeds = @(1, 3), [switch]$Server, [switch]$RunHome, [string]$ModSource = '',
-    [string[]]$AllowErrorPattern = @(), [int]$World = -1, [switch]$SkipAB, [switch]$SkipPause)
+    [string[]]$AllowErrorPattern = @(), [int]$World = -1, [switch]$SkipAB, [switch]$SkipPause, [int]$NativeMirror = -1)
 $ErrorActionPreference = 'Continue'
 . "$PSScriptRoot\oni_ctl.ps1"
 
@@ -134,6 +137,12 @@ try {
     $s = Wait-Status client 'client=InGame' 300
     if ($s -notmatch 'client=InGame') { throw 'client did not get into the game' }
     "SYNCCFG host: " + (Invoke-Oni host 'synccfg' 20)
+    if ($NativeMirror -ge 0) {
+        "SYNCCFG host nativemirror=$NativeMirror :: " + (Invoke-Oni host "synccfg nativemirror=$NativeMirror" 20)
+        $want = "$($NativeMirror -eq 1)"; $deadline = (Get-Date).AddSeconds(15); $r = ''
+        do { Start-Sleep -Milliseconds 500; $r = Invoke-Oni client 'nativemirror state' 20 } while ((Get-Date) -lt $deadline -and (Get-Field $r 'active') -ne $want)
+        Check "host nativemirror=$NativeMirror reaches the client" ((Get-Field $r 'active') -eq $want) $r
+    }
     $s = Invoke-Oni host 'status' 20
     if ($s -match 'paused=True') { Invoke-Oni host 'toggle' 20 | Out-Null }
     Invoke-Oni host 'speed 0' 20 | Out-Null # SetSpeed takes the index: 0 = 1x
@@ -215,6 +224,30 @@ try {
         Start-Sleep -Seconds 2
         $w = Measure-Window 'resumed1x' 10
         Check 'resumed: re-phases again without phase fights' ($w.Client -and [long]$w.Client.rephases -gt 0 -and [long]$w.Client.phaseFights -eq 0) "rephases=$($w.Client.rephases) phaseFights=$($w.Client.phaseFights)"
+    }
+    if ($NativeMirror -ge 0) {
+        $xy = Invoke-Oni host "xy $best" 20
+        if ($xy -match '= (-?\d+),(-?\d+)') {
+            $rect = "$([int]$Matches[1] - 10) $([int]$Matches[2] - 10) $([int]$Matches[1] + 10) $([int]$Matches[2] + 10)"
+            if ((Invoke-Oni host 'status' 20) -notmatch '\bpaused=True') { Invoke-Oni host 'toggle' 20 | Out-Null }
+            [void](Wait-Status client 'paused=True' 10)
+            Start-Sleep -Seconds 2
+            Invoke-Oni host "rig dump h_pipesfine $rect" 30 | Out-Null
+            Invoke-Oni client "rig dump c_pipesfine $rect" 30 | Out-Null
+            $line = Invoke-Oni host "rig compare $script:OniRoot\host\harness\rigdump_h_pipesfine.json $script:OniRoot\client\harness\rigdump_c_pipesfine.json pipesfine" 60
+            if ((Invoke-Oni host 'status' 20) -match '\bpaused=True') { Invoke-Oni host 'toggle' 20 | Out-Null }
+            [void](Wait-Status client 'paused=False' 10)
+            $cmp = Get-OniJson host 'rigcmp_pipesfine'
+            if ($null -eq $cmp) { Check "nativemirror=$NativeMirror pipes in view compared" $false $line }
+            else {
+                $res = $cmp.result
+                "PIPESFINE nativemirror=$NativeMirror :: pipes=$($res.Pipes) missing=$($res.PipesMissing) elementMismatches=$($res.PipeElementMismatches) maxDT=$($res.PipeMaxDeltaK) fine=$($res.FinePipeBad)/$($res.FinePipes) fineMaxDT=$($res.FinePipeMaxDeltaK)"
+                Check "nativemirror=$NativeMirror pipe contents element equal in view (paused)" ([int]$res.Pipes -gt 0 -and [int]$res.PipesMissing -eq 0 -and [int]$res.PipeElementMismatches -eq 0) "pipes=$($res.Pipes) missing=$($res.PipesMissing) mismatches=$($res.PipeElementMismatches) notes=$(@($res.Notes) -join ' | ')"
+                if ([int]$res.FinePipes -gt 0) { Check "nativemirror=$NativeMirror fine pipe cells |dT| <= 0.1 K" ([int]$res.FinePipeBad -eq 0) "bad=$($res.FinePipeBad)/$($res.FinePipes) maxDT=$($res.FinePipeMaxDeltaK) K" }
+                else { "SKIP nativemirror=$NativeMirror fine pipe cells |dT| <= 0.1 K :: no fine pipe cell (conduit temperature sensor / thermo aquatuner) within 10 cells of $best" }
+            }
+        }
+        else { "SKIP nativemirror=$NativeMirror pipes in view :: no position for $best ($xy)" }
     }
     "PIPES final client :: " + (Invoke-Oni client 'pipes final' 30)
     "PIPES final host :: " + (Invoke-Oni host 'pipes final' 30)

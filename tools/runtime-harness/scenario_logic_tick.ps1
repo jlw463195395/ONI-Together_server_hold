@@ -22,9 +22,11 @@
 # warehouse save always SKIPs s1pause. -UniverseSave PATH: the host loads that shared-universe save with per-world pause on
 # (ONI_TOGETHER_AUTO=host|PATH, ONI_TOGETHER_PER_WORLD_PAUSE=1) and the client joins with ONI_TOGETHER_AUTO_CLAIM=first,random
 # (the caller backs the save up). -PauseOnly: only s1p23 and s1pause.
+# -NativeMirror 1|0 (Slice 4c, scenario_extreme.ps1 -Steps logictick): the host sets synccfg nativemirror=N once the client is
+# in; default -1 leaves it alone.
 param([int]$WindowSeconds = 20, [switch]$Server, [switch]$RunHome, [string]$ModSource = '', [string[]]$AllowErrorPattern = @(),
     [string]$DoorPrefab = 'Door', [string]$Material = 'Copper', [switch]$SkipWorldPause, [switch]$SkipOffControl, [switch]$PerWorldPause,
-    [string]$UniverseSave = '', [switch]$PauseOnly)
+    [string]$UniverseSave = '', [switch]$PauseOnly, [int]$NativeMirror = -1)
 $ErrorActionPreference = 'Continue'
 . "$PSScriptRoot\oni_ctl.ps1"
 
@@ -177,6 +179,12 @@ try {
     if ($s -notmatch 'client=InGame') { throw 'client did not get into the game' }
     if ($UniverseSave) { Invoke-Oni client 'dialogs close' 20 | Out-Null; "WORLDS host :: " + (Invoke-Oni host 'worldpause status' 20) }
     "SYNCCFG host: " + (Invoke-Oni host 'synccfg' 20)
+    if ($NativeMirror -ge 0) {
+        "SYNCCFG host nativemirror=$NativeMirror :: " + (Invoke-Oni host "synccfg nativemirror=$NativeMirror" 20)
+        $want = "$($NativeMirror -eq 1)"; $deadline = (Get-Date).AddSeconds(15); $r = ''
+        do { Start-Sleep -Milliseconds 500; $r = Invoke-Oni client 'nativemirror state' 20 } while ((Get-Date) -lt $deadline -and (Get-Field $r 'active') -ne $want)
+        Check "host nativemirror=$NativeMirror reaches the client" ((Get-Field $r 'active') -eq $want) $r
+    }
     $s = Invoke-Oni host 'status' 20
     if ($s -match 'paused=True') { Invoke-Oni host 'toggle' 20 | Out-Null }
     Invoke-Oni host 'speed 0' 20 | Out-Null
