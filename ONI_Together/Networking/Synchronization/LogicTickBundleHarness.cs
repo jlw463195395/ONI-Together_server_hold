@@ -145,7 +145,8 @@ namespace ONI_Together.Networking.Synchronization
                 d["sendersObserved"] = Collector.SendersObserved;
                 d["entriesCollected"] = Collector.EntriesCollected;
                 d["swept"] = Collector.SendersSwept;
-                d["synced"] = Synced.Count;
+                d["synced"] = Peers.Count;
+                d["liveSwapKeyframes"] = Peers.SwapResyncs; // Slice 4: clients re-keyed after a live world swap ACK
                 d["ch3DepthP50"] = Ch3DepthPercentile(0.5);
                 d["ch3DepthP95"] = Ch3DepthPercentile(0.95);
                 d["ch3DepthMax"] = Ch3DepthPercentile(1.0);
@@ -180,6 +181,10 @@ namespace ONI_Together.Networking.Synchronization
                 d["doorEventsStale"] = DoorEventsStale;
                 d["doorLatchesIgnored"] = DoorLatchesIgnored;
                 d["doorOpenCorrections"] = DoorOpenCorrections;
+                d["doorStamps"] = DoorOrder.Count;
+                d["liveSwaps"] = LiveSwapsSeen; // Slice 4: live world swaps seen; host values / door stamps dropped for them
+                d["liveSwapValuesForgotten"] = LiveSwapValuesForgotten;
+                d["liveSwapDoorsForgotten"] = LiveSwapDoorsForgotten;
             }
             return d;
         }

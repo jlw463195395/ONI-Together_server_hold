@@ -45,7 +45,7 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 			// is off while bundle mode is on), ordered against chore completions by host frame.
 			if (isLogicState)
 			{
-				if (MultiplayerSession.IsHost || ONI_Together.Networking.Synchronization.LogicTickBundleSync.IsStaleDoorControl(packet.NetId, packet.HostFrame))
+				if (MultiplayerSession.IsHost || ONI_Together.Networking.Synchronization.LogicTickBundleSync.IsStaleDoorControl(packet.NetId, Grid.PosToCell(go), packet.HostFrame))
 					return true;
 				if (door.changeStateChore != null)
 				{
@@ -103,7 +103,7 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 				// Slice 3c: with bundle mode on, a completion older than the last logic latch applied to this door is stale
 				// (completions ride ch0, latches ch3).
 				if (ONI_Together.Networking.Synchronization.LogicTickBundleSync.ClientFrozen
-					&& ONI_Together.Networking.Synchronization.LogicTickBundleSync.IsStaleDoorControl(packet.NetId, packet.HostFrame))
+					&& ONI_Together.Networking.Synchronization.LogicTickBundleSync.IsStaleDoorControl(packet.NetId, Grid.PosToCell(go), packet.HostFrame))
 					return true;
 				// Host finished the door work chore: cancel any lingering client chore,
 				// clear the pending status icon, and apply the final control state directly.

@@ -379,6 +379,26 @@ namespace Shared.Sync
 
         public bool TryGetHostValue(int cell, out int value) => HostValues.TryGetValue(cell, out value);
 
+        /// <summary>Host values forgotten by <see cref="ForgetCells"/> (live world swaps).</summary>
+        public long Forgotten;
+        private readonly List<int> _forget = new List<int>();
+
+        /// <summary>
+        /// Slice 4 (Slice 3 review): a live world swap restored one world on this client; the host values of its cells are
+        /// from before the swap, and a logic network rebuild would write them over the restored senders. They are dropped
+        /// until the host's keyframe (sent once this client ACKs the swap) brings the current ones.
+        /// </summary>
+        public int ForgetCells(Predicate<int> cellMatches)
+        {
+            _forget.Clear();
+            foreach (var kv in HostValues)
+                if (cellMatches(kv.Key)) _forget.Add(kv.Key);
+            for (int i = 0; i < _forget.Count; i++)
+                HostValues.Remove(_forget[i]);
+            Forgotten += _forget.Count;
+            return _forget.Count;
+        }
+
         public void Reset()
         {
             HostValues.Clear();
@@ -390,6 +410,111 @@ namespace Shared.Sync
         {
             Bundles = Keyframes = TicksReplayed = EntriesApplied = LateTicks = LateEntries = MaxTicksPerBundle = 0;
         }
+    }
+
+    /// <summary>
+    /// Slice 3c, client: the host frame of the last door control event (logic latch, chore completion) applied to each door,
+    /// by NetId; an older one is stale. Each entry keeps the door's cell, so a live world swap drops its world's doors.
+    /// </summary>
+    public sealed class DoorControlOrder
+    {
+        private struct Stamp
+        {
+            public uint Frame;
+            public int Cell;
+        }
+
+        private readonly Dictionary<int, Stamp> _last = new Dictionary<int, Stamp>();
+        private readonly List<int> _forget = new List<int>();
+
+        public int Count => _last.Count;
+        public long Stale, Forgotten;
+
+        /// <summary>True when an event at <paramref name="hostFrame"/> is older than the last one applied to the door; otherwise it is recorded.</summary>
+        public bool IsStale(int netId, int cell, uint hostFrame)
+        {
+            if (netId == 0 || hostFrame == 0) return false;
+            if (_last.TryGetValue(netId, out var last) && hostFrame < last.Frame)
+            {
+                Stale++;
+                return true;
+            }
+            _last[netId] = new Stamp { Frame = hostFrame, Cell = cell };
+            return false;
+        }
+
+        public bool TryGetFrame(int netId, out uint frame)
+        {
+            bool found = _last.TryGetValue(netId, out var stamp);
+            frame = stamp.Frame;
+            return found;
+        }
+
+        /// <summary>Drops the doors whose cell matches (a live world swap respawned them); returns how many.</summary>
+        public int ForgetCells(Predicate<int> cellMatches)
+        {
+            _forget.Clear();
+            foreach (var kv in _last)
+                if (cellMatches(kv.Value.Cell)) _forget.Add(kv.Key);
+            for (int i = 0; i < _forget.Count; i++)
+                _last.Remove(_forget[i]);
+            Forgotten += _forget.Count;
+            return _forget.Count;
+        }
+
+        public void Clear() => _last.Clear();
+    }
+
+    /// <summary>What the host sends one client after a logic frame.</summary>
+    public enum LogicTickTarget : byte { Skip = 0, Keyframe = 1, Delta = 2 }
+
+    /// <summary>
+    /// Slice 3c, host: the clients that have the host's sender table (a keyframe went out and every bundle since). A client
+    /// that is not ready, missed a bundle, or finished a live world swap (its restored world's senders came from the swap
+    /// payload, and the bundles sent while it swapped found no senders there) gets a keyframe next frame.
+    /// </summary>
+    public sealed class LogicTickPeerSet
+    {
+        private readonly HashSet<ulong> _synced = new HashSet<ulong>();
+        private readonly List<ulong> _gone = new List<ulong>();
+
+        public int Count => _synced.Count;
+        public long SwapResyncs;
+
+        public bool IsSynced(ulong peer) => _synced.Contains(peer);
+
+        public LogicTickTarget Classify(ulong peer, bool ready)
+        {
+            if (!ready)
+            {
+                _synced.Remove(peer); // loading, reconnecting or hot-joining: a keyframe once it is ready
+                return LogicTickTarget.Skip;
+            }
+            return _synced.Contains(peer) ? LogicTickTarget.Delta : LogicTickTarget.Keyframe;
+        }
+
+        public void OnKeyframeSent(ulong peer) => _synced.Add(peer);
+
+        /// <summary>A delta could not be sent: the client missed ticks.</summary>
+        public void OnSendFailed(ulong peer) => _synced.Remove(peer);
+
+        /// <summary>The client ACKed a live world swap: a fresh keyframe.</summary>
+        public void OnLiveSwapAck(ulong peer)
+        {
+            if (_synced.Remove(peer)) SwapResyncs++;
+        }
+
+        /// <summary>Drops the peers <paramref name="isConnected"/> no longer knows.</summary>
+        public void RemoveGone(Func<ulong, bool> isConnected)
+        {
+            _gone.Clear();
+            foreach (ulong id in _synced)
+                if (!isConnected(id)) _gone.Add(id);
+            for (int i = 0; i < _gone.Count; i++)
+                _synced.Remove(_gone[i]);
+        }
+
+        public void Clear() => _synced.Clear();
     }
 
     /// <summary>The rising and falling edges of bit 0 per watched cell, by host logic tick (the TestHarness compares sides).</summary>

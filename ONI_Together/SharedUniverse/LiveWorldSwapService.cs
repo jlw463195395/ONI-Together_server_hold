@@ -261,6 +261,7 @@ namespace ONI_Together.SharedUniverse
 				try
 				{
 					OxySyncManager.SendDirtyCatchUpToPlayer(peerId);
+					Networking.Synchronization.LogicTickBundleSync.OnLiveSwapAck(peerId); // Slice 4: a fresh logic keyframe
 					ConduitFlowSyncer.ForceRefreshForPlayer(peerId);
 					SolidConduitSyncer.ForceRefreshForPlayer(peerId);
 					CellDeltaSyncer.ForceViewportCatchUpForPlayer(peerId);
@@ -1584,6 +1585,11 @@ namespace ONI_Together.SharedUniverse
 			int worldId = payload.WorldId;
 			WorldRect rect = payload.Rect;
 			var game = Game.Instance;
+
+			// 0. Slice 4 (Slice 3 review): before the logic networks are rebuilt, a client drops W's pre-swap host logic
+			//    values and door stamps (the rebuild would write them over the restored senders); the host sends this
+			//    client a fresh logic keyframe once it ACKs (OnHostReceivedClientAck).
+			Networking.Synchronization.LogicTickBundleSync.OnWorldLiveSwapped(worldId, rect, isHost);
 
 			// 1. Rebuild utility & conduit networks, then restore W's gas, liquid, and solid conduit contents!
 			if (game != null)

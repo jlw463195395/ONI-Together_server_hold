@@ -63,6 +63,7 @@ tests = tests.Concat(SyncVarHoldTests.All).ToArray(); // own line: Slice 2 revie
 tests = tests.Concat(HotCellSetTests.All).Concat(HotThresholdTests.All).ToArray(); // own line: Slice 3a hot cells
 tests = tests.Concat(LogicTickPlayoutTests.All).ToArray(); // ---- Slice 3c: logic tick bundle ----
 tests = tests.Concat(ConduitClientInterpolationTests.All).ToArray(); // own line: Slice 3b (frozen client pipes, tick-edge re-phase, pulses, 0.1 K)
+tests = tests.Concat(LogicTickLiveSwapTests.All).ToArray(); // own line: Slice 4 (Slice 3 review: logic bundles across a live world swap)
 
 var failures = 0;
 foreach (var test in tests)

@@ -137,5 +137,22 @@ namespace ONI_Together.Patches.World
 				ConduitFineCellRegistry.Register(__instance);
 			}
 		}
+
+		/// <summary>
+		/// Slice 4 (Slice 3 review): the unregister that matches AirConditioner_OnSpawn_FinePatch. AirConditioner has no
+		/// OnCleanUp of its own (U60, decompiled): [HarmonyPatch(typeof(AirConditioner), "OnCleanUp")] would resolve to the
+		/// inherited KMonoBehaviour.OnCleanUp and patch every component's cleanup. Its building's cleanup runs it instead
+		/// (a prefix: the AirConditioner component may already be destroyed by the postfix).
+		/// </summary>
+		[HarmonyPatch(typeof(BuildingComplete), nameof(BuildingComplete.OnCleanUp))]
+		internal static class AirConditioner_CleanUp_FinePatch
+		{
+			private static void Prefix(BuildingComplete __instance)
+			{
+				if (ConduitFineCellRegistry.SourceCount == 0 || __instance == null) return;
+				if (__instance.TryGetComponent<AirConditioner>(out var conditioner))
+					ConduitFineCellRegistry.Unregister(conditioner);
+			}
+		}
 	}
 }

@@ -351,7 +351,8 @@ namespace ONI_Together.Networking.Components
 
 		internal static void Unregister(KMonoBehaviour source)
 		{
-			if (source != null && Sources.Remove(source)) _dirty = true;
+			// A reference test, not Unity's: a source destroyed in the same cleanup still has to leave (same instance hash).
+			if ((object)source != null && Sources.Remove(source)) _dirty = true;
 		}
 
 		internal static void MarkDirty() => _dirty = true;

@@ -5,6 +5,7 @@ using ONI_Together.Networking.Packets.World;
 using ONI_Together.Networking.States;
 using ONI_Together.SharedUniverse;
 using Shared.Sync;
+using Shared.SharedUniverse;
 
 namespace ONI_Together.Networking.Synchronization
 {
@@ -51,10 +52,9 @@ namespace ONI_Together.Networking.Synchronization
         private const uint SweepMaxAge = 64;
         private static readonly LogicTickCollector<ILogicEventSender> Collector = new LogicTickCollector<ILogicEventSender>();
         private static readonly Func<ILogicEventSender, int> CellOf = s => s.GetLogicCell();
-        private static readonly HashSet<ulong> Synced = new HashSet<ulong>();
+        private static readonly LogicTickPeerSet Peers = new LogicTickPeerSet();
         private static readonly List<MultiplayerPlayer> DeltaTargets = new List<MultiplayerPlayer>();
         private static readonly List<MultiplayerPlayer> KeyframeTargets = new List<MultiplayerPlayer>();
-        private static readonly List<ulong> Gone = new List<ulong>();
         private static readonly List<LogicTickEntry> KeyframeEntries = new List<LogicTickEntry>();
         private static readonly LogicTickSpan[] KeyframeSpan = new LogicTickSpan[1];
         private static bool _hostScanning;
@@ -62,7 +62,7 @@ namespace ONI_Together.Networking.Synchronization
         private static readonly LogicTickReplayer Replayer = new LogicTickReplayer();
         private static readonly Action<int, int> WriteAction = WriteSenderAt;
         private static readonly Action<uint> PropagateAction = tick => PropagateReplay(tick, record: true);
-        private static readonly Dictionary<int, uint> DoorControlFrames = new Dictionary<int, uint>();
+        private static readonly DoorControlOrder DoorOrder = new DoorControlOrder();
 
         // host counters
         public static long HostBundles, HostBundleSends, HostKeyframeSends, HostTicksBundled, HostEntriesBundled, HostBytes, HostMaxTicksPerBundle;
@@ -75,11 +75,11 @@ namespace ONI_Together.Networking.Synchronization
         public static void ResetOnLevelLoad()
         {
             Collector.Reset();
-            Synced.Clear();
+            Peers.Clear();
             _hostScanning = false;
             Replayer.Reset();
             Pending.Clear();
-            DoorControlFrames.Clear();
+            DoorOrder.Clear();
             Writing = Replaying = NativeSkip = false;
             ResetHarness();
         }
@@ -160,7 +160,7 @@ namespace ONI_Together.Networking.Synchronization
             if (_hostScanning) return;
             _hostScanning = true;
             Collector.Reset();
-            Synced.Clear();
+            Peers.Clear();
         }
 
         private static void StopHostScanning()
@@ -168,7 +168,7 @@ namespace ONI_Together.Networking.Synchronization
             if (!_hostScanning) return;
             _hostScanning = false;
             Collector.Reset();
-            Synced.Clear();
+            Peers.Clear();
         }
 
         private static void ScanHost()
@@ -236,20 +236,15 @@ namespace ONI_Together.Networking.Synchronization
             {
                 if (player == null || player.PlayerId == MultiplayerSession.HostUserID || player.Connection == null)
                     continue;
-                if (player.readyState != ClientReadyState.Ready || !PacketSender.CanBroadcastTo(player))
+                bool ready = player.readyState == ClientReadyState.Ready && PacketSender.CanBroadcastTo(player);
+                switch (Peers.Classify(player.PlayerId, ready))
                 {
-                    Synced.Remove(player.PlayerId); // loading, reconnecting or hot-joining: a keyframe once it is ready
-                    continue;
+                    case LogicTickTarget.Keyframe: KeyframeTargets.Add(player); break;
+                    case LogicTickTarget.Delta: DeltaTargets.Add(player); break;
                 }
-                (Synced.Contains(player.PlayerId) ? DeltaTargets : KeyframeTargets).Add(player);
             }
-            if (Synced.Count > DeltaTargets.Count)
-            {
-                Gone.Clear();
-                foreach (ulong id in Synced)
-                    if (!MultiplayerSession.ConnectedPlayers.ContainsKey(id)) Gone.Add(id);
-                foreach (ulong id in Gone) Synced.Remove(id);
-            }
+            if (Peers.Count > DeltaTargets.Count)
+                Peers.RemoveGone(IsConnected);
             if (KeyframeTargets.Count > 0)
             {
                 if (!Collector.HasScanned || Collector.LastScanTick != HostTick)
@@ -275,7 +270,7 @@ namespace ONI_Together.Networking.Synchronization
             {
                 if (!PacketSender.SendPreSerializedToPlayer(player, packet, ref cached, PacketSendMode.ReliableEventLane))
                     continue; // retried next frame
-                Synced.Add(player.PlayerId);
+                Peers.OnKeyframeSent(player.PlayerId);
                 HostKeyframeSends++;
                 HostBytes += packet.Body.Length;
                 // The doors on a logic wire: their latched state too (latches sent while the client loaded were dropped there).
@@ -350,7 +345,7 @@ namespace ONI_Together.Networking.Synchronization
             {
                 if (!PacketSender.SendPreSerializedToPlayer(player, packet, ref cached, PacketSendMode.ReliableEventLane))
                 {
-                    Synced.Remove(player.PlayerId); // it missed ticks: a keyframe next frame
+                    Peers.OnSendFailed(player.PlayerId); // it missed ticks: a keyframe next frame
                     continue;
                 }
                 HostBundleSends++;
@@ -592,17 +587,48 @@ namespace ONI_Together.Networking.Synchronization
         }
 
         /// <summary>Client: a door control event (logic latch, chore completion) older than the last one applied to that door.</summary>
-        internal static bool IsStaleDoorControl(int netId, uint hostFrame)
+        internal static bool IsStaleDoorControl(int netId, int cell, uint hostFrame)
         {
-            if (netId == 0 || hostFrame == 0) return false;
-            if (DoorControlFrames.TryGetValue(netId, out uint last) && hostFrame < last)
-            {
-                DoorEventsStale++;
-                return true;
-            }
-            DoorControlFrames[netId] = hostFrame;
-            return false;
+            if (!DoorOrder.IsStale(netId, cell, hostFrame)) return false;
+            DoorEventsStale++;
+            return true;
         }
+
+        private static readonly Func<ulong, bool> IsConnected = id => MultiplayerSession.ConnectedPlayers.ContainsKey(id);
+
+        // ---------------------------------------------------------------- live world swap (Slice 4, Slice 3 review)
+
+        public static long LiveSwapsSeen, LiveSwapValuesForgotten, LiveSwapDoorsForgotten;
+
+        /// <summary>
+        /// LiveWorldSwapService Phase 5, before the logic networks are rebuilt. Client: the host values and door control
+        /// stamps of the swapped world's cells are from before the swap; the rebuild (ResyncSendersFromHost) would write them
+        /// over the senders and doors just restored from the swap payload, so they go until the host's keyframe (sent once
+        /// this client ACKs, <see cref="OnLiveSwapAck"/>). Host: its own senders are the restored ones; nothing to drop.
+        /// </summary>
+        internal static void OnWorldLiveSwapped(int worldId, WorldRect rect, bool isHost)
+        {
+            LiveSwapsSeen++;
+            if (isHost) return;
+            try
+            {
+                int width = Grid.WidthInCells;
+                if (width <= 0) return;
+                Predicate<int> inWorld = cell => rect.ContainsCell(cell, width);
+                int values = Replayer.ForgetCells(inWorld);
+                int doors = DoorOrder.ForgetCells(inWorld);
+                LiveSwapValuesForgotten += values;
+                LiveSwapDoorsForgotten += doors;
+                DebugConsole.Log($"[LogicTickBundle] live swap w{worldId}: dropped {values} host values and {doors} door stamps until the host's keyframe");
+            }
+            catch (Exception ex)
+            {
+                Fail("live swap", ex);
+            }
+        }
+
+        /// <summary>Host, LiveWorldSwapService.OnHostReceivedClientAck (success): the client gets a fresh keyframe next frame.</summary>
+        internal static void OnLiveSwapAck(ulong peerId) => Peers.OnLiveSwapAck(peerId);
 
         private static void Fail(string where, Exception ex)
         {

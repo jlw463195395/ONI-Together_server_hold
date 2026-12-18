@@ -254,6 +254,7 @@ namespace ONI_Together.Networking.Components
 		/// <summary>Clears conduit pipe slot shadows after a live in-place planet swap.</summary>
 		public static void OnWorldLiveSwapped(int worldId)
 		{
+			ConduitFineCellRegistry.MarkDirty(); // Slice 4: W's thermo sensors / regulators were respawned
 			var inst = Instance;
 			if (inst == null)
 				return;
