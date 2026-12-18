@@ -57,7 +57,7 @@ tests = tests.Concat(WorldPinnedResourceTests.All).ToArray(); // own line, as ab
 tests = tests.Concat(Protocol37LiveWorldSwapTests.All).ToArray(); // own line, as above (zero-disruption hot-join + live home swap 12-16)
 tests = tests.Concat(Protocol38VacuumSyncTests.All).ToArray(); // own line, as above (3-layer vacuum sync + VacuumEchoQueue 12-18)
 tests = tests.Concat(SimEdgePhase1Tests.All).ToArray(); // own line, as above (Phase 1 Sim-Edge + Phase 0 probes 12-18)
-tests = tests.Concat(CellStepOrderTests.All).Concat(WorldEpochFilterTests.All).ToArray(); // own line: Slice 2 (protocol 39) cell order
+tests = tests.Concat(CellStepOrderTests.All).Concat(WorldEpochFilterTests.All).Concat(ReliableLatestTrackerTests.All).ToArray(); // own line: Slice 2 (protocol 39) cell order + reliable latest
 
 var failures = 0;
 foreach (var test in tests)

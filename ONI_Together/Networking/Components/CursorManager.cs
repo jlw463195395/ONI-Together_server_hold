@@ -282,6 +282,13 @@ namespace ONI_Together.Networking.Components
 			}
 			else
 			{
+				// Protocol 39: the 30 Hz cursor carries the cell stream acknowledgement (host reliable latest).
+				if (ONI_Together.Networking.Synchronization.CellOrder.Ack.TryGet(out ushort ackLatest, out ulong ackBits))
+				{
+					packet.HasCellAck = true;
+					packet.CellAckLatest = ackLatest;
+					packet.CellAckBits = ackBits;
+				}
 				PacketSender.SendToHost(packet, PacketSendMode.Unreliable);
 			}
 		}

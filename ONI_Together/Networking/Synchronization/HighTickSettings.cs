@@ -156,6 +156,13 @@ namespace ONI_Together.Networking.Synchronization
         public static bool LogicTickSync = true;
         /// <summary>Host: 1 g mass floor for liquids under 1 kg and gases under 0.1 kg (CellDeltaRules.MassFloor).</summary>
         public static bool CellLowMassFloor = true;
+        /// <summary>
+        /// Host, protocol 39 (Slice 2): element changes and vacuum echoes leave the reliable ch0 for the unreliable cell
+        /// stream, and every unreliable cell packet is tracked: a packet the client did not acknowledge within the RTO gets
+        /// its still-newest cells resent with their current value (ReliableLatestTracker). Off ("synccfg rl=0"): element
+        /// changes on reliable ch0 again and no resends (acknowledgements are still counted).
+        /// </summary>
+        public static bool CellReliableLatest = true;
 
         public static CellDeltaThresholds CellThresholds => new CellDeltaThresholds
         {
@@ -260,6 +267,7 @@ namespace ONI_Together.Networking.Synchronization
                 ["conduitEdge"] = ConduitSimEdge,
                 ["logicTick"] = LogicTickSync,
                 ["lowMass"] = CellLowMassFloor,
+                ["reliableLatest"] = CellReliableLatest,
                 ["clientFlush"] = ClientSimFlush.Mode,
                 ["mirror"] = SimMirror.Describe(),
                 ["simProbe"] = SimNativeProbe.Enabled,
@@ -371,6 +379,7 @@ namespace ONI_Together.Networking.Synchronization
                     case "conduitedge": ConduitSimEdge = flag; break;
                     case "logictick": LogicTickSync = flag; break;
                     case "lowmass": CellLowMassFloor = flag; break;
+                    case "rl": CellReliableLatest = flag; break;
                     // clientflush=0 off | 1 (on) pipelined, one 0 s call per frame | 2 immediate, all missing calls at once
                     case "clientflush": ClientSimFlush.Mode = flag && number < 1f ? 1 : Mathf.Clamp((int)number, 0, 2); break;
                     case "mirror":

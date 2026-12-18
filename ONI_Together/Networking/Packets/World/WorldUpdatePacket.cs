@@ -50,6 +50,8 @@ namespace ONI_Together.Networking.Packets.World
 		public byte WorldId = byte.MaxValue;
 		/// <summary>Changes with each live swap of <see cref="WorldId"/> (CellOrder.EpochOfSwap).</summary>
 		public byte WorldEpoch;
+		/// <summary>Built on the client from a CellChunkResyncPacket: not a packet of the host's cell stream, so not acknowledged.</summary>
+		internal bool LocalRepair;
 
 		public struct CellUpdate
 		{
@@ -185,6 +187,9 @@ namespace ONI_Together.Networking.Packets.World
 			var order = Ordered ? ONI_Together.Networking.Synchronization.CellOrder.Client : null;
 			if (order != null)
 			{
+				// Acknowledged as received even when its world epoch is stale: the host must not resend it.
+				if (!LocalRepair)
+					ONI_Together.Networking.Synchronization.CellOrder.Ack.OnReceived(Seq);
 				order.EnsureSize(Grid.CellCount);
 				if (!order.AcceptPacket(WorldId, WorldEpoch, UnityEngine.Time.unscaledTime))
 					return;

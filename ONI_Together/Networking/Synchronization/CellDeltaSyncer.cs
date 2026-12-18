@@ -69,8 +69,15 @@ namespace ONI_Together.Networking.Synchronization
             public readonly VacuumEchoQueue VacuumEcho = new VacuumEchoQueue();
             /// <summary>Worlds that just transitioned to paused and get one immediate echo flush before going silent.</summary>
             public HashSet<int> PendingEchoFlushWorlds;
-            /// <summary>Protocol 39: sequence of the next cell packet to this client (WorldUpdatePacket.Seq).</summary>
-            public ushort NextSeq;
+            /// <summary>Protocol 39: sequence numbers, sent cell lists and acknowledgements of this client's cell stream
+            /// (reliable latest; WorldUpdatePacket.Seq).</summary>
+            public ReliableLatestTracker Rl;
+            /// <summary>Cells of a packet whose ring slot was reused while unacknowledged: resent on the next tick.</summary>
+            public readonly List<int> PendingResend = new List<int>();
+            /// <summary>Reliable-ordered queue depth of LiteNetLib channel 0, sampled every tick (P95 in netstats).</summary>
+            public readonly byte[] Ch0Depth = new byte[256];
+            public int Ch0DepthNext, Ch0DepthCount;
+            public long ResentUpdates, ResendSkippedSwap;
             public readonly List<WorldUpdatePacket.CellUpdate> Reliable = new List<WorldUpdatePacket.CellUpdate>();
             public readonly List<WorldUpdatePacket.CellUpdate> Unreliable = new List<WorldUpdatePacket.CellUpdate>();
             public long Chunks0, Chunks1, Chunks2, Cells, ReliableUpdates, UnreliableUpdates, TemperatureOnly, DiseaseOnly, VacuumEchoUpdates, Packets, EstimatedBytes, StarvedTicks, StarvedViewportTicks, Ticks;
@@ -79,6 +86,9 @@ namespace ONI_Together.Networking.Synchronization
             {
                 Chunks0 = Chunks1 = Chunks2 = Cells = ReliableUpdates = UnreliableUpdates = TemperatureOnly = DiseaseOnly = VacuumEchoUpdates = Packets = EstimatedBytes = StarvedTicks = StarvedViewportTicks = Ticks = 0;
                 VacuumEcho.ResetCounters();
+                ResentUpdates = ResendSkippedSwap = 0;
+                Ch0DepthNext = Ch0DepthCount = 0;
+                Rl?.ResetCounters();
             }
         }
 
@@ -612,6 +622,10 @@ namespace ONI_Together.Networking.Synchronization
                     now);
                 if (Math.Abs(client.Budget.RatePerSecond - effectiveBudget) > 0.5)
                     client.Budget.SetRate(effectiveBudget, BurstSeconds);
+                if (!_edgeTick)
+                    SampleCh0Depth(client, transportServer);
+                // Protocol 39: lost packets first (reliable latest), so a resend never waits behind new scans.
+                ResendLost(client, now, peerRttMs);
                 UpdateView(client, now);
                 if (_edgeTick)
                     client.Scheduler.MarkTierDueNow(CellTier.Viewport, now);
@@ -633,7 +647,7 @@ namespace ONI_Together.Networking.Synchronization
                 if (result.Starved0) client.StarvedViewportTicks++; // the viewport tier itself ran out of budget or chunk cap
                 tickChunks += result.Chunks;
                 tickBytes += result.Bytes;
-                Flush(client, lan);
+                Flush(client, lan, now);
             }
             if (tickChunks > 0) // the dev menu's Gas/Liquid row: cells scanned and estimated bytes of this tick
             {
@@ -700,6 +714,7 @@ namespace ONI_Together.Networking.Synchronization
             }
             client.Scheduler = new CellChunkScheduler(_map, now);
             client.Budget = new ByteBudget(HighTickSettings.CellBudgetBytesPerSecond, BurstSeconds, now);
+            client.Rl = new ReliableLatestTracker(count);
             if (client.FromBaseline && WorldTimelineService.HasAnyPausedWorld && _map != null)
             {
                 // Allow a one-shot baseline diff scan on paused worlds in case a world ran after T_snap
@@ -834,7 +849,7 @@ namespace ONI_Together.Networking.Synchronization
                 for (int i = 0; i < _echoScratch.Count; i++)
                 {
                     int cell = _echoScratch[i];
-                    client.Reliable.Add(new WorldUpdatePacket.CellUpdate
+                    (HighTickSettings.CellReliableLatest ? client.Unreliable : client.Reliable).Add(new WorldUpdatePacket.CellUpdate
                     {
                         Cell = cell,
                         ElementIdx = vacuumIdx,
@@ -921,7 +936,9 @@ namespace ONI_Together.Networking.Synchronization
                     };
                     if (delta == CellDelta.Reliable)
                     {
-                        client.Reliable.Add(update);
+                        // Protocol 39: element changes ride the tracked unreliable stream (reliable latest) instead of
+                        // the reliable ch0, whose head-of-line blocking held every later cell packet behind one loss.
+                        (HighTickSettings.CellReliableLatest ? client.Unreliable : client.Reliable).Add(update);
                         client.ReliableUpdates++;
                     }
                     else
@@ -950,13 +967,138 @@ namespace ONI_Together.Networking.Synchronization
         private static long _unreliableSplits;
 
         /// <summary>Sends the queued updates in MTU-safe packet sizes.</summary>
-        private static void Flush(Client client, bool lan)
+        private static void Flush(Client client, bool lan, double now)
         {
             // Phase 1.5: LAN/Tailscale used 32 per packet for both channels (about 3x the packets of Steam for the same
             // cells). Reliable packets may be chunked safely; unreliable ones start at 80 (LAN) / 96 (Steam) and shrink
             // when germs or scattered cells make them serialize over UnreliableMaxSerializedBytes.
-            SendBatches(client, client.Reliable, 128, PacketSendMode.Reliable, allowElementChange: true);
-            SendBatches(client, client.Unreliable, lan ? 80 : 96, PacketSendMode.Unreliable, allowElementChange: false);
+            SendBatches(client, client.Reliable, 128, PacketSendMode.Reliable, allowElementChange: true, now, tracked: false);
+            // Protocol 39: the unreliable stream may carry element changes now and is tracked (reliable latest).
+            bool rl = HighTickSettings.CellReliableLatest;
+            SendBatches(client, client.Unreliable, lan ? 80 : 96, PacketSendMode.Unreliable, allowElementChange: rl, now, tracked: rl);
+        }
+
+        // ---- Protocol 39 reliable latest (Slice 2) ----
+        private static readonly int[] SentCells = new int[ReliableLatestTracker.MaxCellsPerPacket];
+        private static readonly List<int> LostCells = new List<int>(256);
+        private static long _acksFromUnknownPlayers;
+
+        /// <summary>
+        /// Host: the client's cell stream acknowledgement arrived (PlayerCursorPacket, 30 Hz): newest Seq and the 64
+        /// before it (bit i = latest - 1 - i).
+        /// </summary>
+        internal static void OnClientAck(ulong playerId, ushort latest, ulong bits)
+        {
+            if (Clients.TryGetValue(playerId, out var client) && client?.Rl != null)
+                client.Rl.OnAck(latest, bits, MonotonicClock.Seconds);
+            else
+                _acksFromUnknownPlayers++;
+        }
+
+        /// <summary>
+        /// Packets the client did not acknowledge within RTO = max(2 RTT, 100 ms) are lost; their cells whose newest send
+        /// was that packet go out again with the grid's current value, ahead of this tick's scans. Paused worlds drain the
+        /// same way: no new scans there, but their unacknowledged cells keep being resent until acknowledged.
+        /// </summary>
+        private static void ResendLost(Client client, double now, int peerRttMs)
+        {
+            var rl = client.Rl;
+            if (rl == null) return;
+            LostCells.Clear();
+            if (client.PendingResend.Count > 0)
+            {
+                LostCells.AddRange(client.PendingResend);
+                client.PendingResend.Clear();
+            }
+            rl.CollectLost(now, ReliableLatestTracker.Rto(peerRttMs / 1000.0), LostCells);
+            if (LostCells.Count == 0 || !HighTickSettings.CellReliableLatest)
+                return;
+            bool pendingSwap = LiveWorldSwapService.HasAnyPendingClientAcks;
+            ulong playerId = client.Player.PlayerId;
+            int count = Grid.CellCount, queued = 0;
+            for (int i = 0; i < LostCells.Count; i++)
+            {
+                int cell = LostCells[i];
+                if (cell < 0 || cell >= count || client.Element.Length != count)
+                    continue;
+                if (pendingSwap && LiveWorldSwapService.IsClientPendingSwapForCell(playerId, cell))
+                {
+                    client.ResendSkippedSwap++; // the swap refreshes this client's shadow of that world
+                    continue;
+                }
+                ushort element = Grid.ElementIdx[cell];
+                float mass = Grid.Mass[cell], temperature = Grid.Temperature[cell];
+                byte diseaseIdx = Grid.DiseaseIdx[cell];
+                int diseaseCount = Grid.DiseaseCount[cell];
+                client.Element[cell] = element;
+                client.Mass[cell] = mass;
+                client.Temperature[cell] = temperature;
+                client.DiseaseIdx[cell] = diseaseIdx;
+                client.DiseaseCount[cell] = diseaseCount;
+                client.Unreliable.Add(new WorldUpdatePacket.CellUpdate
+                {
+                    Cell = cell,
+                    ElementIdx = element,
+                    Mass = mass,
+                    Temperature = temperature,
+                    DiseaseIdx = diseaseIdx,
+                    DiseaseCount = diseaseCount,
+                });
+                queued++;
+            }
+            if (queued == 0) return;
+            client.ResentUpdates += queued;
+            client.Budget.Spend(client.Cost.Estimate(queued));
+        }
+
+        private static void SampleCh0Depth(Client client, Transport.TransportServer transportServer)
+        {
+            if (transportServer == null || !transportServer.TryGetChannelQueueDepth(client.Player.PlayerId, 0, out int depth))
+                return;
+            client.Ch0Depth[client.Ch0DepthNext] = (byte)Math.Min(depth, byte.MaxValue);
+            client.Ch0DepthNext = (client.Ch0DepthNext + 1) % client.Ch0Depth.Length;
+            if (client.Ch0DepthCount < client.Ch0Depth.Length) client.Ch0DepthCount++;
+        }
+
+        private static int Ch0DepthPercentile(Client client, double p)
+        {
+            int n = client.Ch0DepthCount;
+            if (n == 0) return -1;
+            var copy = new byte[n];
+            Array.Copy(client.Ch0Depth, copy, n);
+            Array.Sort(copy);
+            return copy[Math.Max(0, Math.Min(n - 1, (int)Math.Ceiling(p * n) - 1))];
+        }
+
+        private static Dictionary<string, object> DescribeReliableLatest(Client c)
+        {
+            var rl = c.Rl;
+            if (rl == null) return null;
+            double p50 = rl.RecoveryPercentile(0.5), p95 = rl.RecoveryPercentile(0.95), max = rl.RecoveryPercentile(1.0);
+            return new Dictionary<string, object>
+            {
+                ["sent"] = rl.Sent,
+                ["trackedSent"] = rl.TrackedSent,
+                ["acked"] = rl.Acked,
+                ["lost"] = rl.Lost,
+                ["lostCells"] = rl.LostCells,
+                ["supersededCells"] = rl.SupersededCells,
+                ["resentCells"] = rl.ResentCells,
+                ["resentUpdates"] = c.ResentUpdates,
+                ["resendSkippedSwap"] = c.ResendSkippedSwap,
+                ["reusedUnacked"] = rl.ReusedUnacked,
+                ["staleAcks"] = rl.StaleAcks,
+                ["inFlight"] = rl.InFlight,
+                ["awaitingResend"] = rl.AwaitingResend,
+                ["lossRate"] = Math.Round(rl.LossRate, 4),
+                ["recoveries"] = rl.RecoveryCount,
+                ["recoveryMsP50"] = double.IsNaN(p50) ? -1 : Math.Round(p50 * 1000.0, 1),
+                ["recoveryMsP95"] = double.IsNaN(p95) ? -1 : Math.Round(p95 * 1000.0, 1),
+                ["recoveryMsMax"] = double.IsNaN(max) ? -1 : Math.Round(max * 1000.0, 1),
+                ["ch0DepthP50"] = Ch0DepthPercentile(c, 0.5),
+                ["ch0DepthP95"] = Ch0DepthPercentile(c, 0.95),
+                ["ch0DepthMax"] = Ch0DepthPercentile(c, 1.0),
+            };
         }
 
         /// <summary>Protocol 39: one world per packet (the client filters by world epoch), cells ascending inside it.</summary>
@@ -966,7 +1108,7 @@ namespace ONI_Together.Networking.Synchronization
             return wa != wb ? wa.CompareTo(wb) : a.Cell.CompareTo(b.Cell);
         };
 
-        private static void SendBatches(Client client, List<WorldUpdatePacket.CellUpdate> updates, int perPacket, PacketSendMode mode, bool allowElementChange)
+        private static void SendBatches(Client client, List<WorldUpdatePacket.CellUpdate> updates, int perPacket, PacketSendMode mode, bool allowElementChange, double now, bool tracked)
         {
             if (updates.Count == 0) return;
             int packets = 0;
@@ -991,7 +1133,7 @@ namespace ONI_Together.Networking.Synchronization
                         AllowElementChange = allowElementChange,
                         Ordered = true,
                         HostFrame = hostFrame,
-                        Seq = client.NextSeq,
+                        Seq = client.Rl.NextSeq,
                         WorldId = (byte)world,
                         WorldEpoch = CellOrder.HostEpoch(world),
                     };
@@ -1006,7 +1148,9 @@ namespace ONI_Together.Networking.Synchronization
                     _unreliableSplits++;
                 }
                 PacketSender.SendPreSerializedToPlayer(client.Player, packet, ref serialized, mode);
-                client.NextSeq++;
+                for (int j = 0; j < count; j++)
+                    SentCells[j] = updates[i + j].Cell;
+                client.Rl.OnSent(packet.Seq, SentCells, count, tracked, now, client.PendingResend);
                 bytes += serialized.Length;
                 packets++;
                 i += count;
@@ -1022,7 +1166,7 @@ namespace ONI_Together.Networking.Synchronization
             foreach (var client in Clients.Values) client.ResetCounters();
             ResetResync(false);
             _errors = 0;
-            _edgeTicks = _edgeGateClosed = _unreliableSplits = 0;
+            _edgeTicks = _edgeGateClosed = _unreliableSplits = _acksFromUnknownPlayers = 0;
         }
 
         public static Dictionary<string, object> Describe()
@@ -1056,6 +1200,7 @@ namespace ONI_Together.Networking.Synchronization
                     ["budgetAvailable"] = Math.Round(c.Budget.Available),
                     ["governedBudgetBps"] = c.Governor.LastComputedBudget,
                     ["governorScale"] = Math.Round(c.Governor.CurrentScale, 3),
+                    ["reliableLatest"] = DescribeReliableLatest(c),
                 });
             }
             return new Dictionary<string, object>
@@ -1066,6 +1211,8 @@ namespace ONI_Together.Networking.Synchronization
                 ["baselineAgeS"] = Baselines.Count > 0 ? Math.Round(MonotonicClock.Seconds - Baselines[Baselines.Count - 1].CapturedAt, 1) : -1.0,
                 ["errors"] = _errors,
                 ["lastError"] = _lastError,
+                ["reliableLatest"] = HighTickSettings.CellReliableLatest,
+                ["acksFromUnknownPlayers"] = _acksFromUnknownPlayers,
                 ["simEdge"] = new Dictionary<string, object>
                 {
                     ["enabled"] = HighTickSettings.CellSimEdge,

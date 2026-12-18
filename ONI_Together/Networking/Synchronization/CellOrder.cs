@@ -17,6 +17,9 @@ namespace ONI_Together.Networking.Synchronization
         /// <summary>Client: per-cell host frame and per-world epoch of the applied host data.</summary>
         public static readonly CellOrderFilter Client = new CellOrderFilter();
 
+        /// <summary>Client: which cell packets arrived (sent back on PlayerCursorPacket for the host's reliable latest).</summary>
+        public static readonly CellAckState Ack = new CellAckState();
+
         /// <summary>Host: the epoch stamped on packets of <paramref name="world"/> (0 until its first live swap).</summary>
         public static byte HostEpoch(int world) => world >= 0 && world < HostEpochs.Length ? HostEpochs[world] : (byte)0;
 
@@ -48,6 +51,9 @@ namespace ONI_Together.Networking.Synchronization
             ["stalePackets"] = Client.StalePackets,
             ["adoptedEpochs"] = Client.AdoptedEpochs,
             ["events"] = Client.Events,
+            ["acksReceived"] = Ack.Received,
+            ["ackDuplicates"] = Ack.Duplicates,
+            ["ackNewStreams"] = Ack.NewStreams,
         };
 
         /// <summary>Level load (both roles): the client starts over with the new grid; host epochs restart at 0.</summary>
@@ -55,6 +61,7 @@ namespace ONI_Together.Networking.Synchronization
         {
             Array.Clear(HostEpochs, 0, HostEpochs.Length);
             Client.Reset(0);
+            Ack.Reset();
         }
     }
 }

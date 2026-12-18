@@ -45,6 +45,12 @@ namespace ONI_Together.Networking.Packets.Core
         // Viewport for targeted sync
         public int ViewMinX, ViewMinY, ViewMaxX, ViewMaxY;
 
+        // Protocol 39 (flag bit 15): the client's cell stream acknowledgement, newest Seq + 64-bit history
+        // (CellAckState), for the host's reliable latest. Only client -> host; cleared before the host relays the cursor.
+        public bool HasCellAck;
+        public ushort CellAckLatest;
+        public ulong CellAckBits;
+
         public void Serialize(BinaryWriter writer)
 		{
 		    using var _ = Profiler.Scope();
@@ -70,6 +76,9 @@ namespace ONI_Together.Networking.Packets.Core
 
 		    if (HasBrushPreview)
 		        flags |= 1 << 14;
+
+		    if (HasCellAck)
+		        flags |= 1 << 15;
 
 		    writer.Write(flags);
 
@@ -97,6 +106,12 @@ namespace ONI_Together.Networking.Packets.Core
 		        for (int i = 0; i < pathLen; i++)
 		            writer.Write(UtilityPathData[i]);
 		    }
+
+		    if (HasCellAck)
+		    {
+		        writer.Write(CellAckLatest);
+		        writer.Write(CellAckBits);
+		    }
 		}
 
 		public void Deserialize(BinaryReader reader)
@@ -116,6 +131,7 @@ namespace ONI_Together.Networking.Packets.Core
 		    Dragging = (flags & (1 << 12)) != 0;
 		    HasUtilityPath = (flags & (1 << 13)) != 0;
 		    HasBrushPreview = (flags & (1 << 14)) != 0;
+		    HasCellAck = (flags & (1 << 15)) != 0;
 
 		    uint viewMin = reader.ReadUInt32();
 		    uint viewMax = reader.ReadUInt32();
@@ -150,6 +166,12 @@ namespace ONI_Together.Networking.Packets.Core
 		    }
 		    else
 		        UtilityPathData = null;
+
+		    if (HasCellAck)
+		    {
+		        CellAckLatest = reader.ReadUInt16();
+		        CellAckBits = reader.ReadUInt64();
+		    }
 		}
 		private static readonly HashSet<ulong> RelayExcludedScratch = new HashSet<ulong>(2);
 
@@ -191,6 +213,13 @@ namespace ONI_Together.Networking.Packets.Core
 			// Forward to others if host
 			if (MultiplayerSession.IsHost)
 			{
+				// Protocol 39: the sender's cell stream acknowledgement (reliable latest); other clients never see it.
+				if (HasCellAck)
+				{
+					CellDeltaSyncer.OnClientAck(PlayerID, CellAckLatest, CellAckBits);
+					HasCellAck = false;
+				}
+
 				// Update Viewport in Syncer
 				if (WorldStateSyncer.Instance != null)
 				{

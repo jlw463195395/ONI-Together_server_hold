@@ -110,6 +110,7 @@ namespace ONI_Together.Networking.Synchronization
                 {
                     Updates = new List<WorldUpdatePacket.CellUpdate>(cells.Count),
                     Ordered = true,
+                    LocalRepair = true,
                     HostFrame = repair.HostFrame,
                     WorldId = repair.WorldId >= 0 && repair.WorldId < byte.MaxValue ? (byte)repair.WorldId : byte.MaxValue,
                     WorldEpoch = repair.WorldEpoch,

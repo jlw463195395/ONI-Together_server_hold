@@ -54,5 +54,12 @@ namespace ONI_Together.Networking.Transport
             reliableQueueDepth = 0;
             return false;
         }
+
+        /// <summary>Protocol 39: reliable-ordered send-queue depth of one channel (LiteNetLib lanes 0-3); false when unknown.</summary>
+        public virtual bool TryGetChannelQueueDepth(ulong clientId, byte channel, out int depth)
+        {
+            depth = 0;
+            return false;
+        }
     }
 }

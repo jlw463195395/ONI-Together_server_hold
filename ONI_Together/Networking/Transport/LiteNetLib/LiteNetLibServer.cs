@@ -226,6 +226,17 @@ namespace ONI_Together.Networking.Transport.Lan
             return false;
         }
 
+        public override bool TryGetChannelQueueDepth(ulong clientId, byte channel, out int depth)
+        {
+            if (channel < 4 && _peersByClientId.TryGetValue(clientId, out var peer) && peer != null && peer.ConnectionState == ConnectionState.Connected)
+            {
+                depth = peer.GetPacketsCountInReliableQueue(channel, true);
+                return true;
+            }
+            depth = 0;
+            return false;
+        }
+
         public override void Prepare()
         {
             using var _ = Profiler.Scope();
