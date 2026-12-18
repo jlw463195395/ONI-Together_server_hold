@@ -29,6 +29,9 @@ namespace ONI_Together.Networking.Components
 		private long _lastAckMark = -1;
 		private Vector3 _lastSentCursorPos;
 		private int _lastViewMinX, _lastViewMinY, _lastViewMaxX, _lastViewMaxY;
+
+		/// <summary>TestHarness (Slice 4b): the viewport this client last reported to the host (inclusive cells).</summary>
+		internal string DescribeLastView() => $"{_lastViewMinX},{_lastViewMinY}..{_lastViewMaxX},{_lastViewMaxY} sent={_hasLastSentCursor}";
 		private CursorState _lastCursorState;
 		private string _lastBuildPrefabId;
 		private Orientation _lastBuildOrientation;

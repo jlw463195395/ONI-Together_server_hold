@@ -44,8 +44,33 @@ namespace ONI_Together.Networking.Synchronization
                         .Append(" stale=").Append(c.Stale).Append(" ignored=").Append(c.Ignored);
                 }
             }
-            if (host) sb.Append(" | peers=").Append(Peers.Count);
-            else sb.Append(" | rotStates=").Append(RotStates.Count).Append(" rotOverrides=").Append(RotOverrides).Append(" radOverlay=").Append(Overlay.Count);
+            if (host)
+            {
+                sb.Append(" | peers=").Append(Peers.Count);
+                // the viewport each client reported (WorldStateSyncer), which the scans cover with an 8-cell margin
+                var ws = Components.WorldStateSyncer.Instance;
+                if (ws != null)
+                    foreach (var kv in ws.ClientViewports)
+                    {
+                        var r = kv.Value;
+                        int confirmed = Peers.TryGetValue(kv.Key, out var peer) ? peer.RadiationConfirmed.CountSet : -1;
+                        sb.Append(" view[").Append(kv.Key % 100000).Append("]=").Append(r.xMin).Append(',').Append(r.yMin).Append("..")
+                            .Append(r.xMax).Append(',').Append(r.yMax).Append(" radConfirmed=").Append(confirmed);
+                    }
+            }
+            else
+            {
+                sb.Append(" | rotStates=").Append(RotStates.Count).Append(" rotOverrides=").Append(RotOverrides).Append(" radOverlay=").Append(Overlay.Count);
+                int ox0 = int.MaxValue, oy0 = int.MaxValue, ox1 = int.MinValue, oy1 = int.MinValue;
+                for (int i = 0; i < Overlay.Count; i++)
+                {
+                    Grid.CellToXY(Overlay.CellAt(i), out int ox, out int oy);
+                    if (ox < ox0) ox0 = ox; if (oy < oy0) oy0 = oy; if (ox > ox1) ox1 = ox; if (oy > oy1) oy1 = oy;
+                }
+                if (Overlay.Count > 0) sb.Append(" overlayBox=").Append(ox0).Append(',').Append(oy0).Append("..").Append(ox1).Append(',').Append(oy1);
+                var cm = Components.CursorManager.Instance;
+                if (cm != null) sb.Append(" reportedView=").Append(cm.DescribeLastView());
+            }
             sb.Append(" errors=").Append(Errors);
             return sb.ToString();
         }
