@@ -88,6 +88,7 @@ namespace ONI_Together.Networking.Synchronization
             HostResets = PeersDropped = SwapForgotten = LiveSwaps = Errors = 0;
             RotOverrides = RotExpired = RotDropped = 0;
             OverlayFrames = OverlayCellWrites = 0;
+            ActiveFlushes = 0;
         }
 
         private static readonly string[] StreamNames = { "buildings", "items", "radiation" };
@@ -159,6 +160,7 @@ namespace ONI_Together.Networking.Synchronization
                 };
             }
             d["rotStates"] = RotStates.Count;
+            d["activeFlushes"] = ActiveFlushes; // operating buildings written to the native sim at once (not at the next Sim200ms)
             d["rotOverrides"] = RotOverrides;
             d["rotExpired"] = RotExpired;
             d["rotDropped"] = RotDropped;

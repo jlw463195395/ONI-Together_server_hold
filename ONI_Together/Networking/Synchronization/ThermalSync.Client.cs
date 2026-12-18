@@ -117,10 +117,32 @@ namespace ONI_Together.Networking.Synchronization
                 // StructureTemperatureComponents.OnSetTemperature: the heat exchange goes to the native sim (now, or at the
                 // next Sim200ms for an operating building); the getter shows it two native calls later.
                 pe.Temperature = kelvin;
+                FlushActiveBuilding(go);
                 c.Applied++;
                 applied++;
             }
             if (applied > 0) ClientSimFlush.MarkApplied(applied);
+        }
+
+        public static long ActiveFlushes;
+
+        /// <summary>
+        /// An operating building (StructureTemperatureHeader.isActiveBuilding) only marks itself dirty in OnSetTemperature;
+        /// its heat exchange would reach the native sim at the next StructureTemperatureComponents.Sim200ms, which a paused
+        /// game never runs (188, 2026-12-19: a heater 3.5 K off while paused). The vanilla UpdateSimState runs now instead,
+        /// as OnSetTemperature does for an idle building.
+        /// </summary>
+        private static void FlushActiveBuilding(GameObject go)
+        {
+            var comps = GameComps.StructureTemperatures;
+            var handle = comps.GetHandle(go);
+            if (!handle.IsValid()) return;
+            comps.GetData(handle, out var header, out var payload);
+            if (!header.isActiveBuilding || !header.dirty || !Sim.IsValidHandle(payload.simHandleCopy)) return;
+            StructureTemperatureComponents.UpdateSimState(ref payload);
+            header.dirty = false;
+            comps.SetHeader(handle, header);
+            ActiveFlushes++;
         }
 
         private static void ApplyItems(List<ThermalRecord> records, ClientCounters c)

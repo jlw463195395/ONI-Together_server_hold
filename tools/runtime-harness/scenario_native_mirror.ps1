@@ -253,9 +253,11 @@ try {
         Start-Sleep -Seconds $ProbeSeconds
         $hr1 = Read-Fields host 'rad1'; $cr1 = Read-Fields client 'rad1'
         Show-Fields 'rad1' $hr1 $cr1
-        $nOk = [math]::Abs($hr1.RadN - $cr1.RadN) -le [math]::Max(2, [int]($hr1.RadN * 0.02))
-        $sumOk = [math]::Abs($hr1.RadSum - $cr1.RadSum) -le [math]::Max(50, 0.06 * $hr1.RadSum)
-        Check 'B0 + Slice 4b: client radiation field = host (irradiated cells, total)' ($hr1.RadN -gt 0 -and $nOk -and $sumOk) "host nonzero=$($hr1.RadN) sum=$($hr1.RadSum) | client nonzero=$($cr1.RadN) sum=$($cr1.RadSum)"
+        "INFO the fields rect is larger than the client's reported viewport (+8): the host streams only that; the check below uses both camera areas"
+        $tr = Measure-Thermal 'rad'
+        if ($tr) {
+            Check 'B0 + Slice 4b: client radiation in view = host (0 <-> >0 exact, values within max(5, 5 %))' ($tr.R -gt 0 -and $tr.RZeroMiss -eq 0 -and $tr.ROver -le [math]::Max(1, [int]($tr.R * 0.01))) "cells=$($tr.R) zeroMismatch=$($tr.RZeroMiss) overThreshold=$($tr.ROver)"
+        }
         Invoke-Oni host 'speed 0' 20 | Out-Null
     } else { "SKIP radiation test :: no irradiated cell in world $fw ($find)" }
 
