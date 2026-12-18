@@ -4,6 +4,7 @@ using ONI_Together.Networking.Synchronization;
 using ONI_Together.Networking.Transport.Steamworks;
 using ONI_Together.SharedUniverse;
 using Shared.Profiling;
+using Shared.Sync;
 using Shared.Time;
 using System;
 using System.Collections.Generic;
@@ -30,6 +31,9 @@ namespace ONI_Together.Networking.Components
 	// - Solid rails are out of scope for this iteration: SolidConduitFlow
 	//   contents reference a host-local pickupable handle that does not
 	//   round-trip through serialisation.
+	// - Slice 3b (2026-12-18): clients freeze their gas/liquid pipes (ConduitClientFreeze); the tick-edge scans' packets
+	//   carry the tick (ConduitTickHeader) and moving viewers that got nothing this tick get a pulse, so the client's visual
+	//   phase follows the host's ticks; fine 0.1 K cells around pipe thermo sensors / thermo regulators.
 	public class ConduitFlowSyncer : MonoBehaviour
 	{
 		public static ConduitFlowSyncer Instance { get; private set; }
@@ -72,6 +76,9 @@ namespace ONI_Together.Networking.Components
 			public float[] LiquidMass;
 			public float[] LiquidTemp;
 			public byte[] LiquidDirection;
+			// Slice 3b: frozen clients keep the host's flow info until the host changes it, so the moved mass is tracked too.
+			public float[] GasFlowMass;
+			public float[] LiquidFlowMass;
 
 			public ClientConduitShadow(int capacity)
 			{
@@ -88,6 +95,8 @@ namespace ONI_Together.Networking.Components
 				LiquidMass = new float[capacity];
 				LiquidTemp = new float[capacity];
 				LiquidDirection = new byte[capacity];
+				GasFlowMass = new float[capacity];
+				LiquidFlowMass = new float[capacity];
 			}
 
 			public void EnsureCapacity(int minCapacity)
@@ -105,6 +114,8 @@ namespace ONI_Together.Networking.Components
 				Array.Resize(ref LiquidMass, newCap);
 				Array.Resize(ref LiquidTemp, newCap);
 				Array.Resize(ref LiquidDirection, newCap);
+				Array.Resize(ref GasFlowMass, newCap);
+				Array.Resize(ref LiquidFlowMass, newCap);
 			}
 		}
 
@@ -122,6 +133,98 @@ namespace ONI_Together.Networking.Components
 		private double[] _lastImmediateEmitLiquid;
 		private readonly Dictionary<ulong, List<ConduitCellUpdate>> _pendingImmediateByClient = new Dictionary<ulong, List<ConduitCellUpdate>>();
 		private readonly Stack<List<ConduitCellUpdate>> _immediateListPool = new Stack<List<ConduitCellUpdate>>();
+
+		// ---- Slice 3b: conduit freeze (host) ----
+		// Every packet of a tick-edge scan carries the flow, the per-flow tick sequence and the host's elapsedTime remainder
+		// (ConduitTickHeader); a client viewing a moving pipe that got nothing this tick gets a header-only pulse. Every
+		// packet also carries the host's freeze flag (conduitfreeze=1 and conduitedge=1); when it changes, or a paused world
+		// resumes, the shadows are cleared so every client gets the full view again (and with it the new flag).
+		/// <summary>Set by ConduitFreezePatches while a ticking ConduitFlow.Sim200ms runs on the host (bit 1 gas, 2 liquid).</summary>
+		internal static int HostTickFlowMask;
+		private readonly byte[] _tickSeq = new byte[2];
+		private bool _scanTickEdge;
+		private bool _scanLiquid;
+		private byte _scanSeq;
+		private byte _scanRemainderQ;
+		private bool _scanHostFreeze;
+		private bool _lastHostFreeze = true;
+		private ulong _pausedWorldMask;
+		private readonly HashSet<ulong> _sentThisScan = new HashSet<ulong>();
+		private readonly HashSet<ulong> _movingThisScan = new HashSet<ulong>();
+		private readonly long[] _hostTicks = new long[2];
+		private readonly long[] _hostMovingTicks = new long[2];
+		private readonly long[] _hostTickEdgeSends = new long[2];
+		private readonly long[] _hostPulses = new long[2];
+		private long _fineSends, _flowMassSends, _immediateSuppressed, _freezeFlagResends, _resumeResends;
+
+		internal static bool HostFreezeFlag => HighTickSettings.ConduitFreeze && HighTickSettings.ConduitSimEdge;
+
+		private ConduitContentsPacket NewScanPacket()
+		{
+			var p = new ConduitContentsPacket();
+			p.Tick.HostFreeze = _scanHostFreeze;
+			if (_scanTickEdge)
+			{
+				p.Tick.TickEdge = true;
+				p.Tick.Liquid = _scanLiquid;
+				p.Tick.Seq = _scanSeq;
+				p.Tick.RemainderQ = _scanRemainderQ;
+			}
+			return p;
+		}
+
+		internal void ResetFreezeCounters()
+		{
+			Array.Clear(_hostTicks, 0, 2);
+			Array.Clear(_hostMovingTicks, 0, 2);
+			Array.Clear(_hostTickEdgeSends, 0, 2);
+			Array.Clear(_hostPulses, 0, 2);
+			_fineSends = _flowMassSends = _immediateSuppressed = _freezeFlagResends = _resumeResends = 0;
+		}
+
+		internal Dictionary<string, object> DescribeFreezeHost(double elapsed)
+		{
+			Dictionary<string, object> Flow(int i) => new Dictionary<string, object>
+			{
+				["ticks"] = _hostTicks[i],
+				["ticksPerSec"] = elapsed > 1e-6 ? Math.Round(_hostTicks[i] / elapsed, 3) : 0.0,
+				["movingTicks"] = _hostMovingTicks[i],
+				["tickEdgeSends"] = _hostTickEdgeSends[i],
+				["pulses"] = _hostPulses[i],
+				["fineCells"] = i == 0 ? ConduitFineCellRegistry.GasCount : ConduitFineCellRegistry.LiquidCount,
+			};
+			return new Dictionary<string, object>
+			{
+				["freezeFlag"] = HostFreezeFlag,
+				["fineThreshold"] = HighTickSettings.ConduitFineTemperature,
+				["gas"] = Flow(0),
+				["liquid"] = Flow(1),
+				["pulses"] = _hostPulses[0] + _hostPulses[1],
+				["tickEdgeSends"] = _hostTickEdgeSends[0] + _hostTickEdgeSends[1],
+				["fineSources"] = ConduitFineCellRegistry.SourceCount,
+				["fineSends"] = _fineSends,
+				["flowMassSends"] = _flowMassSends,
+				["immediateSuppressed"] = _immediateSuppressed,
+				["freezeFlagResends"] = _freezeFlagResends,
+				["resumeResends"] = _resumeResends,
+			};
+		}
+
+		/// <summary>Bit per paused world id below 64 (WorldTimelineService); 0 when no world is paused.</summary>
+		private static ulong PausedWorldMask()
+		{
+			if (!WorldTimelineService.HasAnyPausedWorld || ClusterManager.Instance == null) return 0UL;
+			ulong mask = 0UL;
+			foreach (var w in ClusterManager.Instance.WorldContainers)
+			{
+				if (w == null) continue;
+				int id = w.id;
+				if (id >= 0 && id < 64 && WorldTimelineService.IsWorldPaused(id))
+					mask |= 1UL << id;
+			}
+			return mask;
+		}
+		// ---- end Slice 3b ----
 
 		public static void ForgetPlayer(ulong playerId)
 		{
@@ -158,22 +261,37 @@ namespace ONI_Together.Networking.Components
 			inst._lastSyncTime = 0.0;
 			inst._lastForceRefreshGas = 0.0;
 			inst._lastForceRefreshLiquid = 0.0;
-			inst._gasFrame.Clear();
-			inst._liquidFrame.Clear();
+			inst._gasShown.Clear();
+			inst._liquidShown.Clear();
 		}
 
 		// Protocol 39, client: the host frame of the contents each pipe cell shows; older (out-of-order) contents are dropped.
-		private readonly Dictionary<int, uint> _gasFrame = new Dictionary<int, uint>();
-		private readonly Dictionary<int, uint> _liquidFrame = new Dictionary<int, uint>();
+		// Slice 3b: also the element and mass the host gave the cell, in the freeze epoch they were applied in, so a later
+		// host value that finds something else there counts a local change overwritten by the host (a phase fight).
+		private struct ShownCell
+		{
+			public uint Frame;
+			public int Element;
+			public float Mass;
+			public int Epoch;
+		}
+		private readonly Dictionary<int, ShownCell> _gasShown = new Dictionary<int, ShownCell>();
+		private readonly Dictionary<int, ShownCell> _liquidShown = new Dictionary<int, ShownCell>();
 		public static long StaleConduitEntries;
 
 		public static void ResetOnLevelLoad()
 		{
+			ConduitClientFreeze.ResetOnLevelLoad(); // Slice 3b
+			HostTickFlowMask = 0;
 			var inst = Instance;
 			if (inst == null) return;
 			// Protocol 39: another session's host frames (a restarted host counts from 0 again).
-			inst._gasFrame.Clear();
-			inst._liquidFrame.Clear();
+			inst._gasShown.Clear();
+			inst._liquidShown.Clear();
+			inst._lastHostFreeze = true;
+			inst._pausedWorldMask = 0UL;
+			inst._sentThisScan.Clear();
+			inst._movingThisScan.Clear();
 			inst._initialized = false;
 			inst._lastSyncTime = 0.0;
 			inst._lastForceRefreshGas = 0.0;
@@ -326,7 +444,11 @@ namespace ONI_Together.Networking.Components
 					return;
 				_lastEdgeTime = now;
 				_edgeScans++;
-				SyncConduits(now, EDGE_FORCE_REFRESH_SECONDS, mask);
+				// Slice 3b: the tick's sequence and elapsedTime remainder go into every packet of this scan (and the pulses).
+				int fi = mask == CONDUIT_MASK_LIQUID ? 1 : 0;
+				_hostTicks[fi]++;
+				byte seq = unchecked(++_tickSeq[fi]);
+				SyncConduits(now, EDGE_FORCE_REFRESH_SECONDS, mask, true, fi == 1, seq, ConduitFreezeRules.QuantizeRemainder(flow.elapsedTime));
 			}
 			catch (Exception ex)
 			{
@@ -347,7 +469,8 @@ namespace ONI_Together.Networking.Components
 			["clients"] = _clientShadows.Count,
 		};
 
-		private void SyncConduits(double now, double forceRefreshInterval, int typeMask)
+		private void SyncConduits(double now, double forceRefreshInterval, int typeMask,
+			bool tickEdge = false, bool liquidTick = false, byte tickSeq = 0, byte tickRemainderQ = 0)
 		{
 			using var _ = Profiler.Scope();
 
@@ -360,6 +483,35 @@ namespace ONI_Together.Networking.Components
 
 			var ws = WorldStateSyncer.Instance;
 			if (ws == null) return;
+
+			// ---- Slice 3b: conduit freeze ----
+			_scanTickEdge = tickEdge;
+			_scanLiquid = liquidTick;
+			_scanSeq = tickSeq;
+			_scanRemainderQ = tickRemainderQ;
+			_scanHostFreeze = HostFreezeFlag;
+			_sentThisScan.Clear();
+			_movingThisScan.Clear();
+			if (_scanHostFreeze != _lastHostFreeze)
+			{
+				// Clients learn the flag from conduit packets: resend everything in view (also a clean start for the new mode).
+				_lastHostFreeze = _scanHostFreeze;
+				_clientShadows.Clear();
+				_freezeFlagResends++;
+				DebugConsole.Log($"[ConduitFlowSyncer] client pipe freeze {(_scanHostFreeze ? "on" : "off")} (conduitfreeze={HighTickSettings.ConduitFreeze} conduitedge={HighTickSettings.ConduitSimEdge}): full resend");
+			}
+			ulong pausedMask = PausedWorldMask();
+			if ((_pausedWorldMask & ~pausedMask) != 0UL)
+			{
+				// A world resumed: its pipes were not scanned while paused and frozen clients showed them still; resend.
+				_clientShadows.Clear();
+				_resumeResends++;
+			}
+			_pausedWorldMask = pausedMask;
+			bool fineOn = HighTickSettings.ConduitFineTemperature;
+			if (fineOn)
+				ConduitFineCellRegistry.EnsureFresh(now);
+			// ---- end Slice 3b ----
 
 			// Lazy-init or re-allocate dense pipe slot map if Grid.CellCount changed after a save reload.
 			if (_cellToPipeSlot == null || _cellToPipeSlot.Length != Grid.CellCount)
@@ -479,29 +631,38 @@ namespace ONI_Together.Networking.Components
 								liquidFlowInfo = conduit.GetLastFlowInfo(liquidFlow);
 						}
 
+						// Slice 3b: 0.1 K cells next to pipe thermo sensors / thermo regulators; does the ticked flow move here?
+						bool fineGas = fineOn && hasGas && ConduitFineCellRegistry.IsFine(cell, false);
+						bool fineLiquid = fineOn && hasLiquid && ConduitFineCellRegistry.IsFine(cell, true);
+						bool movingHere = tickEdge && (liquidTick
+							? hasLiquid && ConduitFreezeRules.IsMoving((byte)liquidFlowInfo.direction, liquidFlowInfo.contents.mass)
+							: hasGas && ConduitFreezeRules.IsMoving((byte)gasFlowInfo.direction, gasFlowInfo.contents.mass));
+
 						foreach (ulong playerId in _recipientScratch)
 						{
 							if (ONI_Together.SharedUniverse.LiveWorldSwapService.HasAnyPendingClientAcks
 								&& ONI_Together.SharedUniverse.LiveWorldSwapService.IsClientPendingSwapForCell(playerId, cell))
 								continue;
+							if (movingHere)
+								_movingThisScan.Add(playerId);
 							var shadow = GetOrCreateClientShadow(playerId);
 							_cellUpdateScratch.Clear();
 
 							if (hasGas)
 								MaybeQueueSlot(cell, slot, ConduitContentsPacket.CONDUIT_GAS, gasContents, gasFlowInfo,
-									shadow.GasElement, shadow.GasMass, shadow.GasTemp, shadow.GasDirection,
-									_cellUpdateScratch, forceGas, emptyGas);
+									shadow.GasElement, shadow.GasMass, shadow.GasTemp, shadow.GasDirection, shadow.GasFlowMass,
+									_cellUpdateScratch, forceGas, emptyGas, fineGas);
 							if (hasLiquid)
 								MaybeQueueSlot(cell, slot, ConduitContentsPacket.CONDUIT_LIQUID, liquidContents, liquidFlowInfo,
-									shadow.LiquidElement, shadow.LiquidMass, shadow.LiquidTemp, shadow.LiquidDirection,
-									_cellUpdateScratch, forceLiquid, emptyLiquid);
+									shadow.LiquidElement, shadow.LiquidMass, shadow.LiquidTemp, shadow.LiquidDirection, shadow.LiquidFlowMass,
+									_cellUpdateScratch, forceLiquid, emptyLiquid, fineLiquid);
 
 							if (_cellUpdateScratch.Count == 0)
 								continue;
 
 							if (!_perClientPackets.TryGetValue(playerId, out var clientPacket))
 							{
-								clientPacket = new ConduitContentsPacket();
+								clientPacket = NewScanPacket();
 								_perClientPackets[playerId] = clientPacket;
 							}
 							for (int u = 0; u < _cellUpdateScratch.Count; u++)
@@ -511,7 +672,8 @@ namespace ONI_Together.Networking.Components
 							{
 								PacketSender.SendToPlayer(playerId, clientPacket, PacketSendMode.Unreliable);
 								totalSent += clientPacket.Updates.Count;
-								_perClientPackets[playerId] = new ConduitContentsPacket();
+								_sentThisScan.Add(playerId);
+								_perClientPackets[playerId] = NewScanPacket();
 							}
 						}
 					}
@@ -524,9 +686,31 @@ namespace ONI_Together.Networking.Components
 				{
 					PacketSender.SendToPlayer(kvp.Key, kvp.Value, PacketSendMode.Unreliable);
 					totalSent += kvp.Value.Updates.Count;
+					_sentThisScan.Add(kvp.Key);
 				}
 			}
 			_perClientPackets.Clear();
+
+			// ---- Slice 3b: tick-edge pulses ----
+			// A homogeneous loop in steady flow changes nothing, so nothing above went to its viewers: they still need the tick
+			// to re-phase (a header-only packet, unreliable like the contents: a lost one costs one tick of waiting).
+			if (tickEdge)
+			{
+				int fi = liquidTick ? 1 : 0;
+				foreach (ulong playerId in _movingThisScan)
+				{
+					if (!ConduitFreezeRules.ShouldSendPulse(true, _scanHostFreeze, true, _sentThisScan.Contains(playerId)))
+						continue;
+					PacketSender.SendToPlayer(playerId, NewScanPacket(), PacketSendMode.Unreliable);
+					_hostPulses[fi]++;
+					_sentThisScan.Add(playerId);
+				}
+				_hostTickEdgeSends[fi] += _sentThisScan.Count;
+				if (_movingThisScan.Count > 0)
+					_hostMovingTicks[fi]++;
+			}
+			_scanTickEdge = false;
+			// ---- end Slice 3b ----
 
 			if (++_ticksSinceLog >= LOG_EVERY_N_TICKS && totalSent > 0)
 			{
@@ -543,22 +727,28 @@ namespace ONI_Together.Networking.Components
 
 		// Emit the cell's contents for a specific client if it changed since that client's last shadow,
 		// or unconditionally during a force-refresh tick (catches packet drops).
-		private static void MaybeQueueSlot(int cell, int slot, byte conduitType,
+		// Slice 3b: the moved mass counts as a change too (frozen clients keep the host's flow info until it changes), and a
+		// fine cell (next to a pipe thermo sensor or a thermo regulator / aquatuner) goes out from 0.1 K instead of 0.5 K.
+		private void MaybeQueueSlot(int cell, int slot, byte conduitType,
 			in ConduitFlow.ConduitContents c, in ConduitFlow.ConduitFlowInfo flowInfo,
-			int[] shadowEl, float[] shadowMass, float[] shadowTemp, byte[] shadowDirection,
-			List<ConduitCellUpdate> updates, bool forceRefresh, bool includeEmptyOnForce)
+			int[] shadowEl, float[] shadowMass, float[] shadowTemp, byte[] shadowDirection, float[] shadowFlowMass,
+			List<ConduitCellUpdate> updates, bool forceRefresh, bool includeEmptyOnForce, bool fine)
 		{
 			int el = (int)c.element;
 			byte direction = (byte)flowInfo.direction;
+			float flowMass = direction != 0 ? flowInfo.contents.mass : 0f;
 
 			if (!forceRefresh)
 			{
-				bool changed =
-					el != shadowEl[slot]
-					|| Mathf.Abs(c.mass - shadowMass[slot]) > MASS_THRESHOLD
-					|| Mathf.Abs(c.temperature - shadowTemp[slot]) > TEMP_THRESHOLD
-					|| direction != shadowDirection[slot];
-				if (!changed) return;
+				var shown = new ConduitSlotState { Element = shadowEl[slot], Mass = shadowMass[slot], Temperature = shadowTemp[slot], Direction = shadowDirection[slot], FlowMass = shadowFlowMass[slot] };
+				var now = new ConduitSlotState { Element = el, Mass = c.mass, Temperature = c.temperature, Direction = direction, FlowMass = flowMass };
+				var change = ConduitFreezeRules.Compare(shown, now, fine);
+				if (change == ConduitSlotChange.None) return;
+				if (change == ConduitSlotChange.FineOnly)
+					_fineSends++;
+				else if (el == shown.Element && direction == shown.Direction && Mathf.Abs(c.mass - shown.Mass) <= MASS_THRESHOLD
+					&& Mathf.Abs(c.temperature - shown.Temperature) <= TEMP_THRESHOLD)
+					_flowMassSends++; // only the moved mass changed (sent since Slice 3b)
 			}
 			else if (!includeEmptyOnForce && c.mass <= 0f && shadowEl[slot] == 0 && shadowMass[slot] <= 0f)
 			{
@@ -571,6 +761,7 @@ namespace ONI_Together.Networking.Components
 			shadowMass[slot] = c.mass;
 			shadowTemp[slot] = c.temperature;
 			shadowDirection[slot] = direction;
+			shadowFlowMass[slot] = flowMass;
 
 			updates.Add(new ConduitCellUpdate
 			{
@@ -594,8 +785,33 @@ namespace ONI_Together.Networking.Components
 		{
 			using var _ = Profiler.Scope();
 
-			if (Game.Instance == null) return;
-			if (packet?.Updates == null || packet.Updates.Count == 0) return;
+			if (Game.Instance == null || packet == null) return;
+
+			// ---- Slice 3b: conduit freeze ----
+			// The host's flag comes with every packet; a frozen client's first packet of a new host tick re-phases that flow
+			// (lastUpdateTime, elapsedTime, frame start of every pipe) before the tick's contents are applied.
+			ConduitClientFreeze.OnHostFlag(packet.Tick.HostFreeze);
+			bool frozen = ConduitClientFreeze.Active;
+			int epoch = ConduitClientFreeze.Epoch;
+			ConduitFlow tickFlow = null;
+			bool runUpdatersAfter = false, tickFrame = false;
+			bool empty = packet.Updates == null || packet.Updates.Count == 0;
+			if (frozen && packet.Tick.TickEdge)
+			{
+				tickFlow = packet.Tick.Liquid ? Game.Instance.liquidConduitFlow : Game.Instance.gasConduitFlow;
+				if (tickFlow != null)
+				{
+					ConduitClientFreeze.OnTickEdge(tickFlow, packet.Tick.Liquid, packet.Tick.Seq, packet.Tick.RemainderQ, empty, out runUpdatersAfter);
+					tickFrame = ConduitClientFreeze.IsCurrentTick(packet.Tick.Liquid, packet.Tick.Seq);
+				}
+			}
+			if (empty)
+			{
+				if (runUpdatersAfter) ConduitClientFreeze.RunUpdatersNow(tickFlow);
+				return;
+			}
+			byte tickType = packet.Tick.Liquid ? ConduitContentsPacket.CONDUIT_LIQUID : ConduitContentsPacket.CONDUIT_GAS;
+			// ---- end Slice 3b ----
 
 			var gasFlow = Game.Instance.gasConduitFlow;
 			var liquidFlow = Game.Instance.liquidConduitFlow;
@@ -607,17 +823,31 @@ namespace ONI_Together.Networking.Components
 					var flow = u.ConduitType == ConduitContentsPacket.CONDUIT_GAS ? gasFlow : liquidFlow;
 					if (flow == null) continue;
 					if (!Grid.IsValidCell(u.Cell)) continue;
-					var frames = u.ConduitType == ConduitContentsPacket.CONDUIT_GAS ? _gasFrame : _liquidFrame;
-					if (frames.TryGetValue(u.Cell, out uint shownFrame) && packet.HostFrame < shownFrame)
+					var shownCells = u.ConduitType == ConduitContentsPacket.CONDUIT_GAS ? _gasShown : _liquidShown;
+					bool hadShown = shownCells.TryGetValue(u.Cell, out var shown);
+					if (hadShown && packet.HostFrame < shown.Frame)
 					{
 						StaleConduitEntries++;
 						continue;
 					}
-					frames[u.Cell] = packet.HostFrame;
 					int layer = u.ConduitType == ConduitContentsPacket.CONDUIT_GAS
 						? (int)ObjectLayer.GasConduit
 						: (int)ObjectLayer.LiquidConduit;
-					if (Grid.Objects[u.Cell, layer] == null) continue; // pipe not built yet on client
+					if (Grid.Objects[u.Cell, layer] == null)
+					{
+						shownCells[u.Cell] = new ShownCell { Frame = packet.HostFrame, Epoch = -1 };
+						continue; // pipe not built yet on client
+					}
+
+					// Slice 3b: the cell no longer holds the host's last value (in this freeze epoch): a local change, overwritten now.
+					bool tracked = hadShown && shown.Epoch == epoch;
+					if (tracked)
+					{
+						var current = flow.GetContents(u.Cell);
+						if (ConduitFreezeRules.IsLocalChange(shown.Element, shown.Mass, (int)current.element, current.mass))
+							ConduitClientFreeze.CountLocalOverwrite(frozen);
+					}
+					shownCells[u.Cell] = new ShownCell { Frame = packet.HostFrame, Element = u.Element, Mass = u.Mass, Epoch = epoch };
 
 					var syncedContents = new ConduitFlow.ConduitContents(
 						(SimHashes)u.Element,
@@ -633,7 +863,10 @@ namespace ONI_Together.Networking.Components
 					if (conduit.idx != -1)
 					{
 						var soa = flow.soaInfo;
-						soa.initialContents[conduit.idx] = syncedContents;
+						// Slice 3b: on a frozen client's tick the re-phase took the frame start from the pre-tick contents (the host's
+						// BeginFrame); only a cell this epoch has not tracked yet (first sight, hot join) shows its new contents.
+						if (!(tickFrame && tracked && u.ConduitType == tickType))
+							soa.initialContents[conduit.idx] = syncedContents;
 						soa.ResetLastFlowInfo(conduit.idx);
 						if (u.FlowDirection != (byte)ConduitFlow.FlowDirections.None && u.FlowMass > 0f)
 						{
@@ -652,6 +885,7 @@ namespace ONI_Together.Networking.Components
 					DebugConsole.LogError($"[ConduitFlowSyncer] apply failed for cell {u.Cell}: {ex}");
 				}
 			}
+			if (runUpdatersAfter) ConduitClientFreeze.RunUpdatersNow(tickFlow); // Slice 3b: the client's tick, on the host's contents
 		}
 
 		// Event-driven fast path: called from the AddElement Harmony Postfix
@@ -667,6 +901,15 @@ namespace ONI_Together.Networking.Components
 				double now = MonotonicClock.Seconds;
 				if (!_initialized || now - _initializationTime < INITIAL_DELAY) return;
 				if (_cellToPipeSlot == null || !Grid.IsValidCell(cell) || cell >= _cellToPipeSlot.Length) return;
+				// Slice 3b: inside a ticking ConduitFlow.Sim200ms (updaters: pump outputs refilled after the network moved them
+				// empty) the tick-edge scan at its end sends these cells with their real flow info; an immediate entry (direction
+				// None, sent later in LateUpdate with the same host frame) would stop their balls on frozen clients.
+				int typeBit = conduitType == ConduitContentsPacket.CONDUIT_GAS ? CONDUIT_MASK_GAS : CONDUIT_MASK_LIQUID;
+				if (HighTickSettings.ConduitSimEdge && (HostTickFlowMask & typeBit) != 0)
+				{
+					_immediateSuppressed++;
+					return;
+				}
 
 				double[] emitTimes = conduitType == ConduitContentsPacket.CONDUIT_GAS
 					? _lastImmediateEmitGas
@@ -709,6 +952,7 @@ namespace ONI_Together.Networking.Components
 						shadow.GasMass[slot] = c.mass;
 						shadow.GasTemp[slot] = c.temperature;
 						shadow.GasDirection[slot] = (byte)ConduitFlow.FlowDirections.None;
+						shadow.GasFlowMass[slot] = 0f;
 					}
 					else
 					{
@@ -716,6 +960,7 @@ namespace ONI_Together.Networking.Components
 						shadow.LiquidMass[slot] = c.mass;
 						shadow.LiquidTemp[slot] = c.temperature;
 						shadow.LiquidDirection[slot] = (byte)ConduitFlow.FlowDirections.None;
+						shadow.LiquidFlowMass[slot] = 0f;
 					}
 
 					if (!_pendingImmediateByClient.TryGetValue(playerId, out var list))
@@ -757,6 +1002,7 @@ namespace ONI_Together.Networking.Components
 					if (list.Count == 0) continue;
 
 					var packet = new ConduitContentsPacket();
+					packet.Tick.HostFreeze = HostFreezeFlag; // Slice 3b: not a tick edge
 					for (int j = 0; j < list.Count; j++)
 					{
 						packet.Add(list[j]);
@@ -764,6 +1010,7 @@ namespace ONI_Together.Networking.Components
 						{
 							PacketSender.SendToPlayer(playerId, packet, PacketSendMode.Reliable);
 							packet = new ConduitContentsPacket();
+							packet.Tick.HostFreeze = HostFreezeFlag;
 						}
 					}
 					if (packet.Updates.Count > 0)

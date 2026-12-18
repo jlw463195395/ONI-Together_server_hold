@@ -41,7 +41,12 @@ namespace ONI_Together.Networking.Packets.World
 		public List<ConduitCellUpdate> Updates = new List<ConduitCellUpdate>();
 		/// <summary>The host's native frame number (SimEdge.HostFrame) the contents were read at.</summary>
 		public uint HostFrame = ONI_Together.Networking.Synchronization.SimEdge.HostFrame;
-		private int _estimatedBytes = 16;
+		// ---- Slice 3b: conduit freeze ----
+		/// <summary>Tick edge (flow, tick sequence, host elapsedTime remainder) and the host's freeze flag; written before the body.
+		/// A tick-edge packet without updates is a pulse (a moving homogeneous loop with 0 deltas still re-phases the client).</summary>
+		public ConduitTickHeader Tick;
+		// ---- end Slice 3b ----
+		private int _estimatedBytes = 19;
 		private List<int> _palette;
 
 		public bool IsFull => _estimatedBytes >= FullBytes || Updates.Count >= MaxEntries;
@@ -80,6 +85,7 @@ namespace ONI_Together.Networking.Packets.World
 					FlowElement = u.FlowElement,
 					FlowMass = u.FlowMass,
 				});
+			Tick.Write(writer); // Slice 3b: conduit freeze header
 			ConduitEntryCodec.Write(writer, HostFrame, entries);
 		}
 
@@ -89,6 +95,7 @@ namespace ONI_Together.Networking.Packets.World
 
 			var entries = _scratch ??= new List<ConduitCodecEntry>(64);
 			entries.Clear();
+			Tick = ConduitTickHeader.Read(reader); // Slice 3b: conduit freeze header
 			HostFrame = ConduitEntryCodec.Read(reader, entries);
 			Updates = new List<ConduitCellUpdate>(entries.Count);
 			foreach (var e in entries)

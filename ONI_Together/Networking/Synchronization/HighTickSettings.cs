@@ -183,6 +183,19 @@ namespace ONI_Together.Networking.Synchronization
         /// </summary>
         public static bool LogicTickBundle = true;
 
+        // ---- Slice 3b: conduit freeze ----
+        /// <summary>
+        /// "synccfg conduitfreeze=0/1" (default 1, live). Host: tell clients to freeze their gas/liquid pipes (only while
+        /// conduitedge=1, the tick edges re-phase them) and send tick-edge pulses; a change makes every client get the full
+        /// view again. Client: its own switch on top of the host's (both must be on). Off resumes the local pipe simulation
+        /// from the current contents.
+        /// </summary>
+        public static bool ConduitFreeze = true;
+        /// <summary>Host, "synccfg conduitfine=0/1" (default 1): 0.1 K temperature threshold next to pipe thermo sensors and
+        /// thermo regulators / aquatuners (0.5 K elsewhere).</summary>
+        public static bool ConduitFineTemperature = true;
+        // ---- end Slice 3b ----
+
         public static CellDeltaThresholds CellThresholds => new CellDeltaThresholds
         {
             MassKg = 0.01f,
@@ -294,6 +307,9 @@ namespace ONI_Together.Networking.Synchronization
                 ["mirror"] = SimMirror.Describe(),
                 ["simProbe"] = SimNativeProbe.Enabled,
                 ["latProbe"] = SyncLatencyProbe.Enabled,
+                // ---- Slice 3b: conduit freeze ----
+                ["conduitFreeze"] = ConduitFreeze,
+                ["conduitFine"] = ConduitFineTemperature,
             };
         }
 
@@ -417,6 +433,9 @@ namespace ONI_Together.Networking.Synchronization
                     case "simprobe": SimNativeProbe.SetEnabled(flag); break;
                     case "latprobe": SyncLatencyProbe.Enabled = flag; break;
                     case "latshift": SyncLatencyProbe.SampleShift = Mathf.Clamp((int)number, 0, 12); break;
+                    // ---- Slice 3b: conduit freeze (host: for every client; client: its own switch on top) ----
+                    case "conduitfreeze": ConduitFreeze = flag; break;
+                    case "conduitfine": ConduitFineTemperature = flag; break;
                     // Integration feature switches (FeatureFlags; host-authoritative, pushed to clients).
                     case "rockets": FeatureFlags.SetHost(SyncFeature.RocketSync, flag); break;
                     case "storage": FeatureFlags.SetHost(SyncFeature.StorageReconcile, flag); break;

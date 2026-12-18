@@ -83,6 +83,8 @@
     <Compile Include="../../Shared/Sync/SyncSweepPolicy.cs" Link="Production/SyncSweepPolicy.cs" />
     <Compile Include="../../Shared/Sync/SuitSyncModels.cs" Link="Production/SuitSyncModels.cs" />
     <Compile Include="../../Shared/Sync/SolidConduitSyncRules.cs" Link="Production/SolidConduitSyncRules.cs" />
+    <!-- Slice 3b: conduit freeze -->
+    <Compile Include="../../Shared/Sync/ConduitFreezeRules.cs" Link="Production/ConduitFreezeRules.cs" />
     <Compile Include="../../Shared/OxySync/InterestGroupIds.cs" Link="Production/InterestGroupIds.cs" />
     <Compile Include="../../Shared/OxySync/BehaviourLookupIndex.cs" Link="Production/BehaviourLookupIndex.cs" />
     <Compile Include="../../Shared/SharedUniverse/*.cs" LinkBase="Production/SharedUniverse" />

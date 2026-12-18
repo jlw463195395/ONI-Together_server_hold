@@ -172,6 +172,7 @@ namespace ONI_Together.DebugTools
             CellDeltaSyncer.ResetCounters();
             CellResyncClient.ResetCounters();
             LogicTickBundleSync.ResetCounters(); // ---- Slice 3c: logic tick bundle ----
+            ONI_Together.Networking.Components.ConduitClientFreeze.ResetCounters(); // ---- Slice 3b: conduit freeze ----
         }
 
         private static void ResolveIds()
@@ -313,6 +314,8 @@ namespace ONI_Together.DebugTools
             report["syncVarHold"] = ONI_Together.Networking.OxySync.Packets.SyncVarHold.Describe();
             report["config"] = HighTickSettings.Describe();
             report["features"] = FeatureFlags.DescribeJson();
+            // ---- Slice 3b: conduit freeze (client re-phases / phase fights; the host's ticks and pulses under "host") ----
+            report["conduitFreeze"] = ONI_Together.Networking.Components.ConduitClientFreeze.Describe();
             report["netPerf"] = NetPerf.Describe();
             if (MultiplayerSession.IsHost)
                 report["interest"] = ONI_Together.Networking.OxySync.Components.OxySyncManager.DescribeInterest();

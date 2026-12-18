@@ -405,6 +405,10 @@ namespace ONI_Together.DebugTools
 					// ---- Slice 3c: logic tick bundle ----
 					// logictick [status]|reset|watch CELL..|unwatch|dump TAG|timer CELL ON OFF|probe CELL (edges by host logic tick, door transitions)
 					return Networking.Synchronization.LogicTickBundleSync.Command(a, WriteJson);
+				// ---- Slice 3b: conduit freeze ----
+				case "pipes":
+					// pipes [NAME] (freeze counters -> pipes_NAME.json) | pipes find [WORLD] (most moving pipes) | pipes view (camera area)
+					return ONI_Together.Networking.Components.ConduitFreezeHarness.Run(a, WriteJson);
 				case "world":
 				{
 					// world N: look at world N (ClusterManager.SetActiveWorld), as a player clicking it in the world selector
