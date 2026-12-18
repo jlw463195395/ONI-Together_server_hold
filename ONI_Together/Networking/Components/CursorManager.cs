@@ -25,6 +25,8 @@ namespace ONI_Together.Networking.Components
 
 		private bool _hasLastSentCursor;
 		private double _lastCursorPacketSentAt;
+		/// <summary>CellOrder.Ack.Received at the last cursor packet: newer cell packets mean an acknowledgement to send.</summary>
+		private long _lastAckMark = -1;
 		private Vector3 _lastSentCursorPos;
 		private int _lastViewMinX, _lastViewMinY, _lastViewMaxX, _lastViewMaxY;
 		private CursorState _lastCursorState;
@@ -230,9 +232,16 @@ namespace ONI_Together.Networking.Components
 				|| hasUtilityPath != _lastHasUtilityPath
 				|| (hasUtilityPath && utilityPathHash != _lastUtilityPathHash)
 				|| (dragging && (areaDownPos - _lastAreaDownPos).sqrMagnitude > 0.0004f);
+			// Protocol 39: the cursor carries the cell stream acknowledgement. With cell packets arriving it keeps the full
+			// 30 Hz even while the mouse rests; the 1 Hz keepalive alone made the host wait ~0.9 s for acks and declare up to
+			// 78 % of the packets lost at 3x (2026-12-18, owner's PC). A client without cell traffic still idles at 1 Hz.
+			long ackMark = MultiplayerSession.IsClient ? ONI_Together.Networking.Synchronization.CellOrder.Ack.Received : 0;
+			if (ackMark != _lastAckMark)
+				changed = true;
 
 			if (!changed && now - _lastCursorPacketSentAt < 1.0)
 				return;
+			_lastAckMark = ackMark;
 
 			_hasLastSentCursor = true;
 			_lastCursorPacketSentAt = now;
