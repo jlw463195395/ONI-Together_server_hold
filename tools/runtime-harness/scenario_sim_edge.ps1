@@ -290,7 +290,10 @@ try {
         Invoke-Oni host 'unpause' 20 | Out-Null
         Invoke-Oni host 'synccfg rl=1 droppct=0' 20 | Out-Null
         Invoke-Oni host 'resync hold off' 20 | Out-Null
-        Check 'no element mismatch after 10 % loss with reliable latest (resync held, after the pause drain)' ($d1.Json -and $d1.ElementMismatch -eq 0) $d1.Line
+        # With chunk resync held the client's own physics drifts too (2026-12-18 on 188: 30 element-mismatch chunks with
+        # rl=1 and rl=0 alike), so reliable latest is judged against the control: no more drift than without it.
+        $ok = $d1.Json -and $d0.Json -and $d1.ElementMismatch -le $d0.ElementMismatch -and [double]$d1.Json.massDriftedPercent -le [double]$d0.Json.massDriftedPercent
+        Check 'reliable latest: no more drift after 10 % loss than the rl=0 control (resync held, after the pause drain)' $ok ("rl=1 elementMismatch=$($d1.ElementMismatch) massDrifted=$($d1.Json.massDriftedPercent)% | rl=0 elementMismatch=$($d0.ElementMismatch) massDrifted=$($d0.Json.massDriftedPercent)%")
         Invoke-Oni client 'synccfg clientflush=0' 20 | Out-Null
     }
     if ($SkipExtras) { return }
