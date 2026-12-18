@@ -7,7 +7,7 @@
 # Stopwatch clock) at each -Speeds, edge on vs off (simedge=0 = protocol 38 timing) and with the client flush; the host's
 # conduit edge scans; lowmass on vs off traffic. Prints GATE / LAT / TRAFFIC lines; fails on harness errors, [ERROR] log
 # lines, missing data, or the new hooks not running. Needs both instances on the vanilla engine (engine_config.json).
-# Only processes of the test root are ever stopped (Stop-OniProcesses is overridden below): 188 also runs the live
+# Only processes of the test root are ever stopped (oni_ctl.ps1's Stop-OniProcesses, fail-closed): 188 also runs the live
 # dedicated server (OniMoono.exe under D:\oni-dedicated), which must never be touched.
 # -RunHome -ModSource DIR (the owner's PC while 188 is away): both instances on OniMoono, headless, each in its own run
 # home (launch_moono_runhome.ps1): no window, the user's Documents\Klei (installed mods, mods.json, saves) untouched,
@@ -28,15 +28,19 @@
 # (host priority class AboveNormal), hostgpu (host priority class back, its GPU scheduling priority class raised),
 # clientcap10 / clientuncap (client fps 10 0, then back to fps -1 1; with vsync on Unity ignores the cap), cellslow (host
 # synccfg viewportms=1000 worldms=2000 otherms=10000 resync=0: cell scans 4x less often, no cell resync). -FpsPhases picks the phases
-# (default covered, clientcap10, clientuncap, hostfront, clientfront, cellslow). Each
+# (default covered, clientcap10, clientuncap, hostfront, clientfront, cellslow; cfg:KEY=VALUE sets a host synccfg key, e.g.
+# cfg:hotcell=0 then cfg:hotcell=1 for the host frame cost of a Slice 3 feature). Each
 # phase prints both games' GPU scheduling priority class, CPU set allocation (Game Mode reserves CPU sets) and the CPU
 # (cores busy, busiest threads) and 3D engine share per process; prints FPS lines and stops (why 188 ran at ~30 fps).
 # -BudgetAB (with -Server: only the dedicated profile scales the budget) adds, at each speed, the pipelined flush with the
 # flat 48 KiB/s cell budget (budgetspeed=0) against the speed-scaled one (48/72/96 KiB/s at 1x/2x/3x): LAT and TRAFFIC
 # lines with starvedViewport and the governed budget. clientflush defaults to 1 since Slice 1; the gates and the edge /
 # timer windows set it to 0 themselves.
+# Slice 3a: every speed prints a HOT line (hot-cell set: classes, promotions per source; the first client's hot lane: runs,
+# cells, updates, bytes, capped) and checks that the lane ran and stayed within 25 % of the cell budget. -HotAB adds, at each
+# speed, the pipelined flush with the hot lane off (synccfg hotcell=0) and on: LAT and TRAFFIC lines.
 param([int]$ProbeSeconds = 25, [int[]]$Speeds = @(1, 3), [switch]$Server, [switch]$SkipGates, [switch]$RunHome, [string]$ModSource = '',
-    [string[]]$AllowErrorPattern = @(), [int]$ClientFps = 0, [switch]$SkipExtras, [switch]$BudgetAB, [switch]$LossTest,
+    [string[]]$AllowErrorPattern = @(), [int]$ClientFps = 0, [switch]$SkipExtras, [switch]$BudgetAB, [switch]$LossTest, [switch]$HotAB,
     [switch]$FpsProbe, [string[]]$FpsPhases = @('covered', 'clientcap10', 'clientuncap', 'hostfront', 'clientfront', 'cellslow'))
 $ErrorActionPreference = 'Continue'
 . "$PSScriptRoot\oni_ctl.ps1"
@@ -110,6 +114,12 @@ function Get-RlLine($n) {
     $r = @($n.cellSync.clients)[0].reliableLatest
     if (-not $r) { return 'no reliableLatest stats' }
     return "sent=$($r.sent) tracked=$($r.trackedSent) acked=$($r.acked) lost=$($r.lost) spurious=$($r.spuriousLosses) lossRate=$($r.lossRate) lostCells=$($r.lostCells) superseded=$($r.supersededCells) resent=$($r.resentCells) deferred=$($r.resendDeferred) inFlight=$($r.inFlight) awaiting=$($r.awaitingResend) reused=$($r.reusedUnacked) ackRttMs=$($r.ackRttMs) rtoMs=$($r.rtoMs) acks=$($r.acksReceived) ackLatestAgeMs=$($r.ackLatestAgeMs) recoveries=$($r.recoveries) recoveryMs=$($r.recoveryMsP50)/$($r.recoveryMsP95)/$($r.recoveryMsMax) ch0Depth=$($r.ch0DepthP50)/$($r.ch0DepthP95)/$($r.ch0DepthMax) drops=$($n.cellSync.injectedDrops)"
+}
+function Get-HotLine($n) {
+    $hc = $n.cellSync.hotCells; $hl = @($n.cellSync.clients)[0].hotLane
+    if (-not $hc) { return 'no hotCells stats' }
+    $src = (@($hc.bySource.PSObject.Properties) | Where-Object { [long]$_.Value -gt 0 } | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ','
+    return "enabled=$($hc.enabled) inSet=$($hc.inSet) hot/fine/critical=$(@($hc.active) -join '/') promotions=$($hc.promotions) added=$($hc.added) evicted=$($hc.evicted) expired=$($hc.expired) stateSkippedFull=$($hc.stateSkippedFull) sources=[$src] lane: runs=$($hl.runs) cells=$($hl.cells) updates=$($hl.updates) bytes=$($hl.bytes) capped=$($hl.capped) budgetBps=$($hl.budgetBps) fineStateUpdates=$($hl.fineStateUpdates) cellBytes=$(@($n.cellSync.clients)[0].estimatedBytes)"
 }
 function Get-Drift([string]$Tag) {
     # host paused by the caller: cell digests on both sides, then host vs client (scenario_netsync's Invoke-CellDiff)
@@ -334,6 +344,8 @@ public static class OniSched {
                 'clientcap10' { "FPS $phase :: " + (Invoke-Oni client 'fps 10 0' 20) }
                 'clientuncap' { "FPS $phase :: " + (Invoke-Oni client 'fps -1 1' 20) }
                 'cellslow' { "FPS $phase :: " + (Invoke-Oni host 'synccfg viewportms=1000 worldms=2000 otherms=10000 resync=0' 20) }
+                # Slice 3: host frame cost of a Slice 3 feature, off then on again ("cfg:KEY=VALUE" sets any host synccfg key)
+                { $_ -like 'cfg:*' } { "FPS $phase :: " + (Invoke-Oni host ('synccfg ' + $phase.Substring(4)) 20) }
                 'covered' { "FPS $phase winctl :: " + (Invoke-WinCtl query 0 $pids) }
                 'hostfront' { "FPS $phase winctl :: " + (Invoke-WinCtl front $games['host'] $pids) }
                 'clientfront' { "FPS $phase winctl :: " + (Invoke-WinCtl front $games['client'] $pids) }
@@ -449,6 +461,25 @@ public static class OniSched {
         "RLCLIENT s$speed :: acksSent=$($cn.cellOrder.acksSent) acksReceivedPackets=$($cn.cellOrder.acksReceived) dup=$($cn.cellOrder.ackDuplicates) newStreams=$($cn.cellOrder.ackNewStreams) staleCells=$($cn.cellOrder.staleCells) stalePackets=$($cn.cellOrder.stalePackets)"
         Check "cell stream acknowledged at ${speed}x (protocol 39 reliable latest)" ($rlc -and $rlc.acked -gt 0 -and $rlc.lossRate -lt 0.05) (Get-RlLine $n)
         Check "ch0 reliable queue depth P95 <= 8 at ${speed}x" ($rlc -and $rlc.ch0DepthP95 -ge 0 -and $rlc.ch0DepthP95 -le 8) (Get-RlLine $n)
+        # Slice 3a: the hot-cell set (sources, classes) and the hot lane of the first client (at most 25 % of its cell budget)
+        $hotLine = Get-HotLine $n
+        "HOT s$speed :: $hotLine"
+        $hc = $n.cellSync.hotCells; $hl = @($n.cellSync.clients)[0].hotLane
+        Check "hot-cell lane active at ${speed}x (Slice 3a)" ($hc -and $hc.enabled -and $hc.promotions -gt 0 -and $hl.runs -gt 0 -and $hl.updates -gt 0) $hotLine
+        $hotCap = [double]$hl.budgetBps * ([double]$n.elapsed * 1.05 + 0.5) + 4000
+        Check "hot lane within 25 % of the cell budget at ${speed}x" ($hl -and [double]$hl.bytes -le $hotCap) "bytes=$($hl.bytes) cap=$([Math]::Round($hotCap)) elapsed=$($n.elapsed) :: $hotLine"
+        if ($HotAB) {
+            # the same pipelined flush with the hot lane off, then on again: viewport latency must not get worse with it on
+            Invoke-Oni client 'synccfg clientflush=1' 20 | Out-Null
+            foreach ($h in 0, 1) {
+                Invoke-Oni host "synccfg hotcell=$h" 20 | Out-Null
+                Invoke-Oni host 'netstats reset' 20 | Out-Null
+                $null = Measure-Latency "s${speed}hot$h"
+                "TRAFFIC s$speed hotcell=$h :: " + (Get-CellTraffic "s${speed}hot$h")
+            }
+            Invoke-Oni host 'synccfg hotcell=1' 20 | Out-Null
+            Invoke-Oni client 'synccfg clientflush=0' 20 | Out-Null
+        }
         if ($BudgetAB) {
             # flat 48 KiB/s (budgetspeed=0) against the speed-scaled cell budget, both with the pipelined flush
             Invoke-Oni client 'synccfg clientflush=1' 20 | Out-Null

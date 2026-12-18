@@ -60,6 +60,7 @@ tests = tests.Concat(SimEdgePhase1Tests.All).ToArray(); // own line, as above (P
 tests = tests.Concat(CellStepOrderTests.All).Concat(WorldEpochFilterTests.All).Concat(ReliableLatestTrackerTests.All).ToArray(); // own line: Slice 2 (protocol 39) cell order + reliable latest
 tests = tests.Concat(ConduitCodecRoundTripTests.All).Concat(FallingBatchTests.All).ToArray(); // own line: Slice 2 (protocol 39) compact codecs + governor loss
 tests = tests.Concat(SyncVarHoldTests.All).ToArray(); // own line: Slice 2 review fix (SyncVarHold for single fields, quiet retry)
+tests = tests.Concat(HotCellSetTests.All).Concat(HotThresholdTests.All).ToArray(); // own line: Slice 3a hot cells
 
 var failures = 0;
 foreach (var test in tests)

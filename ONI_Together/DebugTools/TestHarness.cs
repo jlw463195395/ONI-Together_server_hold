@@ -384,6 +384,10 @@ namespace ONI_Together.DebugTools
 				case "synccfg":
 					// synccfg [legacy|m5] [key=value ...]: the M5 switches, live, not saved (HighTickSettings.Apply)
 					return Networking.Synchronization.HighTickSettings.Apply(a, 1);
+				// ---- Slice 3a: hot cells ----
+				case "hotcell":
+					// hotcell: the host's hot-cell set (classes, sources) | hotcell promote CELL hot|fine|critical [STEPS] [RADIUS]
+					return Networking.Synchronization.HotCells.Execute(a);
 				case "simprobe":
 				{
 					// Phase 0 gates: simprobe [dump TAG] (counters -> simprobe_TAG.json) | on | off | reset | cell CELL

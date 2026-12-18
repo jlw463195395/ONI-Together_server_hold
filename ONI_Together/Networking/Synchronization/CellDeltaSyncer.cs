@@ -83,10 +83,17 @@ namespace ONI_Together.Networking.Synchronization
             public readonly List<WorldUpdatePacket.CellUpdate> Reliable = new List<WorldUpdatePacket.CellUpdate>();
             public readonly List<WorldUpdatePacket.CellUpdate> Unreliable = new List<WorldUpdatePacket.CellUpdate>();
             public long Chunks0, Chunks1, Chunks2, Cells, ReliableUpdates, UnreliableUpdates, TemperatureOnly, DiseaseOnly, VacuumEchoUpdates, Packets, EstimatedBytes, StarvedTicks, StarvedViewportTicks, Ticks;
+            /// <summary>Slice 3a: the hot lane's quarter of this client's cell budget.</summary>
+            public HotLaneBudget HotBudget;
+            /// <summary>Slice 3a: hot-lane runs, hot cells it compared and queued, runs that hit the 25 % cap; viewport cells
+            /// queued under a finer class (event-hot or state-Fine) by either scan.</summary>
+            public long HotLaneRuns, HotLaneCells, HotLaneUpdates, HotLaneCapped, HotLaneBytes, ClassUpdates, FineStateUpdates;
+            public int HotLaneCursor;
 
             public void ResetCounters()
             {
                 Chunks0 = Chunks1 = Chunks2 = Cells = ReliableUpdates = UnreliableUpdates = TemperatureOnly = DiseaseOnly = VacuumEchoUpdates = Packets = EstimatedBytes = StarvedTicks = StarvedViewportTicks = Ticks = 0;
+                HotLaneRuns = HotLaneCells = HotLaneUpdates = HotLaneCapped = HotLaneBytes = ClassUpdates = FineStateUpdates = 0;
                 VacuumEcho.ResetCounters();
                 ResentUpdates = ResendSkippedSwap = ResendDeferred = 0;
                 Ch0DepthNext = Ch0DepthCount = 0;
@@ -129,6 +136,14 @@ namespace ONI_Together.Networking.Synchronization
         private static readonly List<int> _echoScratch = new List<int>(VacuumEchoQueue.DefaultMaxDrainPerTick);
         private static readonly Func<int, int> ScanChunkCallback = ScanActiveChunk;
         private static readonly Func<int, bool> IsChunkFrozenCallback = IsChunkFrozen;
+        // ---- Slice 3a: hot cells ----
+        /// <summary>The scan's thresholds per HotClass (index 0 = the normal ones), refreshed every tick.</summary>
+        private static readonly CellDeltaThresholds[] ClassThresholds = new CellDeltaThresholds[4];
+        /// <summary>The hot set while the hot lane is on this tick (null = off: the scan behaves as before Slice 3a).</summary>
+        private static HotCellSet _scanHot;
+        private static uint _scanStep;
+        private static float[] _elemLowTemp = Array.Empty<float>(), _elemHighTemp = Array.Empty<float>();
+        private static int _elemTempCount = -1;
 
         private static ushort GetVacuumIdx()
         {
@@ -190,6 +205,7 @@ namespace ONI_Together.Networking.Synchronization
         /// <summary>Host: Game.UnsafeSim200ms(dt &gt; 0) just returned (<see cref="SimEdge"/>), Grid holds the new native frame.</summary>
         internal static void OnSimEdge()
         {
+            HotCells.OnSimEdge();
             if (!Enabled || !HighTickSettings.CellSimEdge)
                 return;
             double now = MonotonicClock.Seconds;
@@ -353,6 +369,7 @@ namespace ONI_Together.Networking.Synchronization
             _mapWorlds = -1;
             _mapFilledAt = 0.0;
             _nextTick = 0.0;
+            HotCells.ResetOnLevelLoad();
         }
 
         /// <summary>SaveHelper.GetWorldSave / CaptureJoinSnapshotAsync: the save a joining or hard-synced player is going to load was just written.</summary>
@@ -603,6 +620,15 @@ namespace ONI_Together.Networking.Synchronization
                 _scanThresholds.DiseaseMinCount = CellDeltaThresholds.DefaultDiseaseMinCount;
             if (_scanThresholds.DiseaseRelative <= 0f)
                 _scanThresholds.DiseaseRelative = CellDeltaThresholds.DefaultDiseaseRelative;
+            _scanHot = HotCells.Enabled ? HotCells.Set : null;
+            _scanStep = HotCells.Step;
+            if (_scanHot != null)
+            {
+                HotCellThresholds.FillAll(_scanThresholds, ClassThresholds);
+                EnsureElementTemps();
+            }
+            // The Grid only changes on native steps: the hot lane runs on each edge (or on the timer while no edges come).
+            bool hotLaneTick = _scanHot != null && (_edgeTick || !edgeActive);
             int baseBudget = HighTickSettings.CellBudgetForSpeed(HighTickSettings.CurrentSpeedIndex);
             int totalUploadCap = HighTickSettings.TotalServerUploadCapBytesPerSecond;
             int activePlayers = Math.Max(1, Clients.Count);
@@ -643,6 +669,8 @@ namespace ONI_Together.Networking.Synchronization
                 _scanNow = now;
                 _scanVacuumIdx = vacuumIdx;
                 _scanPhases = phases;
+                if (hotLaneTick)
+                    tickBytes += ScanHotLane(client, now);
                 var pausedFilter = WorldTimelineService.HasAnyPausedWorld ? IsChunkFrozenCallback : null;
                 var result = client.Scheduler.Run(now, Intervals, client.Budget, maxChunks, ScanChunkCallback, pausedFilter);
                 _scanClient = null;
@@ -723,6 +751,7 @@ namespace ONI_Together.Networking.Synchronization
             }
             client.Scheduler = new CellChunkScheduler(_map, now);
             client.Budget = new ByteBudget(HighTickSettings.CellBudgetBytesPerSecond, BurstSeconds, now);
+            client.HotBudget = new HotLaneBudget(client.Budget.RatePerSecond, BurstSeconds, now);
             client.Rl = new ReliableLatestTracker(count);
             if (client.FromBaseline && WorldTimelineService.HasAnyPausedWorld && _map != null)
             {
@@ -893,81 +922,211 @@ namespace ONI_Together.Networking.Synchronization
 
             _map.CellRect(chunk, out int x0, out int y0, out int x1, out int y1);
             int width = _map.GridWidth;
-            int height = _map.GridHeight;
-            ushort vacuumIdx = _scanVacuumIdx;
-            var phases = _scanPhases;
             bool probe = SyncLatencyProbe.Enabled;
-            byte probeTier = probe ? (byte)client.Scheduler.TierOf(chunk) : (byte)0;
+            CellTier tier = client.Scheduler.TierOf(chunk);
+            byte probeTier = probe ? (byte)tier : (byte)0;
+            // Slice 3a: the normal scan keeps the normal thresholds everywhere (the hot lane, capped at a quarter of the budget,
+            // applies the finer ones); in the viewport it reports state-Fine cells and phase jumps to the hot set.
+            bool promote = _scanHot != null && tier == CellTier.Viewport;
             int queued = 0;
             for (int y = y0; y < y1; y++)
             {
                 int row = y * width;
                 for (int x = x0; x < x1; x++)
-                {
-                    int cell = row + x;
-                    ushort element = Grid.ElementIdx[cell];
-                    float mass = Grid.Mass[cell];
-                    float temperature = Grid.Temperature[cell];
-                    byte diseaseIdx = Grid.DiseaseIdx[cell];
-                    int diseaseCount = Grid.DiseaseCount[cell];
-                    ushort oldElement = client.Element[cell];
-                    float oldMass = client.Mass[cell];
-                    float oldTemp = client.Temperature[cell];
-                    // Phase 1.6: thin liquids and gases use the low-mass floor (an element change is reliable regardless of phase).
-                    CellPhase phase = phases != null && element < phases.Length ? phases[element] : CellPhase.Solid;
-                    var delta = CellDeltaRules.Classify(
-                        oldElement, oldMass, oldTemp, client.DiseaseIdx[cell], client.DiseaseCount[cell],
-                        element, mass, temperature, diseaseIdx, diseaseCount, phase, t);
-                    if (delta == CellDelta.None) continue;
-                    if (probe)
-                        SyncLatencyProbe.OnHostQueued(cell, element, mass, probeTier);
-
-                    client.Element[cell] = element;
-                    client.Mass[cell] = mass;
-                    client.Temperature[cell] = temperature;
-                    client.DiseaseIdx[cell] = diseaseIdx;
-                    client.DiseaseCount[cell] = diseaseCount;
-                    if (vacuumIdx != ushort.MaxValue)
-                    {
-                        if (element == vacuumIdx && oldElement != vacuumIdx)
-                            ScheduleVacuumEcho(client, cell, width, height, vacuumIdx, _scanPhases, _scanNow);
-                        else if (element != vacuumIdx && client.VacuumEcho.Count > 0)
-                            client.VacuumEcho.Cancel(cell);
-                    }
-                    var update = new WorldUpdatePacket.CellUpdate
-                    {
-                        Cell = cell,
-                        ElementIdx = element,
-                        Mass = mass,
-                        Temperature = temperature,
-                        DiseaseIdx = diseaseIdx,
-                        DiseaseCount = diseaseCount,
-                    };
-                    if (delta == CellDelta.Reliable)
-                    {
-                        // Protocol 39: element changes ride the tracked unreliable stream (reliable latest) instead of
-                        // the reliable ch0, whose head-of-line blocking held every later cell packet behind one loss.
-                        (HighTickSettings.CellReliableLatest ? client.Unreliable : client.Reliable).Add(update);
-                        client.ReliableUpdates++;
-                    }
-                    else
-                    {
-                        client.Unreliable.Add(update);
-                        client.UnreliableUpdates++;
-                        float massLimit = CellDeltaRules.MassLimit(CellDeltaRules.MassFloor(t, phase, mass, oldMass), t, mass, oldMass);
-                        if (Math.Abs(mass - oldMass) <= massLimit)
-                        {
-                            if (t.TemperatureK > 0f && mass > 0f && Math.Abs(temperature - oldTemp) > t.TemperatureK)
-                                client.TemperatureOnly++;
-                            else
-                                client.DiseaseOnly++;
-                        }
-                    }
-                    queued++;
-                }
+                    if (QueueCell(client, row + x, t, HotClass.Normal, promote, probe, probeTier))
+                        queued++;
             }
             client.Cells += (long)(x1 - x0) * (y1 - y0);
             return client.Cost.Estimate(queued);
+        }
+
+        /// <summary>
+        /// Compares one cell with the client's shadow under the thresholds of <paramref name="cls"/> (Normal: the scan's own);
+        /// when it changed enough, updates the shadow and queues it (element changes on the tracked unreliable stream under
+        /// reliable latest, else ch0; the rest unreliable). With <paramref name="promote"/> (viewport, hot lane on) a cell in
+        /// the Fine state (thin fluid, within 3 K of a phase change) is promoted Fine for the hot lane, and a phase jump (phase
+        /// change, vacuum, dug through) makes the cell and its ring Hot.
+        /// </summary>
+        private static bool QueueCell(Client client, int cell, in CellDeltaThresholds normal, HotClass cls, bool promote, bool probe, byte probeTier)
+        {
+            ushort element = Grid.ElementIdx[cell];
+            float mass = Grid.Mass[cell];
+            float temperature = Grid.Temperature[cell];
+            byte diseaseIdx = Grid.DiseaseIdx[cell];
+            int diseaseCount = Grid.DiseaseCount[cell];
+            ushort oldElement = client.Element[cell];
+            float oldMass = client.Mass[cell];
+            float oldTemp = client.Temperature[cell];
+            var phases = _scanPhases;
+            // Phase 1.6: thin liquids and gases use the low-mass floor (an element change is reliable regardless of phase).
+            CellPhase phase = phases != null && element < phases.Length ? phases[element] : CellPhase.Solid;
+            bool stateFine = false;
+            if (promote && element < _elemLowTemp.Length
+                && HotCellThresholds.StateClass(phase, mass, oldMass, temperature, _elemLowTemp[element], _elemHighTemp[element]) == HotClass.Fine)
+            {
+                stateFine = true;
+                HotCells.PromoteState(cell);
+                if (cls == HotClass.Hot) cls = HotClass.Fine; // in the hot lane the finer class applies at once
+            }
+            CellDelta delta = cls == HotClass.Normal
+                ? CellDeltaRules.Classify(oldElement, oldMass, oldTemp, client.DiseaseIdx[cell], client.DiseaseCount[cell],
+                    element, mass, temperature, diseaseIdx, diseaseCount, phase, normal)
+                : CellDeltaRules.Classify(oldElement, oldMass, oldTemp, client.DiseaseIdx[cell], client.DiseaseCount[cell],
+                    element, mass, temperature, diseaseIdx, diseaseCount, phase, ClassThresholds[(int)cls]);
+            if (delta == CellDelta.None) return false;
+            if (probe)
+                SyncLatencyProbe.OnHostQueued(cell, element, mass, probeTier);
+            if (cls != HotClass.Normal)
+            {
+                client.ClassUpdates++;
+                if (stateFine) client.FineStateUpdates++;
+            }
+            CellPhase oldPhase = phases != null && oldElement < phases.Length ? phases[oldElement] : CellPhase.Solid;
+
+            client.Element[cell] = element;
+            client.Mass[cell] = mass;
+            client.Temperature[cell] = temperature;
+            client.DiseaseIdx[cell] = diseaseIdx;
+            client.DiseaseCount[cell] = diseaseCount;
+            ushort vacuumIdx = _scanVacuumIdx;
+            if (vacuumIdx != ushort.MaxValue)
+            {
+                if (element == vacuumIdx && oldElement != vacuumIdx)
+                    ScheduleVacuumEcho(client, cell, _map.GridWidth, _map.GridHeight, vacuumIdx, phases, _scanNow);
+                else if (element != vacuumIdx && client.VacuumEcho.Count > 0)
+                    client.VacuumEcho.Cancel(cell);
+            }
+            var update = new WorldUpdatePacket.CellUpdate
+            {
+                Cell = cell,
+                ElementIdx = element,
+                Mass = mass,
+                Temperature = temperature,
+                DiseaseIdx = diseaseIdx,
+                DiseaseCount = diseaseCount,
+            };
+            if (delta == CellDelta.Reliable)
+            {
+                // Protocol 39: element changes ride the tracked unreliable stream (reliable latest) instead of
+                // the reliable ch0, whose head-of-line blocking held every later cell packet behind one loss.
+                (HighTickSettings.CellReliableLatest ? client.Unreliable : client.Reliable).Add(update);
+                client.ReliableUpdates++;
+                // Slice 3a: a phase change, a dug-through or vacuumed cell (not a gas or liquid swapping for another of the
+                // same phase): what flows in next is followed closely.
+                if (promote && oldPhase != phase)
+                    HotCells.Promote(cell, 1, HotClass.Hot, HotCellThresholds.HotSteps, HotSource.ElementJump);
+            }
+            else
+            {
+                client.Unreliable.Add(update);
+                client.UnreliableUpdates++;
+                if (cls == HotClass.Normal)
+                    CountUnreliableKind(client, normal, phase, mass, oldMass, temperature, oldTemp);
+                else
+                    CountUnreliableKind(client, ClassThresholds[(int)cls], phase, mass, oldMass, temperature, oldTemp);
+            }
+            return true;
+        }
+
+        /// <summary>netstats: an unreliable update that moved temperature (or germs) only, under the thresholds it was judged by.</summary>
+        private static void CountUnreliableKind(Client client, in CellDeltaThresholds t, CellPhase phase, float mass, float oldMass, float temperature, float oldTemp)
+        {
+            float massLimit = CellDeltaRules.MassLimit(CellDeltaRules.MassFloor(t, phase, mass, oldMass), t, mass, oldMass);
+            if (Math.Abs(mass - oldMass) > massLimit)
+                return;
+            if (t.TemperatureK > 0f && mass > 0f && Math.Abs(temperature - oldTemp) > t.TemperatureK)
+                client.TemperatureOnly++;
+            else
+                client.DiseaseOnly++;
+        }
+
+        /// <summary>
+        /// Slice 3a hot lane, before the chunk scheduler: the hot cells of the client's viewport chunks (its tier 0, so only
+        /// its active world; frozen and swap-pending chunks skipped; off-screen hot cells never go to a non-viewer) under
+        /// their class thresholds, within the client's hot budget (a quarter of its cell budget), also charged to the cell
+        /// budget. Returns the estimated bytes queued.
+        /// </summary>
+        private static int ScanHotLane(Client client, double now)
+        {
+            var hot = _scanHot;
+            if (hot == null || hot.Count == 0 || client.ViewX1 < client.ViewX0 || client.HotBudget == null)
+                return 0;
+            client.HotBudget.Sync(client.Budget.RatePerSecond, now);
+            client.HotLaneRuns++;
+            if (!client.HotBudget.CanSpend)
+            {
+                client.HotLaneCapped++;
+                return 0;
+            }
+            int perRow = _map.ChunksPerRow, rows = _map.ChunkRows, width = _map.GridWidth;
+            bool probe = SyncLatencyProbe.Enabled;
+            bool anyPaused = WorldTimelineService.HasAnyPausedWorld;
+            uint step = _scanStep;
+            int totalBytes = 0;
+            int cy0 = Math.Max(0, client.ViewY0), cy1 = Math.Min(rows - 1, client.ViewY1);
+            int cx0 = Math.Max(0, client.ViewX0), cx1 = Math.Min(perRow - 1, client.ViewX1);
+            int spanX = cx1 - cx0 + 1, spanY = cy1 - cy0 + 1;
+            if (spanX <= 0 || spanY <= 0) return 0;
+            int total = spanX * spanY;
+            // Round robin: a run cut by the cap resumes at the chunk it stopped at, so no part of the view starves.
+            int start = client.HotLaneCursor % total;
+            for (int k = 0; k < total; k++)
+            {
+                int idx = (start + k) % total;
+                int chunk = (cy0 + idx / spanX) * perRow + cx0 + idx % spanX;
+                if (hot.ChunkCount(chunk) == 0 || client.Scheduler.TierOf(chunk) != CellTier.Viewport)
+                    continue;
+                if (IsChunkPendingSwapForClient(client, chunk) || (anyPaused && IsChunkFrozen(chunk)))
+                    continue;
+                _map.CellRect(chunk, out int x0, out int y0, out int x1, out int y1);
+                int queued = 0;
+                for (int y = y0; y < y1; y++)
+                {
+                    int row = y * width;
+                    for (int x = x0; x < x1; x++)
+                    {
+                        int cell = row + x;
+                        HotClass cls = hot.ClassOf(cell, step);
+                        if (cls == HotClass.Normal) continue;
+                        client.HotLaneCells++;
+                        if (QueueCell(client, cell, _scanThresholds, cls, true, probe, 0))
+                            queued++;
+                    }
+                }
+                if (queued == 0) continue;
+                int bytes = client.Cost.Estimate(queued);
+                client.HotBudget.Spend(bytes);
+                client.Budget.Spend(bytes);
+                client.HotLaneUpdates += queued;
+                client.HotLaneBytes += bytes;
+                totalBytes += bytes;
+                if (!client.HotBudget.CanSpend)
+                {
+                    client.HotLaneCapped++;
+                    client.HotLaneCursor = (idx + 1) % total;
+                    return totalBytes;
+                }
+            }
+            return totalBytes;
+        }
+
+        /// <summary>Per element index: its low and high transition temperatures (infinity where it has none), for the Fine test.</summary>
+        private static void EnsureElementTemps()
+        {
+            var elements = ElementLoader.elements;
+            int count = elements?.Count ?? 0;
+            if (count == _elemTempCount) return;
+            var low = new float[count];
+            var high = new float[count];
+            for (int i = 0; i < count; i++)
+            {
+                var e = elements[i];
+                low[i] = e != null && e.lowTempTransition != null ? e.lowTemp : float.NegativeInfinity;
+                high[i] = e != null && e.highTempTransition != null ? e.highTemp : float.PositiveInfinity;
+            }
+            _elemLowTemp = low;
+            _elemHighTemp = high;
+            _elemTempCount = count;
         }
 
         /// <summary>Unreliable cell packets stay under TransportPacketSender's 1000 B chunking line (a chunked unreliable
@@ -1198,6 +1357,7 @@ namespace ONI_Together.Networking.Synchronization
         public static void ResetCounters()
         {
             foreach (var client in Clients.Values) client.ResetCounters();
+            HotCells.ResetCounters();
             ResetResync(false);
             _errors = 0;
             _edgeTicks = _edgeGateClosed = _unreliableSplits = _acksFromUnknownPlayers = _injectedDrops = 0;
@@ -1235,6 +1395,17 @@ namespace ONI_Together.Networking.Synchronization
                     ["governedBudgetBps"] = c.Governor.LastComputedBudget,
                     ["governorScale"] = Math.Round(c.Governor.CurrentScale, 3),
                     ["reliableLatest"] = DescribeReliableLatest(c),
+                    ["hotLane"] = new Dictionary<string, object>
+                    {
+                        ["runs"] = c.HotLaneRuns,
+                        ["cells"] = c.HotLaneCells,
+                        ["updates"] = c.HotLaneUpdates,
+                        ["bytes"] = c.HotLaneBytes,
+                        ["capped"] = c.HotLaneCapped,
+                        ["budgetBps"] = c.HotBudget != null ? Math.Round(c.HotBudget.RatePerSecond) : 0.0,
+                        ["classUpdates"] = c.ClassUpdates,
+                        ["fineStateUpdates"] = c.FineStateUpdates,
+                    },
                 });
             }
             return new Dictionary<string, object>
@@ -1248,6 +1419,7 @@ namespace ONI_Together.Networking.Synchronization
                 ["reliableLatest"] = HighTickSettings.CellReliableLatest,
                 ["acksFromUnknownPlayers"] = _acksFromUnknownPlayers,
                 ["injectedDrops"] = _injectedDrops,
+                ["hotCells"] = HotCells.Describe(), // Slice 3a
                 ["simEdge"] = new Dictionary<string, object>
                 {
                     ["enabled"] = HighTickSettings.CellSimEdge,

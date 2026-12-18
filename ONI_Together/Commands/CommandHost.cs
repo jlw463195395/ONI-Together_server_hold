@@ -355,6 +355,14 @@ namespace ONI_Together.Commands
 			RefusedCells += result.RejectedCount;
 			if (result.Status != CommandStatus.Accepted)
 				NoteRefusal(envelope, result);
+			// Slice 3a: the cells an accepted dig / build / deconstruct / mop touches (and their ring) are hot for 10 steps.
+			if (result.Status != CommandStatus.Rejected && context.Forward.Count > 0 && Networking.Synchronization.HotCells.Enabled
+				&& ChangesCells(envelope.Kind))
+			{
+				for (int i = 0; i < context.Forward.Count; i++)
+					Networking.Synchronization.HotCells.Promote(context.Forward[i].Cell, 1, Shared.Sync.HotClass.Hot,
+						Shared.Sync.HotCellThresholds.HotSteps, Shared.Sync.HotSource.Command);
+			}
 
 			if (context.Forward.Count > 0 && context.Payload != null)
 			{
@@ -371,6 +379,11 @@ namespace ONI_Together.Commands
 				PacketSender.SendToAllExcluding(applied, new HashSet<ulong> { MultiplayerSession.HostUserID, envelope.PlayerId });
 			}
 		}
+
+		/// <summary>Slice 3a: command kinds whose targets change cells (dig, mop, build, utility build, deconstruct, building actions).</summary>
+		private static bool ChangesCells(PlayerCommandKind kind) =>
+			kind == PlayerCommandKind.Dig || kind == PlayerCommandKind.Mop || kind == PlayerCommandKind.Build
+			|| kind == PlayerCommandKind.UtilityBuild || kind == PlayerCommandKind.Deconstruct || kind == PlayerCommandKind.BuildingAction;
 
 		private static void Send(CommandEnvelope envelope, CommandResult result)
 		{

@@ -166,6 +166,15 @@ namespace ONI_Together.Networking.Synchronization
         /// <summary>Host test switch ("synccfg droppct=N", 0-90): drops N % of the unreliable cell packets at send time, so
         /// reliable latest can be measured (recovery, loss rate; rl=0 is the control). Never set on a live server.</summary>
         public static int CellDropPercent;
+        // ---- Slice 3a: hot cells ----
+        /// <summary>
+        /// Host, Slice 3a: the hot-cell lane ("synccfg hotcell=0/1", default on). Door cells (Critical), accepted dig / build /
+        /// deconstruct / mop targets, running pumps and vents, element jumps and falling-water landings (Hot), thin fluids,
+        /// cells near a phase change and sensor cells (Fine) get finer thresholds in the viewport, and the hot cells of each
+        /// client's viewport are scanned first on every native step under a quarter of its cell budget (HotCells,
+        /// CellDeltaSyncer). No wire change.
+        /// </summary>
+        public static bool CellHotLane = true;
 
         public static CellDeltaThresholds CellThresholds => new CellDeltaThresholds
         {
@@ -272,6 +281,7 @@ namespace ONI_Together.Networking.Synchronization
                 ["lowMass"] = CellLowMassFloor,
                 ["reliableLatest"] = CellReliableLatest,
                 ["cellDropPercent"] = CellDropPercent,
+                ["hotCell"] = CellHotLane, // Slice 3a
                 ["clientFlush"] = ClientSimFlush.Mode,
                 ["mirror"] = SimMirror.Describe(),
                 ["simProbe"] = SimNativeProbe.Enabled,
@@ -385,6 +395,7 @@ namespace ONI_Together.Networking.Synchronization
                     case "lowmass": CellLowMassFloor = flag; break;
                     case "rl": CellReliableLatest = flag; break;
                     case "droppct": CellDropPercent = Mathf.Clamp((int)number, 0, 90); break;
+                    case "hotcell": CellHotLane = flag; break; // Slice 3a
                     // clientflush=0 off | 1 (on) pipelined, one 0 s call per frame | 2 immediate, all missing calls at once
                     case "clientflush": ClientSimFlush.Mode = flag && number < 1f ? 1 : Mathf.Clamp((int)number, 0, 2); break;
                     case "mirror":
