@@ -18,8 +18,13 @@
 # both instances on headless OniMoono in their own run homes (launch_moono_runhome.ps1), Documents\Klei untouched.
 # -PerWorldPause: the host starts with ONI_TOGETHER_PER_WORLD_PAUSE=1 (host env.txt, one launch), so the s1pause window can
 # pause the rig's world alone on the bed's save (otherwise "worldpause" has no per-world timeline there and the window SKIPs).
+# Per-world pause only exists in a shared universe (WorldTimelineState: IsSharedUniverse and PerWorldPause), so the bed's
+# warehouse save always SKIPs s1pause. -UniverseSave PATH: the host loads that shared-universe save with per-world pause on
+# (ONI_TOGETHER_AUTO=host|PATH, ONI_TOGETHER_PER_WORLD_PAUSE=1) and the client joins with ONI_TOGETHER_AUTO_CLAIM=first,random
+# (the caller backs the save up). -PauseOnly: only s1p23 and s1pause.
 param([int]$WindowSeconds = 20, [switch]$Server, [switch]$RunHome, [string]$ModSource = '', [string[]]$AllowErrorPattern = @(),
-    [string]$DoorPrefab = 'Door', [string]$Material = 'Copper', [switch]$SkipWorldPause, [switch]$SkipOffControl, [switch]$PerWorldPause)
+    [string]$DoorPrefab = 'Door', [string]$Material = 'Copper', [switch]$SkipWorldPause, [switch]$SkipOffControl, [switch]$PerWorldPause,
+    [string]$UniverseSave = '', [switch]$PauseOnly)
 $ErrorActionPreference = 'Continue'
 . "$PSScriptRoot\oni_ctl.ps1"
 
@@ -74,7 +79,7 @@ function Invoke-Window([string]$Tag, [int]$Speed, [string]$On, [string]$Off, [in
         Invoke-Oni $i 'logictick reset' 20 | Out-Null
     }
     "WINDOW $Tag :: speed=${Speed}x on=${On}s off=${Off}s :: " + (Invoke-Oni host "logictick timer $script:Sensor $On $Off" 20)
-    $resumeTick = -1; $pausedEntries = -1; $pauseOk = $false
+    $resumeTick = -1; $pauseTick = -1; $pauseEndTick = -1; $pausedEntries = -1; $pauseOk = $false
     if ($WorldPause) {
         $lead = [int]($WindowSeconds / 3)
         Start-Sleep -Seconds $lead
@@ -83,11 +88,13 @@ function Invoke-Window([string]$Tag, [int]$Speed, [string]$On, [string]$Off, [in
         Start-Sleep -Seconds 1
         $st = Invoke-Oni host 'worldpause status' 20
         $pauseOk = $st -match 'anyPaused=True'
+        $pauseTick = [long](Get-Field (Invoke-Oni host 'logictick status' 20) 'hostTick')
         "WORLDPAUSE $Tag :: $p :: $st"
         Start-Sleep -Seconds 5
         $after = Invoke-Oni host 'logictick status' 20
         $pausedEntries = [long](Get-Field $after 'entriesBundled') - $before
         "WORLDPAUSE $Tag paused :: entriesBundled +$pausedEntries pausedNetworksSkipped=$(Get-Field $after 'pausedNetworksSkipped')"
+        $pauseEndTick = [long](Get-Field (Invoke-Oni host 'logictick status' 20) 'hostTick') # still paused here
         "WORLDPAUSE $Tag resume :: " + (Invoke-Oni host "worldpause resume $script:World" 20)
         Start-Sleep -Seconds 1
         $s = Invoke-Oni host 'status' 20
@@ -134,7 +141,11 @@ function Invoke-Window([string]$Tag, [int]$Speed, [string]$On, [string]$Off, [in
     if ($WorldPause) {
         if (-not $pauseOk) { "SKIP $Tag world pause :: the rig's world $script:World did not pause (no per-world timeline on this save?)"; return }
         $after = @(@($he.rising) | Where-Object { [long]$_ -gt $resumeTick }).Count
-        Check "$Tag paused world: 0 logic entries while paused" ($pausedEntries -eq 0) "entriesBundled +$pausedEntries"
+        # The rig's own edges between the pause and the resume (by host tick), on both sides; entriesBundled counts every
+        # world's networks (in a shared universe the other worlds keep running), so it is printed, not checked.
+        $inPause = { param($list) @(@($list) | Where-Object { [long]$_ -gt $pauseTick -and [long]$_ -le $pauseEndTick }).Count }
+        $hp = (& $inPause $he.rising) + (& $inPause $he.falling); $cp = (& $inPause $ce.rising) + (& $inPause $ce.falling)
+        Check "$Tag paused world: the rig's network has no edges while paused (host and client)" ($pauseTick -ge 0 -and $pauseEndTick -gt $pauseTick -and $hp -eq 0 -and $cp -eq 0) "ticks $pauseTick..$pauseEndTick host edges=$hp client edges=$cp; all worlds' entriesBundled +$pausedEntries"
         Check "$Tag resumed world: pulses continue on both sides" ($after -gt 0) "host rising after tick $resumeTick = $after"
     }
 }
@@ -146,15 +157,25 @@ Clear-OniTest
 Start-OniLogWatch $AllowErrorPattern
 Remove-Item "$script:OniRoot\host\harness\*", "$script:OniRoot\client\harness\*" -Force -ErrorAction SilentlyContinue
 try {
-    if ($PerWorldPause) { [IO.File]::WriteAllLines("$script:OniRoot\host\env.txt", @('ONI_TOGETHER_PER_WORLD_PAUSE=1'), (New-Object Text.UTF8Encoding($false))) }
+    $utf8 = New-Object Text.UTF8Encoding($false)
+    if ($UniverseSave) {
+        if (-not (Test-Path $UniverseSave)) { throw "no save $UniverseSave" }
+        [IO.File]::WriteAllLines("$script:OniRoot\host\env.txt", @("ONI_TOGETHER_AUTO=host|$UniverseSave|127.0.0.1|8090", 'ONI_TOGETHER_PER_WORLD_PAUSE=1'), $utf8)
+    }
+    elseif ($PerWorldPause) { [IO.File]::WriteAllLines("$script:OniRoot\host\env.txt", @('ONI_TOGETHER_PER_WORLD_PAUSE=1'), $utf8) }
     Start-OniInstance host -Server:$Server
     if (-not (Wait-OniReady host 90)) { throw 'host harness not ready within 90 s (dev mod not loaded?)' }
     $s = Wait-Status host 'inSession=True.*inGame=True' 300
     if ($s -notmatch 'inGame=True') { throw 'host did not load the save and start the server' }
+    if ($UniverseSave) {
+        Invoke-Oni host 'dialogs close' 20 | Out-Null
+        [IO.File]::WriteAllLines("$script:OniRoot\client\env.txt", @('ONI_TOGETHER_AUTO=join|127.0.0.1|8090', 'ONI_TOGETHER_AUTO_CLAIM=first,random'), $utf8)
+    }
     Start-OniInstance client
     if (-not (Wait-OniReady client 90)) { throw 'client harness not ready within 90 s (dev mod not loaded?)' }
     $s = Wait-Status client 'client=InGame' 300
     if ($s -notmatch 'client=InGame') { throw 'client did not get into the game' }
+    if ($UniverseSave) { Invoke-Oni client 'dialogs close' 20 | Out-Null; "WORLDS host :: " + (Invoke-Oni host 'worldpause status' 20) }
     "SYNCCFG host: " + (Invoke-Oni host 'synccfg' 20)
     $s = Invoke-Oni host 'status' 20
     if ($s -match 'paused=True') { Invoke-Oni host 'toggle' 20 | Out-Null }
@@ -186,9 +207,12 @@ try {
     if (-not ($rigHost -and $rigClient)) { throw 'no rig: nothing to measure' }
 
     Invoke-Window 's1p23' 1 '0.2' '0.3' $WindowSeconds
-    Invoke-Window 's1p11' 1 '0.1' '0.1' $WindowSeconds
-    Invoke-Window 's3p23' 3 '0.2' '0.3' $WindowSeconds
-    Invoke-Window 's1door' 1 '2.0' '3.0' 3 -DoorFights
+    if ($PauseOnly) { $SkipOffControl = $true }
+    else {
+        Invoke-Window 's1p11' 1 '0.1' '0.1' $WindowSeconds
+        Invoke-Window 's3p23' 3 '0.2' '0.3' $WindowSeconds
+        Invoke-Window 's1door' 1 '2.0' '3.0' 3 -DoorFights
+    }
     if (-not $SkipWorldPause) { Invoke-Window 's1pause' 1 '0.2' '0.3' ([int]($WindowSeconds / 2)) -WorldPause }
     if (-not $SkipOffControl) {
         "SWITCH off :: " + (Invoke-Oni host 'synccfg logictickbundle=0' 20)
