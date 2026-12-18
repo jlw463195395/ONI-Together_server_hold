@@ -141,6 +141,12 @@ function Read-SwapStats([string]$Tag) {
     Invoke-Oni client "netstats sw_c$Tag" 30 | Out-Null
     return @{ Host = (Get-OniJson host "netstats_sw_h$Tag"); Client = (Get-OniJson client "netstats_sw_c$Tag") }
 }
+function Read-HostThermal([string]$Tag) {
+    Invoke-Oni host "netstats th_$Tag" 30 | Out-Null
+    $n = Get-OniJson host "netstats_th_$Tag"
+    if ($null -eq $n) { return $null }
+    return $n.thermalSync
+}
 function Get-Delta($After, $Before, [scriptblock]$Pick) {
     $a = 0.0; $b = 0.0
     if ($null -ne $After) { try { $a = [double](& $Pick $After) } catch {} }
@@ -279,6 +285,10 @@ try {
         $pipeCell -gt 0 -and $pipeTemp0 -gt 330.0 -and $suitCount0 -ge 1
     ) $probeSetup
 
+    # Slice 4b: the client looks at its own planet, so the host's thermal scans of its view cover only wClient
+    Invoke-Oni client "world $wClient" 20 | Out-Null
+    Start-Sleep -Seconds 3
+
     # 2. Test A: Client pauses ONLY its own planet wClient while Host's wHost keeps simulating!
     Invoke-Oni client "worldpause pause $wClient" 20 | Out-Null
     $wpH_p = Wait-WorldPause host $wClient $true 15
@@ -288,12 +298,26 @@ try {
     $tHostBefore = (Parse-WorldEntry $wpH_p.Raw $wHost).Time
     $tClientBefore = (Parse-WorldEntry $wpH_p.Raw $wClient).Time
     $gBefore = [double](Get-Field (Invoke-Oni host 'status' 20) 'time')
+    $thPre = Read-HostThermal 'pa'
 
     # Run at speed 2 (3x) for 10s while wClient is paused; trigger RebuildConnections halfway through (Gap #1 stress)!
     Invoke-Oni host 'speed 2' 20 | Out-Null
     Start-Sleep -Seconds 5
     $rebuildRes = Invoke-Oni host 'worldpause probe rebuild' 20
     Start-Sleep -Seconds 5
+
+    # Slice 4b: a paused world gets no thermal traffic (buildings, items, radiation), its entries are only counted
+    $thPost = Read-HostThermal 'pb'
+    $thSent = @('buildings', 'items', 'radiation' | ForEach-Object { $s = $_; Get-Delta $thPost $thPre ([scriptblock]::Create("param(`$n) `$n.$s.entriesSent")) })
+    $thSkip = @('buildings', 'items', 'radiation' | ForEach-Object { $s = $_; Get-Delta $thPost $thPre ([scriptblock]::Create("param(`$n) `$n.$s.skippedPaused")) })
+    $thScans = Get-Delta $thPost $thPre { param($n) $n.buildings.scans }
+    $thDetail = "sent(b/i/r)=+$($thSent -join '/') skippedPaused(b/i/r)=+$($thSkip -join '/') buildingScans=+$thScans peers=$($thPost.peers) hostStreams=$($thPost.hostStreams)"
+    "THERMAL paused w$wClient :: $thDetail"
+    if ($thPost.hostStreams -eq $true) {
+        Check 'Slice 4b: the paused planet in the client''s view gets 0 thermal entries (counted as skipped)' (
+            $thScans -gt 0 -and ($thSent | Measure-Object -Sum).Sum -eq 0 -and ($thSkip | Measure-Object -Sum).Sum -gt 0
+        ) $thDetail
+    }
 
     $probePaused = Invoke-Oni host "worldpause probe check $wClient $pipeCell" 20
     $pipeTempPaused = [double](Get-Field $probePaused 'pipeTemp')
