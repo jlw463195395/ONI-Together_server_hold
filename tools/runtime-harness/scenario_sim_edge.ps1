@@ -359,8 +359,9 @@ public static class OniSched {
             foreach ($i in 'host', 'client') { Invoke-Oni $i 'netstats reset' 20 | Out-Null }
             $load = Measure-Load 10 $games
             foreach ($i in 'host', 'client') {
-                Invoke-Oni $i "netstats fps$phase" 30 | Out-Null
-                $n = Get-OniJson $i "netstats_fps$phase"
+                $tag = $phase -replace '\W', '' # cfg:hotcell=0 -> cfghotcell0 (a file name)
+                Invoke-Oni $i "netstats fps$tag" 30 | Out-Null
+                $n = Get-OniJson $i "netstats_fps$tag"
                 $f = $n.frameMs
                 $fps = if ($f -and [double]$f.mean -gt 0) { [math]::Round(1000.0 / [double]$f.mean, 1) } else { -1 }
                 "FPS $i $phase :: fps=$fps frameMs mean=$($f.mean) p50=$($f.p50) p95=$($f.p95) p99=$($f.p99) max=$($f.max) n=$($f.count) ticks/s=$($n.serverTicksPerSec)"
