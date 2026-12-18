@@ -30,13 +30,22 @@
 - 已经在客户端拦截的：`ConduitConsumer`（非通风口）、`ConduitDispenser.Dispense`、`EntityConduitConsumer`、`ElementFilter.OnConduitTick`、`EmptyConduitWorkable`、`MorbRoverMaker.Flow`、`AirConditioner.UpdateState`、`ConduitTemperatureManager.Sim200ms`、`DumpPipeContents`。
 - 游戏内调用 `ConduitFlow.AddElement` / `RemoveElement` 的只有上面这些 updater 和已拦截的类，`SetContents` 只在 ConduitFlow 内部和调试工具里用（反编译 grep 结果）。
 - `RebuildConnections` 会把所有 `lastFlowInfo` 清成 DEFAULT，而主机不会重发没变的格。冻结客户端因此在 `OnUtilityNetworksRebuilt` 之后，从本地缓存的主机流向信息恢复；否则任何地方建管道，所有球都要停到 6 s 强制刷新。
+- 立即包（`EnqueueImmediate`，空格变非空）原来固定写流向 None，冻结后会抹掉出口格的移动球。现在改为带该格真实的上一 tick 流向。
+  - tick 内的立即包已被抑制；剩下的是 tick 之间补满的格，比如液温调节器自己的 Sim200ms 往出口格加液体。
+- 冻结且本 epoch 已跟踪的格，帧起点（`initialContents`）只在主机 tick 时变，和原版 BeginFrame 一样；第一次见到的格（热加入、平移视野）立即显示新内容。
 
 ## 进度
 
 - [x] 设计 + 实现 + 单测：`c51caeb8`。8ka 主 mod 构建 0 错误，Core Tests 727/727（新增 9 项 `ConduitClientInterpolationTests`）。
 - [x] 自查修正：管网重建后恢复流向信息；对相时补跑的 updater 跳过暂停星。
 - [x] 场景脚本 `tools/runtime-harness/scenario_conduit_freeze.ps1`：PS 5.1 / 7 语法解析均为 0 错误，ASCII；未在 188 跑过（本 agent 禁止碰 188）。
-- [ ] 8ka 最终门禁（见下）。
+- [x] 8ka 门禁（`02591c8b`，`gate-s3.sh s3b`）：
+  - 三个项目 0 错误，新增告警 0 / 0 / 0；
+  - Core Tests 727/727；
+  - 审计协议 39，1328 个补丁类 0 未解析，11512 条引用 0 未解析，`AUDIT_ERRORS=0`；
+  - Web 面板 typecheck、build、test 9/9；
+  - `ONI_Together.dll` 8,224,256 B，`dfdd84cd…`。
+- [x] 再修：局部改动检测改读格点（`GetContents(int)` 在 0 K 有质量时会打 error）；立即包带真实流向；冻结时帧起点只在 tick 变。最终门禁见「验证」。
 - [ ] 188 实机（由主控执行）。
 
 ## 验证命令

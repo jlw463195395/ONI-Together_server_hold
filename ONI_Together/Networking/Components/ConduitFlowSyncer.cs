@@ -834,23 +834,19 @@ namespace ONI_Together.Networking.Components
 			bool frozen = ConduitClientFreeze.Active;
 			int epoch = ConduitClientFreeze.Epoch;
 			ConduitFlow tickFlow = null;
-			bool runUpdatersAfter = false, tickFrame = false;
+			bool runUpdatersAfter = false;
 			bool empty = packet.Updates == null || packet.Updates.Count == 0;
 			if (frozen && packet.Tick.TickEdge)
 			{
 				tickFlow = packet.Tick.Liquid ? Game.Instance.liquidConduitFlow : Game.Instance.gasConduitFlow;
 				if (tickFlow != null)
-				{
 					ConduitClientFreeze.OnTickEdge(tickFlow, packet.Tick.Liquid, packet.Tick.Seq, packet.Tick.RemainderQ, empty, out runUpdatersAfter);
-					tickFrame = ConduitClientFreeze.IsCurrentTick(packet.Tick.Liquid, packet.Tick.Seq);
-				}
 			}
 			if (empty)
 			{
 				if (runUpdatersAfter) ConduitClientFreeze.RunUpdatersNow(tickFlow);
 				return;
 			}
-			byte tickType = packet.Tick.Liquid ? ConduitContentsPacket.CONDUIT_LIQUID : ConduitContentsPacket.CONDUIT_GAS;
 			// ---- end Slice 3b ----
 
 			var gasFlow = Game.Instance.gasConduitFlow;
@@ -908,9 +904,10 @@ namespace ONI_Together.Networking.Components
 					if (conduit.idx != -1)
 					{
 						var soa = flow.soaInfo;
-						// Slice 3b: on a frozen client's tick the re-phase took the frame start from the pre-tick contents (the host's
-						// BeginFrame); only a cell this epoch has not tracked yet (first sight, hot join) shows its new contents.
-						if (!(tickFrame && tracked && u.ConduitType == tickType))
+						// Slice 3b: a frozen client's frame start changes only at the host's ticks, as vanilla's BeginFrame (the re-phase
+						// took it from the pre-tick contents); only a cell this epoch has not tracked yet (first sight, hot join) shows its
+						// new contents at once.
+						if (!(frozen && tracked))
 							soa.initialContents[conduit.idx] = syncedContents;
 						soa.ResetLastFlowInfo(conduit.idx);
 						if (u.FlowDirection != (byte)ConduitFlow.FlowDirections.None && u.FlowMass > 0f)
@@ -972,6 +969,18 @@ namespace ONI_Together.Networking.Components
 
 				int slot = GetOrAssignPipeSlot(cell);
 				int el = (int)c.element;
+				// Slice 3b: the cell's real last flow info (what left it in the last tick), not None: a cell refilled between
+				// ticks (a thermo aquatuner's output, filled from its own Sim200ms) still shows its moving ball on frozen clients.
+				var flowNow = conduitType == ConduitContentsPacket.CONDUIT_GAS ? Game.Instance?.gasConduitFlow : Game.Instance?.liquidConduitFlow;
+				var lastFlow = ConduitFlow.ConduitFlowInfo.DEFAULT;
+				if (flowNow != null)
+				{
+					var conduit = flowNow.GetConduit(cell);
+					if (conduit.idx != -1)
+						lastFlow = conduit.GetLastFlowInfo(flowNow);
+				}
+				byte flowDirection = (byte)lastFlow.direction;
+				float flowMass = flowDirection != 0 ? lastFlow.contents.mass : 0f;
 				var update = new ConduitCellUpdate
 				{
 					Cell = cell,
@@ -981,9 +990,9 @@ namespace ONI_Together.Networking.Components
 					Temperature = c.temperature,
 					DiseaseIdx = c.diseaseIdx,
 					DiseaseCount = c.diseaseCount,
-					FlowDirection = (byte)ConduitFlow.FlowDirections.None,
-					FlowElement = el,
-					FlowMass = 0f,
+					FlowDirection = flowDirection,
+					FlowElement = flowDirection != 0 ? (int)lastFlow.contents.element : el,
+					FlowMass = flowMass,
 				};
 
 				foreach (ulong playerId in _recipientScratch)
@@ -996,16 +1005,16 @@ namespace ONI_Together.Networking.Components
 						shadow.GasElement[slot] = el;
 						shadow.GasMass[slot] = c.mass;
 						shadow.GasTemp[slot] = c.temperature;
-						shadow.GasDirection[slot] = (byte)ConduitFlow.FlowDirections.None;
-						shadow.GasFlowMass[slot] = 0f;
+						shadow.GasDirection[slot] = flowDirection;
+						shadow.GasFlowMass[slot] = flowMass;
 					}
 					else
 					{
 						shadow.LiquidElement[slot] = el;
 						shadow.LiquidMass[slot] = c.mass;
 						shadow.LiquidTemp[slot] = c.temperature;
-						shadow.LiquidDirection[slot] = (byte)ConduitFlow.FlowDirections.None;
-						shadow.LiquidFlowMass[slot] = 0f;
+						shadow.LiquidDirection[slot] = flowDirection;
+						shadow.LiquidFlowMass[slot] = flowMass;
 					}
 
 					if (!_pendingImmediateByClient.TryGetValue(playerId, out var list))

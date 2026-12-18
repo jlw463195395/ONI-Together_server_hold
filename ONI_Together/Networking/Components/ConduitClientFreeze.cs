@@ -76,13 +76,6 @@ namespace ONI_Together.Networking.Components
 
 		private static bool IsLiquid(ConduitFlow flow) => ReferenceEquals(flow, Game.Instance?.liquidConduitFlow);
 
-		/// <summary>The current tick of a flow (the last re-phase): its packets keep the frame start the re-phase took.</summary>
-		internal static bool IsCurrentTick(bool liquid, byte seq)
-		{
-			var t = liquid ? _liquidPhase : _gasPhase;
-			return t.HasTick && t.LastSeq == seq;
-		}
-
 		/// <summary>ConduitFlow.Sim200ms on a frozen client: the clock only, and the conduit updaters on the tick.</summary>
 		internal static void FrozenSim200ms(ConduitFlow flow, float dt)
 		{
