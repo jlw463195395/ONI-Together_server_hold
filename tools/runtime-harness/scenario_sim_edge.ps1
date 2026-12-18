@@ -20,15 +20,24 @@
 # within one RTO (the RTO in effect, max(2 RTT, 100 ms, SRTT + 4 RTTVAR)), and after a pause (the drain) the client's
 # cells must match the host's (cells + celldiff); the same window with rl=0 is the control. Every speed prints an RL line (sent, acked, lost, spurious, superseded,
 # resent, ack delay, RTO, recovery, ch0 queue depth) and checks loss rate < 5 % and ch0 depth P95 <= 8.
-# -FpsProbe: right after the join, the frame caps in force on both instances (fps), then 10 s of frame times at 1x with
-# the defaults and 10 s with vsync off and no cap on both (fps -1 0); prints FPS lines and stops (why 188 ran at ~30 fps).
+# -FpsProbe: 10 s of the host alone at 1x before the client starts, then, after the join, 10 s of frame times on both
+# instances per window layout: covered (as launched: the client, started last, covers the host), aside (the client's
+# window moved off the screen, still the foreground: the host visible but unfocused), back (the client covers the host
+# again), hostfront / clientfront (winctl.ps1 swaps the foreground window), ecoqos / timeres (client in front, both
+# games opted out of one of Windows' power throttling kinds: EcoQoS, the timer resolution of occluded windows), hostcpu
+# (host priority class AboveNormal), hostgpu (host priority class back, its GPU scheduling priority class raised),
+# clientcap10 / clientuncap (client fps 10 0, then back to fps -1 1; with vsync on Unity ignores the cap), cellslow (host
+# synccfg viewportms=1000 worldms=2000 otherms=10000 resync=0: cell scans 4x less often, no cell resync). -FpsPhases picks the phases
+# (default covered, clientcap10, clientuncap, hostfront, clientfront, cellslow). Each
+# phase prints both games' GPU scheduling priority class, CPU set allocation (Game Mode reserves CPU sets) and the CPU
+# (cores busy, busiest threads) and 3D engine share per process; prints FPS lines and stops (why 188 ran at ~30 fps).
 # -BudgetAB (with -Server: only the dedicated profile scales the budget) adds, at each speed, the pipelined flush with the
 # flat 48 KiB/s cell budget (budgetspeed=0) against the speed-scaled one (48/72/96 KiB/s at 1x/2x/3x): LAT and TRAFFIC
 # lines with starvedViewport and the governed budget. clientflush defaults to 1 since Slice 1; the gates and the edge /
 # timer windows set it to 0 themselves.
 param([int]$ProbeSeconds = 25, [int[]]$Speeds = @(1, 3), [switch]$Server, [switch]$SkipGates, [switch]$RunHome, [string]$ModSource = '',
     [string[]]$AllowErrorPattern = @(), [int]$ClientFps = 0, [switch]$SkipExtras, [switch]$BudgetAB, [switch]$LossTest,
-    [switch]$FpsProbe)
+    [switch]$FpsProbe, [string[]]$FpsPhases = @('covered', 'clientcap10', 'clientuncap', 'hostfront', 'clientfront', 'cellslow'))
 $ErrorActionPreference = 'Continue'
 . "$PSScriptRoot\oni_ctl.ps1"
 
@@ -132,18 +141,78 @@ function Get-CellTraffic([string]$Tag) {
     $c = @($n.cellSync.clients)[0]
     return "unreliable=$($c.unreliableUpdates) reliable=$($c.reliableUpdates) packets=$($c.packets) bytes=$($c.estimatedBytes) starvedTicks=$($c.starvedTicks)/$($c.ticks) starvedViewport=$($c.starvedViewportTicks) tempOnly=$($c.temperatureOnly) backoff=$($c.backoff) budget=$($c.governedBudgetBps)"
 }
+function Invoke-WinCtl([string]$Do, [int]$ProcessId, [string]$Pids, [int]$X = 0, [int]$Y = 0) {
+    # winctl.ps1 in the desktop session (one-shot /IT task like oni_task.ps1); its lines come back through a file
+    $out = "$script:OniRoot\winctl_out.txt"
+    Remove-Item $out -Force -ErrorAction SilentlyContinue
+    $action = "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File $script:OniRoot\scripts\winctl.ps1 -Do $Do -ProcessId $ProcessId -Pids $Pids -X:$X -Y:$Y -Out $out"
+    schtasks /Create /TN oni-test-winctl /TR $action /SC ONCE /ST 23:59 /RU Administrator /IT /F | Out-Null
+    schtasks /Run /TN oni-test-winctl | Out-Null
+    schtasks /Delete /TN oni-test-winctl /F 2>$null | Out-Null
+    $deadline = (Get-Date).AddSeconds(20)
+    while ((Get-Date) -lt $deadline -and -not (Test-Path $out)) { Start-Sleep -Milliseconds 300 }
+    Start-Sleep -Milliseconds 300
+    if (Test-Path $out) { return ((Get-Content $out) -join ' | ') }
+    return "winctl $Do gave no output"
+}
+function Measure-Load([int]$Seconds, [hashtable]$Games) {
+    # Waits $Seconds while sampling: CPU per process over the window (cores busy) and the 3D engine share per process
+    # (the WMI perf classes, whose names are not localized; 188 runs Windows in Chinese).
+    $label = @{}; foreach ($k in $Games.Keys) { $label[[int]$Games[$k]] = $k }
+    $before = @{}
+    foreach ($p in Get-Process) { try { $before[$p.Id] = $p.TotalProcessorTime.TotalSeconds } catch {} }
+    $thrBefore = @{}
+    foreach ($k in $Games.Keys) {
+        $gp = Get-Process -Id $Games[$k] -ErrorAction SilentlyContinue
+        if ($gp) { foreach ($t in $gp.Threads) { try { $thrBefore["$($Games[$k]):$($t.Id)"] = $t.TotalProcessorTime.TotalSeconds } catch {} } }
+    }
+    $gpu = @{}; $n = 0; $cpu = 0.0
+    $t0 = Get-Date
+    while (((Get-Date) - $t0).TotalSeconds -lt $Seconds) {
+        foreach ($e in @(Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -ErrorAction SilentlyContinue)) {
+            if ($e.Name -match '^pid_(\d+)_.*engtype_3D$') { $k = [int]$Matches[1]; $gpu[$k] = [double]$gpu[$k] + [double]$e.UtilizationPercentage }
+        }
+        $c = Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'" -ErrorAction SilentlyContinue
+        if ($c) { $cpu += [double]$c.PercentProcessorTime }
+        $n++
+        Start-Sleep -Milliseconds 1000
+    }
+    $wall = ((Get-Date) - $t0).TotalSeconds
+    $rows = @(foreach ($p in Get-Process) {
+        if ($before.ContainsKey($p.Id)) {
+            try { [pscustomobject]@{ Id = $p.Id; Name = $p.ProcessName; Cores = ($p.TotalProcessorTime.TotalSeconds - $before[$p.Id]) / $wall } } catch {}
+        }
+    })
+    $threads = foreach ($k in $Games.Keys) {
+        $gp = Get-Process -Id $Games[$k] -ErrorAction SilentlyContinue
+        if (-not $gp) { continue }
+        $ts = @(foreach ($t in $gp.Threads) {
+            $key = "$($Games[$k]):$($t.Id)"
+            if ($thrBefore.ContainsKey($key)) { try { [pscustomobject]@{ Id = $t.Id; Pct = 100.0 * ($t.TotalProcessorTime.TotalSeconds - $thrBefore[$key]) / $wall } } catch {} }
+        })
+        "$k=" + (($ts | Sort-Object Pct -Descending | Select-Object -First 4 | ForEach-Object { "$($_.Id):$([math]::Round($_.Pct))%" }) -join ',')
+    }
+    $name = { param($id, $fallback) if ($label.ContainsKey([int]$id)) { $label[[int]$id] } else { "$fallback($id)" } }
+    $top = $rows | Sort-Object Cores -Descending | Select-Object -First 6 | ForEach-Object { "$(& $name $_.Id $_.Name)=$([math]::Round($_.Cores, 2))" }
+    $g = $gpu.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 4 | ForEach-Object {
+        "$(& $name $_.Key (Get-Process -Id $_.Key -ErrorAction SilentlyContinue).ProcessName)=$([math]::Round($_.Value / [math]::Max(1, $n), 1))%"
+    }
+    return "cpuTotal=$([math]::Round($cpu / [math]::Max(1, $n), 1))% of $([Environment]::ProcessorCount) threads; cores busy: $($top -join ' '); gpu3D: $($g -join ' '); busiest threads: $($threads -join ' '); samples=$n"
+}
 
 # Both instances must be the windowed vanilla game: the gates read Camera.main and the native PropertyTextures.
 $engineCfg = "$script:OniRoot\engine_config.json"
 if (-not $RunHome -and (Test-Path $engineCfg)) {
     $engines = Get-Content $engineCfg -Raw | ConvertFrom-Json
-    if ($engines.host -eq 'moono' -or $engines.client -eq 'moono') {
-        "ABORT: $engineCfg selects moono ($((Get-Content $engineCfg -Raw).Trim())); set host and client to vanilla for this scenario"
+    # Only the gates need Camera.main and the native PropertyTextures. -FpsProbe and -SkipGates also run with headless
+    # Moono instances (the bed's default client; -FpsProbe needs a windowed host), like the live dedicated server.
+    if (($engines.host -eq 'moono' -and ($FpsProbe -or -not $SkipGates)) -or ($engines.client -eq 'moono' -and -not ($FpsProbe -or $SkipGates))) {
+        "ABORT: $engineCfg selects moono ($((Get-Content $engineCfg -Raw).Trim())); the gates need vanilla on both (-SkipGates runs headless Moono; -FpsProbe needs a vanilla host)"
         exit 2
     }
 }
 
-"MODE server=$Server runHome=$RunHome probe=${ProbeSeconds}s speeds=$($Speeds -join ',') gates=$(-not $SkipGates) clientFps=$ClientFps extras=$(-not $SkipExtras)"
+"MODE engines=$(if (Test-Path $engineCfg) { (Get-Content $engineCfg -Raw).Trim() } else { 'vanilla' }) server=$Server runHome=$RunHome probe=${ProbeSeconds}s speeds=$($Speeds -join ',') gates=$(-not $SkipGates) clientFps=$ClientFps extras=$(-not $SkipExtras)"
 $aborted = $false
 Clear-OniTest
 Start-OniLogWatch $AllowErrorPattern
@@ -153,6 +222,22 @@ try {
     if (-not (Wait-OniReady host 90)) { throw 'host harness not ready within 90 s (dev mod not loaded?)' }
     $s = Wait-Status host 'inSession=True.*inGame=True' 300
     if ($s -notmatch 'inGame=True') { throw 'host did not load the save and start the server' }
+    if ($FpsProbe) {
+        # the host alone (mod loaded, no remote player yet) at 1x: what the save itself costs on this machine
+        $s = Invoke-Oni host 'status' 20
+        if ($s -match 'paused=True') { Invoke-Oni host 'toggle' 20 | Out-Null }
+        Invoke-Oni host 'speed 0' 20 | Out-Null
+        Start-Sleep -Seconds 3
+        $hostPid = @(Get-OniTestProcesses | Where-Object { $_.Name -eq 'OxygenNotIncluded.exe' -and $_.ExecutablePath -like "*\host\*" })[0].ProcessId
+        "FPS host alone winctl :: " + (Invoke-WinCtl query 0 "$hostPid")
+        Invoke-Oni host 'netstats reset' 20 | Out-Null
+        "FPS host alone load :: " + (Measure-Load 10 @{ host = $hostPid })
+        Invoke-Oni host 'netstats fpsalone' 30 | Out-Null
+        $n = Get-OniJson host 'netstats_fpsalone'
+        $f = $n.frameMs
+        "FPS host alone :: fps=$(if ($f -and [double]$f.mean -gt 0) { [math]::Round(1000.0 / [double]$f.mean, 1) } else { -1 }) frameMs mean=$($f.mean) p50=$($f.p50) p95=$($f.p95) max=$($f.max) n=$($f.count) cycle=$($n.cycle) caps :: $(Invoke-Oni host 'fps' 20)"
+        "FPS host alone syncCost :: " + ($n.syncCost | ConvertTo-Json -Depth 3 -Compress)
+    }
     Start-OniInstance client
     if (-not (Wait-OniReady client 90)) { throw 'client harness not ready within 90 s (dev mod not loaded?)' }
     $s = Wait-Status client 'client=InGame' 300
@@ -160,21 +245,128 @@ try {
     "SYNCCFG host: " + (Invoke-Oni host 'synccfg' 20)
     if ($FpsProbe) {
         foreach ($i in 'host', 'client') { "FPS $i caps :: " + (Invoke-Oni $i 'fps' 20) }
+        $games = @{}
+        foreach ($p in @(Get-OniTestProcesses | Where-Object { $_.Name -ne 'Restarter.exe' })) {
+            $gp = Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue
+            $inst = if ($p.ExecutablePath -match '\\(host|client)\\[^\\]+$') { $Matches[1] }
+                elseif ($p.CommandLine -match '--game\s+"?[^"]*\\(host|client)"?(\s|$)') { $Matches[1] } # Moono: --game <root>\client
+                else { 'other' }
+            if ($inst -ne 'other') { $games[$inst] = [int]$p.ProcessId }
+            "FPS process :: $inst $($p.Name) pid=$($p.ProcessId) priority=$($gp.PriorityClass) path=$($p.ExecutablePath)"
+        }
+        $pids = "$($games['host']),$($games['client'])"
+        # Power throttling opt-out (SetProcessInformation ProcessPowerThrottling, StateMask 0: EXECUTION_SPEED = never EcoQoS,
+        # IGNORE_TIMER_RESOLUTION = always honor the timer resolution, Windows 11 only) and the scheduling state per process
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class OniPowerThrottle {
+    [StructLayout(LayoutKind.Sequential)] public struct State { public uint Version, ControlMask, StateMask; }
+    [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetProcessInformation(IntPtr h, int infoClass, ref State s, int size);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    public static string OptOut(int pid, uint mask) {
+        IntPtr h = OpenProcess(0x0200, false, pid);
+        if (h == IntPtr.Zero) return "OpenProcess failed " + Marshal.GetLastWin32Error();
+        State s = new State { Version = 1, ControlMask = mask, StateMask = 0 };
+        bool ok = SetProcessInformation(h, 4, ref s, Marshal.SizeOf(typeof(State)));
+        int err = ok ? 0 : Marshal.GetLastWin32Error();
+        CloseHandle(h);
+        return ok ? "ok" : "SetProcessInformation failed " + err;
+    }
+}
+public static class OniSched {
+    [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    [DllImport("gdi32.dll")] static extern int D3DKMTGetProcessSchedulingPriorityClass(IntPtr h, out int prio);
+    [DllImport("gdi32.dll")] static extern int D3DKMTSetProcessSchedulingPriorityClass(IntPtr h, int prio);
+    [DllImport("ntdll.dll")] static extern int RtlAdjustPrivilege(int privilege, bool enable, bool thread, out bool wasEnabled);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetSystemCpuSetInformation(IntPtr info, uint len, out uint returned, IntPtr process, uint flags);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetProcessDefaultCpuSets(IntPtr h, uint[] ids, uint count, out uint required);
+    // D3DKMT_SCHEDULINGPRIORITYCLASS: 0 idle, 1 below normal, 2 normal, 3 above normal, 4 high, 5 realtime
+    public static string GpuPriority(int pid) {
+        IntPtr h = OpenProcess(0x0400, false, pid);
+        if (h == IntPtr.Zero) return "open failed " + Marshal.GetLastWin32Error();
+        int prio; int st = D3DKMTGetProcessSchedulingPriorityClass(h, out prio);
+        CloseHandle(h);
+        return st == 0 ? prio.ToString() : "status 0x" + st.ToString("X8");
+    }
+    public static string SetGpuPriority(int pid, int prio) {
+        bool was; int adj = RtlAdjustPrivilege(14, true, false, out was); // SeIncreaseBasePriorityPrivilege
+        IntPtr h = OpenProcess(0x0200 | 0x0400, false, pid);
+        if (h == IntPtr.Zero) return "open failed " + Marshal.GetLastWin32Error();
+        int st = D3DKMTSetProcessSchedulingPriorityClass(h, prio);
+        CloseHandle(h);
+        return (st == 0 ? "ok" : "status 0x" + st.ToString("X8")) + " privilege=0x" + adj.ToString("X8");
+    }
+    public static string CpuSets(int pid) {
+        IntPtr h = OpenProcess(0x1000, false, pid);
+        if (h == IntPtr.Zero) return "open failed " + Marshal.GetLastWin32Error();
+        uint len;
+        GetSystemCpuSetInformation(IntPtr.Zero, 0, out len, h, 0);
+        if (len == 0) { CloseHandle(h); return "no cpu set info " + Marshal.GetLastWin32Error(); }
+        IntPtr buf = Marshal.AllocHGlobal((int)len);
+        try {
+            if (!GetSystemCpuSetInformation(buf, len, out len, h, 0)) return "cpu set query failed " + Marshal.GetLastWin32Error();
+            int off = 0, total = 0, allocated = 0, mine = 0, parked = 0;
+            while (off + 20 <= len) {
+                int size = Marshal.ReadInt32(buf, off);
+                byte flags = Marshal.ReadByte(buf, off + 19);
+                total++;
+                if ((flags & 1) != 0) parked++;
+                if ((flags & 2) != 0) allocated++;
+                if ((flags & 4) != 0) mine++;
+                if (size <= 0) break;
+                off += size;
+            }
+            uint req; uint[] ids = new uint[64];
+            string def = GetProcessDefaultCpuSets(h, ids, 64, out req) ? (req == 0 ? "none" : req.ToString()) : "err " + Marshal.GetLastWin32Error();
+            return "cpuSets=" + total + " allocated=" + allocated + " allocatedToIt=" + mine + " parked=" + parked + " defaultSets=" + def;
+        } finally { Marshal.FreeHGlobal(buf); CloseHandle(h); }
+    }
+}
+'@
         $s = Invoke-Oni host 'status' 20
         if ($s -match 'paused=True') { Invoke-Oni host 'toggle' 20 | Out-Null }
         Invoke-Oni host 'speed 0' 20 | Out-Null
-        foreach ($phase in @(@{ Tag = 'default'; Cmd = $null }, @{ Tag = 'novsync'; Cmd = 'fps -1 0' })) {
-            if ($phase.Cmd) { foreach ($i in 'host', 'client') { "FPS $i set :: " + (Invoke-Oni $i $phase.Cmd 20) } }
+        $os = Get-CimInstance Win32_OperatingSystem
+        $gd = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' -ErrorAction SilentlyContinue
+        $gb = Get-ItemProperty 'HKCU:\Software\Microsoft\GameBar' -ErrorAction SilentlyContinue
+        "FPS system :: $($os.Caption) build $($os.BuildNumber) ($($os.Version)) HwSchMode=$($gd.HwSchMode) AutoGameModeEnabled=$($gb.AutoGameModeEnabled)"
+        $hostPrio = (Get-Process -Id $games['host']).PriorityClass
+        foreach ($phase in @($FpsPhases -split ',' | Where-Object { $_ })) { # powershell -File passes "a,b" as one string
+            switch ($phase) {
+                'hostcpu' { $gp = Get-Process -Id $games['host']; $gp.PriorityClass = 'AboveNormal'; "FPS $phase :: host priority $hostPrio -> $($gp.PriorityClass)" }
+                'hostgpu' {
+                    $gp = Get-Process -Id $games['host']; $gp.PriorityClass = $hostPrio
+                    $r = [OniSched]::SetGpuPriority($games['host'], 4)
+                    if ($r -notlike 'ok*') { $r += '; above normal: ' + [OniSched]::SetGpuPriority($games['host'], 3) }
+                    "FPS $phase :: host priority back to $($gp.PriorityClass), GPU priority class: $r"
+                }
+                'clientcap10' { "FPS $phase :: " + (Invoke-Oni client 'fps 10 0' 20) }
+                'clientuncap' { "FPS $phase :: " + (Invoke-Oni client 'fps -1 1' 20) }
+                'cellslow' { "FPS $phase :: " + (Invoke-Oni host 'synccfg viewportms=1000 worldms=2000 otherms=10000 resync=0' 20) }
+                'covered' { "FPS $phase winctl :: " + (Invoke-WinCtl query 0 $pids) }
+                'hostfront' { "FPS $phase winctl :: " + (Invoke-WinCtl front $games['host'] $pids) }
+                'clientfront' { "FPS $phase winctl :: " + (Invoke-WinCtl front $games['client'] $pids) }
+                'aside' { "FPS $phase winctl :: " + (Invoke-WinCtl move $games['client'] $pids 1930 0) }
+                'back' { "FPS $phase winctl :: " + (Invoke-WinCtl move $games['client'] $pids -7 0) }
+                'ecoqos' { foreach ($k in 'host', 'client') { "FPS $phase $k :: " + [OniPowerThrottle]::OptOut($games[$k], 0x1) } }
+                'timeres' { foreach ($k in 'host', 'client') { "FPS $phase $k :: " + [OniPowerThrottle]::OptOut($games[$k], 0x4) } }
+            }
+            "FPS $phase sched :: " + (@(foreach ($k in 'host', 'client') { $gp = Get-Process -Id $games[$k] -ErrorAction SilentlyContinue; "$k cpu=$($gp.PriorityClass) gpu=$([OniSched]::GpuPriority($games[$k])) $([OniSched]::CpuSets($games[$k]))" }) -join ' | ')
             Start-Sleep -Seconds 2
             foreach ($i in 'host', 'client') { Invoke-Oni $i 'netstats reset' 20 | Out-Null }
-            Start-Sleep -Seconds 10
+            $load = Measure-Load 10 $games
             foreach ($i in 'host', 'client') {
-                Invoke-Oni $i "netstats fps$($phase.Tag)" 30 | Out-Null
-                $n = Get-OniJson $i "netstats_fps$($phase.Tag)"
+                Invoke-Oni $i "netstats fps$phase" 30 | Out-Null
+                $n = Get-OniJson $i "netstats_fps$phase"
                 $f = $n.frameMs
                 $fps = if ($f -and [double]$f.mean -gt 0) { [math]::Round(1000.0 / [double]$f.mean, 1) } else { -1 }
-                "FPS $i $($phase.Tag) :: fps=$fps frameMs mean=$($f.mean) p50=$($f.p50) p95=$($f.p95) p99=$($f.p99) max=$($f.max) n=$($f.count) ticks/s=$($n.serverTicksPerSec)"
+                "FPS $i $phase :: fps=$fps frameMs mean=$($f.mean) p50=$($f.p50) p95=$($f.p95) p99=$($f.p99) max=$($f.max) n=$($f.count) ticks/s=$($n.serverTicksPerSec)"
+                if ($i -eq 'host') { "FPS host $phase syncCost :: " + ($n.syncCost | ConvertTo-Json -Depth 3 -Compress) }
             }
+            "FPS $phase load :: $load"
         }
         return
     }
