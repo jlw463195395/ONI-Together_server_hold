@@ -39,9 +39,13 @@
 # Slice 3a: every speed prints a HOT line (hot-cell set: classes, promotions per source; the first client's hot lane: runs,
 # cells, updates, bytes, capped) and checks that the lane ran and stayed within 25 % of the cell budget. -HotAB adds, at each
 # speed, the pipelined flush with the hot lane off (synccfg hotcell=0) and on: LAT and TRAFFIC lines.
+# Slice 4a: -MirrorAB adds, at each speed, the pipelined flush with the client's native mirror off (synccfg nativemirror=0,
+# the client steps its own sim) and on (B0): LAT, G4 (the client's 0 s flush cost) and TRAFFIC lines, and the per-client
+# cell bandwidth checked against the governed budget.
 param([int]$ProbeSeconds = 25, [int[]]$Speeds = @(1, 3), [switch]$Server, [switch]$SkipGates, [switch]$RunHome, [string]$ModSource = '',
     [string[]]$AllowErrorPattern = @(), [int]$ClientFps = 0, [switch]$SkipExtras, [switch]$BudgetAB, [switch]$LossTest, [switch]$HotAB,
-    [switch]$FpsProbe, [string[]]$FpsPhases = @('covered', 'clientcap10', 'clientuncap', 'hostfront', 'clientfront', 'cellslow'))
+    [switch]$FpsProbe, [string[]]$FpsPhases = @('covered', 'clientcap10', 'clientuncap', 'hostfront', 'clientfront', 'cellslow'),
+    [switch]$MirrorAB)
 $ErrorActionPreference = 'Continue'
 . "$PSScriptRoot\oni_ctl.ps1"
 
@@ -487,6 +491,30 @@ public static class OniSched {
                 "TRAFFIC s$speed hotcell=$h :: " + (Get-CellTraffic "s${speed}hot$h")
             }
             Invoke-Oni host 'synccfg hotcell=1' 20 | Out-Null
+            Invoke-Oni client 'synccfg clientflush=0' 20 | Out-Null
+        }
+        if ($MirrorAB) {
+            # Slice 4a: the pipelined flush with the client's native mirror off (its own sim steps), then on (B0, the
+            # default): viewport latency, the client's 0 s flush cost (G4) and the per-client cell bytes against the budget
+            Invoke-Oni client 'synccfg clientflush=1' 20 | Out-Null
+            foreach ($m in 0, 1) {
+                Invoke-Oni host "synccfg nativemirror=$m" 20 | Out-Null
+                Start-Sleep -Seconds 3
+                Invoke-Oni client 'simprobe reset' 20 | Out-Null
+                Invoke-Oni client 'simprobe on' 20 | Out-Null
+                Invoke-Oni host 'netstats reset' 20 | Out-Null
+                $null = Measure-Latency "s${speed}mirror$m"
+                "GATE G4 s$speed nativemirror=$m :: " + (Invoke-Oni client 'simprobe' 20)
+                "TRAFFIC s$speed nativemirror=$m :: " + (Get-CellTraffic "s${speed}mirror$m")
+                $tn = Get-OniJson host "netstats_s${speed}mirror$m"
+                $tc = @($tn.cellSync.clients)[0]
+                if ($tc -and $tn.elapsed -gt 0) {
+                    $bps = [math]::Round([double]$tc.estimatedBytes / [double]$tn.elapsed)
+                    $cap = [double]$tc.governedBudgetBps * 1.05 + 2000
+                    Check "per-client cell bandwidth within the budget at ${speed}x (nativemirror=$m)" ($bps -le $cap) "bytes/s=$bps budget=$($tc.governedBudgetBps)"
+                }
+            }
+            Invoke-Oni host 'synccfg nativemirror=1' 20 | Out-Null
             Invoke-Oni client 'synccfg clientflush=0' 20 | Out-Null
         }
         if ($BudgetAB) {
