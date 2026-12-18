@@ -1,6 +1,12 @@
 ﻿# End-to-end Protocol 28 test: Per-Planet Independent Pause/Stasis, Independent Planet Timelines,
 # Paused Planning + PodMail Hold on Paused World, Unfreeze Timestamp Compensation, Secondary Asteroid Claim,
 # Self-Service Single-Planet Independent Rollback (.sav Splice + Reload), and Offline Auto-Freeze.
+# Since Protocol 37 a home world's rollback runs as a live in-place swap (LiveWorldSwapService, no LoadScreen.DoLoad) and
+# falls back to the spliced reload only if the swap is declined or fails; Wait-HostRollback accepts either and names it.
+# Slice 4 (2026-12-19): after a live swap, Test-LiveSwap checks the client native mirror (synccfg nativemirror, default 1)
+# stood aside while the swap ran and froze its frames again after it, the swap's own writes passed the LiveSwap scope,
+# the logic tick bundle dropped the world's host values on the client and re-keyed it after the ACK, the thermal streams
+# forgot the world's shadows on both sides, and the swapped (paused) world's cells equal the host's (cells + celldiff).
 param(
     [int]$Seed = 424245,
     [string]$Colony = 'OTTimelineTest',
@@ -99,6 +105,100 @@ function Read-SharedText([string]$Path) {
 function Get-HostDoLoadCount {
     $txt = Read-SharedText "$script:OniRoot\host\Player.log"
     return ([regex]::Matches($txt, '\[QuickSL\] Calling LoadScreen\.DoLoad')).Count
+}
+# The host logs "[LiveWorldSwap] Client <actor> completed live swap #N on wW." when a client ACKs a live swap.
+function Get-HostSwapAckCount {
+    $txt = Read-SharedText "$script:OniRoot\host\Player.log"
+    return ([regex]::Matches($txt, '\[LiveWorldSwap\] Client .+ completed live swap #')).Count
+}
+function Wait-HostRollback([int]$PrevReloadCount, [int]$PrevSwapAcks, [int]$TimeoutSec = 240) {
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    $sawDoLoad = $false
+    while ((Get-Date) -lt $deadline) {
+        Assert-OniSingle
+        if (-not $sawDoLoad) {
+            if ((Get-HostSwapAckCount) -gt $PrevSwapAcks) {
+                return @{ Ok = $true; Mode = 'liveswap'; Status = (Invoke-Oni host 'status' 20) }
+            }
+            if ((Get-HostDoLoadCount) -gt $PrevReloadCount) { $sawDoLoad = $true; Start-Sleep -Seconds 4 }
+        }
+        if ($sawDoLoad) {
+            $s = Invoke-Oni host 'status' 20
+            if ($s -match 'inSession=True.*inGame=True' -and $s -notmatch 'hold=HardSync') { return @{ Ok = $true; Mode = 'reload'; Status = $s } }
+        }
+        Start-Sleep -Seconds 1
+    }
+    $last = Invoke-Oni host 'status' 15
+    return @{ Ok = $false; Mode = 'none'; Status = "sawDoLoad=$sawDoLoad $last" }
+}
+function Get-LastLogLine([string]$Instance, [string]$Pattern) {
+    $m = [regex]::Matches((Read-SharedText "$script:OniRoot\$Instance\Player.log"), $Pattern)
+    if ($m.Count -eq 0) { return '(none)' }
+    return $m[$m.Count - 1].Value.Trim()
+}
+function Read-SwapStats([string]$Tag) {
+    Invoke-Oni host "netstats sw_h$Tag" 30 | Out-Null
+    Invoke-Oni client "netstats sw_c$Tag" 30 | Out-Null
+    return @{ Host = (Get-OniJson host "netstats_sw_h$Tag"); Client = (Get-OniJson client "netstats_sw_c$Tag") }
+}
+function Get-Delta($After, $Before, [scriptblock]$Pick) {
+    $a = 0.0; $b = 0.0
+    if ($null -ne $After) { try { $a = [double](& $Pick $After) } catch {} }
+    if ($null -ne $Before) { try { $b = [double](& $Pick $Before) } catch {} }
+    return $a - $b
+}
+function Get-Drift([string]$Tag) {
+    # cell digests on both sides, then host vs client (scenario_sim_edge's Get-Drift)
+    $hb = (Get-OniResultLines host).Count; $cb = (Get-OniResultLines client).Count
+    Invoke-Oni host "cells h$Tag" 20 | Out-Null
+    Invoke-Oni client "cells c$Tag" 20 | Out-Null
+    [void](Wait-OniResult host "cells h$Tag (done|FAILED)" $hb 180)
+    [void](Wait-OniResult client "cells c$Tag (done|FAILED)" $cb 180)
+    $line = Invoke-Oni client "celldiff $script:OniRoot\host\harness\cells_h$Tag.json $script:OniRoot\client\harness\cells_c$Tag.json d$Tag 10" 180
+    return @{ Line = ($line -replace '^.*=> ', ''); Json = (Get-OniJson client "celldiff_d$Tag") }
+}
+function Test-LiveSwap([string]$Tag, [int]$World, $Before, $After) {
+    $hb = $Before.Host; $cb = $Before.Client; $ha = $After.Host; $ca = $After.Client
+    "SWAP $Tag host :: " + (Get-LastLogLine host '\[LiveWorldSwap\] Host completed live swap[^\r\n]*')
+    "SWAP $Tag client :: " + (Get-LastLogLine client '\[LiveWorldSwap\] Client completed live swap[^\r\n]*')
+    if (-not $ha -or -not $ca -or -not $hb -or -not $cb) { Check "$Tag netstats on both sides around the live swap" $false 'missing netstats'; return }
+    # B0 client native mirror
+    $m = $ca.nativeMirror
+    $during = Get-Delta $ca $cb { param($n) $n.nativeMirror.framesDuringSwap }
+    $liveScope = Get-Delta $ca $cb { param($n) $n.nativeMirror.filter.allowedByScope.LiveSwap }
+    $cbErr = Get-Delta $ca $cb { param($n) $n.nativeMirror.filter.callbackErrors }
+    $unbal = Get-Delta $ca $cb { param($n) $n.nativeMirror.filter.unbalancedPops }
+    Start-Sleep -Seconds 3
+    Invoke-Oni client "netstats sw_c${Tag}b" 30 | Out-Null
+    $cl = Get-OniJson client "netstats_sw_c${Tag}b"
+    $refrozen = Get-Delta $cl $ca { param($n) $n.nativeMirror.framesFrozen }
+    "SWAP $Tag mirror :: enabled=$($m.enabled) active=$($m.active) framesDuringSwap=+$during framesFrozenAfter=+$refrozen LiveSwapScope=+$liveScope blockedTotal=$($m.filter.blockedTotal) callbackErrors=+$cbErr unbalancedPops=+$unbal callbacksPending=$($m.filter.callbacksPending)"
+    if ($m.enabled -eq $true) {
+        Check "$Tag B0: the client mirror stood aside while the live swap ran and froze its frames again after it" ($m.active -eq $true -and $during -gt 0 -and $refrozen -gt 0) "active=$($m.active) framesDuringSwap=+$during framesFrozenAfter=+$refrozen"
+        Check "$Tag B0: the live swap's own writes passed the LiveSwap scope (no callback errors, scopes balanced)" ($liveScope -gt 0 -and $cbErr -eq 0 -and $unbal -eq 0) "LiveSwap=+$liveScope callbackErrors=+$cbErr unbalancedPops=+$unbal"
+    }
+    # logic tick bundle: the client forgets the world's host values / door stamps; the host re-keys the client after its ACK
+    $hl = $ha.logicTickBundle; $cl0 = $ca.logicTickBundle
+    $cSwaps = Get-Delta $ca $cb { param($n) $n.logicTickBundle.liveSwaps }
+    $rekeys = Get-Delta $ha $hb { param($n) $n.logicTickBundle.liveSwapKeyframes }
+    $keys = Get-Delta $ha $hb { param($n) $n.logicTickBundle.keyframeSends }
+    $syncedBefore = [long]$hb.logicTickBundle.synced
+    "SWAP $Tag logictick :: client liveSwaps=+$cSwaps valuesForgotten=+$(Get-Delta $ca $cb { param($n) $n.logicTickBundle.liveSwapValuesForgotten }) doorsForgotten=+$(Get-Delta $ca $cb { param($n) $n.logicTickBundle.liveSwapDoorsForgotten }) hostValues=$($cl0.hostValues) | host enabled=$($hl.enabled) syncedBefore=$syncedBefore syncedAfter=$($hl.synced) liveSwapKeyframes=+$rekeys keyframeSends=+$keys"
+    Check "$Tag logic tick bundle: the client dropped the world's host values, the host re-keyed it after the ACK" ($cSwaps -ge 1 -and ($syncedBefore -eq 0 -or ($rekeys -ge 1 -and $keys -ge 1))) "client liveSwaps=+$cSwaps host syncedBefore=$syncedBefore liveSwapKeyframes=+$rekeys keyframeSends=+$keys"
+    # thermal streams (Slice 4b)
+    $th = Get-Delta $ha $hb { param($n) $n.thermalSync.liveSwaps }
+    $tc = Get-Delta $ca $cb { param($n) $n.thermalSync.liveSwaps }
+    $te = (Get-Delta $ha $hb { param($n) $n.thermalSync.errors }) + (Get-Delta $ca $cb { param($n) $n.thermalSync.errors })
+    $skipped = (@('buildings', 'items', 'radiation') | ForEach-Object { $s = $_; Get-Delta $ha $hb ([scriptblock]::Create("param(`$n) `$n.thermalSync.$s.skippedSwap")) }) -join '/'
+    $held = (@('buildings', 'items', 'radiation') | ForEach-Object { $s = $_; Get-Delta $ca $cb ([scriptblock]::Create("param(`$n) `$n.thermalSync.$s.swapHeld")) }) -join '/'
+    "SWAP $Tag thermal :: host liveSwaps=+$th swapForgotten=+$(Get-Delta $ha $hb { param($n) $n.thermalSync.swapForgotten }) skippedSwap(b/i/r)=$skipped | client liveSwaps=+$tc swapForgotten=+$(Get-Delta $ca $cb { param($n) $n.thermalSync.swapForgotten }) swapHeld(b/i/r)=$held | errors=+$te"
+    Check "$Tag thermal streams: both sides forgot the swapped world (no errors)" ($th -ge 1 -and $tc -ge 1 -and $te -eq 0) "host liveSwaps=+$th client liveSwaps=+$tc errors=+$te"
+    # the swapped world lands paused on both sides: its cells must equal the host's
+    $d = Get-Drift "sw$Tag"
+    $w = @($d.Json.worlds | Where-Object { [int]$_.world -eq $World })[0]
+    "SWAP $Tag cells :: $($d.Line)"
+    $wd = if ($w) { "chunks=$($w.chunks) elementMismatch=$($w.elementMismatch) solidMismatch=$($w.solidMismatch) massError=$($w.massErrorPercent)% tempMean=$($w.temperatureErrorMeanK) K" } else { 'world missing from celldiff' }
+    Check "$Tag the swapped world's cells = host (cell digests: element 0 diff, mass <= 2 %)" ($null -ne $w -and [int]$w.elementMismatch -eq 0 -and [double]$w.massErrorPercent -le 2) "w$World $wd"
 }
 
 "MODE seed=$Seed colony=$Colony port=$Port"
@@ -315,15 +415,19 @@ try {
 
     # Client triggers self-service single-planet rollback of ONLY wClient to C0!
     $doLoadBeforeC1 = Get-HostDoLoadCount
+    $swapAcksBeforeC1 = Get-HostSwapAckCount
+    $swapPreC1 = Read-SwapStats 'c1a'
     $rbReq = Invoke-Oni client "sl world $wClient $c0File" 30
     "CLIENT ROLLBACK REQ: $rbReq"
     Check 'client submitted self-service single-planet rollback request' ($rbReq -match 'requested client single-world rollback') $rbReq
 
-    # Wait for host to ACTUALLY execute LoadScreen.DoLoad and finish re-hosting, then client reconnect!
-    $hBack = Wait-HostReload $doLoadBeforeC1 240
-    Check 'host completed single-world spliced save reload' $hBack.Ok $hBack.Status
+    # Protocol 37: a live in-place swap acknowledged by the client, or the spliced reload (LoadScreen.DoLoad + re-host + reconnect)
+    $hBack = Wait-HostRollback $doLoadBeforeC1 $swapAcksBeforeC1 240
+    Check 'host completed the single-world rollback (live swap or spliced reload)' $hBack.Ok "mode=$($hBack.Mode) $($hBack.Status)"
+    Check 'the home world rollback ran as a live in-place swap (Protocol 37)' ($hBack.Mode -eq 'liveswap') "mode=$($hBack.Mode)"
     $cBack = Wait-Status client 'client=InGame' 300
-    Check 'client auto-reconnected after single-world spliced reload' $cBack.Ok $cBack.Status
+    Check 'client in game after the single-world rollback' $cBack.Ok $cBack.Status
+    if ($hBack.Mode -eq 'liveswap') { Test-LiveSwap 'C1' $wClient $swapPreC1 (Read-SwapStats 'c1b') }
 
     Start-Sleep -Seconds 4
     $wpAfterRb = Invoke-Oni host 'worldpause status' 20
@@ -352,10 +456,14 @@ try {
     $wpBeforeW0Rb = Invoke-Oni host 'worldpause status' 20
     $tClientBeforeW0Rb = (Parse-WorldEntry $wpBeforeW0Rb $wClient).Time
     $doLoadBeforeW0 = Get-HostDoLoadCount
+    $swapAcksBeforeW0 = Get-HostSwapAckCount
+    $swapPreW0 = Read-SwapStats 'w0a'
     $w0Rb = Invoke-Oni host "sl world $wHost $c0File" 40
-    Check 'host initiated single-world rollback of w0 (World 0)' ($w0Rb -match 'splicing|reloading|已开始独立回档') $w0Rb
-    $hBackW0 = Wait-HostReload $doLoadBeforeW0 240
+    Check 'host initiated single-world rollback of w0 (World 0)' ($w0Rb -match 'splicing|reloading|已开始独立回档|无感热回档') $w0Rb
+    $hBackW0 = Wait-HostRollback $doLoadBeforeW0 $swapAcksBeforeW0 240
+    "W0 ROLLBACK mode=$($hBackW0.Mode) :: $($hBackW0.Status)"
     $cBackW0 = Wait-Status client 'client=InGame' 300
+    if ($hBackW0.Mode -eq 'liveswap') { Test-LiveSwap 'W0' $wHost $swapPreW0 (Read-SwapStats 'w0b') }
     Start-Sleep -Seconds 4
     $wpAfterW0Rb = Invoke-Oni host 'worldpause status' 20
     $eHostW0 = Parse-WorldEntry $wpAfterW0Rb $wHost
@@ -411,7 +519,7 @@ finally {
         if (-not $clientQuit) { Invoke-Oni client 'quit' 15 | Out-Null }
         Invoke-Oni host 'quit' 15 | Out-Null
         $deadline = (Get-Date).AddSeconds(60)
-        while ((Get-Date) -lt $deadline -and (Get-Process OxygenNotIncluded, OniMoono -ErrorAction SilentlyContinue)) { Start-Sleep -Seconds 2 }
+        while ((Get-Date) -lt $deadline -and @(Get-OniTestProcesses).Count -gt 0) { Start-Sleep -Seconds 2 }
         Stop-OniProcesses
         & "$script:OniRoot\scripts\oni_mods.ps1" -Mode restore
     }
