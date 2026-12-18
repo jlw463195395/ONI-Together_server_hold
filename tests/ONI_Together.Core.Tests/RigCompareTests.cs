@@ -16,9 +16,9 @@ static class RigCompareTests
         ("rig compare: cells within 3 K of a phase point compare their temperatures within 0.3 K", NearPhase),
         ("rig compare: region fluid mass (1 kg floor, solids on request) and foreign gas behind a liquid lock", Regions),
         ("rig compare: plate temperatures and the Slice 4b stream detection (absent skips, present and unknown check)", PlatesAndStream),
-        ("rig compare: rottables by NetId; an item the host warmed while the client's stayed awaits the stream", Rottables),
+        ("rig compare: rottables by NetId; an item the host warmed while the client's stayed awaits the stream only while it is absent", Rottables),
         ("rig compare: door counts and latches are checked at the end only, an idle host door fails in both modes", Doors),
-        ("rig compare: pipe elements (empty pipes equal) and fine pipe cells within 0.1 K", Pipes),
+        ("rig compare: pipe elements (empty pipes equal) and filled fine pipe cells within 0.1 K (pump rig: class 8)", Pipes),
         ("rig compare: droplets by mass (5 %) and events (max(1, 10 %)) at the end", Drops),
         ("rig compare: mirror-only and both-mode checks per rig kind on identical sides", CheckGates),
     };
@@ -217,6 +217,21 @@ static class RigCompareTests
         moved.Items[0].NetId = 0;
         r = RigCompareRules.Compare(Food(240, "Frozen", "Sterilizing"), moved, l);
         Check(r.ItemsMissing == 1, "without a NetId only prefab and cell match: missing");
+        // Slice 4b present (item 11 followed the host): item 12, which the host moved 1.1 K across 255.15 K while the
+        // client's stayed under the stream's 1 K threshold, is a real refrigeration mismatch, not an excused one
+        r = RigCompareRules.Compare(Foods(250, "Frozen", 256, "Refrigerated"), Foods(249.9, "Frozen", 254.9, "Frozen"), l,
+            Foods(240, "Frozen", 254.9, "Frozen"), Foods(240, "Frozen", 254.9, "Frozen"));
+        Check(r.ItemStream == "present" && r.ItemsAwaitingStream == 0 && r.RefrigerationMismatches == 1, "stream present: nothing excused");
+        Check(!Find(RigCompareRules.Checks(r, l, "end"), "rottable refrigeration").Ok, "the mismatch fails the level check");
+        Check(!RigCompareRules.Checks(r, l, "end").Any(c => c.Name.StartsWith("item temperatures follow", StringComparison.Ordinal)), "no 'needs Slice 4b' skip");
+    }
+
+    static RigSnapshot Foods(double tempA, string levelA, double tempB, string levelB)
+    {
+        var s = Box("vacuumfood");
+        s.Items.Add(new RigItemSample { NetId = 11, Prefab = "MushBar", Cell = 101, El = "Creature", Mass = 1, Temp = tempA, Refrigeration = levelA, Atmosphere = "Sterilizing" });
+        s.Items.Add(new RigItemSample { NetId = 12, Prefab = "Meat", Cell = 102, El = "Creature", Mass = 1, Temp = tempB, Refrigeration = levelB, Atmosphere = "Sterilizing" });
+        return s;
     }
 
     static RigSnapshot Doored(long opens, long closes, long latches = 0)
@@ -280,6 +295,14 @@ static class RigCompareTests
         var plainClient = Box("");
         plainClient.Pipes.Add(new RigPipeSample { Cell = 107, Liquid = false, El = "Oxygen", Mass = 1, Temp = 290.3, Fine = true });
         Check(!Find(RigCompareRules.Checks(RigCompareRules.Compare(plain, plainClient, l), l, "end"), "fine pipe cells").Ok, "the generic fine pipe check (conduit freeze step)");
+        // class 8 on the pump rig: the pipe thermo sensor's filled fine cells within 0.1 K; empty fine cells skip
+        r = RigCompareRules.Compare(Piped("Water", 5, 300, true), Piped("Water", 5, 300.2, true), l);
+        var pumpFine = Find(RigCompareRules.Checks(r, l, "end"), "fine pipe cells");
+        Check(r.FinePipeFilled == 1 && !pumpFine.Ok && !pumpFine.Skip && !pumpFine.Both, "pump: a filled fine cell 0.2 K off fails (mirror-only)");
+        r = RigCompareRules.Compare(Piped("Water", 5, 300, true), Piped("Water", 5, 300.08, true), l);
+        Check(Find(RigCompareRules.Checks(r, l, "end"), "fine pipe cells").Ok, "pump: 0.08 K passes");
+        r = RigCompareRules.Compare(Piped("Vacuum", 0, 0, true), Piped("Vacuum", 0, 0, true), l);
+        Check(r.FinePipes == 1 && r.FinePipeFilled == 0 && Find(RigCompareRules.Checks(r, l, "end"), "fine pipe cells").Skip, "pump: an empty fine cell is a skip");
     }
 
     static RigSnapshot Dropped(long events, long particles, double kg)

@@ -241,10 +241,11 @@ try {
             if ($null -eq $cmp) { Check "nativemirror=$NativeMirror pipes in view compared" $false $line }
             else {
                 $res = $cmp.result
-                "PIPESFINE nativemirror=$NativeMirror :: pipes=$($res.Pipes) missing=$($res.PipesMissing) elementMismatches=$($res.PipeElementMismatches) maxDT=$($res.PipeMaxDeltaK) fine=$($res.FinePipeBad)/$($res.FinePipes) fineMaxDT=$($res.FinePipeMaxDeltaK)"
-                Check "nativemirror=$NativeMirror pipe contents element equal in view (paused)" ([int]$res.Pipes -gt 0 -and [int]$res.PipesMissing -eq 0 -and [int]$res.PipeElementMismatches -eq 0) "pipes=$($res.Pipes) missing=$($res.PipesMissing) mismatches=$($res.PipeElementMismatches) notes=$(@($res.Notes) -join ' | ')"
-                if ([int]$res.FinePipes -gt 0) { Check "nativemirror=$NativeMirror fine pipe cells |dT| <= 0.1 K" ([int]$res.FinePipeBad -eq 0) "bad=$($res.FinePipeBad)/$($res.FinePipes) maxDT=$($res.FinePipeMaxDeltaK) K" }
-                else { "SKIP nativemirror=$NativeMirror fine pipe cells |dT| <= 0.1 K :: no fine pipe cell (conduit temperature sensor / thermo aquatuner) within 10 cells of $best" }
+                "PIPESFINE nativemirror=$NativeMirror :: pipes=$($res.Pipes) missing=$($res.PipesMissing) elementMismatches=$($res.PipeElementMismatches) maxDT=$($res.PipeMaxDeltaK) fine bad/filled/all=$($res.FinePipeBad)/$($res.FinePipeFilled)/$($res.FinePipes) fineMaxDT=$($res.FinePipeMaxDeltaK)"
+                # the pipes are frozen in both modes (Slice 3b): both are checked (scenario_extreme.ps1 prints mirror=0 as the control)
+                Check "nativemirror=$NativeMirror pipe contents element equal in view (paused)" ([int]$res.Pipes -gt 0 -and [int]$res.PipesMissing -eq 0 -and [int]$res.PipeElementMismatches -eq 0) "pipes=$($res.Pipes) missing=$($res.PipesMissing) mismatches=$($res.PipeElementMismatches) maxDT=$($res.PipeMaxDeltaK) notes=$(@($res.Notes) -join ' | ')"
+                if ([int]$res.FinePipeFilled -gt 0) { Check "nativemirror=$NativeMirror fine pipe cells |dT| <= 0.1 K" ([int]$res.FinePipeBad -eq 0) "bad=$($res.FinePipeBad)/$($res.FinePipeFilled) maxDT=$($res.FinePipeMaxDeltaK) K" }
+                else { "SKIP nativemirror=$NativeMirror fine pipe cells |dT| <= 0.1 K :: no filled fine pipe cell (conduit temperature sensor / thermo aquatuner) within 10 cells of $best (fine cells=$($res.FinePipes)); the rig session's pump rig has one (scenario_extreme.ps1)" }
             }
         }
         else { "SKIP nativemirror=$NativeMirror pipes in view :: no position for $best ($xy)" }

@@ -177,13 +177,16 @@ namespace Shared.Sync
         public double PlateMaxDeltaK;
         /// <summary>present | absent | unknown (no base dumps, or the host's plates did not move).</summary>
         public string ThermalStream = "unknown";
+        /// <summary>The same detection over the items (present | absent | unknown); items are excused only while absent.</summary>
+        public string ItemStream = "unknown";
         public int Items, ItemsMissing, RefrigerationMismatches, AtmosphereMismatches, ItemsAwaitingStream;
         public double ItemMaxDeltaK;
         public int Doors, DoorsMissing, DoorsIdle;
         public long DoorCountDiff, HostDoorTransitions, ClientDoorTransitions;
         /// <summary>Sum over doors of |host - client| control-state changes (the host's logic latches the client applied).</summary>
         public long DoorLatchDiff, HostOpenRequests, ClientOpenRequests;
-        public int Pipes, PipesMissing, PipeElementMismatches, FinePipes, FinePipeBad;
+        /// <summary>FinePipes: the host's fine pipe cells; FinePipeFilled: those with contents on both sides (the ones compared).</summary>
+        public int Pipes, PipesMissing, PipeElementMismatches, FinePipes, FinePipeFilled, FinePipeBad;
         public double PipeMaxDeltaK, FinePipeMaxDeltaK;
         public RigDropSample HostDrops = new RigDropSample(), ClientDrops = new RigDropSample();
         public double DropMassRelErr;
@@ -399,6 +402,18 @@ namespace Shared.Sync
             var clientBy = ItemIndex(client.Items);
             var baseHostBy = baseHost != null && baseClient != null ? ItemIndex(baseHost.Items) : null;
             var baseClientBy = baseHost != null && baseClient != null ? ItemIndex(baseClient.Items) : null;
+            // The item temperature stream (Slice 4b) over every item with base dumps: once one item the host moved followed
+            // on the client the stream is there, and no item is excused (an item under the stream's 1 K threshold only looks
+            // "still"; a refrigeration level difference is then a real mismatch).
+            var tracks = new List<double[]>();
+            foreach (var h in host.Items)
+            {
+                var c = FindItem(clientBy, h);
+                var bh = FindItem(baseHostBy, h);
+                var bc = c != null ? FindItem(baseClientBy, c) : null;
+                if (c != null && bh != null && bc != null) tracks.Add(new[] { bh.Temp, h.Temp, bc.Temp, c.Temp });
+            }
+            r.ItemStream = tracks.Count > 0 ? StreamState(tracks, limits) : "unknown";
             foreach (var h in host.Items)
             {
                 r.Items++;
@@ -408,7 +423,7 @@ namespace Shared.Sync
                 bool awaiting = false;
                 var bh = FindItem(baseHostBy, h);
                 var bc = FindItem(baseClientBy, c);
-                if (bh != null && bc != null && Math.Abs(h.Temp - bh.Temp) > limits.StreamMovedK && Math.Abs(c.Temp - bc.Temp) < limits.StreamStillK)
+                if (r.ItemStream == "absent" && bh != null && bc != null && Math.Abs(h.Temp - bh.Temp) > limits.StreamMovedK && Math.Abs(c.Temp - bc.Temp) < limits.StreamStillK)
                 {
                     awaiting = true;
                     r.ItemsAwaitingStream++;
@@ -470,6 +485,7 @@ namespace Shared.Sync
                 double d = Math.Abs(c.Temp - h.Temp);
                 r.PipeMaxDeltaK = Math.Max(r.PipeMaxDeltaK, d);
                 if (!h.Fine) continue;
+                r.FinePipeFilled++;
                 r.FinePipeMaxDeltaK = Math.Max(r.FinePipeMaxDeltaK, d);
                 if (d > limits.FinePipeDeltaK) r.FinePipeBad++;
             }
@@ -502,7 +518,7 @@ namespace Shared.Sync
                     Add(list, "vacuum stays vacuum on the client (host vacuum, client not: 0)", r.VacuumMismatches == 0, false, $"cells={r.VacuumMismatches}");
                     var vacuum = Region(r, "vacuum");
                     if (vacuum != null) Add(list, "host vacuum chamber holds no gas", vacuum.HostForeign == 0, true, $"host gas cells={vacuum.HostForeign} client={vacuum.ClientForeign}");
-                    string items = $"items={r.Items} refrigeration={r.RefrigerationMismatches} atmosphere={r.AtmosphereMismatches} awaiting={r.ItemsAwaitingStream} maxItemDT={F(r.ItemMaxDeltaK, 2)}K";
+                    string items = $"items={r.Items} refrigeration={r.RefrigerationMismatches} atmosphere={r.AtmosphereMismatches} awaiting={r.ItemsAwaitingStream} maxItemDT={F(r.ItemMaxDeltaK, 2)}K itemStream={r.ItemStream}";
                     Add(list, "rottable refrigeration level equal (frozen < 255.15 K / refrigerated < 277.15 K / normal)", r.Items > 0 && r.RefrigerationMismatches == 0, false, items);
                     Add(list, "rottable atmosphere quality equal", r.Items > 0 && r.AtmosphereMismatches == 0, false, items);
                     if (r.ItemsAwaitingStream > 0)
@@ -556,6 +572,10 @@ namespace Shared.Sync
                     }
                     var outlet = Region(r, "outlet");
                     if (!t0) Add(list, "pump moves liquid on the host (outlet fills)", outlet != null && outlet.HostKg > 1.0, true, outlet != null ? RegionText(outlet) : "no outlet region");
+                    // class 8, conduit cooling: the pipe thermo sensor's fine cells (Slice 3b) within 0.1 K
+                    if (r.FinePipeFilled > 0)
+                        Add(list, "fine pipe cells |dT| <= 0.1 K (conduit cooling past a pipe thermo sensor)", r.FinePipeBad == 0, false, $"bad={r.FinePipeBad}/{r.FinePipeFilled} filled of {r.FinePipes} maxDT={F(r.FinePipeMaxDeltaK, 3)}K");
+                    else Skip(list, "fine pipe cells |dT| <= 0.1 K (conduit cooling past a pipe thermo sensor)", $"no filled fine pipe cell on both sides (fine cells={r.FinePipes})");
                     break;
                 }
                 case "boiler":
@@ -568,9 +588,9 @@ namespace Shared.Sync
                     break;
                 default:
                     Add(list, "element per cell equal (0 diff)", r.ElementMismatches == 0, false, el);
-                    if (r.FinePipes > 0)
-                        Add(list, "fine pipe cells |dT| <= 0.1 K", r.FinePipeBad == 0, false, $"bad={r.FinePipeBad}/{r.FinePipes} maxDT={F(r.FinePipeMaxDeltaK, 3)}K");
-                    else Skip(list, "fine pipe cells |dT| <= 0.1 K", "no fine pipe cell in the box");
+                    if (r.FinePipeFilled > 0)
+                        Add(list, "fine pipe cells |dT| <= 0.1 K", r.FinePipeBad == 0, false, $"bad={r.FinePipeBad}/{r.FinePipeFilled} filled of {r.FinePipes} maxDT={F(r.FinePipeMaxDeltaK, 3)}K");
+                    else Skip(list, "fine pipe cells |dT| <= 0.1 K", $"no filled fine pipe cell in the box (fine cells={r.FinePipes})");
                     break;
             }
             return list;
@@ -642,9 +662,9 @@ namespace Shared.Sync
                 .Append("kg,c").Append(r.ClientDrops.Events).Append('/').Append(r.ClientDrops.Particles).Append('/').Append(F(r.ClientDrops.MassKg, 1)).Append("kg");
             sb.Append(" plates=").Append(r.Plates).Append(" plateMaxDT=").Append(F(r.PlateMaxDeltaK, 3)).Append(" stream=").Append(r.ThermalStream);
             sb.Append(" bldMaxDT=").Append(F(r.BuildingMaxDeltaK, 2));
-            sb.Append(" items=").Append(r.Items).Append(" refr=").Append(r.RefrigerationMismatches).Append(" atm=").Append(r.AtmosphereMismatches).Append(" awaiting=").Append(r.ItemsAwaitingStream);
+            sb.Append(" items=").Append(r.Items).Append(" refr=").Append(r.RefrigerationMismatches).Append(" atm=").Append(r.AtmosphereMismatches).Append(" awaiting=").Append(r.ItemsAwaitingStream).Append(" itemStream=").Append(r.ItemStream);
             sb.Append(" pipes=").Append(r.Pipes).Append(" pipeEl=").Append(r.PipeElementMismatches).Append(" pipeMaxDT=").Append(F(r.PipeMaxDeltaK, 3))
-                .Append(" fine=").Append(r.FinePipeBad).Append('/').Append(r.FinePipes).Append(" fineMaxDT=").Append(F(r.FinePipeMaxDeltaK, 3));
+                .Append(" fine=").Append(r.FinePipeBad).Append('/').Append(r.FinePipeFilled).Append('/').Append(r.FinePipes).Append(" fineMaxDT=").Append(F(r.FinePipeMaxDeltaK, 3));
             return sb.ToString();
         }
 

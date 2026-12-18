@@ -220,21 +220,25 @@ namespace ONI_Together.DebugTools
 
         /// <summary>
         /// 5: a liquid pump on the floor of a petroleum-over-water pool, its pipe through a steel tile in the divider to a
-        /// vent in an empty outlet chamber.
+        /// vent in an empty outlet chamber. Also class 8 (conduit cooling): the pool is 340 K, the pipe runs down through two
+        /// 260 K steel tiles in the outlet chamber and past a liquid pipe thermo sensor (its cell and neighbours are Slice 3b
+        /// fine pipe cells, compared within 0.1 K).
         /// </summary>
         private static Layout Pump() =>
             new Layout("pump",
                 "UUUUUUUUUUUUUU",
                 "U......T.....U",
-                "U......U.....U",
-                "UppppppU.....U",
+                "U......U..T..U",
+                "UppppppU..T..U",
                 "UppppppU.....U",
                 "UwwwwwwU.....U",
                 "UwwwwwwU.....U",
                 "UwwwwwwU.....U",
                 "UUUUUUUUUUUUUU")
-            .F('p', SimHashes.Petroleum, 500f, 300f).F('w', SimHashes.Water, 600f, 300f)
+            .F('p', SimHashes.Petroleum, 500f, 340f).F('w', SimHashes.Water, 600f, 340f)
             .P("LiquidPump", 2, 1, "Steel").P("LiquidVent", 10, 1, "Steel").P("MetalTile", 7, 7, "Steel").P("DevGenerator", 1, 6, "Steel")
+            .P("MetalTile", 10, 6, "Steel", tempK: 260f).P("MetalTile", 10, 5, "Steel", tempK: 260f)
+            .P("LiquidConduitTemperatureSensor", 10, 3, "Copper")
             .W("LiquidConduit", "SandStone", 3, 2, 3, 3, 3, 4, 3, 5, 3, 6, 3, 7, 4, 7, 5, 7, 6, 7, 7, 7, 8, 7, 9, 7, 10, 7, 10, 6, 10, 5, 10, 4, 10, 3, 10, 2, 10, 1)
             .W("Wire", "Steel", 1, 6, 1, 5, 1, 4, 1, 3, 1, 2, 2, 2)
             .R("pool", 1, 1, 6, 7).R("outlet", 8, 1, 12, 7)
