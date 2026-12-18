@@ -66,6 +66,7 @@ tests = tests.Concat(ConduitClientInterpolationTests.All).ToArray(); // own line
 tests = tests.Concat(LogicTickLiveSwapTests.All).ToArray(); // own line: Slice 4 (Slice 3 review: logic bundles across a live world swap)
 tests = tests.Concat(MirrorWriteFilterTests.All).ToArray(); // own line: Slice 4a (native mirror write whitelist, callback handles)
 tests = tests.Concat(TempRadCodecAndDeltaTests.All).ToArray(); // own line: Slice 4b (thermal streams: codecs, thresholds, shadows, caps)
+tests = tests.Concat(RigCompareTests.All).ToArray(); // own line: Slice 4c (extreme-engineering rigs: host vs client compare rules)
 
 var failures = 0;
 foreach (var test in tests)
