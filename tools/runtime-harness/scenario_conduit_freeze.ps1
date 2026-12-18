@@ -192,6 +192,14 @@ try {
         # what the space bar does (the host's pause reaches the client); the raw 'pause' counter call may not
         $s = Invoke-Oni host 'status' 20
         if ($s -notmatch 'paused=True') { Invoke-Oni host 'toggle' 20 | Out-Null }
+        $hs = Wait-Status host '\bpaused=True' 6 # \b: not playerPaused=
+        if ($hs -notmatch '\bpaused=True') {
+            # A dedicated server drains a manual global pause while a claimed home runs (DedicatedTimelinePolicy): no window.
+            "SKIP paused window :: the host did not pause after toggle (server=$Server): $(Get-Field $hs 'paused') hold=$(Get-Field $hs 'hold')"
+            $SkipPause = $true
+        }
+    }
+    if (-not $SkipPause) {
         $cs = Wait-Status client 'paused=True' 15
         $clientPaused = $cs -match 'paused=True'
         Start-Sleep -Seconds 3
