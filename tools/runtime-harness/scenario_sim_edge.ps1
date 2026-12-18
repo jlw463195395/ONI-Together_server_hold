@@ -15,8 +15,12 @@
 # -ClientFps N runs the client at N fps (vsync off): above 60 fps at 1x some frames hold less than one 1/60 s sim sub-tick
 # and the game makes its own 0 s native call there, the case the pipelined flush must skip. -SkipExtras drops the b0
 # preview and the lowmass comparison.
+# -BudgetAB (with -Server: only the dedicated profile scales the budget) adds, at each speed, the pipelined flush with the
+# flat 48 KiB/s cell budget (budgetspeed=0) against the speed-scaled one (48/72/96 KiB/s at 1x/2x/3x): LAT and TRAFFIC
+# lines with starvedViewport and the governed budget. clientflush defaults to 1 since Slice 1; the gates and the edge /
+# timer windows set it to 0 themselves.
 param([int]$ProbeSeconds = 25, [int[]]$Speeds = @(1, 3), [switch]$Server, [switch]$SkipGates, [switch]$RunHome, [string]$ModSource = '',
-    [string[]]$AllowErrorPattern = @(), [int]$ClientFps = 0, [switch]$SkipExtras)
+    [string[]]$AllowErrorPattern = @(), [int]$ClientFps = 0, [switch]$SkipExtras, [switch]$BudgetAB)
 $ErrorActionPreference = 'Continue'
 . "$PSScriptRoot\oni_ctl.ps1"
 
@@ -101,7 +105,7 @@ function Get-CellTraffic([string]$Tag) {
     Invoke-Oni host "netstats $Tag" 30 | Out-Null
     $n = Get-OniJson host "netstats_$Tag"
     $c = @($n.cellSync.clients)[0]
-    return "unreliable=$($c.unreliableUpdates) reliable=$($c.reliableUpdates) packets=$($c.packets) bytes=$($c.estimatedBytes) starvedTicks=$($c.starvedTicks)/$($c.ticks) starvedViewport=$($c.starvedViewportTicks) tempOnly=$($c.temperatureOnly) backoff=$($c.backoff)"
+    return "unreliable=$($c.unreliableUpdates) reliable=$($c.reliableUpdates) packets=$($c.packets) bytes=$($c.estimatedBytes) starvedTicks=$($c.starvedTicks)/$($c.ticks) starvedViewport=$($c.starvedViewportTicks) tempOnly=$($c.temperatureOnly) backoff=$($c.backoff) budget=$($c.governedBudgetBps)"
 }
 
 # Both instances must be the windowed vanilla game: the gates read Camera.main and the native PropertyTextures.
@@ -132,7 +136,8 @@ try {
     if ($ClientFps -gt 0) { "CLIENTFPS :: " + (Invoke-Oni client "fps $ClientFps 0" 20) }
 
     if (-not $SkipGates) {
-        # --- Phase 0, paused (host paused: only 0 s native calls on the client) ---
+        # --- Phase 0, paused (host paused: only 0 s native calls on the client); no client flush (default 1) here ---
+        Invoke-Oni client 'synccfg clientflush=0' 20 | Out-Null
         Invoke-Oni client 'simprobe reset' 20 | Out-Null
         Invoke-Oni client 'simprobe on' 20 | Out-Null
         Start-Sleep -Seconds 5
@@ -212,6 +217,18 @@ try {
         Check "Sim-Edge cell ticks run on the host at ${speed}x" ($n -and $n.cellSync.simEdge.edgeTicks -gt 0) $hooks
         Check "conduit tick edge runs on the host at ${speed}x (ConduitFlow.Sim200ms patch live)" ($n -and $n.conduitEdge.edgeScans -gt 0) $hooks
         Check "logic tick digest passes run on the host at ${speed}x" ($n -and $n.logicTick.digestPasses -gt 0) $hooks
+        if ($BudgetAB) {
+            # flat 48 KiB/s (budgetspeed=0) against the speed-scaled cell budget, both with the pipelined flush
+            Invoke-Oni client 'synccfg clientflush=1' 20 | Out-Null
+            foreach ($b in 0, 1) {
+                Invoke-Oni host "synccfg budgetspeed=$b" 20 | Out-Null
+                Invoke-Oni host 'netstats reset' 20 | Out-Null
+                $null = Measure-Latency "s${speed}budget$b"
+                "TRAFFIC s$speed budgetspeed=$b :: " + (Get-CellTraffic "s${speed}budget$b")
+            }
+            Invoke-Oni host 'synccfg budgetspeed=1' 20 | Out-Null
+            Invoke-Oni client 'synccfg clientflush=0' 20 | Out-Null
+        }
     }
 
     if ($SkipExtras) { return }
@@ -224,7 +241,7 @@ try {
     "GATE G4 b0 s1 :: " + (Invoke-Oni client 'simprobe dump g4b0' 30)
     Invoke-Oni client 'synccfg mirror=off clientflush=0' 20 | Out-Null
 
-    # --- lowmass on vs off: per-client cell traffic over equal windows at 1x (3x fills the 48 KiB/s budget either way) ---
+    # --- lowmass on vs off: per-client cell traffic over equal windows at 1x (3x fills the cell budget either way) ---
     Invoke-Oni host 'synccfg lowmass=1' 20 | Out-Null
     Invoke-Oni host 'netstats reset' 20 | Out-Null
     Start-Sleep -Seconds $ProbeSeconds

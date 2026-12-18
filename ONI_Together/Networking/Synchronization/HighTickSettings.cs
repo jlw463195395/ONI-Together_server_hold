@@ -99,6 +99,32 @@ namespace ONI_Together.Networking.Synchronization
             }
         }
 
+        /// <summary>
+        /// Host, dedicated high-tick profile: the per-client cell budget follows the game speed (48 / 72 / 96 KiB/s at
+        /// 1x / 2x / 3x, <see cref="SimEdgeRules.SpeedScaledCellBudget"/>). Off ("synccfg budgetspeed=0") = the flat budget.
+        /// </summary>
+        public static bool CellBudgetSpeedScale = true;
+
+        /// <summary>
+        /// The governor's base budget per client at <paramref name="speedIndex"/> (0 = 1x). Scaled only on a dedicated
+        /// server with the default budget; an explicit budget (a config value other than 48 KiB/s, or a live
+        /// "synccfg budget=") and listen hosts, whose upload is a player's home line, stay flat. The total upload cap and
+        /// AdaptiveBandwidthGovernor still bound the result (CellDeltaSyncer.TickPlayers).
+        /// </summary>
+        public static int CellBudgetForSpeed(int speedIndex)
+        {
+            int flat = CellBudgetBytesPerSecond;
+            if (!CellBudgetSpeedScales) return flat;
+            return Mathf.Clamp(SimEdgeRules.SpeedScaledCellBudget(flat, speedIndex), 1024, 16 * 1024 * 1024);
+        }
+
+        private static bool CellBudgetSpeedScales =>
+            CellBudgetSpeedScale && UseDedicatedHighTickProfile && !LiveOverrides.Contains("budget")
+            && (Server?.CellBudgetBytesPerSecond ?? 48 * 1024) == 48 * 1024;
+
+        /// <summary>The host's game speed index (0 = 1x, 1 = 2x, 2 = 3x); 0 before the speed screen exists.</summary>
+        public static int CurrentSpeedIndex => SpeedControlScreen.Instance != null ? SpeedControlScreen.Instance.GetSpeed() : 0;
+
         public static int TotalServerUploadCapBytesPerSecond
         {
             get
@@ -206,6 +232,8 @@ namespace ONI_Together.Networking.Synchronization
                 ["cellViewedWorldIntervalMs"] = EffectiveCellViewedWorldIntervalMs,
                 ["cellOtherWorldIntervalMs"] = EffectiveCellOtherWorldIntervalMs,
                 ["cellBudgetBytesPerSecond"] = CellBudgetBytesPerSecond,
+                ["cellBudgetSpeedScale"] = CellBudgetSpeedScales,
+                ["cellBudgetNowBytesPerSecond"] = CellBudgetForSpeed(CurrentSpeedIndex),
                 ["totalServerUploadCapBytesPerSecond"] = TotalServerUploadCapBytesPerSecond,
                 ["dedicatedHighTick"] = UseDedicatedHighTickProfile,
                 ["adaptiveInterpolation"] = AdaptiveInterpolationBuffer.AdaptiveEnabled,
@@ -249,7 +277,8 @@ namespace ONI_Together.Networking.Synchronization
 
         /// <summary>
         /// "synccfg key=value ..." (not saved to the config file). Keys: dupeInterest, dupeHz, cellInterest,
-        /// viewportMs, worldMs, otherMs, budget (bytes/s), tempK, massRel; chunk resync: resync, resyncMs, resyncBatch,
+        /// viewportMs, worldMs, otherMs, budget (bytes/s, flat), budgetSpeed (0/1, dedicated speed scaling), tempK, massRel;
+        /// chunk resync: resync, resyncMs, resyncBatch,
         /// resyncRecheckMs, resyncMass, resyncGasMass, resyncTempK, resyncLiquid, resyncGas, resyncConfirm, resyncCooldownMs,
         /// resyncShare, resyncWorld, resyncEscPct, resyncEscRounds; legacy (all M5 switches off) and m5 (all defaults).
         /// Integration switches (FeatureFlags, pushed to clients): rockets, storage, animqueue, teleport; features=0/1 (all of
@@ -316,6 +345,7 @@ namespace ONI_Together.Networking.Synchronization
                     case "worldms": s.CellViewedWorldIntervalMs = (int)number; LiveOverrides.Add("worldms"); break;
                     case "otherms": s.CellOtherWorldIntervalMs = (int)number; break;
                     case "budget": s.CellBudgetBytesPerSecond = (int)number; LiveOverrides.Add("budget"); break;
+                    case "budgetspeed": CellBudgetSpeedScale = flag; break;
                     case "uploadcap": s.TotalServerUploadCapBytesPerSecond = (int)number; LiveOverrides.Add("uploadcap"); break;
                     case "adaptiveinterp": AdaptiveInterpolationBuffer.AdaptiveEnabled = flag; break;
                     case "tempk": s.CellTemperatureThresholdK = number; LiveOverrides.Add("tempk"); break;

@@ -1,18 +1,34 @@
 param([ValidateSet('enable', 'restore', 'show')][string]$Mode)
-# enable: turn on the dev build only for the test; restore: put the owner's mods.json back byte for byte.
+# enable: turn on the dev build only for the test; restore: put the mods.json of before the test back byte for byte.
+# The first enable of a test session copies the current mods.json to <root>\mods.json.session-bak (later enables of the
+# same session keep it, so it always holds the state before the session); restore copies it back, checks the SHA-256
+# and deletes it. A backup left by an aborted session is the state before that session, which is what the next restore
+# should bring back. The fixed mods.json.original (setup_188.ps1) is no longer restored: on 188 it was a July file, and
+# every scenario put that stale file back (2026-12-18, 188 rounds 1-4).
 $klei = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Klei\OxygenNotIncluded'
 $path = "$klei\mods\mods.json"
 $root = if ($env:ONI_TEST_ROOT) { $env:ONI_TEST_ROOT.TrimEnd('\') } elseif ((Split-Path $PSScriptRoot -Leaf) -eq 'scripts') { Split-Path $PSScriptRoot -Parent } else { 'D:\oni-test' }
-$backup = "$root\mods.json.original"
+$session = "$root\mods.json.session-bak"
 if ($Mode -eq 'restore') {
-    Copy-Item $backup $path -Force
-    "restored identical=" + ((Get-FileHash $path).Hash -eq (Get-FileHash $backup).Hash)
+    if (-not (Test-Path $session)) { "restore: no session backup ($session); mods.json left as it is"; return }
+    $want = (Get-FileHash $session -Algorithm SHA256).Hash
+    Copy-Item $session $path -Force
+    $got = (Get-FileHash $path -Algorithm SHA256).Hash
+    if ($got -eq $want) {
+        Remove-Item $session -Force
+        "restored identical=True sha256=$got"
+    }
+    else { "restored identical=False sha256=$got expected=$want (session backup kept: $session)" }
     return
+}
+if ($Mode -eq 'enable' -and -not (Test-Path $session)) {
+    Copy-Item $path $session -Force
+    "session backup sha256=$((Get-FileHash $session -Algorithm SHA256).Hash) -> $session"
 }
 $json = Get-Content $path -Raw -Encoding UTF8 | ConvertFrom-Json
 if ($Mode -eq 'enable') {
-    # The owner's backup predates the dev mod, so after a restore the entry is gone and KMod
-    # would re-register it as a new, disabled mod at boot (no harness, game waits on a dialog).
+    # A restored mods.json can lack the dev mod (the owner's own file never had it); KMod would then re-register it as
+    # a new, disabled mod at boot (no harness, game waits on a dialog).
     $hasDev = @($json.mods | Where-Object { $_.label.id -eq 'ONI_Together_dev' -and $_.label.distribution_platform -eq 4 }).Count -gt 0
     if (-not $hasDev) {
         $json.mods += [pscustomobject]@{

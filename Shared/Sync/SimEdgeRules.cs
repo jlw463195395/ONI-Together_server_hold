@@ -27,6 +27,19 @@ namespace Shared.Sync
         /// </summary>
         public static double ViewportInterval(double configured, bool edgeActive, double fallback)
             => edgeActive ? Math.Max(configured, fallback) : configured;
+
+        /// <summary>
+        /// Per-client cell budget at a game speed index (0 = 1x, 1 = 2x, 2 = 3x): 1, 1.5 and 2 times the base, i.e.
+        /// 48 / 72 / 96 KiB/s for the 48 KiB/s default. At 3x the viewport alone outgrew 48 KiB/s on 188 and the owner's PC
+        /// (P95 up to 112 ms) while the off-screen tiers were already at their 8x backoff. The result is only the governor's
+        /// base: the fair share of the total upload cap and the congestion backoff still apply on top of it.
+        /// </summary>
+        public static int SpeedScaledCellBudget(int baseBytesPerSecond, int speedIndex)
+        {
+            int speed = speedIndex < 0 ? 0 : speedIndex > 2 ? 2 : speedIndex;
+            long scaled = (long)baseBytesPerSecond * (2 + speed) / 2;
+            return scaled > int.MaxValue ? int.MaxValue : (int)scaled;
+        }
     }
 
     /// <summary>

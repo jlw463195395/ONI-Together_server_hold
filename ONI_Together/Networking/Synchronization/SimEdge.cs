@@ -69,7 +69,8 @@ namespace ONI_Together.Networking.Synchronization
     }
 
     /// <summary>
-    /// Phase 1.2 client 0 s flush (default off; "synccfg clientflush=1" on the client; stats in "simprobe"). Gate G1 on 188
+    /// Phase 1.2 client 0 s flush (default 1, pipelined, since 2026-12-18 after 188 rounds 2-4; "synccfg clientflush=0"
+    /// on the client turns it off; stats in "simprobe"). Gate G1 on 188
     /// showed native frames are double-buffered: a cell handed to SimMessages reaches the Grid with the data of the second
     /// native call after it, i.e. up to two native steps (400 ms at 1x) later. The flush runs the missing calls as 0 s
     /// frames at the end of the frame (cheap: no physics), but never on a frame that just started a native step, whose
@@ -86,7 +87,7 @@ namespace ONI_Together.Networking.Synchronization
         /// the missing calls at once, visible this frame, but the second call waits for the frame the first one started
         /// (owner's PC: p50 ~4 ms per flush, 2026-12-18 local round 2).
         /// </summary>
-        public static int Mode;
+        public static int Mode = 1;
         public static bool Enabled => Mode != 0;
         private static readonly ClientFlushState State = new ClientFlushState();
         private static readonly double[] Samples = new double[256];

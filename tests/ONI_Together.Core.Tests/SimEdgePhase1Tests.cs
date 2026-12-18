@@ -11,6 +11,7 @@ static class SimEdgePhase1Tests
     {
         ("sim-edge: MarkTierDueNow makes every viewport chunk due on the step and leaves tiers 1/2 on their timers", SchedulerEdgeMarksViewportOnly),
         ("sim-edge: viewport timer relaxes to the fallback only while edges arrive", ViewportIntervalFallback),
+        ("sim-edge: speed-scaled cell budget is 48/72/96 KiB/s and stays under the fair share and the backoff", SpeedScaledCellBudget),
         ("sim-edge: low-mass floor sends thin liquid/gas changes and keeps thick cells and solids at 10 g", LowMassFloor),
         ("sim-edge: conduit tick edge predicts exactly the ticking Sim200ms calls (gas 0.25, liquid 0.75)", ConduitTickEdge),
         ("sim-edge: remainder timer reports 30 Hz at 31 fps where clearing gave 15.5 Hz", RemainderTimerKeepsRate),
@@ -64,6 +65,26 @@ static class SimEdgePhase1Tests
         Equal(0.25, SimEdgeRules.ViewportInterval(0.1, true, 0.25));
         Equal(0.1, SimEdgeRules.ViewportInterval(0.1, false, 0.25));
         Equal(0.5, SimEdgeRules.ViewportInterval(0.5, true, 0.25)); // a slower configured interval is kept
+    }
+
+    static void SpeedScaledCellBudget()
+    {
+        const int b = 48 * 1024;
+        Equal(48 * 1024, SimEdgeRules.SpeedScaledCellBudget(b, 0));
+        Equal(72 * 1024, SimEdgeRules.SpeedScaledCellBudget(b, 1));
+        Equal(96 * 1024, SimEdgeRules.SpeedScaledCellBudget(b, 2));
+        Equal(48 * 1024, SimEdgeRules.SpeedScaledCellBudget(b, -1)); // speed index clamped to 1x..3x
+        Equal(96 * 1024, SimEdgeRules.SpeedScaledCellBudget(b, 7));
+        Equal(int.MaxValue, SimEdgeRules.SpeedScaledCellBudget(int.MaxValue, 2)); // no overflow
+        // It is only the governor's base: one client gets the full 96 KiB/s, six share the 500 KiB/s total cap ...
+        int at3x = SimEdgeRules.SpeedScaledCellBudget(b, 2);
+        var one = new AdaptiveBandwidthGovernor();
+        Equal(96 * 1024, one.ComputeBudget(at3x, 1, AdaptiveBandwidthGovernor.DefaultServerUploadCapBytesPerSecond, 20, 0, 0.0));
+        Equal(500 * 1024 / 6, AdaptiveBandwidthGovernor.ComputeFairShareCap(at3x, 6, AdaptiveBandwidthGovernor.DefaultServerUploadCapBytesPerSecond));
+        // ... and congestion still backs off from it (a severe reliable queue: x0.65).
+        var congested = new AdaptiveBandwidthGovernor();
+        congested.ComputeBudget(at3x, 1, AdaptiveBandwidthGovernor.DefaultServerUploadCapBytesPerSecond, 20, 0, 0.0);
+        Equal((int)Math.Round(at3x * 0.65), congested.ComputeBudget(at3x, 1, AdaptiveBandwidthGovernor.DefaultServerUploadCapBytesPerSecond, 20, 40, 1.0));
     }
 
     static void LowMassFloor()

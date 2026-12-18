@@ -589,7 +589,7 @@ namespace ONI_Together.Networking.Synchronization
                 _scanThresholds.DiseaseMinCount = CellDeltaThresholds.DefaultDiseaseMinCount;
             if (_scanThresholds.DiseaseRelative <= 0f)
                 _scanThresholds.DiseaseRelative = CellDeltaThresholds.DefaultDiseaseRelative;
-            int baseBudget = HighTickSettings.CellBudgetBytesPerSecond;
+            int baseBudget = HighTickSettings.CellBudgetForSpeed(HighTickSettings.CurrentSpeedIndex);
             int totalUploadCap = HighTickSettings.TotalServerUploadCapBytesPerSecond;
             int activePlayers = Math.Max(1, Clients.Count);
             var transportServer = NetworkConfig.TransportServer;
