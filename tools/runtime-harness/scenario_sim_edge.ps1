@@ -7,19 +7,44 @@
 # Stopwatch clock) at each -Speeds, edge on vs off (simedge=0 = protocol 38 timing) and with the client flush; the host's
 # conduit edge scans; lowmass on vs off traffic. Prints GATE / LAT / TRAFFIC lines; fails on harness errors, [ERROR] log
 # lines, missing data, or the new hooks not running. Needs both instances on the vanilla engine (engine_config.json).
-# Only processes under the test root are ever stopped (Stop-OniProcesses is overridden below): 188 also runs the live
+# Only processes of the test root are ever stopped (Stop-OniProcesses is overridden below): 188 also runs the live
 # dedicated server (OniMoono.exe under D:\oni-dedicated), which must never be touched.
-param([int]$ProbeSeconds = 25, [int[]]$Speeds = @(1, 3), [switch]$Server, [switch]$SkipGates, [string[]]$AllowErrorPattern = @())
+# -RunHome -ModSource DIR (the owner's PC while 188 is away): both instances on OniMoono, headless, each in its own run
+# home (launch_moono_runhome.ps1): no window, the user's Documents\Klei (installed mods, mods.json, saves) untouched,
+# oni_mods.ps1 never called. The Phase 0 gates (camera, native textures) are skipped there; Phase 1 runs as usual.
+param([int]$ProbeSeconds = 25, [int[]]$Speeds = @(1, 3), [switch]$Server, [switch]$SkipGates, [switch]$RunHome, [string]$ModSource = '',
+    [string[]]$AllowErrorPattern = @())
 $ErrorActionPreference = 'Continue'
 . "$PSScriptRoot\oni_ctl.ps1"
 
-# Path-scoped process stop: never by name alone (a live OniMoono.exe dedicated server may run on the same machine).
-function Stop-OniProcesses {
+# Test-root process stop: never by name alone (a live OniMoono.exe dedicated server may run on the same machine, the user's
+# own Moono game shares the player exe): the exe lives under the test root, or the command line names it (--game <root>\...).
+function Get-OniTestProcesses {
     $root = $script:OniRoot.TrimEnd('\') + '\'
-    foreach ($name in 'Restarter', 'OxygenNotIncluded', 'OniMoono') {
-        Get-Process $name -ErrorAction SilentlyContinue |
-            Where-Object { $_.Path -and $_.Path.StartsWith($root, [StringComparison]::OrdinalIgnoreCase) } |
-            ForEach-Object { "force stopping $name pid=$($_.Id) path=$($_.Path)"; Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }
+    Get-CimInstance Win32_Process -Filter "Name = 'Restarter.exe' OR Name = 'OxygenNotIncluded.exe' OR Name = 'OniMoono.exe'" |
+        Where-Object { ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) -or
+            ($_.CommandLine -and $_.CommandLine.IndexOf($root, [StringComparison]::OrdinalIgnoreCase) -ge 0) }
+}
+function Stop-OniProcesses {
+    foreach ($p in @(Get-OniTestProcesses)) {
+        "force stopping $($p.Name) pid=$($p.ProcessId) path=$($p.ExecutablePath)"
+        Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
+    }
+}
+if ($RunHome) {
+    if (-not $ModSource -or -not (Test-Path "$ModSource\ONI_Together.dll")) { "ABORT: -RunHome needs -ModSource <dir with ONI_Together.dll>"; exit 2 }
+    $SkipGates = $true
+    function Start-OniInstance([string]$Instance, [switch]$Server) {
+        Step-OniLogLaunch $Instance
+        & "$PSScriptRoot\launch_moono_runhome.ps1" -Instance $Instance -ModSource $ModSource -Server:$Server -Root $script:OniRoot
+    }
+    function Stop-OniTest([string]$Why) {
+        "ABORT: $Why"
+        foreach ($instance in $script:OniInstances) {
+            $log = "$script:OniRoot\$instance\Player.log"
+            if (Test-Path $log) { "--- $instance Player.log tail ---"; Get-Content $log -Tail 25 | ForEach-Object { $_.Substring(0, [Math]::Min(300, $_.Length)) } }
+        }
+        Stop-OniProcesses
     }
 }
 
@@ -78,7 +103,7 @@ function Get-CellTraffic([string]$Tag) {
 
 # Both instances must be the windowed vanilla game: the gates read Camera.main and the native PropertyTextures.
 $engineCfg = "$script:OniRoot\engine_config.json"
-if (Test-Path $engineCfg) {
+if (-not $RunHome -and (Test-Path $engineCfg)) {
     $engines = Get-Content $engineCfg -Raw | ConvertFrom-Json
     if ($engines.host -eq 'moono' -or $engines.client -eq 'moono') {
         "ABORT: $engineCfg selects moono ($((Get-Content $engineCfg -Raw).Trim())); set host and client to vanilla for this scenario"
@@ -86,7 +111,7 @@ if (Test-Path $engineCfg) {
     }
 }
 
-"MODE server=$Server probe=${ProbeSeconds}s speeds=$($Speeds -join ',') gates=$(-not $SkipGates)"
+"MODE server=$Server runHome=$RunHome probe=${ProbeSeconds}s speeds=$($Speeds -join ',') gates=$(-not $SkipGates)"
 $aborted = $false
 Clear-OniTest
 Start-OniLogWatch $AllowErrorPattern
@@ -216,9 +241,9 @@ finally {
         Start-Sleep -Seconds 3
         Invoke-Oni host 'quit' 15 | Out-Null
         $deadline = (Get-Date).AddSeconds(60)
-        while ((Get-Date) -lt $deadline -and (Get-Process OxygenNotIncluded -ErrorAction SilentlyContinue)) { Start-Sleep -Seconds 2 }
+        while ((Get-Date) -lt $deadline -and @(Get-OniTestProcesses).Count -gt 0) { Start-Sleep -Seconds 2 }
         Stop-OniProcesses
-        & "$script:OniRoot\scripts\oni_mods.ps1" -Mode restore
+        if (-not $RunHome) { & "$script:OniRoot\scripts\oni_mods.ps1" -Mode restore }
     }
     else { $script:Failures++ }
     $run = "$script:OniRoot\runs\" + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-simedge'
