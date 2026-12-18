@@ -5,24 +5,24 @@ using Shared.Sync;
 namespace ONI_Together.Patches.World
 {
     /// <summary>
-    /// Slice 3a, host: the event sources of the hot-cell set (<see cref="HotCells"/>; accepted commands are promoted in
-    /// CommandHost.Finish, element jumps by the cell scan itself). Every postfix returns at once unless the hot lane is on
+    /// Slice 3a, host: the event sources of the hot-cell set (<see cref="HotCells"/>; doors through DoorPatches'
+    /// Door_SetWorldState_Patch, accepted commands in CommandHost.Finish, phase jumps and Fine-state cells by the cell scan). Every postfix returns at once unless the hot lane is on
     /// and this is the host; promotions are O(cells) and allocation-free.
     /// </summary>
     internal static class HotCellSourcePatches
     {
-        /// <summary>A door opened, closed or changed its control state: its cells and their ring are Critical for 10 steps.</summary>
-        [HarmonyPatch(typeof(Door), "SetWorldState")]
-        internal static class Door_SetWorldState_HotPatch
+        /// <summary>
+        /// A door changed its sim state (Door.SetWorldState with updateSim, host): its cells and their ring are Critical for 10
+        /// steps. Called from DoorPatches' Door_SetWorldState_Patch: Door is only ever patched through AccessTools after
+        /// Db.Initialize (static-init ordering of typeof(Door), see DoorPatches.cs).
+        /// </summary>
+        internal static void OnDoorWorldState(Door door)
         {
-            private static void Postfix(Door __instance)
-            {
-                if (!HotCells.Enabled || __instance == null) return;
-                var building = __instance.GetComponent<Building>();
-                var cells = building != null ? building.PlacementCells : null;
-                if (cells != null && cells.Length > 0)
-                    HotCells.PromoteCells(cells, 1, HotClass.Critical, HotCellThresholds.CriticalSteps, HotSource.Door);
-            }
+            if (!HotCells.Enabled || door == null) return;
+            var building = door.GetComponent<Building>();
+            var cells = building != null ? building.PlacementCells : null;
+            if (cells != null && cells.Length > 0)
+                HotCells.PromoteCells(cells, 1, HotClass.Critical, HotCellThresholds.CriticalSteps, HotSource.Door);
         }
 
         /// <summary>A pump that is pumping (once per game second): its intake square and ring stay Hot until the next one.</summary>

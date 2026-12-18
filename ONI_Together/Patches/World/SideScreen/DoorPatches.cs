@@ -123,6 +123,7 @@ namespace ONI_Together.Patches.World.SideScreen
 				return;
 			if (__instance == null || __instance.IsNullOrDestroyed())
 				return;
+			HotCellSourcePatches.OnDoorWorldState(__instance); // Slice 3a: door cells + ring are Critical hot cells
 
 			int netId = __instance.GetNetId();
 			if (netId == 0)
