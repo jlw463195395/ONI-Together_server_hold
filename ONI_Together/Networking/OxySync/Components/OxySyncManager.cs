@@ -383,9 +383,11 @@ namespace ONI_Together.Networking.OxySync.Components
             list.RemoveAt(last);
         }
 
-        private void ScheduleInWheel(ISyncBehaviour behaviour, bool staggerInitial)
+        private void ScheduleInWheel(ISyncBehaviour behaviour, bool staggerInitial, int minTicksAhead = 1)
         {
             int ticksAhead = OxySyncWheelMath.ComputeTicksAhead(behaviour.SyncInterval, GameServer.TickInterval);
+            // Never into a slot this frame still processes: the same frame would only sample the same state again.
+            if (ticksAhead < minTicksAhead) ticksAhead = minTicksAhead;
             int targetSlot = OxySyncWheelMath.ComputeTargetSlot(_wheelSlot, ticksAhead, staggerInitial, _spawnStagger++);
             var list = _wheel[targetSlot];
             _wheelPos[behaviour] = (targetSlot, list.Count);
@@ -462,14 +464,15 @@ namespace ONI_Together.Networking.OxySync.Components
             if (_behaviours.Count == 0) return;
             PumpFullState(); // perf/net M2: paced full state, every frame
 
-            _tickAccumulator += Time.unscaledDeltaTime;
-            double maxAccum = GameServer.TickInterval * (double)GameServer.MaxMissedTicks;
-            if (_tickAccumulator > maxAccum)
-                _tickAccumulator = maxAccum;
-            if (_tickAccumulator < GameServer.TickInterval)
+            // Phase 1 (2026-12-18): every whole tick interval that elapsed this frame advances the wheel by one slot (up to
+            // MaxMissedTicks), so wheel intervals are real seconds below the tick rate too: at 31 fps one slot per frame
+            // made a 0.2 s interval last 0.42 s. Transforms still sample once per frame (the same frame gives the same pose).
+            int wheelSteps = Shared.Sync.TickAccumulator.Consume(ref _tickAccumulator, Time.unscaledDeltaTime,
+                GameServer.TickInterval, (int)GameServer.MaxMissedTicks);
+            if (wheelSteps <= 0)
                 return;
-            _tickAccumulator -= GameServer.TickInterval;
             ONI_Together.DebugTools.NetStats.RecordServerTick();
+            ONI_Together.DebugTools.NetStats.RecordWheelSteps(wheelSteps);
 
             long startTicks = Stopwatch.GetTimestamp();
             long startAlloc = ONI_Together.DebugTools.NetPerf.ThreadAllocatedBytes();
@@ -495,42 +498,49 @@ namespace ONI_Together.Networking.OxySync.Components
                 totalChanges += ProcessBehaviourTick(behaviour, now, OxySyncEntityPositionHandler.PositionSampleTimestamp(behaviour, tickTimestamp), isTransform: true);
             }
 
-            // Pass 2: Process only due non-transform behaviours via 1024-slot time wheel under per-tick budget.
-            _wheelSlot = (_wheelSlot + 1) & WheelMask;
-            var slotList = _wheel[_wheelSlot];
+            // Pass 2: Process only due non-transform behaviours via 1024-slot time wheel under per-tick budget,
+            // one slot per elapsed tick interval. Over budget, the rest of the slot moves to the next one and the
+            // remaining slots wait for the next frame (the wheel position only advances over processed slots).
             int visited = 0;
-            while (slotList.Count > 0)
+            bool overBudget = false;
+            for (int wheelStep = 0; wheelStep < wheelSteps && !overBudget; wheelStep++)
             {
-                int last = slotList.Count - 1;
-                var behaviour = slotList[last];
-                slotList.RemoveAt(last);
-                _wheelPos[behaviour] = (-1, -1);
-
-                if (behaviour.IsDestroyed)
+                _wheelSlot = (_wheelSlot + 1) & WheelMask;
+                var slotList = _wheel[_wheelSlot];
+                while (slotList.Count > 0)
                 {
-                    UnregisterSyncBehaviour(behaviour);
-                    continue;
-                }
+                    int last = slotList.Count - 1;
+                    var behaviour = slotList[last];
+                    slotList.RemoveAt(last);
+                    _wheelPos[behaviour] = (-1, -1);
 
-                visited++;
-                totalChanges += ProcessBehaviourTick(behaviour, now, tickTimestamp, isTransform: false);
-
-                if (_allIndex.ContainsKey(behaviour))
-                    ScheduleInWheel(behaviour, staggerInitial: false);
-
-                if ((visited & 63) == 0 && (Stopwatch.GetTimestamp() - startTicks) * StopwatchTicksToMs >= nonTransformBudgetMs)
-                {
-                    int nextSlot = (_wheelSlot + 1) & WheelMask;
-                    var nextList = _wheel[nextSlot];
-                    while (slotList.Count > 0)
+                    if (behaviour.IsDestroyed)
                     {
-                        int remIdx = slotList.Count - 1;
-                        var rem = slotList[remIdx];
-                        slotList.RemoveAt(remIdx);
-                        _wheelPos[rem] = (nextSlot, nextList.Count);
-                        nextList.Add(rem);
+                        UnregisterSyncBehaviour(behaviour);
+                        continue;
                     }
-                    break;
+
+                    visited++;
+                    totalChanges += ProcessBehaviourTick(behaviour, now, tickTimestamp, isTransform: false);
+
+                    if (_allIndex.ContainsKey(behaviour))
+                        ScheduleInWheel(behaviour, staggerInitial: false, minTicksAhead: wheelSteps - wheelStep);
+
+                    if ((visited & 63) == 0 && (Stopwatch.GetTimestamp() - startTicks) * StopwatchTicksToMs >= nonTransformBudgetMs)
+                    {
+                        int nextSlot = (_wheelSlot + 1) & WheelMask;
+                        var nextList = _wheel[nextSlot];
+                        while (slotList.Count > 0)
+                        {
+                            int remIdx = slotList.Count - 1;
+                            var rem = slotList[remIdx];
+                            slotList.RemoveAt(remIdx);
+                            _wheelPos[rem] = (nextSlot, nextList.Count);
+                            nextList.Add(rem);
+                        }
+                        overBudget = true;
+                        break;
+                    }
                 }
             }
 

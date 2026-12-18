@@ -153,6 +153,8 @@ namespace ONI_Together.Networking.Packets.World
 
 			float now = UnityEngine.Time.unscaledTime;
 			float stamp = now > 0f ? now : 0.001f;
+			int applied = 0;
+			bool probe = ONI_Together.Networking.Synchronization.SyncLatencyProbe.Enabled;
 
 			foreach (var u in Updates)
 			{
@@ -248,6 +250,9 @@ namespace ONI_Together.Networking.Packets.World
 						u.DiseaseIdx, u.DiseaseCount,
 						SimMessages.ReplaceType.Replace
 				);
+				applied++;
+				if (probe)
+					ONI_Together.Networking.Synchronization.SyncLatencyProbe.OnClientApplied(u.Cell, u.ElementIdx, mass);
 
 				if (restoreTileProps)
 				{
@@ -263,6 +268,10 @@ namespace ONI_Together.Networking.Packets.World
 					SimMessages.SetCellProperties(u.Cell, 4); // SolidImpermeable: keep closed airlocks gas-tight
 				}
 			}
+
+			// Phase 1.2: the cells reach the Grid at the next native call; ClientSimFlush may run it at the end of this frame.
+			if (applied > 0)
+				ONI_Together.Networking.Synchronization.ClientSimFlush.MarkApplied(applied);
 		}
 	}
 }

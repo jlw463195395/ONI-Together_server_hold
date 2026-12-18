@@ -2,6 +2,7 @@ using HarmonyLib;
 using ONI_Together.DebugTools;
 using ONI_Together.Misc;
 using ONI_Together.Networking.Packets.World;
+using ONI_Together.Networking.Synchronization;
 using System.Collections.Generic;
 using System.Reflection;
 using Shared.Profiling;
@@ -62,7 +63,23 @@ namespace ONI_Together.Networking.Components
             public bool isCometDetector;
             public LogicPorts logicPorts;
             public bool hasAny;
+
+            /// <summary>Phase 1.4: <see cref="ComputeDigest"/> at the last sample (valid once <see cref="hasDigest"/>).</summary>
+            public ulong lastDigest;
+            public bool hasDigest;
         }
+
+        // ---- Phase 1.4 logic-tick sync (2026-12-18) ----
+        // Discrete automation state (switches, sensors, gates, memory, counters, ribbons, automation-only toggles) only
+        // changes in the 0.1 s logic tick (LogicCircuitManager.PropagateSignals) or in a sensor's own sim update before it.
+        // After every tick, and at most every DigestFrameSeconds between ticks, each tracked building's discrete state is
+        // reduced to a digest without allocations; only buildings whose digest moved are fully sampled and sent, at once.
+        // The 1 s pass stays for continuous readings (timer progress, wattage, filter/buffer countdown) and new buildings.
+        private const float DigestFrameSeconds = 0.05f;
+        private const int MaxDigestSendsPerPass = 128;
+        private float _lastDigestPass = float.NegativeInfinity;
+        private int _lastTickPassFrame = -1;
+        public long DigestPasses, DigestSends, DigestCapped;
 
         private static readonly FieldInfo LogicGateOutputTwoSenderField = AccessTools.Field(typeof(LogicGate), "outputTwoSender");
         private static readonly FieldInfo LogicGateOutputThreeSenderField = AccessTools.Field(typeof(LogicGate), "outputThreeSender");
@@ -156,6 +173,11 @@ namespace ONI_Together.Networking.Components
 
             bool hasPlayers = MultiplayerSession.InActiveSession && MultiplayerSession.SessionHasPlayers;
 
+            // Phase 1.4: what changed between logic ticks (a player toggle, a sensor's own update) goes out this frame.
+            if (hasPlayers && HighTickSettings.LogicTickSync && _lastTickPassFrame != Time.frameCount
+                && Time.unscaledTime - _lastDigestPass >= DigestFrameSeconds)
+                DigestPass();
+
             _timer += Time.unscaledDeltaTime;
             if (_timer < SEND_INTERVAL) return;
             _timer = 0f;
@@ -178,6 +200,8 @@ namespace ONI_Together.Networking.Components
 
                 if (!SampleBuilding(entry, out var value, out var active, _optionalScratch))
                     continue;
+                entry.lastDigest = ComputeDigest(entry);
+                entry.hasDigest = true;
 
                 if (!entry.hasSampled && entry.seedSilently)
                 {
@@ -209,30 +233,7 @@ namespace ONI_Together.Networking.Components
                 entry.lastValue = value;
                 entry.lastActive = active;
                 CopyOptionalInto(ref entry.lastOptional, _optionalScratch);
-
-                int cell = Grid.PosToCell(entry.go);
-
-                var packet = new LogicStatePacket
-                {
-                    NetId = netId,
-                    Cell = cell,
-                    Value = value,
-                    IsActive = active,
-                    OptionalValues = CloneOptional(_optionalScratch),
-                };
-
-                // Discrete switch/gate/sensor flips propagate across wires off-screen and must reach
-                // all clients reliably; continuous readings (timeElapsed/wattage/ticksRemaining) remain viewport-scoped.
-                if (discreteChanged || WorldStateSyncer.Instance == null)
-                {
-                    PacketSender.SendToAllClients(packet, PacketSendMode.Reliable);
-                }
-                else
-                {
-                    WorldStateSyncer.Instance.GetClientsViewingCell(cell, _viewportScratch, 2);
-                    foreach (var playerId in _viewportScratch)
-                        PacketSender.SendToPlayer(playerId, packet, PacketSendMode.Reliable);
-                }
+                SendSample(netId, entry, value, active, discreteChanged);
             }
 
             for (int i = 0; i < _toRemoveScratch.Count; i++)
@@ -244,6 +245,137 @@ namespace ONI_Together.Networking.Components
             }
             _toRemoveScratch.Clear();
         }
+
+        /// <summary>Sends one sample whose state the entry already holds (lastValue / lastActive / lastOptional).</summary>
+        private void SendSample(int netId, BuildingEntry entry, Variant value, bool active, bool discreteChanged)
+        {
+            int cell = Grid.PosToCell(entry.go);
+
+            var packet = new LogicStatePacket
+            {
+                NetId = netId,
+                Cell = cell,
+                Value = value,
+                IsActive = active,
+                OptionalValues = CloneOptional(_optionalScratch),
+            };
+
+            // Discrete switch/gate/sensor flips propagate across wires off-screen and must reach
+            // all clients reliably; continuous readings (timeElapsed/wattage/ticksRemaining) remain viewport-scoped.
+            if (discreteChanged || WorldStateSyncer.Instance == null)
+            {
+                PacketSender.SendToAllClients(packet, PacketSendMode.Reliable);
+            }
+            else
+            {
+                WorldStateSyncer.Instance.GetClientsViewingCell(cell, _viewportScratch, 2);
+                foreach (var playerId in _viewportScratch)
+                    PacketSender.SendToPlayer(playerId, packet, PacketSendMode.Reliable);
+            }
+        }
+
+        /// <summary>Host: LogicCircuitManager.PropagateSignals just ran (one 0.1 s logic tick, or a circuit rebuild).</summary>
+        public void OnHostLogicTick()
+        {
+            if (!_initialized || Time.unscaledTime - _initTime < INIT_DELAY)
+                return;
+            if (Game.Instance == null || !Game.Instance.isSpawned || !MultiplayerSession.SessionHasPlayers)
+                return;
+            _lastTickPassFrame = Time.frameCount;
+            DigestPass();
+        }
+
+        /// <summary>Sends, at once, every building whose discrete digest moved since its last sample (no allocation unless it did).</summary>
+        private void DigestPass()
+        {
+            _lastDigestPass = Time.unscaledTime;
+            if (_tracked.Count == 0) return;
+            DigestPasses++;
+            int sent = 0;
+            foreach (var kvp in _tracked)
+            {
+                var entry = kvp.Value;
+                // New buildings are seeded (silently or with a first send) by the 1 s pass; destroyed ones are removed there.
+                if (!entry.hasDigest || !entry.hasSampled || !entry.hasAny || entry.go.IsNullOrDestroyed())
+                    continue;
+                ulong digest = ComputeDigest(entry);
+                if (digest == entry.lastDigest)
+                    continue;
+                if (sent >= MaxDigestSendsPerPass)
+                {
+                    DigestCapped++;
+                    continue; // left for the next pass: its digest still differs
+                }
+                entry.lastDigest = digest;
+                if (!SampleBuilding(entry, out var value, out var active, _optionalScratch))
+                    continue;
+                bool discreteChanged = LogicStatePacket.VariantValueChanged(value, entry.lastValue)
+                    || active != entry.lastActive
+                    || DiscreteOptionalChanged(_optionalScratch, entry.lastOptional);
+                if (!discreteChanged)
+                    continue;
+                entry.lastValue = value;
+                entry.lastActive = active;
+                CopyOptionalInto(ref entry.lastOptional, _optionalScratch);
+                SendSample(kvp.Key, entry, value, active, discreteChanged: true);
+                sent++;
+                DigestSends++;
+            }
+        }
+
+        /// <summary>The discrete part of <see cref="SampleBuilding"/> (no timer progress, wattage or countdowns), mixed into 64 bits.</summary>
+        private static ulong ComputeDigest(BuildingEntry entry)
+        {
+            ulong h = Shared.Sync.LogicDigest.Seed;
+            if (entry.sw != null)
+            {
+                h = Shared.Sync.LogicDigest.Mix(h, entry.sw.IsSwitchedOn);
+                h = Shared.Sync.LogicDigest.Mix(h, entry.op != null && entry.op.IsActive);
+            }
+            if (entry.gate != null)
+            {
+                h = Shared.Sync.LogicDigest.Mix(h, entry.gate.outputValueOne);
+                h = Shared.Sync.LogicDigest.Mix(h, entry.gate.outputValueTwo);
+                h = Shared.Sync.LogicDigest.Mix(h, entry.gate.outputValueThree);
+                h = Shared.Sync.LogicDigest.Mix(h, entry.gate.outputValueFour);
+                if (entry.filter != null) h = Shared.Sync.LogicDigest.Mix(h, entry.filter.input_was_previously_negative);
+                if (entry.buffer != null) h = Shared.Sync.LogicDigest.Mix(h, entry.buffer.input_was_previously_positive);
+            }
+            if (entry.counter != null)
+            {
+                h = Shared.Sync.LogicDigest.Mix(h, entry.counter.currentCount);
+                h = Shared.Sync.LogicDigest.Mix(h, entry.counter.wasResetting);
+                h = Shared.Sync.LogicDigest.Mix(h, entry.counter.wasIncrementing);
+                h = Shared.Sync.LogicDigest.Mix(h, entry.counter.receivedFirstSignal);
+            }
+            if (entry.memory != null) h = Shared.Sync.LogicDigest.Mix(h, entry.memory.value);
+            if (entry.ribbonReader != null)
+            {
+                h = Shared.Sync.LogicDigest.Mix(h, entry.ribbonReader.selectedBit);
+                h = Shared.Sync.LogicDigest.Mix(h, entry.ribbonReader.currentValue);
+            }
+            if (entry.ribbonWriter != null)
+            {
+                h = Shared.Sync.LogicDigest.Mix(h, entry.ribbonWriter.selectedBit);
+                h = Shared.Sync.LogicDigest.Mix(h, entry.ribbonWriter.currentValue);
+            }
+            if (entry.automatable != null) h = Shared.Sync.LogicDigest.Mix(h, entry.automatable.GetAutomationOnly());
+            if (entry.logicPorts != null)
+            {
+                if (entry.receiver != null) h = Shared.Sync.LogicDigest.Mix(h, entry.logicPorts.GetOutputValue(entry.receiver.PORT_ID));
+                if (entry.isCometDetector) h = Shared.Sync.LogicDigest.Mix(h, entry.logicPorts.GetOutputValue(LogicSwitch.PORT_ID));
+            }
+            return h;
+        }
+
+        public Dictionary<string, object> DescribeTick() => new Dictionary<string, object>
+        {
+            ["enabled"] = HighTickSettings.LogicTickSync,
+            ["tracked"] = _tracked.Count,
+            ["digestPasses"] = DigestPasses,
+            ["digestSends"] = DigestSends,
+            ["digestCapped"] = DigestCapped,
+        };
 
         private readonly Dictionary<int, float> _lastRequestTime = new Dictionary<int, float>();
         private const float CLIENT_IDLE_RESYNC_INTERVAL = 5f;

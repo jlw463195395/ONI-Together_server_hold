@@ -136,6 +136,7 @@ namespace ONI_Together.Networking.Synchronization
         public static void Tick()
         {
             double now = MonotonicClock.Seconds;
+            _lastTickCall = now;
             if (now < _nextTick) return;
             _nextTick = now + TickSeconds;
             try
@@ -144,11 +145,62 @@ namespace ONI_Together.Networking.Synchronization
             }
             catch (Exception ex)
             {
-                _errors++;
-                _lastError = ex.Message;
-                if (_errors <= 5 || _errors % 100 == 0)
-                    DebugConsole.LogError($"[CellDeltaSyncer] tick failed (#{_errors}): {ex}");
+                RecordTickError(ex);
             }
+        }
+
+        private static void RecordTickError(Exception ex)
+        {
+            _errors++;
+            _lastError = ex.Message;
+            if (_errors <= 5 || _errors % 100 == 0)
+                DebugConsole.LogError($"[CellDeltaSyncer] tick failed (#{_errors}): {ex}");
+        }
+
+        // ---- Phase 1 Sim-Edge (2026-12-18) ----
+        // The Grid only changes when Game.UnsafeSim200ms rebinds it after PrepareGameData, so the viewport tier is scanned
+        // on the frame of each native step (5/10/15 Hz at 1x/2x/3x) instead of on a 100-250 ms timer that missed half of
+        // the steps at 3x and added up to one timer period of detection delay. The timer stays the fallback (pause,
+        // placements between steps) at EdgeFallbackViewportSeconds while edges arrive; tiers 1 and 2 keep their timers.
+        private const int MaxChunksPerEdge = 192;
+        /// <summary>WorldStateSyncer calls <see cref="Tick"/> every frame while cell sync runs (session, remote players,
+        /// post-load grace over); an edge only scans when that happened recently.</summary>
+        private const double SimEdgeGateSeconds = 0.5;
+        private const double SimEdgeActiveWindowSeconds = 1.0;
+        private const double EdgeFallbackViewportSeconds = 0.25;
+        private static double _lastTickCall = double.NegativeInfinity;
+        private static double _lastEdge = double.NegativeInfinity;
+        private static bool _edgeTick;
+        private static long _edgeTicks, _edgeGateClosed;
+
+        /// <summary>Host: Game.UnsafeSim200ms(dt &gt; 0) just returned (<see cref="SimEdge"/>), Grid holds the new native frame.</summary>
+        internal static void OnSimEdge()
+        {
+            if (!Enabled || !HighTickSettings.CellSimEdge)
+                return;
+            double now = MonotonicClock.Seconds;
+            if (now - _lastTickCall > SimEdgeGateSeconds)
+            {
+                _edgeGateClosed++;
+                return;
+            }
+            _lastEdge = now;
+            _edgeTick = true;
+            try
+            {
+                TickPlayers(now);
+                _edgeTicks++;
+            }
+            catch (Exception ex)
+            {
+                RecordTickError(ex);
+            }
+            finally
+            {
+                _edgeTick = false;
+            }
+            // The edge did this frame's work: the timer path waits a full tick again.
+            _nextTick = now + TickSeconds;
         }
 
         /// <summary>
@@ -529,6 +581,9 @@ namespace ONI_Together.Networking.Synchronization
             long startTicks = System.Diagnostics.Stopwatch.GetTimestamp();
             int tickChunks = 0, tickBytes = 0;
             HighTickSettings.CellIntervals(Intervals);
+            bool edgeActive = HighTickSettings.CellSimEdge && SimEdgeRules.EdgeActive(now, _lastEdge, SimEdgeActiveWindowSeconds);
+            Intervals[0] = SimEdgeRules.ViewportInterval(Intervals[0], edgeActive, EdgeFallbackViewportSeconds);
+            int maxChunks = _edgeTick ? MaxChunksPerEdge : MaxChunksPerTick;
             _scanThresholds = HighTickSettings.CellThresholds;
             if (_scanThresholds.DiseaseMinCount <= 0)
                 _scanThresholds.DiseaseMinCount = CellDeltaThresholds.DefaultDiseaseMinCount;
@@ -556,13 +611,15 @@ namespace ONI_Together.Networking.Synchronization
                 if (Math.Abs(client.Budget.RatePerSecond - effectiveBudget) > 0.5)
                     client.Budget.SetRate(effectiveBudget, BurstSeconds);
                 UpdateView(client, now);
+                if (_edgeTick)
+                    client.Scheduler.MarkTierDueNow(CellTier.Viewport, now);
                 ResyncTick(client, now);
                 _scanClient = client;
                 _scanNow = now;
                 _scanVacuumIdx = vacuumIdx;
                 _scanPhases = phases;
                 var pausedFilter = WorldTimelineService.HasAnyPausedWorld ? IsChunkFrozenCallback : null;
-                var result = client.Scheduler.Run(now, Intervals, client.Budget, MaxChunksPerTick, ScanChunkCallback, pausedFilter);
+                var result = client.Scheduler.Run(now, Intervals, client.Budget, maxChunks, ScanChunkCallback, pausedFilter);
                 _scanClient = null;
                 _scanPhases = null;
                 FlushVacuumEchoes(client, now, vacuumIdx, ref tickBytes);
@@ -811,6 +868,8 @@ namespace ONI_Together.Networking.Synchronization
             int width = _map.GridWidth;
             int height = _map.GridHeight;
             ushort vacuumIdx = _scanVacuumIdx;
+            var phases = _scanPhases;
+            bool probe = SyncLatencyProbe.Enabled;
             int queued = 0;
             for (int y = y0; y < y1; y++)
             {
@@ -826,10 +885,14 @@ namespace ONI_Together.Networking.Synchronization
                     ushort oldElement = client.Element[cell];
                     float oldMass = client.Mass[cell];
                     float oldTemp = client.Temperature[cell];
+                    // Phase 1.6: thin liquids and gases use the low-mass floor (an element change is reliable regardless of phase).
+                    CellPhase phase = phases != null && element < phases.Length ? phases[element] : CellPhase.Solid;
                     var delta = CellDeltaRules.Classify(
                         oldElement, oldMass, oldTemp, client.DiseaseIdx[cell], client.DiseaseCount[cell],
-                        element, mass, temperature, diseaseIdx, diseaseCount, t);
+                        element, mass, temperature, diseaseIdx, diseaseCount, phase, t);
                     if (delta == CellDelta.None) continue;
+                    if (probe)
+                        SyncLatencyProbe.OnHostQueued(cell, element, mass);
 
                     client.Element[cell] = element;
                     client.Mass[cell] = mass;
@@ -861,7 +924,7 @@ namespace ONI_Together.Networking.Synchronization
                     {
                         client.Unreliable.Add(update);
                         client.UnreliableUpdates++;
-                        float massLimit = Math.Max(t.MassKg, t.MassRelative * Math.Max(mass, oldMass));
+                        float massLimit = CellDeltaRules.MassLimit(CellDeltaRules.MassFloor(t, phase, mass, oldMass), t, mass, oldMass);
                         if (Math.Abs(mass - oldMass) <= massLimit)
                         {
                             if (t.TemperatureK > 0f && mass > 0f && Math.Abs(temperature - oldTemp) > t.TemperatureK)
@@ -877,13 +940,19 @@ namespace ONI_Together.Networking.Synchronization
             return client.Cost.Estimate(queued);
         }
 
-        /// <summary>Sends the queued updates in the legacy batcher's MTU-safe packet sizes.</summary>
+        /// <summary>Unreliable cell packets stay under TransportPacketSender's 1000 B chunking line (a chunked unreliable
+        /// packet is lost whole when one fragment is lost), with room for the packet id.</summary>
+        private const int UnreliableMaxSerializedBytes = 960;
+        private static long _unreliableSplits;
+
+        /// <summary>Sends the queued updates in MTU-safe packet sizes.</summary>
         private static void Flush(Client client, bool lan)
         {
-            // The compact layout is about 5 B per update after deflate: 96 unreliable updates stay under the
-            // 1000 B chunking threshold even when they hardly compress (they used to be 60).
-            SendBatches(client, client.Reliable, lan ? 32 : 128, PacketSendMode.Reliable, allowElementChange: true);
-            SendBatches(client, client.Unreliable, lan ? 32 : 96, PacketSendMode.Unreliable, allowElementChange: false);
+            // Phase 1.5: LAN/Tailscale used 32 per packet for both channels (about 3x the packets of Steam for the same
+            // cells). Reliable packets may be chunked safely; unreliable ones start at 80 (LAN) / 96 (Steam) and shrink
+            // when germs or scattered cells make them serialize over UnreliableMaxSerializedBytes.
+            SendBatches(client, client.Reliable, 128, PacketSendMode.Reliable, allowElementChange: true);
+            SendBatches(client, client.Unreliable, lan ? 80 : 96, PacketSendMode.Unreliable, allowElementChange: false);
         }
 
         private static void SendBatches(Client client, List<WorldUpdatePacket.CellUpdate> updates, int perPacket, PacketSendMode mode, bool allowElementChange)
@@ -891,17 +960,29 @@ namespace ONI_Together.Networking.Synchronization
             if (updates.Count == 0) return;
             int packets = 0;
             long bytes = 0;
-            for (int i = 0; i < updates.Count; i += perPacket)
+            bool sizeCapped = (mode & PacketSendMode.Reliable) == 0;
+            for (int i = 0; i < updates.Count;)
             {
                 int count = Math.Min(perPacket, updates.Count - i);
-                var packet = new WorldUpdatePacket { AllowElementChange = allowElementChange };
-                for (int j = 0; j < count; j++)
-                    packet.Updates.Add(updates[i + j]);
-                // Serialized here once: the size teaches the budget its real per-update cost.
-                byte[] serialized = PacketSender.SerializePacketForSending(packet);
+                WorldUpdatePacket packet;
+                byte[] serialized;
+                while (true)
+                {
+                    packet = new WorldUpdatePacket { AllowElementChange = allowElementChange };
+                    for (int j = 0; j < count; j++)
+                        packet.Updates.Add(updates[i + j]);
+                    // Serialized here once: the size teaches the budget its real per-update cost.
+                    serialized = PacketSender.SerializePacketForSending(packet);
+                    int next = sizeCapped ? PacketSizeSplitter.Shrink(count, serialized.Length, UnreliableMaxSerializedBytes) : 0;
+                    if (next <= 0 || next >= count)
+                        break;
+                    count = next;
+                    _unreliableSplits++;
+                }
                 PacketSender.SendPreSerializedToPlayer(client.Player, packet, ref serialized, mode);
                 bytes += serialized.Length;
                 packets++;
+                i += count;
             }
             client.Cost.Observe(bytes, updates.Count);
             client.Packets += packets;
@@ -914,6 +995,7 @@ namespace ONI_Together.Networking.Synchronization
             foreach (var client in Clients.Values) client.ResetCounters();
             ResetResync(false);
             _errors = 0;
+            _edgeTicks = _edgeGateClosed = _unreliableSplits = 0;
         }
 
         public static Dictionary<string, object> Describe()
@@ -956,6 +1038,16 @@ namespace ONI_Together.Networking.Synchronization
                 ["baselineAgeS"] = Baselines.Count > 0 ? Math.Round(MonotonicClock.Seconds - Baselines[Baselines.Count - 1].CapturedAt, 1) : -1.0,
                 ["errors"] = _errors,
                 ["lastError"] = _lastError,
+                ["simEdge"] = new Dictionary<string, object>
+                {
+                    ["enabled"] = HighTickSettings.CellSimEdge,
+                    ["edgeTicks"] = _edgeTicks,
+                    ["gateClosed"] = _edgeGateClosed,
+                    ["lastEdgeAgeS"] = double.IsNegativeInfinity(_lastEdge) ? -1.0 : Math.Round(MonotonicClock.Seconds - _lastEdge, 3),
+                    ["hostStep"] = SimEdge.HostStep,
+                    ["unreliableSplits"] = _unreliableSplits,
+                    ["lowMassFloor"] = HighTickSettings.CellLowMassFloor,
+                },
                 // SyncStats.Gas: the legacy scan's last run, or this syncer's last tick (all players)
                 ["lastScan"] = new Dictionary<string, object>
                 {

@@ -96,6 +96,7 @@ namespace ONI_Together
 				go.AddComponent<ONI_Together.Networking.Packets.World.BuildingMeterVisualSyncManager>();
 				go.AddComponent<OxySyncManager>();
 				go.AddComponent<ONI_Together.Networking.Synchronization.ResourceSyncer>();
+				go.AddComponent<ONI_Together.Networking.Synchronization.SimEdgeBehaviour>();
 				go.AddComponent<NetIdActivityTracker>();
 				go.AddComponent<DiscordRichPresence>();
 				go.AddComponent<SteamPresenceUpdater>();

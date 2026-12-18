@@ -35,14 +35,31 @@ namespace ONI_Together.Networking.Components
 		public static ConduitFlowSyncer Instance { get; private set; }
 
 		private const double INITIAL_DELAY = 5.0;
-		// 31 bytes/update including visual flow direction/element/mass. 35 updates
-		// remain below Steam P2P's ~1200 byte unreliable MTU.
+		// 31 bytes/update including visual flow direction/element/mass. Reliable packets may be chunked safely (35).
+		// Phase 1: unreliable ones stay under TransportPacketSender's 1000 B chunking line (30 x 31 B + header); 35 updates
+		// (about 1.09 KB) were always split in two chunks, and losing either chunk lost the whole packet.
 		private const int MAX_UPDATES_PER_PACKET = 35;
+		private const int MAX_UPDATES_PER_UNRELIABLE_PACKET = 30;
 		private const float MASS_THRESHOLD = 0.01f;      // 10 g
 		private const float TEMP_THRESHOLD = 0.5f;       // 0.5 K
 
+		// Phase 1.3 conduit tick edge (2026-12-18): gas and liquid contents only move inside ConduitFlow.Sim200ms, once per
+		// second of game time (1/2/3 Hz at 1x/2x/3x, gas and liquid on different steps), so each flow's viewport pipes are
+		// scanned on the frame it ticks (ConduitFlow_Sim200ms_SyncPatch) instead of by a 0.5-1.5 s timer that could not
+		// see a tick for up to a full interval and re-sent unchanged pipes every 1.5-4.5 s. The timer stays the fallback
+		// while no tick arrives (pause, edges off). Dropped unreliable updates heal on the next change or the force refresh.
+		private const double EDGE_ACTIVE_WINDOW_SECONDS = 2.5;
+		private const double EDGE_FORCE_REFRESH_SECONDS = 6.0;
+		public const int CONDUIT_MASK_GAS = 1;
+		public const int CONDUIT_MASK_LIQUID = 2;
+
 		private double _lastSyncTime;
-		private double _lastForceRefresh;
+		private double _lastForceRefreshGas;
+		private double _lastForceRefreshLiquid;
+		private int _forceRefreshCounterGas;
+		private int _forceRefreshCounterLiquid;
+		private double _lastEdgeTime = double.NegativeInfinity;
+		private long _edgeScans, _timerScans, _edgeErrors;
 		private bool _initialized;
 		private double _initializationTime;
 
@@ -106,7 +123,6 @@ namespace ONI_Together.Networking.Components
 		// that LateUpdate flushes once per frame to coalesce bursts into Reliable packets.
 		private double[] _lastImmediateEmitGas;
 		private double[] _lastImmediateEmitLiquid;
-		private int _forceRefreshCounter;
 		private readonly Dictionary<ulong, List<ConduitCellUpdate>> _pendingImmediateByClient = new Dictionary<ulong, List<ConduitCellUpdate>>();
 		private readonly Stack<List<ConduitCellUpdate>> _immediateListPool = new Stack<List<ConduitCellUpdate>>();
 
@@ -143,7 +159,8 @@ namespace ONI_Together.Networking.Components
 				return;
 			inst._clientShadows.Clear();
 			inst._lastSyncTime = 0.0;
-			inst._lastForceRefresh = 0.0;
+			inst._lastForceRefreshGas = 0.0;
+			inst._lastForceRefreshLiquid = 0.0;
 		}
 
 		public static void ResetOnLevelLoad()
@@ -152,8 +169,11 @@ namespace ONI_Together.Networking.Components
 			if (inst == null) return;
 			inst._initialized = false;
 			inst._lastSyncTime = 0.0;
-			inst._lastForceRefresh = 0.0;
-			inst._forceRefreshCounter = 0;
+			inst._lastForceRefreshGas = 0.0;
+			inst._lastForceRefreshLiquid = 0.0;
+			inst._forceRefreshCounterGas = 0;
+			inst._forceRefreshCounterLiquid = 0;
+			inst._lastEdgeTime = double.NegativeInfinity;
 			inst._cellToPipeSlot = null;
 			inst._pipeSlotCount = 0;
 			inst._pipeSlotCapacity = 0;
@@ -254,6 +274,10 @@ namespace ONI_Together.Networking.Components
 			if (now - _initializationTime < INITIAL_DELAY)
 				return;
 
+			// Phase 1.3: while conduit ticks drive the scans, the timer only covers what changes between ticks (pause).
+			if (HighTickSettings.ConduitSimEdge && Shared.Sync.SimEdgeRules.EdgeActive(now, _lastEdgeTime, EDGE_ACTIVE_WINDOW_SECONDS))
+				return;
+
 			double syncInterval = HighTickSettings.ConduitSyncIntervalSeconds;
 			if (now - _lastSyncTime <= syncInterval)
 				return;
@@ -262,7 +286,8 @@ namespace ONI_Together.Networking.Components
 
 			try
 			{
-				SyncConduits(now, syncInterval);
+				_timerScans++;
+				SyncConduits(now, syncInterval * 3.0, CONDUIT_MASK_GAS | CONDUIT_MASK_LIQUID);
 			}
 			catch (Exception ex)
 			{
@@ -270,15 +295,60 @@ namespace ONI_Together.Networking.Components
 			}
 		}
 
-		private void SyncConduits(double now, double syncInterval)
+		/// <summary>
+		/// Host, ConduitFlow.Sim200ms postfix on the call that moved <paramref name="flow"/>'s contents (Phase 1.3): scans
+		/// that flow's pipes in every client viewport now, inside StepTheSim, so pipes go out with the step they moved in.
+		/// </summary>
+		public void OnHostConduitTick(ConduitFlow flow)
+		{
+			try
+			{
+				if (flow == null || Game.Instance == null || !MultiplayerSession.InActiveSession || !MultiplayerSession.IsHost)
+					return;
+				int mask = ReferenceEquals(flow, Game.Instance.gasConduitFlow) ? CONDUIT_MASK_GAS
+					: ReferenceEquals(flow, Game.Instance.liquidConduitFlow) ? CONDUIT_MASK_LIQUID : 0;
+				if (mask == 0)
+					return;
+				double now = MonotonicClock.Seconds;
+				if (!_initialized)
+				{
+					_initializationTime = now;
+					_initialized = true;
+				}
+				if (!MultiplayerSession.HasRemotePlayers || now - _initializationTime < INITIAL_DELAY)
+					return;
+				_lastEdgeTime = now;
+				_edgeScans++;
+				SyncConduits(now, EDGE_FORCE_REFRESH_SECONDS, mask);
+			}
+			catch (Exception ex)
+			{
+				_edgeErrors++;
+				if (_edgeErrors <= 5 || _edgeErrors % 100 == 0)
+					DebugConsole.LogError($"[ConduitFlowSyncer] conduit tick sync failed (#{_edgeErrors}): {ex}");
+			}
+		}
+
+		public Dictionary<string, object> DescribeEdge() => new Dictionary<string, object>
+		{
+			["enabled"] = HighTickSettings.ConduitSimEdge,
+			["edgeScans"] = _edgeScans,
+			["timerScans"] = _timerScans,
+			["errors"] = _edgeErrors,
+			["lastEdgeAgeS"] = double.IsNegativeInfinity(_lastEdgeTime) ? -1.0 : Math.Round(MonotonicClock.Seconds - _lastEdgeTime, 3),
+			["pipeSlots"] = _pipeSlotCount,
+			["clients"] = _clientShadows.Count,
+		};
+
+		private void SyncConduits(double now, double forceRefreshInterval, int typeMask)
 		{
 			using var _ = Profiler.Scope();
 
 			if (Game.Instance == null) return;
 			if (Grid.WidthInCells == 0 || Grid.HeightInCells == 0) return;
 
-			var gasFlow = Game.Instance.gasConduitFlow;
-			var liquidFlow = Game.Instance.liquidConduitFlow;
+			var gasFlow = (typeMask & CONDUIT_MASK_GAS) != 0 ? Game.Instance.gasConduitFlow : null;
+			var liquidFlow = (typeMask & CONDUIT_MASK_LIQUID) != 0 ? Game.Instance.liquidConduitFlow : null;
 			if (gasFlow == null && liquidFlow == null) return;
 
 			var ws = WorldStateSyncer.Instance;
@@ -298,19 +368,27 @@ namespace ONI_Together.Networking.Components
 				_lastImmediateEmitLiquid = new double[count];
 				_visitStamp = new int[count];
 				_visitGen = 0;
-				_lastForceRefresh = now;
+				_lastForceRefreshGas = now;
+				_lastForceRefreshLiquid = now;
 			}
 
 			PruneDisconnectedShadows();
 
-			double forceRefreshInterval = syncInterval * 3.0;
-			bool forceRefresh = (now - _lastForceRefresh) >= forceRefreshInterval;
-			bool includeEmptyOnForce = false;
-			if (forceRefresh)
+			// Each flow has its own force refresh: on conduit ticks only one of them is scanned per call.
+			bool forceGas = false, forceLiquid = false, emptyGas = false, emptyLiquid = false;
+			if (gasFlow != null && now - _lastForceRefreshGas >= forceRefreshInterval)
 			{
-				_lastForceRefresh = now;
-				includeEmptyOnForce = (++_forceRefreshCounter % 3) == 0;
+				_lastForceRefreshGas = now;
+				forceGas = true;
+				emptyGas = (++_forceRefreshCounterGas % 3) == 0;
 			}
+			if (liquidFlow != null && now - _lastForceRefreshLiquid >= forceRefreshInterval)
+			{
+				_lastForceRefreshLiquid = now;
+				forceLiquid = true;
+				emptyLiquid = (++_forceRefreshCounterLiquid % 3) == 0;
+			}
+			bool forceRefresh = forceGas || forceLiquid;
 
 			_viewportListScratch.Clear();
 			ws.GetActiveClientViewports(_viewportListScratch);
@@ -405,11 +483,11 @@ namespace ONI_Together.Networking.Components
 							if (hasGas)
 								MaybeQueueSlot(cell, slot, ConduitContentsPacket.CONDUIT_GAS, gasContents, gasFlowInfo,
 									shadow.GasElement, shadow.GasMass, shadow.GasTemp, shadow.GasDirection,
-									_cellUpdateScratch, forceRefresh, includeEmptyOnForce);
+									_cellUpdateScratch, forceGas, emptyGas);
 							if (hasLiquid)
 								MaybeQueueSlot(cell, slot, ConduitContentsPacket.CONDUIT_LIQUID, liquidContents, liquidFlowInfo,
 									shadow.LiquidElement, shadow.LiquidMass, shadow.LiquidTemp, shadow.LiquidDirection,
-									_cellUpdateScratch, forceRefresh, includeEmptyOnForce);
+									_cellUpdateScratch, forceLiquid, emptyLiquid);
 
 							if (_cellUpdateScratch.Count == 0)
 								continue;
@@ -422,7 +500,7 @@ namespace ONI_Together.Networking.Components
 							for (int u = 0; u < _cellUpdateScratch.Count; u++)
 								clientPacket.Updates.Add(_cellUpdateScratch[u]);
 
-							if (clientPacket.Updates.Count >= MAX_UPDATES_PER_PACKET)
+							if (clientPacket.Updates.Count >= MAX_UPDATES_PER_UNRELIABLE_PACKET)
 							{
 								PacketSender.SendToPlayer(playerId, clientPacket, PacketSendMode.Unreliable);
 								totalSent += clientPacket.Updates.Count;

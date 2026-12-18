@@ -414,7 +414,31 @@ namespace ONI_Together.Networking
 				return false;
 			if (MultiplayerSession.IsHost && player.PlayerId == MultiplayerSession.HostUserID)
 				return false;
+			if (ShouldHoldTargetedSend(player.PlayerId, packet))
+				return false;
 			return SendPreSerializedToConnection(player.Connection, packet, ref cachedBytes, sendType);
+		}
+
+		private static long _targetedSwapHeld;
+
+		/// <summary>Targeted sends dropped by the LiveWorldSwap hold since start (diagnostics).</summary>
+		internal static long TargetedSwapHeld => _targetedSwapHeld;
+
+		/// <summary>
+		/// Phase 1 (2026-12-18): targeted sends get the protocol 38 LiveWorldSwap hold that <see cref="CanBroadcastTo"/> gives
+		/// broadcasts: the world-scoped packets it recognizes (SyncVar, SyncVarBatch, ClientRpc, BuildingConfig, viewport-cullable)
+		/// for a planet this client has not acknowledged yet are dropped; the swap completion resyncs that planet. Only that
+		/// hold: targeted sends also carry the handshake and the save transfer (before ProtocolVerified, during a hot join),
+		/// so the other broadcast filters stay with the senders.
+		/// </summary>
+		private static bool ShouldHoldTargetedSend(ulong playerId, IPacket packet)
+		{
+			if (!MultiplayerSession.IsHost || packet == null || !ONI_Together.SharedUniverse.LiveWorldSwapService.HasAnyPendingClientAcks)
+				return false;
+			if (!ONI_Together.SharedUniverse.LiveWorldSwapService.ShouldSuppressBroadcastToClient(playerId, packet))
+				return false;
+			_targetedSwapHeld++;
+			return true;
 		}
 
 		internal static bool SendRawReplayBytesToPlayer(ulong playerId, byte[] rawBytes, PacketSendMode sendType = PacketSendMode.Reliable)
@@ -448,6 +472,9 @@ namespace ONI_Together.Networking
 				DebugConsole.LogWarning($"[PacketSender] No connection found for SteamID {steamID}");
 				return false;
 			}
+
+			if (ShouldHoldTargetedSend(steamID, packet))
+				return false;
 
 			return SendToConnection(player.Connection, packet, sendType);
 		}

@@ -37,8 +37,13 @@ namespace ONI_Together.DebugTools
         private static long _errors;
         private static long _serverTicks;
 
+        private static long _wheelSteps;
+
         /// <summary>Host: one OxySync server tick ran (OxySyncManager.Update).</summary>
         public static void RecordServerTick() => _serverTicks++;
+
+        /// <summary>Host: the OxySync wheel advanced this many tick intervals in one frame (Phase 1: real-seconds wheel).</summary>
+        public static void RecordWheelSteps(int steps) => _wheelSteps += steps;
 
         /// <summary>Server ticks since the process started (the sync HUD takes differences).</summary>
         public static long ServerTicks => _serverTicks;
@@ -161,6 +166,7 @@ namespace ONI_Together.DebugTools
             AnimSyncCounters.Reset();
             NetworkIdentityRegistry.ResetFailureStats();
             _ticksAtReset = _serverTicks;
+            _wheelStepsAtReset = _wheelSteps;
             SyncStats.ResetTotals();
             DupeWorldInterest.ResetCounters();
             CellDeltaSyncer.ResetCounters();
@@ -288,6 +294,12 @@ namespace ONI_Together.DebugTools
             report["entitySync"] = EntitySync(window);
             report["anims"] = Anims(window);
             report["serverTicksPerSec"] = Math.Round(TrafficCounters.Rate(_serverTicks - _ticksAtReset, window), 2);
+            report["wheelStepsPerSec"] = Math.Round(TrafficCounters.Rate(_wheelSteps - _wheelStepsAtReset, window), 2);
+            if (MultiplayerSession.IsHost)
+            {
+                report["conduitEdge"] = ONI_Together.Networking.Components.ConduitFlowSyncer.Instance?.DescribeEdge();
+                report["logicTick"] = ONI_Together.Networking.Components.LogicStateSyncer.Instance?.DescribeTick();
+            }
             report["lookupFailures"] = NetworkIdentityRegistry.DescribeFailures();
             report["pendingRemovals"] = ONI_Together.Networking.Packets.World.GroundItemPickedUpPacket.DescribePending();
             report["frameMs"] = Histogram(SyncLatency.Frames);
@@ -304,6 +316,7 @@ namespace ONI_Together.DebugTools
         }
 
         private static long _ticksAtReset;
+        private static long _wheelStepsAtReset;
 
         private static double PerMinute(long count, double elapsed) => Math.Round(elapsed > 1e-6 ? count * 60.0 / elapsed : 0.0, 1);
 

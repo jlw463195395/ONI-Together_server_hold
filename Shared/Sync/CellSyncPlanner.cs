@@ -21,6 +21,18 @@ namespace Shared.Sync
         public int DiseaseMinCount;
         /// <summary>Relative germ count threshold (0.20 = 20% of max(old, new)).</summary>
         public float DiseaseRelative;
+        /// <summary>
+        /// Phase 1 low-mass floor in kg (0 = off): replaces <see cref="MassKg"/> for thin liquids (below
+        /// <see cref="FineLiquidBelowKg"/>) and thin gases (below <see cref="FineGasBelowKg"/>), so liquid locks, droplets
+        /// and trace gas stop hiding under the 10 g floor.
+        /// </summary>
+        public float FineMassKg;
+        public float FineLiquidBelowKg;
+        public float FineGasBelowKg;
+
+        public const float DefaultFineMassKg = 0.001f;
+        public const float DefaultFineLiquidBelowKg = 1f;
+        public const float DefaultFineGasBelowKg = 0.1f;
 
         public static CellDeltaThresholds Legacy => new CellDeltaThresholds { MassKg = 0.01f };
     }
@@ -33,9 +45,35 @@ namespace Shared.Sync
         /// </summary>
         public static CellDelta Classify(ushort shadowElement, float shadowMass, float shadowTemperature,
             ushort element, float mass, float temperature, in CellDeltaThresholds t)
+            => Classify(shadowElement, shadowMass, shadowTemperature, element, mass, temperature, t.MassKg, t);
+
+        /// <summary>
+        /// The absolute mass floor for one cell: <see cref="CellDeltaThresholds.FineMassKg"/> while the cell (now or as last
+        /// sent) holds a thin liquid or gas, otherwise <see cref="CellDeltaThresholds.MassKg"/>.
+        /// </summary>
+        public static float MassFloor(in CellDeltaThresholds t, CellPhase phase, float mass, float shadowMass)
+        {
+            if (t.FineMassKg <= 0f || t.FineMassKg >= t.MassKg) return t.MassKg;
+            float larger = Math.Max(mass, shadowMass);
+            if (phase == CellPhase.Liquid && larger < t.FineLiquidBelowKg) return t.FineMassKg;
+            if (phase == CellPhase.Gas && larger < t.FineGasBelowKg) return t.FineMassKg;
+            return t.MassKg;
+        }
+
+        /// <summary>The cell's mass threshold: max(floor, relative share of the larger of new and last-sent mass).</summary>
+        public static float MassLimit(float floor, in CellDeltaThresholds t, float mass, float shadowMass)
+            => Math.Max(floor, t.MassRelative * Math.Max(mass, shadowMass));
+
+        /// <summary><see cref="Classify(ushort,float,float,ushort,float,float,in CellDeltaThresholds)"/> with the low-mass floor of <paramref name="phase"/>.</summary>
+        public static CellDelta Classify(ushort shadowElement, float shadowMass, float shadowTemperature,
+            ushort element, float mass, float temperature, CellPhase phase, in CellDeltaThresholds t)
+            => Classify(shadowElement, shadowMass, shadowTemperature, element, mass, temperature, MassFloor(t, phase, mass, shadowMass), t);
+
+        private static CellDelta Classify(ushort shadowElement, float shadowMass, float shadowTemperature,
+            ushort element, float mass, float temperature, float massFloor, in CellDeltaThresholds t)
         {
             if (element != shadowElement) return CellDelta.Reliable;
-            float massLimit = Math.Max(t.MassKg, t.MassRelative * Math.Max(mass, shadowMass));
+            float massLimit = MassLimit(massFloor, t, mass, shadowMass);
             if (Math.Abs(mass - shadowMass) > massLimit) return CellDelta.Unreliable;
             if (t.TemperatureK > 0f && mass > 0f && Math.Abs(temperature - shadowTemperature) > t.TemperatureK)
                 return CellDelta.Unreliable;
@@ -53,7 +91,21 @@ namespace Shared.Sync
             in CellDeltaThresholds t)
         {
             var baseDelta = Classify(shadowElement, shadowMass, shadowTemperature, element, mass, temperature, t);
-            if (baseDelta != CellDelta.None) return baseDelta;
+            return baseDelta != CellDelta.None ? baseDelta : ClassifyDisease(shadowDiseaseIdx, shadowDiseaseCount, diseaseIdx, diseaseCount, t);
+        }
+
+        /// <summary>The germ-aware classification with the Phase 1 low-mass floor of <paramref name="phase"/> (what the host scan uses).</summary>
+        public static CellDelta Classify(
+            ushort shadowElement, float shadowMass, float shadowTemperature, byte shadowDiseaseIdx, int shadowDiseaseCount,
+            ushort element, float mass, float temperature, byte diseaseIdx, int diseaseCount,
+            CellPhase phase, in CellDeltaThresholds t)
+        {
+            var baseDelta = Classify(shadowElement, shadowMass, shadowTemperature, element, mass, temperature, phase, t);
+            return baseDelta != CellDelta.None ? baseDelta : ClassifyDisease(shadowDiseaseIdx, shadowDiseaseCount, diseaseIdx, diseaseCount, t);
+        }
+
+        private static CellDelta ClassifyDisease(byte shadowDiseaseIdx, int shadowDiseaseCount, byte diseaseIdx, int diseaseCount, in CellDeltaThresholds t)
+        {
             if (t.DiseaseMinCount <= 0 && t.DiseaseRelative <= 0f) return CellDelta.None;
 
             int oldCount = shadowDiseaseIdx == byte.MaxValue ? 0 : Math.Max(0, shadowDiseaseCount);
@@ -243,6 +295,22 @@ namespace Shared.Sync
                 if (_map.Contains(chunk, worldId) && _nextDue[chunk] > now)
                     _nextDue[chunk] = now;
             }
+        }
+
+        /// <summary>
+        /// Phase 1 Sim-Edge: the native step just finished (Grid points at the new frame), so every chunk of
+        /// <paramref name="tier"/> is due now; the next <see cref="Run"/> scans them in this frame. Returns the tier's chunk count.
+        /// </summary>
+        public int MarkTierDueNow(CellTier tier, double now)
+        {
+            var list = _lists[(int)tier];
+            for (int i = 0; i < list.Count; i++)
+            {
+                int chunk = list[i];
+                if (_nextDue[chunk] > now)
+                    _nextDue[chunk] = now;
+            }
+            return list.Count;
         }
 
         /// <summary>

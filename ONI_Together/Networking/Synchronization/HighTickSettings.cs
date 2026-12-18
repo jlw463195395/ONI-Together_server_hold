@@ -119,11 +119,26 @@ namespace ONI_Together.Networking.Synchronization
         public static float ClockSyncIntervalSeconds =>
             UseDedicatedHighTickProfile ? DedicatedClockSyncIntervalSeconds : ListenClockSyncIntervalSeconds;
 
+        // ---- Phase 1 Sim-Edge switches (2026-12-18). Live and not saved: "synccfg simedge=0 conduitedge=0 logictick=0
+        // lowmass=0" on the host returns to the protocol 38 behaviour without a rebuild; no wire change either way. ----
+
+        /// <summary>Host: scan the viewport tier on the frame of each native step (CellDeltaSyncer.OnSimEdge).</summary>
+        public static bool CellSimEdge = true;
+        /// <summary>Host: send gas/liquid pipe contents on the conduit tick (ConduitFlowSyncer.OnHostConduitTick).</summary>
+        public static bool ConduitSimEdge = true;
+        /// <summary>Host: check automation state after every logic tick (LogicStateSyncer.OnHostLogicTick).</summary>
+        public static bool LogicTickSync = true;
+        /// <summary>Host: 1 g mass floor for liquids under 1 kg and gases under 0.1 kg (CellDeltaRules.MassFloor).</summary>
+        public static bool CellLowMassFloor = true;
+
         public static CellDeltaThresholds CellThresholds => new CellDeltaThresholds
         {
             MassKg = 0.01f,
             MassRelative = Mathf.Clamp(EffectiveMassRelative, 0f, 0.5f),
             TemperatureK = Mathf.Max(0f, EffectiveTemperatureK),
+            FineMassKg = CellLowMassFloor ? CellDeltaThresholds.DefaultFineMassKg : 0f,
+            FineLiquidBelowKg = CellDeltaThresholds.DefaultFineLiquidBelowKg,
+            FineGasBelowKg = CellDeltaThresholds.DefaultFineGasBelowKg,
         };
 
         private static float EffectiveMassRelative
@@ -213,6 +228,14 @@ namespace ONI_Together.Networking.Synchronization
                 ["cellResyncEscalationPercent"] = CellResyncEscalationPercent,
                 ["cellResyncEscalationRounds"] = CellResyncEscalationRounds,
                 ["serverTickRate"] = GameServer.EffectiveTickRate.ToString(),
+                ["simEdge"] = CellSimEdge,
+                ["conduitEdge"] = ConduitSimEdge,
+                ["logicTick"] = LogicTickSync,
+                ["lowMass"] = CellLowMassFloor,
+                ["clientFlush"] = ClientSimFlush.Enabled,
+                ["mirror"] = SimMirror.Describe(),
+                ["simProbe"] = SimNativeProbe.Enabled,
+                ["latProbe"] = SyncLatencyProbe.Enabled,
             };
         }
 
@@ -230,7 +253,8 @@ namespace ONI_Together.Networking.Synchronization
         /// resyncRecheckMs, resyncMass, resyncGasMass, resyncTempK, resyncLiquid, resyncGas, resyncConfirm, resyncCooldownMs,
         /// resyncShare, resyncWorld, resyncEscPct, resyncEscRounds; legacy (all M5 switches off) and m5 (all defaults).
         /// Integration switches (FeatureFlags, pushed to clients): rockets, storage, animqueue, teleport; features=0/1 (all of
-        /// them plus resync).
+        /// them plus resync). Phase 1 Sim-Edge (host): simedge, conduitedge, logictick, lowmass; Phase 0/1 probes (each
+        /// instance for itself): clientflush, mirror=off|b0|b1|g5:WORLD (client test switch), simprobe, latprobe, latshift.
         /// </summary>
         public static string Apply(string[] args, int start)
         {
@@ -312,6 +336,21 @@ namespace ONI_Together.Networking.Synchronization
                     case "resyncworld": s.CellResyncWorldEscalation = flag; break;
                     case "resyncescpct": s.CellResyncEscalationPercent = number; break;
                     case "resyncescrounds": s.CellResyncEscalationRounds = (int)number; break;
+                    // Phase 1 Sim-Edge (host) and the Phase 0 probes (client-local: clientflush, mirror, simprobe).
+                    case "simedge": CellSimEdge = flag; break;
+                    case "conduitedge": ConduitSimEdge = flag; break;
+                    case "logictick": LogicTickSync = flag; break;
+                    case "lowmass": CellLowMassFloor = flag; break;
+                    case "clientflush": ClientSimFlush.Enabled = flag; break;
+                    case "mirror":
+                    {
+                        string err = SimMirror.SetMode(value);
+                        if (err != null) return err;
+                        break;
+                    }
+                    case "simprobe": SimNativeProbe.SetEnabled(flag); break;
+                    case "latprobe": SyncLatencyProbe.Enabled = flag; break;
+                    case "latshift": SyncLatencyProbe.SampleShift = Mathf.Clamp((int)number, 0, 12); break;
                     // Integration feature switches (FeatureFlags; host-authoritative, pushed to clients).
                     case "rockets": FeatureFlags.SetHost(SyncFeature.RocketSync, flag); break;
                     case "storage": FeatureFlags.SetHost(SyncFeature.StorageReconcile, flag); break;

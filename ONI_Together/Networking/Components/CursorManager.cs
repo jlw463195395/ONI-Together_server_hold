@@ -119,12 +119,13 @@ namespace ONI_Together.Networking.Components
 
 			UpdateLocalAreaVisualizer();
 
-			timeSinceLastSend += Time.unscaledDeltaTime;
-			if (timeSinceLastSend >= SendInterval)
-			{
+			// Phase 1.7: keep the remainder. Clearing the timer sent every other frame whenever a frame was just under
+			// the 33 ms interval (31 fps: 15.5 Hz viewport reports, which the host's cell interest follows).
+			var sendTimer = new Shared.Sync.RemainderTimer { Elapsed = timeSinceLastSend };
+			bool due = sendTimer.Tick(Time.unscaledDeltaTime, SendInterval);
+			timeSinceLastSend = sendTimer.Elapsed;
+			if (due)
 				SendCursorPosition();
-				timeSinceLastSend = 0f;
-			}
 		}
 		private void SendCursorPosition()
 		{

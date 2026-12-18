@@ -233,6 +233,8 @@ namespace ONI_Together.DebugTools
 		///  commands obstacle build PREFAB CELL ELEMENT | commands setting CELL HASHNAME VALUE [NETID]  (command pipeline, see CommandHarness)
 		///  netstats [NAME [reset]] | netstats reset (traffic per packet type, channel and peer; RTT; position age; M5 state)
 		///  synccfg [legacy|m5] [key=value ...] (M5 switches, live) | world N (look at world N)
+		///  simprobe [dump TAG]|on|off|reset|cell CELL|findgas|modify CELL ELEMENT KG [TEMPK] [flush]  (Phase 0 native gates G1-G4)
+		///  latprobe on|off|reset|dump TAG|report HOST_TXT CLIENT_TXT NAME  (Phase 1 cell latency, host + client on one machine)
 		///  cells TAG (per-world, per-chunk cell digests) | celldiff HOST_JSON CLIENT_JSON NAME [WORST]
 		///  resync [NAME [reset]] | resync reset | resync hold on|off | resync world W [PLAYER] | resync chunk W CX CY [PLAYER] | resync inject heat|mass|solid [CELL]
 		///  rockets [NAME] | rocketbuild findpad|pad CELL|above MODULE PREFAB|PAD [ENGINE] [HABITAT] | rocketop base|add|convert|remove|up|down TARGET [PREFAB] | rocketfly ... (rocket sync, see RocketCommands / RocketFlightCommands)
@@ -382,6 +384,18 @@ namespace ONI_Together.DebugTools
 				case "synccfg":
 					// synccfg [legacy|m5] [key=value ...]: the M5 switches, live, not saved (HighTickSettings.Apply)
 					return Networking.Synchronization.HighTickSettings.Apply(a, 1);
+				case "simprobe":
+				{
+					// Phase 0 gates: simprobe [dump TAG] (counters -> simprobe_TAG.json) | on | off | reset | cell CELL
+					// | modify CELL ELEMENT KG [TEMPK] [flush] (a local ModifyCell, optionally one 0 s native call)
+					string text = Networking.Synchronization.SimNativeProbe.Execute(a);
+					if (a.Length == 1 || a[1] == "dump")
+						return text + " -> " + WriteJson("simprobe_" + (a.Length > 2 ? a[2] : "now"), Networking.Synchronization.SimNativeProbe.Describe());
+					return text;
+				}
+				case "latprobe":
+					// Phase 1.8: latprobe on|off|reset|dump TAG|report HOST_TXT CLIENT_TXT NAME (cell latency, host and client on one machine)
+					return Networking.Synchronization.SyncLatencyProbe.Execute(a, Dir);
 				case "world":
 				{
 					// world N: look at world N (ClusterManager.SetActiveWorld), as a player clicking it in the world selector
