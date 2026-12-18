@@ -274,6 +274,46 @@ namespace ONI_Together.Networking.Components
 			public int Element;
 			public float Mass;
 			public int Epoch;
+			// The host's flow info for the cell: a pipe network rebuild on the client (any pipe built or removed) resets every
+			// conduit's lastFlowInfo, and the host does not resend unchanged cells; frozen clients restore it from here.
+			public byte Direction;
+			public int FlowElement;
+			public float FlowMass;
+		}
+
+		/// <summary>
+		/// Slice 3b, frozen client, after ConduitFlow.OnUtilityNetworksRebuilt: SOAInfo was rebuilt with no flow info; put the
+		/// host's last flow info back on every pipe this epoch has tracked (not on paused worlds' pipes, which show still).
+		/// </summary>
+		internal void RestoreFlowInfoAfterRebuild(ConduitFlow flow)
+		{
+			try
+			{
+				if (flow?.soaInfo == null || Game.Instance == null) return;
+				bool liquid = ReferenceEquals(flow, Game.Instance.liquidConduitFlow);
+				var shownCells = liquid ? _liquidShown : _gasShown;
+				if (shownCells.Count == 0) return;
+				int epoch = ConduitClientFreeze.Epoch;
+				var soa = flow.soaInfo;
+				bool anyPaused = WorldTimelineService.HasAnyPausedWorld;
+				int restored = 0;
+				for (int i = 0; i < soa.conduits.Count; i++)
+				{
+					int cell = soa.cells[i];
+					if (!shownCells.TryGetValue(cell, out var s) || s.Epoch != epoch) continue;
+					if (!ConduitFreezeRules.IsMoving(s.Direction, s.FlowMass)) continue;
+					if (anyPaused && WorldTimelineService.IsCellPaused(cell)) continue;
+					var current = soa.conduits[i].GetContents(flow);
+					var moved = new ConduitFlow.ConduitContents((SimHashes)s.FlowElement, s.FlowMass, current.temperature, current.diseaseIdx, current.diseaseCount);
+					soa.SetLastFlowInfo(i, (ConduitFlow.FlowDirections)s.Direction, ref moved);
+					restored++;
+				}
+				ConduitClientFreeze.CountRebuild(restored);
+			}
+			catch (Exception ex)
+			{
+				DebugConsole.LogWarning($"[ConduitFlowSyncer] flow info restore after a pipe rebuild failed: {ex.Message}");
+			}
 		}
 		private readonly Dictionary<int, ShownCell> _gasShown = new Dictionary<int, ShownCell>();
 		private readonly Dictionary<int, ShownCell> _liquidShown = new Dictionary<int, ShownCell>();
@@ -847,7 +887,11 @@ namespace ONI_Together.Networking.Components
 						if (ConduitFreezeRules.IsLocalChange(shown.Element, shown.Mass, (int)current.element, current.mass))
 							ConduitClientFreeze.CountLocalOverwrite(frozen);
 					}
-					shownCells[u.Cell] = new ShownCell { Frame = packet.HostFrame, Element = u.Element, Mass = u.Mass, Epoch = epoch };
+					shownCells[u.Cell] = new ShownCell
+					{
+						Frame = packet.HostFrame, Element = u.Element, Mass = u.Mass, Epoch = epoch,
+						Direction = u.FlowDirection, FlowElement = u.FlowElement, FlowMass = u.FlowDirection != 0 ? u.FlowMass : 0f,
+					};
 
 					var syncedContents = new ConduitFlow.ConduitContents(
 						(SimHashes)u.Element,

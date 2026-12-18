@@ -189,11 +189,16 @@ namespace ONI_Together.Networking.Components
 			if (list == null || list.Count == 0) return;
 			if (flow.dirtyConduitUpdaters)
 				list.Sort(ByPriority);
+			// Inside Sim200ms the paused worlds' updaters are out of the list already; a re-phase runs outside it.
+			bool anyPaused = WorldTimelineService.HasAnyPausedWorld;
 			for (int k = 0; k < list.Count; k++)
 			{
 				try
 				{
-					list[k].callback?.Invoke(1f);
+					var callback = list[k].callback;
+					if (callback == null || (anyPaused && WorldTimelineService.IsObjectPaused(callback.Target)))
+						continue;
+					callback(1f);
 				}
 				catch (Exception ex)
 				{
@@ -233,6 +238,14 @@ namespace ONI_Together.Networking.Components
 			if (frozen) _localOverwritesFrozen++; else _localOverwritesUnfrozen++;
 		}
 
+		private static long _rebuilds, _rebuildRestored;
+
+		internal static void CountRebuild(int restored)
+		{
+			_rebuilds++;
+			_rebuildRestored += restored;
+		}
+
 		internal static long PhaseFights => _localOverwritesFrozen + _localPhaseResets;
 
 		internal static void ResetOnLevelLoad()
@@ -250,6 +263,7 @@ namespace ONI_Together.Networking.Components
 			_frozenTicksGas = _frozenTicksLiquid = _rephasesGas = _rephasesLiquid = _pulses = _tickEdgePackets = 0;
 			_ignoredOldTicks = _updaterRunsAtRephase = _updaterErrors = _localPhaseResets = 0;
 			_localOverwritesFrozen = _localOverwritesUnfrozen = _dryAdds = _dryRemoves = _initFrames = 0;
+			_rebuilds = _rebuildRestored = 0;
 			_initMsSum = _initMsMax = 0.0;
 			PhaseErrors.Reset();
 			ConduitFlowSyncer.Instance?.ResetFreezeCounters();
@@ -308,6 +322,8 @@ namespace ONI_Together.Networking.Components
 				["initFrames"] = _initFrames,
 				["initMsMean"] = _initFrames > 0 ? Math.Round(_initMsSum / _initFrames, 4) : 0.0,
 				["initMsMax"] = Math.Round(_initMsMax, 4),
+				["rebuilds"] = _rebuilds,
+				["rebuildFlowRestored"] = _rebuildRestored,
 			};
 			if (MultiplayerSession.IsHost)
 				d["host"] = ConduitFlowSyncer.Instance?.DescribeFreezeHost(elapsed);

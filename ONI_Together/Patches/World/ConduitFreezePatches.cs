@@ -95,6 +95,20 @@ namespace ONI_Together.Patches.World
 			}
 		}
 
+		/// <summary>
+		/// A pipe built or removed anywhere rebuilds SOAInfo and resets every conduit's flow info; the host does not resend
+		/// unchanged cells, so a frozen client puts its last host flow info back (ConduitFlowSyncer.RestoreFlowInfoAfterRebuild).
+		/// </summary>
+		[HarmonyPatch(typeof(ConduitFlow), "OnUtilityNetworksRebuilt")]
+		internal static class ConduitFlow_OnUtilityNetworksRebuilt_FreezePatch
+		{
+			private static void Postfix(ConduitFlow __instance)
+			{
+				if (ConduitClientFreeze.ShouldFreeze(__instance))
+					ConduitFlowSyncer.Instance?.RestoreFlowInfoAfterRebuild(__instance);
+			}
+		}
+
 		[HarmonyPatch(typeof(ConduitSensor), "OnSpawn")]
 		internal static class ConduitSensor_OnSpawn_FinePatch
 		{
