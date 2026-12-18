@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using ONI_Together.Networking;
 using ONI_Together.Networking.Synchronization;
 
 namespace ONI_Together.DebugTools
