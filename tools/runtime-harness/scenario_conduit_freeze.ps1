@@ -230,13 +230,13 @@ try {
         if ($xy -match '= (-?\d+),(-?\d+)') {
             $rect = "$([int]$Matches[1] - 10) $([int]$Matches[2] - 10) $([int]$Matches[1] + 10) $([int]$Matches[2] + 10)"
             if ((Invoke-Oni host 'status' 20) -notmatch '\bpaused=True') { Invoke-Oni host 'toggle' 20 | Out-Null }
-            [void](Wait-Status client 'paused=True' 10)
+            [void](Wait-Status client '\bpaused=True' 10)
             Start-Sleep -Seconds 2
             Invoke-Oni host "rig dump h_pipesfine $rect" 30 | Out-Null
             Invoke-Oni client "rig dump c_pipesfine $rect" 30 | Out-Null
             $line = Invoke-Oni host "rig compare $script:OniRoot\host\harness\rigdump_h_pipesfine.json $script:OniRoot\client\harness\rigdump_c_pipesfine.json pipesfine" 60
             if ((Invoke-Oni host 'status' 20) -match '\bpaused=True') { Invoke-Oni host 'toggle' 20 | Out-Null }
-            [void](Wait-Status client 'paused=False' 10)
+            [void](Wait-Status client '\bpaused=False' 10)
             $cmp = Get-OniJson host 'rigcmp_pipesfine'
             if ($null -eq $cmp) { Check "nativemirror=$NativeMirror pipes in view compared" $false $line }
             else {
