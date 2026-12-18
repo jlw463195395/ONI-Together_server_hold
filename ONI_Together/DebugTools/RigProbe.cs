@@ -355,10 +355,15 @@ namespace ONI_Together.DebugTools
         {
             if (go.GetComponent<BuildingComplete>() == null) return; // a construction site, not a rig part
             var pe = go.GetComponent<PrimaryElement>();
+            int origin = Grid.PosToCell(go);
+            // A tile's heat is its cell's (SimCellOccupier, UseStructureTemperature off): its PrimaryElement keeps the build
+            // temperature for life, so the tile is measured by the cell it fills (the cell stream brings that to a client).
+            bool cellTemp = go.GetComponent<SimCellOccupier>() != null && Grid.IsValidCell(origin);
+            double temp = cellTemp ? Grid.Temperature[origin] : pe != null ? pe.Temperature : 0;
             snap.Buildings.Add(new RigBuildingSample
             {
-                Cell = Grid.PosToCell(go), Prefab = go.PrefabID().Name, El = pe != null ? pe.ElementID.ToString() : string.Empty,
-                Temp = pe != null ? Math.Round(pe.Temperature, 3) : 0, NetId = go.GetExistingNetIdentity()?.NetId ?? 0,
+                Cell = origin, Prefab = go.PrefabID().Name, El = pe != null ? pe.ElementID.ToString() : string.Empty,
+                Temp = Math.Round(temp, 3), NetId = go.GetExistingNetIdentity()?.NetId ?? 0, CellTemp = cellTemp,
             });
             var door = go.GetComponent<Door>();
             if (door == null) return;

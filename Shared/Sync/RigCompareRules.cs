@@ -46,8 +46,11 @@ namespace Shared.Sync
         public int Cell;
         public string Prefab = string.Empty;
         public string El = string.Empty;
+        /// <summary>K: the structure temperature, or for a tile (<see cref="CellTemp"/>) the temperature of the cell it fills.</summary>
         public double Temp;
         public int NetId;
+        /// <summary>A tile (SimCellOccupier): its heat is the cell's, its PrimaryElement keeps the build temperature.</summary>
+        public bool CellTemp;
     }
 
     public sealed class RigItemSample
