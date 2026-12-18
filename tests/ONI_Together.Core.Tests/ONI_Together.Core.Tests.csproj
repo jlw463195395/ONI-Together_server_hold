@@ -61,6 +61,8 @@
     <Compile Include="../../Shared/OxySync/SyncVarHoldQueue.cs" Link="Production/SyncVarHoldQueue.cs" />
     <Compile Include="../../Shared/Sync/HotCellSet.cs" Link="Production/HotCellSet.cs" />
     <Compile Include="../../Shared/Sync/MirrorWriteRules.cs" Link="Production/MirrorWriteRules.cs" />
+    <!-- Slice 4b: thermal streams -->
+    <Compile Include="../../Shared/Sync/ThermalSyncRules.cs" Link="Production/ThermalSyncRules.cs" />
     <Compile Include="../../Shared/Sync/HotCellThresholds.cs" Link="Production/HotCellThresholds.cs" />
     <Compile Include="../../Shared/Sync/StorageReconcile.cs" Link="Production/StorageReconcile.cs" />
     <Compile Include="../../Shared/Sync/SyncCadence.cs" Link="Production/SyncCadence.cs" />
