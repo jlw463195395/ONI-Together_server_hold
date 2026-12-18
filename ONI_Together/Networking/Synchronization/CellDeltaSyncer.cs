@@ -71,11 +71,11 @@ namespace ONI_Together.Networking.Synchronization
             public HashSet<int> PendingEchoFlushWorlds;
             public readonly List<WorldUpdatePacket.CellUpdate> Reliable = new List<WorldUpdatePacket.CellUpdate>();
             public readonly List<WorldUpdatePacket.CellUpdate> Unreliable = new List<WorldUpdatePacket.CellUpdate>();
-            public long Chunks0, Chunks1, Chunks2, Cells, ReliableUpdates, UnreliableUpdates, TemperatureOnly, DiseaseOnly, VacuumEchoUpdates, Packets, EstimatedBytes, StarvedTicks, Ticks;
+            public long Chunks0, Chunks1, Chunks2, Cells, ReliableUpdates, UnreliableUpdates, TemperatureOnly, DiseaseOnly, VacuumEchoUpdates, Packets, EstimatedBytes, StarvedTicks, StarvedViewportTicks, Ticks;
 
             public void ResetCounters()
             {
-                Chunks0 = Chunks1 = Chunks2 = Cells = ReliableUpdates = UnreliableUpdates = TemperatureOnly = DiseaseOnly = VacuumEchoUpdates = Packets = EstimatedBytes = StarvedTicks = Ticks = 0;
+                Chunks0 = Chunks1 = Chunks2 = Cells = ReliableUpdates = UnreliableUpdates = TemperatureOnly = DiseaseOnly = VacuumEchoUpdates = Packets = EstimatedBytes = StarvedTicks = StarvedViewportTicks = Ticks = 0;
                 VacuumEcho.ResetCounters();
             }
         }
@@ -628,6 +628,7 @@ namespace ONI_Together.Networking.Synchronization
                 client.Chunks1 += result.Tier1;
                 client.Chunks2 += result.Tier2;
                 if (result.Starved0 || result.Starved1 || result.Starved2) client.StarvedTicks++;
+                if (result.Starved0) client.StarvedViewportTicks++; // the viewport tier itself ran out of budget or chunk cap
                 tickChunks += result.Chunks;
                 tickBytes += result.Bytes;
                 Flush(client, lan);
@@ -1025,6 +1026,7 @@ namespace ONI_Together.Networking.Synchronization
                     ["bytesPerUpdate"] = Math.Round(c.Cost.Value, 2),
                     ["ticks"] = c.Ticks,
                     ["starvedTicks"] = c.StarvedTicks,
+                    ["starvedViewportTicks"] = c.StarvedViewportTicks,
                     ["backoff"] = Math.Round(s.LowerTierMultiplier, 3),
                     ["budgetAvailable"] = Math.Round(c.Budget.Available),
                     ["governedBudgetBps"] = c.Governor.LastComputedBudget,

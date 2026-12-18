@@ -74,7 +74,14 @@ namespace ONI_Together.Networking.Synchronization
     /// </summary>
     internal static class ClientSimFlush
     {
-        public static bool Enabled;
+        /// <summary>
+        /// 0 off. 1 pipelined (default when on): one 0 s call per frame while cells wait; the native frame a call starts
+        /// completes before the next frame's call returns it, so each call is cheap (owner's PC: ~0.4 ms) and the cells
+        /// show one frame later. 2 immediate: the missing calls at once, visible this frame, but the second call waits for
+        /// the frame the first one started (owner's PC: p50 ~4 ms per flush, 2026-12-18 local round 2).
+        /// </summary>
+        public static int Mode;
+        public static bool Enabled => Mode != 0;
         private static readonly ClientFlushState State = new ClientFlushState();
         private static readonly double[] Samples = new double[256];
         private static int _sampleNext, _sampleCount;
@@ -124,7 +131,8 @@ namespace ONI_Together.Networking.Synchronization
             try
             {
                 // Each call's postfix runs OnNativeCall; the second one returns the frame that applied the cells.
-                for (int calls = State.CallsNeeded; calls > 0 && State.Pending; calls--)
+                int calls = Mode == 2 ? State.CallsNeeded : 1;
+                for (; calls > 0 && State.Pending; calls--)
                     game.UnsafeSim200ms(0f);
             }
             catch (Exception ex)

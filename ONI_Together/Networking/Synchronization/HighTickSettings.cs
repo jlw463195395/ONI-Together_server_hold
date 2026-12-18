@@ -232,7 +232,7 @@ namespace ONI_Together.Networking.Synchronization
                 ["conduitEdge"] = ConduitSimEdge,
                 ["logicTick"] = LogicTickSync,
                 ["lowMass"] = CellLowMassFloor,
-                ["clientFlush"] = ClientSimFlush.Enabled,
+                ["clientFlush"] = ClientSimFlush.Mode,
                 ["mirror"] = SimMirror.Describe(),
                 ["simProbe"] = SimNativeProbe.Enabled,
                 ["latProbe"] = SyncLatencyProbe.Enabled,
@@ -341,7 +341,8 @@ namespace ONI_Together.Networking.Synchronization
                     case "conduitedge": ConduitSimEdge = flag; break;
                     case "logictick": LogicTickSync = flag; break;
                     case "lowmass": CellLowMassFloor = flag; break;
-                    case "clientflush": ClientSimFlush.Enabled = flag; break;
+                    // clientflush=0 off | 1 (on) pipelined, one 0 s call per frame | 2 immediate, all missing calls at once
+                    case "clientflush": ClientSimFlush.Mode = flag && number < 1f ? 1 : Mathf.Clamp((int)number, 0, 2); break;
                     case "mirror":
                     {
                         string err = SimMirror.SetMode(value);

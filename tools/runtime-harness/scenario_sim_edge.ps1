@@ -98,7 +98,7 @@ function Get-CellTraffic([string]$Tag) {
     Invoke-Oni host "netstats $Tag" 30 | Out-Null
     $n = Get-OniJson host "netstats_$Tag"
     $c = @($n.cellSync.clients)[0]
-    return "unreliable=$($c.unreliableUpdates) reliable=$($c.reliableUpdates) packets=$($c.packets) bytes=$($c.estimatedBytes) starvedTicks=$($c.starvedTicks)/$($c.ticks) tempOnly=$($c.temperatureOnly)"
+    return "unreliable=$($c.unreliableUpdates) reliable=$($c.reliableUpdates) packets=$($c.packets) bytes=$($c.estimatedBytes) starvedTicks=$($c.starvedTicks)/$($c.ticks) starvedViewport=$($c.starvedViewportTicks) tempOnly=$($c.temperatureOnly) backoff=$($c.backoff)"
 }
 
 # Both instances must be the windowed vanilla game: the gates read Camera.main and the native PropertyTextures.
@@ -192,11 +192,14 @@ try {
         Invoke-Oni host 'synccfg simedge=0' 20 | Out-Null
         $null = Measure-Latency "s${speed}timer"
         Invoke-Oni host 'synccfg simedge=1' 20 | Out-Null
-        Invoke-Oni client 'synccfg clientflush=1' 20 | Out-Null
-        Invoke-Oni client 'simprobe reset' 20 | Out-Null
-        Invoke-Oni client 'simprobe on' 20 | Out-Null
-        $null = Measure-Latency "s${speed}flush"
-        "GATE G4 s$speed :: " + (Invoke-Oni client 'simprobe' 20)
+        # clientflush=1: pipelined (one 0 s call per frame); clientflush=2: immediate (all missing calls at once)
+        foreach ($mode in 1, 2) {
+            Invoke-Oni client "synccfg clientflush=$mode" 20 | Out-Null
+            Invoke-Oni client 'simprobe reset' 20 | Out-Null
+            Invoke-Oni client 'simprobe on' 20 | Out-Null
+            $null = Measure-Latency "s${speed}flush$mode"
+            "GATE G4 s$speed flush=$mode :: " + (Invoke-Oni client 'simprobe' 20)
+        }
         Invoke-Oni client 'synccfg clientflush=0' 20 | Out-Null
         Check "latency probe matched samples at ${speed}x" ([int](Get-Field $edge 'matched') -gt 20) $edge
         Invoke-Oni host "netstats simedge$speed" 30 | Out-Null
@@ -207,7 +210,7 @@ try {
         Check "logic tick digest passes run on the host at ${speed}x" ($n -and $n.logicTick.digestPasses -gt 0) $hooks
     }
 
-    # --- route B preview at 1x: client physics frozen (mirror=b0) + the double 0 s flush; G4 and latency there ---
+    # --- route B preview at 1x: client physics frozen (mirror=b0) + the pipelined 0 s flush; G4 and latency there ---
     Invoke-Oni host 'speed 0' 20 | Out-Null
     Invoke-Oni client 'synccfg mirror=b0 clientflush=1' 20 | Out-Null
     Invoke-Oni client 'simprobe reset' 20 | Out-Null
@@ -215,9 +218,8 @@ try {
     $null = Measure-Latency 's1b0flush'
     "GATE G4 b0 s1 :: " + (Invoke-Oni client 'simprobe dump g4b0' 30)
     Invoke-Oni client 'synccfg mirror=off clientflush=0' 20 | Out-Null
-    Invoke-Oni host "speed $($Speeds[-1] - 1)" 20 | Out-Null
 
-    # --- lowmass on vs off: per-client cell traffic over equal windows at the last speed ---
+    # --- lowmass on vs off: per-client cell traffic over equal windows at 1x (3x fills the 48 KiB/s budget either way) ---
     Invoke-Oni host 'synccfg lowmass=1' 20 | Out-Null
     Invoke-Oni host 'netstats reset' 20 | Out-Null
     Start-Sleep -Seconds $ProbeSeconds
