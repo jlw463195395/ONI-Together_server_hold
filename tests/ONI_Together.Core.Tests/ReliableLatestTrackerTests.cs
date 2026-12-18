@@ -9,6 +9,7 @@ static class ReliableLatestTrackerTests
     {
         ("reliable latest: acknowledged packets are never declared lost", AckedNotLost),
         ("reliable latest: an unacknowledged packet is lost after the RTO = max(2 RTT, 100 ms)", LostAfterRto),
+        ("reliable latest: the RTO follows the measured ack delay (SRTT + 4 RTTVAR); late acks count as spurious", AdaptiveRto),
         ("reliable latest: a cell sent again later is not resent (the newer value supersedes it)", SupersededNotResent),
         ("reliable latest: a resend that is acknowledged counts as a recovery with its latency", ResendRecovery),
         ("reliable latest: sequence numbers wrap 65535 -> 0 for sending and acknowledging", SeqWraparound),
@@ -39,8 +40,8 @@ static class ReliableLatestTrackerTests
 
     static void LostAfterRto()
     {
-        Check.True(Math.Abs(ReliableLatestTracker.Rto(0.002) - 0.1) < 1e-9); // LAN: the 100 ms floor
-        Check.True(Math.Abs(ReliableLatestTracker.Rto(0.08) - 0.16) < 1e-9);
+        Check.True(Math.Abs(ReliableLatestTracker.BaseRto(0.002) - 0.1) < 1e-9); // LAN: the 100 ms floor
+        Check.True(Math.Abs(ReliableLatestTracker.BaseRto(0.08) - 0.16) < 1e-9);
         var t = new ReliableLatestTracker(64);
         t.OnSent(0, Cells(1, 2), 2, true, 0.0);
         var lost = new List<int>();
@@ -50,7 +51,31 @@ static class ReliableLatestTrackerTests
         Check.True(lost.Contains(1) && lost.Contains(2));
         Check.Equal(1L, t.Lost);
         Check.Equal(2, t.AwaitingResend);
-        Check.Equal(0, t.OnAck(0, 0, 0.2)); // a late ack of a packet already declared lost changes nothing
+        Check.Equal(0, t.OnAck(0, 0, 0.2)); // a late ack of a packet already declared lost acknowledges nothing ...
+        Check.Equal(1L, t.SpuriousLosses); // ... but is counted, and its delay measured
+        Check.True(Math.Abs(t.AckRttSeconds - 0.2) < 1e-9);
+    }
+
+    static void AdaptiveRto()
+    {
+        var t = new ReliableLatestTracker(64);
+        Check.True(Math.Abs(t.Rto(0.001) - ReliableLatestTracker.InitialRtoSeconds) < 1e-9); // nothing measured yet
+        double now = 0.0;
+        for (int i = 0; i < 40; i++) // acks always 150 ms after the send (frames + the 30 Hz cursor)
+        {
+            ushort s = t.NextSeq;
+            t.OnSent(s, Cells(i), 1, true, now);
+            t.OnAck(s, 0, now + 0.15);
+            now += 0.2;
+        }
+        Check.True(Math.Abs(t.AckRttSeconds - 0.15) < 0.01);
+        double rto = t.Rto(0.001);
+        Check.True(rto >= 0.15 && rto < 0.2); // above the delay, far below the 300 ms start
+        Check.True(t.Rto(0.5) >= 1.0); // a slow transport RTT still sets the floor
+        Check.True(t.Rto(5.0) <= ReliableLatestTracker.MaxRtoSeconds);
+        var lost = new List<int>();
+        t.OnSent(t.NextSeq, Cells(50), 1, true, now);
+        Check.Equal(0, t.CollectLost(now + 0.12, rto, lost)); // a 120 ms ack is no loss any more
     }
 
     static void SupersededNotResent()

@@ -16,8 +16,9 @@
 # and the game makes its own 0 s native call there, the case the pipelined flush must skip. -SkipExtras drops the b0
 # preview and the lowmass comparison.
 # -LossTest (protocol 39) drops 10 % of the host's tracked cell packets (synccfg droppct=10) for one 1x window with the
-# pipelined flush: reliable latest must resend the still-newest cells, the loss-to-ack recovery P95 within one RTO (100 ms
-# on a LAN). Every speed prints an RL line (sent, acked, lost, superseded, resent, recovery, ch0 queue depth).
+# pipelined flush: reliable latest must resend the still-newest cells, the loss-to-ack recovery P95 within one RTO (the RTO
+# in effect, max(2 RTT, 100 ms, SRTT + 4 RTTVAR)). Every speed prints an RL line (sent, acked, lost, spurious, superseded,
+# resent, ack delay, RTO, recovery, ch0 queue depth) and checks loss rate < 5 % and ch0 depth P95 <= 8.
 # -BudgetAB (with -Server: only the dedicated profile scales the budget) adds, at each speed, the pipelined flush with the
 # flat 48 KiB/s cell budget (budgetspeed=0) against the speed-scaled one (48/72/96 KiB/s at 1x/2x/3x): LAT and TRAFFIC
 # lines with starvedViewport and the governed budget. clientflush defaults to 1 since Slice 1; the gates and the edge /
@@ -107,7 +108,7 @@ function Test-Modify([string]$Label, [int]$Cell, [switch]$Callback) {
 function Get-RlLine($n) {
     $r = @($n.cellSync.clients)[0].reliableLatest
     if (-not $r) { return 'no reliableLatest stats' }
-    return "sent=$($r.sent) tracked=$($r.trackedSent) acked=$($r.acked) lost=$($r.lost) lossRate=$($r.lossRate) lostCells=$($r.lostCells) superseded=$($r.supersededCells) resent=$($r.resentCells) inFlight=$($r.inFlight) awaiting=$($r.awaitingResend) reused=$($r.reusedUnacked) recoveries=$($r.recoveries) recoveryMs=$($r.recoveryMsP50)/$($r.recoveryMsP95)/$($r.recoveryMsMax) ch0Depth=$($r.ch0DepthP50)/$($r.ch0DepthP95)/$($r.ch0DepthMax) drops=$($n.cellSync.injectedDrops)"
+    return "sent=$($r.sent) tracked=$($r.trackedSent) acked=$($r.acked) lost=$($r.lost) spurious=$($r.spuriousLosses) lossRate=$($r.lossRate) lostCells=$($r.lostCells) superseded=$($r.supersededCells) resent=$($r.resentCells) deferred=$($r.resendDeferred) inFlight=$($r.inFlight) awaiting=$($r.awaitingResend) reused=$($r.reusedUnacked) ackRttMs=$($r.ackRttMs) rtoMs=$($r.rtoMs) recoveries=$($r.recoveries) recoveryMs=$($r.recoveryMsP50)/$($r.recoveryMsP95)/$($r.recoveryMsMax) ch0Depth=$($r.ch0DepthP50)/$($r.ch0DepthP95)/$($r.ch0DepthMax) drops=$($n.cellSync.injectedDrops)"
 }
 function Get-CellTraffic([string]$Tag) {
     Invoke-Oni host "netstats $Tag" 30 | Out-Null
@@ -228,6 +229,7 @@ try {
         $rlc = @($n.cellSync.clients)[0].reliableLatest
         "RL s$speed :: " + (Get-RlLine $n)
         Check "cell stream acknowledged at ${speed}x (protocol 39 reliable latest)" ($rlc -and $rlc.acked -gt 0 -and $rlc.lossRate -lt 0.05) (Get-RlLine $n)
+        Check "ch0 reliable queue depth P95 <= 8 at ${speed}x" ($rlc -and $rlc.ch0DepthP95 -ge 0 -and $rlc.ch0DepthP95 -le 8) (Get-RlLine $n)
         if ($BudgetAB) {
             # flat 48 KiB/s (budgetspeed=0) against the speed-scaled cell budget, both with the pipelined flush
             Invoke-Oni client 'synccfg clientflush=1' 20 | Out-Null
@@ -255,7 +257,7 @@ try {
         $rlc = @($n.cellSync.clients)[0].reliableLatest
         "RL loss10 :: " + (Get-RlLine $n)
         Check 'injected losses are resent (reliable latest)' ($rlc -and $rlc.lost -gt 0 -and $rlc.resentCells -gt 0 -and $rlc.recoveries -gt 0) (Get-RlLine $n)
-        Check 'loss recovery P95 within one RTO (100 ms)' ($rlc -and $rlc.recoveryMsP95 -ge 0 -and $rlc.recoveryMsP95 -le 100) (Get-RlLine $n)
+        Check 'loss recovery P95 within one RTO' ($rlc -and $rlc.recoveryMsP95 -ge 0 -and $rlc.recoveryMsP95 -le $rlc.rtoMs) (Get-RlLine $n)
         Invoke-Oni client 'synccfg clientflush=0' 20 | Out-Null
     }
     if ($SkipExtras) { return }

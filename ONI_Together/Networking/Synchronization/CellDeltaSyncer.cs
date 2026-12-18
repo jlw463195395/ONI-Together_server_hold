@@ -77,7 +77,9 @@ namespace ONI_Together.Networking.Synchronization
             /// <summary>Reliable-ordered queue depth of LiteNetLib channel 0, sampled every tick (P95 in netstats).</summary>
             public readonly byte[] Ch0Depth = new byte[256];
             public int Ch0DepthNext, Ch0DepthCount;
-            public long ResentUpdates, ResendSkippedSwap;
+            public long ResentUpdates, ResendSkippedSwap, ResendDeferred;
+            /// <summary>The RTO used on the last tick (seconds).</summary>
+            public double LastRto;
             public readonly List<WorldUpdatePacket.CellUpdate> Reliable = new List<WorldUpdatePacket.CellUpdate>();
             public readonly List<WorldUpdatePacket.CellUpdate> Unreliable = new List<WorldUpdatePacket.CellUpdate>();
             public long Chunks0, Chunks1, Chunks2, Cells, ReliableUpdates, UnreliableUpdates, TemperatureOnly, DiseaseOnly, VacuumEchoUpdates, Packets, EstimatedBytes, StarvedTicks, StarvedViewportTicks, Ticks;
@@ -86,7 +88,7 @@ namespace ONI_Together.Networking.Synchronization
             {
                 Chunks0 = Chunks1 = Chunks2 = Cells = ReliableUpdates = UnreliableUpdates = TemperatureOnly = DiseaseOnly = VacuumEchoUpdates = Packets = EstimatedBytes = StarvedTicks = StarvedViewportTicks = Ticks = 0;
                 VacuumEcho.ResetCounters();
-                ResentUpdates = ResendSkippedSwap = 0;
+                ResentUpdates = ResendSkippedSwap = ResendDeferred = 0;
                 Ch0DepthNext = Ch0DepthCount = 0;
                 Rl?.ResetCounters();
             }
@@ -996,10 +998,14 @@ namespace ONI_Together.Networking.Synchronization
                 _acksFromUnknownPlayers++;
         }
 
+        /// <summary>At most this many lost cells are resent per tick and client; the rest wait for the next tick.</summary>
+        private const int MaxResendCellsPerTick = 2048;
+
         /// <summary>
-        /// Packets the client did not acknowledge within RTO = max(2 RTT, 100 ms) are lost; their cells whose newest send
-        /// was that packet go out again with the grid's current value, ahead of this tick's scans. Paused worlds drain the
-        /// same way: no new scans there, but their unacknowledged cells keep being resent until acknowledged.
+        /// Packets the client did not acknowledge within the RTO (max(2 RTT, 100 ms, SRTT + 4 RTTVAR) of the measured
+        /// acknowledgement delay, ReliableLatestTracker.Rto) are lost; their cells whose newest send was that packet go
+        /// out again with the grid's current value, ahead of this tick's scans. Paused worlds drain the same way: no new
+        /// scans there, but their unacknowledged cells keep being resent until acknowledged.
         /// </summary>
         private static void ResendLost(Client client, double now, int peerRttMs)
         {
@@ -1011,9 +1017,18 @@ namespace ONI_Together.Networking.Synchronization
                 LostCells.AddRange(client.PendingResend);
                 client.PendingResend.Clear();
             }
-            rl.CollectLost(now, ReliableLatestTracker.Rto(peerRttMs / 1000.0), LostCells);
+            client.LastRto = rl.Rto(peerRttMs / 1000.0);
+            rl.CollectLost(now, client.LastRto, LostCells);
             if (LostCells.Count == 0 || !HighTickSettings.CellReliableLatest)
                 return;
+            if (LostCells.Count > MaxResendCellsPerTick)
+            {
+                // A burst (a stall on either side): the oldest losses first, the rest next tick.
+                for (int i = MaxResendCellsPerTick; i < LostCells.Count; i++)
+                    client.PendingResend.Add(LostCells[i]);
+                client.ResendDeferred += LostCells.Count - MaxResendCellsPerTick;
+                LostCells.RemoveRange(MaxResendCellsPerTick, LostCells.Count - MaxResendCellsPerTick);
+            }
             bool pendingSwap = LiveWorldSwapService.HasAnyPendingClientAcks;
             ulong playerId = client.Player.PlayerId;
             int count = Grid.CellCount, queued = 0;
@@ -1088,6 +1103,10 @@ namespace ONI_Together.Networking.Synchronization
                 ["resentUpdates"] = c.ResentUpdates,
                 ["resendSkippedSwap"] = c.ResendSkippedSwap,
                 ["reusedUnacked"] = rl.ReusedUnacked,
+                ["spuriousLosses"] = rl.SpuriousLosses,
+                ["resendDeferred"] = c.ResendDeferred,
+                ["ackRttMs"] = double.IsNaN(rl.AckRttSeconds) ? -1 : Math.Round(rl.AckRttSeconds * 1000.0, 1),
+                ["rtoMs"] = Math.Round(c.LastRto * 1000.0, 1),
                 ["staleAcks"] = rl.StaleAcks,
                 ["inFlight"] = rl.InFlight,
                 ["awaitingResend"] = rl.AwaitingResend,

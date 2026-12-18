@@ -12,6 +12,12 @@ namespace Shared.Sync
     /// tracked packet not acknowledged within the RTO is lost: only its cells whose newest send was still that packet are
     /// reported, and the host sends their current value at once. A cell sent again in a later packet is not resent
     /// (the newer value supersedes the lost one), so a loss never costs more than the cells that are really missing.
+    /// <para>
+    /// The RTO is max(2 RTT, 100 ms, SRTT + 4 RTTVAR): the transport RTT does not see the acknowledgement's own delays
+    /// (the client's next frame, the next 30 Hz cursor packet, the host's next frame), which are 80-150 ms at 60 fps
+    /// (2026-12-18, owner's PC: with the 100 ms floor alone 88 % of the packets were declared lost and resent). SRTT and
+    /// RTTVAR follow RFC 6298 over the measured send-to-acknowledgement times, late acknowledgements included.
+    /// </para>
     /// </summary>
     public sealed class ReliableLatestTracker
     {
@@ -20,6 +26,9 @@ namespace Shared.Sync
         /// <summary>Cells one packet can record: with 256 slots the pool never overwrites a live slot's cells.</summary>
         public const int MaxCellsPerPacket = PoolSize / Slots;
         public const double MinRtoSeconds = 0.1;
+        /// <summary>RTO before the first acknowledgement was measured.</summary>
+        public const double InitialRtoSeconds = 0.3;
+        public const double MaxRtoSeconds = 2.0;
         /// <summary>Latency samples kept for the recovery percentiles (loss detected -> resend acknowledged).</summary>
         public const int RecoverySamples = 256;
 
@@ -32,6 +41,8 @@ namespace Shared.Sync
             public int Count;
             /// <summary>Loss detection time of the oldest resend this packet carries (NaN: no resend).</summary>
             public double RecoveryFrom;
+            /// <summary>Declared lost; an acknowledgement still arriving measures the delay and counts as spurious.</summary>
+            public bool Expired;
         }
 
         private readonly Slot[] _slots = new Slot[Slots];
@@ -43,8 +54,10 @@ namespace Shared.Sync
         private readonly double[] _recovery = new double[RecoverySamples];
         private int _recoveryNext, _recoveryCount;
         private double _lossEwma;
+        private double _srtt, _rttvar;
+        private bool _hasRtt;
 
-        public long Sent, TrackedSent, Acked, Lost, LostCells, ResentCells, SupersededCells, ReusedUnacked, StaleAcks;
+        public long Sent, TrackedSent, Acked, Lost, LostCells, ResentCells, SupersededCells, ReusedUnacked, StaleAcks, SpuriousLosses;
 
         public ReliableLatestTracker(int cellCount, ushort initialSeq = 0)
         {
@@ -59,7 +72,7 @@ namespace Shared.Sync
         /// <summary>Zeroes the counters and the recovery samples (a netstats window); the stream state stays.</summary>
         public void ResetCounters()
         {
-            Sent = TrackedSent = Acked = Lost = LostCells = ResentCells = SupersededCells = ReusedUnacked = StaleAcks = 0;
+            Sent = TrackedSent = Acked = Lost = LostCells = ResentCells = SupersededCells = ReusedUnacked = StaleAcks = SpuriousLosses = 0;
             _recoveryNext = _recoveryCount = 0;
         }
 
@@ -81,8 +94,32 @@ namespace Shared.Sync
         /// <summary>Lost / (lost + acknowledged) of tracked packets, smoothed (about the last 50 packets).</summary>
         public double LossRate => _lossEwma;
 
-        /// <summary>RTO = max(2 RTT, 100 ms).</summary>
-        public static double Rto(double rttSeconds) => Math.Max(2.0 * Math.Max(0.0, rttSeconds), MinRtoSeconds);
+        /// <summary>The review's floor: max(2 RTT, 100 ms) of the transport RTT.</summary>
+        public static double BaseRto(double rttSeconds) => Math.Max(2.0 * Math.Max(0.0, rttSeconds), MinRtoSeconds);
+
+        /// <summary>Smoothed send-to-acknowledgement time (seconds; NaN before the first sample).</summary>
+        public double AckRttSeconds => _hasRtt ? _srtt : double.NaN;
+
+        /// <summary>RTO in effect: max(<see cref="BaseRto"/>, SRTT + 4 RTTVAR), at most <see cref="MaxRtoSeconds"/>.</summary>
+        public double Rto(double transportRttSeconds)
+        {
+            double measured = _hasRtt ? _srtt + 4.0 * _rttvar : InitialRtoSeconds;
+            return Math.Min(MaxRtoSeconds, Math.Max(BaseRto(transportRttSeconds), measured));
+        }
+
+        private void OnAckDelay(double sample)
+        {
+            if (sample < 0.0 || double.IsNaN(sample)) return;
+            if (!_hasRtt)
+            {
+                _srtt = sample;
+                _rttvar = sample / 2.0;
+                _hasRtt = true;
+                return;
+            }
+            _rttvar = 0.75 * _rttvar + 0.25 * Math.Abs(_srtt - sample);
+            _srtt = 0.875 * _srtt + 0.125 * sample;
+        }
 
         /// <summary>
         /// Records packet <paramref name="seq"/> (must be <see cref="NextSeq"/>) with the cells it carries. Untracked
@@ -113,6 +150,7 @@ namespace Shared.Sync
                 }
             }
             ref var slot = ref _slots[seq & (Slots - 1)];
+            slot.Expired = false;
             if (slot.InUse)
             {
                 // 256 packets later and still unacknowledged: lost, whatever the RTO says.
@@ -151,13 +189,22 @@ namespace Shared.Sync
         private int AckOne(ushort seq, double now)
         {
             ref var slot = ref _slots[seq & (Slots - 1)];
-            if (!slot.InUse || slot.Seq != seq)
+            if (slot.Seq != seq || (!slot.InUse && !slot.Expired))
             {
                 StaleAcks++;
                 return 0;
             }
+            if (!slot.InUse)
+            {
+                // Declared lost but it did arrive: the RTO was too short. Its delay still teaches the estimator.
+                slot.Expired = false;
+                SpuriousLosses++;
+                OnAckDelay(now - slot.SentAt);
+                return 0;
+            }
             slot.InUse = false;
             Acked++;
+            OnAckDelay(now - slot.SentAt);
             _lossEwma += (0.0 - _lossEwma) * 0.02;
             if (!double.IsNaN(slot.RecoveryFrom))
             {
@@ -191,6 +238,7 @@ namespace Shared.Sync
         private void Expire(ref Slot slot, double now, List<int>? lostCells)
         {
             slot.InUse = false;
+            slot.Expired = true;
             slot.RecoveryFrom = double.NaN;
             Lost++;
             _lossEwma += (1.0 - _lossEwma) * 0.02;
