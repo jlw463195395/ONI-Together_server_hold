@@ -58,7 +58,14 @@ function Get-Freeze([string]$Instance, [string]$Tag) {
     Invoke-Oni $Instance "netstats $Tag" 30 | Out-Null
     $n = Get-OniJson $Instance "netstats_$Tag"
     if ($null -eq $n) { return $null }
+    $script:LastFrame[$Instance] = $n.frameMs # frame times of the same netstats window (client smoothness)
     return $n.conduitFreeze
+}
+$script:LastFrame = @{}
+function Get-FrameText([string]$Instance) {
+    $f = $script:LastFrame[$Instance]
+    if (-not $f -or [double]$f.mean -le 0) { return "$Instance fps=n/a" }
+    return "$Instance fps=$([math]::Round(1000.0 / [double]$f.mean, 1)) frameMs p50=$($f.p50) p95=$($f.p95) p99=$($f.p99) max=$($f.max)"
 }
 function Measure-Window([string]$Tag, [int]$Seconds) {
     foreach ($i in 'host', 'client') { Invoke-Oni $i 'netstats reset' 20 | Out-Null }
@@ -77,7 +84,9 @@ function Measure-Window([string]$Tag, [int]$Seconds) {
             "pulses=$($h.host.pulses) fineCells=$($h.host.gas.fineCells)/$($h.host.liquid.fineCells) fineSends=$($h.host.fineSends) flowMassSends=$($h.host.flowMassSends) " +
             "immediateSuppressed=$($h.host.immediateSuppressed) resends=$($h.host.freezeFlagResends)/$($h.host.resumeResends)"
     }
-    "FREEZE $Tag :: $line"
+    # Write-Host: the caller keeps the return value; a plain output line would end up inside it.
+    Write-Host "FREEZE $Tag :: $line"
+    Write-Host "FRAMES $Tag :: $(Get-FrameText client) | $(Get-FrameText host)"
     return @{ Host = $h; Client = $c }
 }
 function Test-Frozen([string]$Tag, $w) {
@@ -140,8 +149,9 @@ try {
     if ($best -lt 0) { throw 'no moving gas or liquid pipe in the save (use a save with pipes in flow)' }
     Invoke-Oni client "world $bw" 20 | Out-Null
     Invoke-Oni client "camera $best 10" 20 | Out-Null
-    Start-Sleep -Seconds 4 # viewport report + a few ticks
-    $view = Invoke-Oni client 'pipes view' 20
+    # viewport report, then the host's sends: a steady pipe new to this view may wait for the 6 s force refresh
+    $viewDeadline = (Get-Date).AddSeconds(14); $view = ''
+    do { Start-Sleep -Seconds 2; $view = Invoke-Oni client 'pipes view' 20 } while ((Get-Date) -lt $viewDeadline -and [int](Get-Field $view 'moving') -le 0)
     "PIPES client view :: $view"
     Check 'client sees moving pipes' ([int](Get-Field $view 'moving') -gt 0) $view
 
