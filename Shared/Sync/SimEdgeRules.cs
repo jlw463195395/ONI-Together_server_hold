@@ -73,41 +73,50 @@ namespace Shared.Sync
     }
 
     /// <summary>
-    /// Client 0 s flush decision: host cells applied with SimMessages reach the Grid only at the next native call
-    /// (Game.UnsafeSim200ms). When cells were applied after the last native call of a frame, one extra 0 s call at the
-    /// end of that frame applies them at once instead of up to a native step later.
+    /// Client 0 s flush decision. Native frames are double-buffered (Phase 0 gate G1 on 188, 2026-12-18): a SimMessage sent
+    /// before native call N is processed by the frame that call starts and reaches the Grid with the data call N+1 returns
+    /// (<see cref="NativeCallsToGrid"/>). Host cells applied after the last native call of a frame therefore need two more
+    /// calls; the end-of-frame flush makes them (cheap 0 s frames), unless the frame just started a native step.
     /// </summary>
     public sealed class ClientFlushState
     {
-        private bool _pending;
+        /// <summary>Native calls between handing a message to SimMessages and seeing it in the Grid (measured: 2).</summary>
+        public const int NativeCallsToGrid = 2;
+
+        private int _callsNeeded;
         private int _appliedCells;
 
-        public bool Pending => _pending;
+        public bool Pending => _callsNeeded > 0;
         public int PendingCells => _appliedCells;
+        /// <summary>0 s calls that would bring every applied cell into the Grid now (0..<see cref="NativeCallsToGrid"/>).</summary>
+        public int CallsNeeded => _callsNeeded;
         public long Flushes { get; private set; }
         public long Skipped { get; private set; }
         public long Consumed { get; private set; }
 
-        /// <summary>Host cells were handed to SimMessages.</summary>
+        /// <summary>Host cells were handed to SimMessages: they need <see cref="NativeCallsToGrid"/> more native calls.</summary>
         public void MarkApplied(int cells)
         {
             if (cells <= 0) return;
-            _pending = true;
+            _callsNeeded = NativeCallsToGrid;
             _appliedCells += cells;
         }
 
-        /// <summary>A native call (step or 0 s frame) ran: whatever was applied before it is in the Grid now.</summary>
+        /// <summary>A native call (step or 0 s frame) ran; after <see cref="NativeCallsToGrid"/> of them the cells are in the Grid.</summary>
         public void OnNativeCall()
         {
-            if (_pending) Consumed++;
-            _pending = false;
-            _appliedCells = 0;
+            if (_callsNeeded <= 0) return;
+            if (--_callsNeeded == 0)
+            {
+                Consumed++;
+                _appliedCells = 0;
+            }
         }
 
         /// <summary>End of frame: true when an extra 0 s call should run now (the caller then runs it, which calls <see cref="OnNativeCall"/>).</summary>
         public bool ShouldFlush(bool enabled, bool simReady)
         {
-            if (!_pending) return false;
+            if (_callsNeeded <= 0) return false;
             if (!enabled || !simReady)
             {
                 Skipped++;
@@ -119,7 +128,7 @@ namespace Shared.Sync
 
         public void Reset()
         {
-            _pending = false;
+            _callsNeeded = 0;
             _appliedCells = 0;
             Flushes = Skipped = Consumed = 0;
         }

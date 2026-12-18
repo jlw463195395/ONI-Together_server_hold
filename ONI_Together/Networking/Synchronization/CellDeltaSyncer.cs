@@ -870,6 +870,7 @@ namespace ONI_Together.Networking.Synchronization
             ushort vacuumIdx = _scanVacuumIdx;
             var phases = _scanPhases;
             bool probe = SyncLatencyProbe.Enabled;
+            byte probeTier = probe ? (byte)client.Scheduler.TierOf(chunk) : (byte)0;
             int queued = 0;
             for (int y = y0; y < y1; y++)
             {
@@ -892,7 +893,7 @@ namespace ONI_Together.Networking.Synchronization
                         element, mass, temperature, diseaseIdx, diseaseCount, phase, t);
                     if (delta == CellDelta.None) continue;
                     if (probe)
-                        SyncLatencyProbe.OnHostQueued(cell, element, mass);
+                        SyncLatencyProbe.OnHostQueued(cell, element, mass, probeTier);
 
                     client.Element[cell] = element;
                     client.Mass[cell] = mass;

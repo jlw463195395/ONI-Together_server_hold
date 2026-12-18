@@ -15,12 +15,16 @@ namespace Shared.Perf
     /// </summary>
     public struct LatencySample
     {
+        public const byte UnknownTier = 255;
+
         public int Cell;
         public ushort Element;
         public ushort MassCode;
         public long T0;
         public long T1;
         public uint Step;
+        /// <summary>Host: the scan tier of the cell's chunk for that client (0 = viewport); client: <see cref="UnknownTier"/>.</summary>
+        public byte Tier;
 
         public long Key => ((long)Cell << 32) | ((long)Element << 16) | MassCode;
     }
@@ -71,20 +75,24 @@ namespace Shared.Perf
             Overwritten = 0;
         }
 
-        public void Write(TextWriter w, string role, long frequency)
+        public void Write(TextWriter w, string role, long frequency, string clock = "stopwatch")
         {
-            w.WriteLine(string.Format(CultureInfo.InvariantCulture, "# latprobe role={0} freq={1} count={2} overwritten={3}", role, frequency, _count, Overwritten));
+            w.WriteLine(string.Format(CultureInfo.InvariantCulture, "# latprobe role={0} freq={1} count={2} overwritten={3} clock={4}", role, frequency, _count, Overwritten, clock));
             for (int i = 0; i < _count; i++)
             {
                 var s = Get(i);
-                w.WriteLine(string.Format(CultureInfo.InvariantCulture, "{0},{1},{2},{3},{4},{5}", s.Cell, s.Element, s.MassCode, s.T0, s.T1, s.Step));
+                w.WriteLine(string.Format(CultureInfo.InvariantCulture, "{0},{1},{2},{3},{4},{5},{6}", s.Cell, s.Element, s.MassCode, s.T0, s.T1, s.Step, s.Tier));
             }
         }
 
         public static List<LatencySample> Read(TextReader r, out string role, out long frequency)
+            => Read(r, out role, out frequency, out _);
+
+        public static List<LatencySample> Read(TextReader r, out string role, out long frequency, out string clock)
         {
             role = "";
             frequency = 0;
+            clock = "";
             var list = new List<LatencySample>();
             string? line;
             while ((line = r.ReadLine()) != null)
@@ -96,6 +104,7 @@ namespace Shared.Perf
                     {
                         if (part.StartsWith("role=", StringComparison.Ordinal)) role = part.Substring(5);
                         else if (part.StartsWith("freq=", StringComparison.Ordinal)) long.TryParse(part.Substring(5), NumberStyles.Integer, CultureInfo.InvariantCulture, out frequency);
+                        else if (part.StartsWith("clock=", StringComparison.Ordinal)) clock = part.Substring(6);
                     }
                     continue;
                 }
@@ -109,6 +118,7 @@ namespace Shared.Perf
                     T0 = long.Parse(f[3], CultureInfo.InvariantCulture),
                     T1 = long.Parse(f[4], CultureInfo.InvariantCulture),
                     Step = uint.Parse(f[5], CultureInfo.InvariantCulture),
+                    Tier = f.Length > 6 ? byte.Parse(f[6], CultureInfo.InvariantCulture) : LatencySample.UnknownTier,
                 });
             }
             return list;
@@ -137,8 +147,17 @@ namespace Shared.Perf
             public Stat Total = new Stat();
         }
 
-        public static Report Match(IReadOnlyList<LatencySample> host, IReadOnlyList<LatencySample> client, long frequency, double maxSeconds = 5.0)
+        /// <summary>Pairs every host sample (of <paramref name="hostTier"/> only, when not negative) with the first unused client
+        /// sample of the same key applied after it, within <paramref name="maxSeconds"/>.</summary>
+        public static Report Match(IReadOnlyList<LatencySample> host, IReadOnlyList<LatencySample> client, long frequency, double maxSeconds = 5.0, int hostTier = -1)
         {
+            if (hostTier >= 0)
+            {
+                var filtered = new List<LatencySample>(host.Count);
+                for (int i = 0; i < host.Count; i++)
+                    if (host[i].Tier == hostTier) filtered.Add(host[i]);
+                host = filtered;
+            }
             var report = new Report { HostSamples = host.Count, ClientSamples = client.Count };
             if (frequency <= 0) return report;
             double toMs = 1000.0 / frequency;

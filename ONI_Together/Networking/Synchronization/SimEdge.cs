@@ -39,8 +39,9 @@ namespace ONI_Together.Networking.Synchronization
                 long now = Stopwatch.GetTimestamp();
                 bool step = dt > 0f;
                 SimNativeProbe.EndCall(step, startTimestamp, now);
-                if (step)
-                    LastStepTimestamp = now;
+                // The latency probe's machine-wide clock (QPC): Mono's Stopwatch counts from process start.
+                if (step && SyncLatencyProbe.Enabled)
+                    LastStepTimestamp = SyncLatencyProbe.Now();
                 if (MultiplayerSession.IsHost)
                 {
                     if (!step)
@@ -53,7 +54,7 @@ namespace ONI_Together.Networking.Synchronization
                     return;
                 }
                 if (MultiplayerSession.InActiveSession)
-                    ClientSimFlush.OnNativeCall(now);
+                    ClientSimFlush.OnNativeCall(step);
             }
             catch (Exception ex)
             {
@@ -65,10 +66,11 @@ namespace ONI_Together.Networking.Synchronization
     }
 
     /// <summary>
-    /// Phase 1.2 client 0 s flush (default off until the Phase 0 gate G4 measures its cost on 188): host cells applied
-    /// with SimMessages after the last native call of a frame reach the Grid with one extra UnsafeSim200ms(0f) at the end
-    /// of that frame (the call vanilla makes on every paused or very short frame) instead of at the next native step,
-    /// up to 200 ms later at 1x. "synccfg clientflush=1" on the client; stats in "simprobe".
+    /// Phase 1.2 client 0 s flush (default off; "synccfg clientflush=1" on the client; stats in "simprobe"). Gate G1 on 188
+    /// showed native frames are double-buffered: a cell handed to SimMessages reaches the Grid with the data of the second
+    /// native call after it, i.e. up to two native steps (400 ms at 1x) later. The flush runs the missing calls as 0 s
+    /// frames at the end of the frame (cheap: no physics), but never on a frame that just started a native step, whose
+    /// in-flight frame a 0 s call would wait for (G4: one flush on such frames cost up to 16-21 ms).
     /// </summary>
     internal static class ClientSimFlush
     {
@@ -76,8 +78,9 @@ namespace ONI_Together.Networking.Synchronization
         private static readonly ClientFlushState State = new ClientFlushState();
         private static readonly double[] Samples = new double[256];
         private static int _sampleNext, _sampleCount;
+        private static int _lastStepFrame = -1;
         public static double TotalMs, MaxMs;
-        public static long Failures;
+        public static long Failures, StepFrameSkips;
 
         public static ClientFlushState Stats => State;
 
@@ -86,16 +89,18 @@ namespace ONI_Together.Networking.Synchronization
             State.Reset();
             _sampleNext = _sampleCount = 0;
             TotalMs = MaxMs = 0;
-            Failures = 0;
+            Failures = StepFrameSkips = 0;
         }
 
         /// <summary>Host cells were handed to SimMessages (WorldUpdatePacket, chunk resync).</summary>
         public static void MarkApplied(int cells) => State.MarkApplied(cells);
 
-        internal static void OnNativeCall(long timestamp)
+        internal static void OnNativeCall(bool step)
         {
+            if (step)
+                _lastStepFrame = Time.frameCount;
             State.OnNativeCall();
-            SyncLatencyProbe.OnClientNativeCall(timestamp);
+            SyncLatencyProbe.OnClientNativeCall();
         }
 
         /// <summary>SimEdgeBehaviour.LateUpdate: after every Update of the frame, so after this frame's packets.</summary>
@@ -103,6 +108,11 @@ namespace ONI_Together.Networking.Synchronization
         {
             if (!State.Pending)
                 return;
+            if (Enabled && _lastStepFrame == Time.frameCount)
+            {
+                StepFrameSkips++; // a native step started this frame: flush on the next one instead of waiting for it
+                return;
+            }
             var game = Game.Instance;
             bool simReady = game != null && game.isSpawned && !game.isLoading
                 && MultiplayerSession.IsClient
@@ -113,12 +123,15 @@ namespace ONI_Together.Networking.Synchronization
             long start = Stopwatch.GetTimestamp();
             try
             {
-                game.UnsafeSim200ms(0f); // its postfix runs OnNativeCall, which clears the pending state
+                // Each call's postfix runs OnNativeCall; the second one returns the frame that applied the cells.
+                for (int calls = State.CallsNeeded; calls > 0 && State.Pending; calls--)
+                    game.UnsafeSim200ms(0f);
             }
             catch (Exception ex)
             {
                 Failures++;
-                State.OnNativeCall();
+                while (State.Pending)
+                    State.OnNativeCall(); // give up on these cells: the next native steps bring them in
                 if (Failures <= 5)
                     DebugConsole.LogWarning($"[ClientSimFlush] 0 s flush failed (#{Failures}): {ex.Message}");
                 return;

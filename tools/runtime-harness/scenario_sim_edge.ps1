@@ -44,7 +44,7 @@ function Measure-Latency([string]$Tag) {
     $h = Invoke-Oni host "latprobe dump $Tag" 30; $c = Invoke-Oni client "latprobe dump $Tag" 30
     $hf = ($h -split ' -> ')[-1].Trim(); $cf = ($c -split ' -> ')[-1].Trim()
     $r = Invoke-Oni host "latprobe report $hf $cf $Tag" 60
-    "LAT $Tag :: $r"
+    Write-Host "LAT $Tag :: $r" # host stream: a caller that keeps only the report string still prints the line
     foreach ($i in 'host', 'client') { Invoke-Oni $i 'latprobe off' 20 | Out-Null }
     return $r
 }
@@ -68,7 +68,6 @@ function Test-Modify([string]$Label, [int]$Cell, [switch]$Callback) {
         "GATE $Label callback :: fired=$($j.watch.callbackFired) nativeCallsUntil=$($j.watch.nativeCallsUntilCallback) msUntil=$($j.watch.msUntilCallback) nativeCallsSoFar=$($j.watch.nativeCallsSoFar) pendingCallbacks=$($j.pendingCallbacksLast)"
     }
     Restore-Cell $before $Cell
-    return $seen
 }
 function Get-CellTraffic([string]$Tag) {
     Invoke-Oni host "netstats $Tag" 30 | Out-Null
@@ -115,18 +114,18 @@ try {
         $gas = Invoke-Oni client 'simprobe findgas' 20
         $cell = [int](Get-Field $gas 'cell')
         Check 'test gas cell near the client camera' ($cell -gt 0) $gas
-        if ($cell -gt 0) { $null = Test-Modify 'G1 paused' $cell -Callback }
+        if ($cell -gt 0) { Test-Modify 'G1 paused' $cell -Callback }
 
         # --- Phase 0, running at 3x ---
         Invoke-Oni host 'toggle' 20 | Out-Null
         Wait-Status host 'paused=False' 30 | Out-Null
-        Invoke-Oni host 'speed 3' 20 | Out-Null
+        Invoke-Oni host 'speed 2' 20 | Out-Null # SetSpeed takes the index (Speed % 3): 2 = 3x
         Invoke-Oni client 'simprobe reset' 20 | Out-Null
         Start-Sleep -Seconds 8
         "GATE G2 running :: " + (Invoke-Oni client 'simprobe dump g2run' 30)
         $j = Get-OniJson client 'simprobe_g2run'
         Check 'G2 probe sees native steps while running' ($j -and $j.step.calls -gt 10 -and $j.step.processed -gt 0) "step calls=$($j.step.calls) processed=$($j.step.processed); dt0 $($j.dt0.processed)/$($j.dt0.calls)"
-        if ($cell -gt 0) { $null = Test-Modify 'G1 3x' $cell -Callback }
+        if ($cell -gt 0) { Test-Modify 'G1 3x' $cell -Callback }
 
         # --- G3: mirror b1 (one dummy region outside every world, or a Neutronium block on a single-world save) ---
         $m = Invoke-Oni client 'synccfg mirror=b1' 20
@@ -134,7 +133,7 @@ try {
         Check 'G3 mirror=b1 dummy region resolved' $b1ok ("mirror=" + (Get-Field $m 'mirror'))
         if ($b1ok -and $cell -gt 0) {
             Start-Sleep -Seconds 2
-            $null = Test-Modify 'G3 b1' $cell -Callback
+            Test-Modify 'G3 b1' $cell -Callback
         }
         Invoke-Oni client 'synccfg mirror=off' 20 | Out-Null
 
@@ -147,7 +146,7 @@ try {
         $j = Get-OniJson client 'simprobe_b0'
         $trap = ($j.step.calls -gt 0 -and $j.step.processed -eq 0)
         "GATE B0 verdict :: trap=$trap step processed/calls=$($j.step.processed)/$($j.step.calls) dt0 processed/calls=$($j.dt0.processed)/$($j.dt0.calls) pendingCallbacksMax=$($j.pendingCallbacksMax)"
-        if ($cell -gt 0) { $null = Test-Modify 'G1 b0' $cell -Callback }
+        if ($cell -gt 0) { Test-Modify 'G1 b0' $cell -Callback }
         Invoke-Oni client 'synccfg mirror=off' 20 | Out-Null
         Start-Sleep -Seconds 2
         "GATE B0 after mirror=off :: " + (Invoke-Oni client 'simprobe' 20)
@@ -159,7 +158,7 @@ try {
 
     # --- Phase 1: cell latency per speed, edge on / off, client flush on ---
     foreach ($speed in $Speeds) {
-        Invoke-Oni host "speed $speed" 20 | Out-Null
+        Invoke-Oni host "speed $($speed - 1)" 20 | Out-Null # index: 0 = 1x, 1 = 2x, 2 = 3x
         Start-Sleep -Seconds 3
         Invoke-Oni host 'synccfg simedge=1' 20 | Out-Null
         Invoke-Oni client 'synccfg clientflush=0' 20 | Out-Null
@@ -182,6 +181,16 @@ try {
         Check "conduit tick edge runs on the host at ${speed}x (ConduitFlow.Sim200ms patch live)" ($n -and $n.conduitEdge.edgeScans -gt 0) $hooks
         Check "logic tick digest passes run on the host at ${speed}x" ($n -and $n.logicTick.digestPasses -gt 0) $hooks
     }
+
+    # --- route B preview at 1x: client physics frozen (mirror=b0) + the double 0 s flush; G4 and latency there ---
+    Invoke-Oni host 'speed 0' 20 | Out-Null
+    Invoke-Oni client 'synccfg mirror=b0 clientflush=1' 20 | Out-Null
+    Invoke-Oni client 'simprobe reset' 20 | Out-Null
+    Invoke-Oni client 'simprobe on' 20 | Out-Null
+    $null = Measure-Latency 's1b0flush'
+    "GATE G4 b0 s1 :: " + (Invoke-Oni client 'simprobe dump g4b0' 30)
+    Invoke-Oni client 'synccfg mirror=off clientflush=0' 20 | Out-Null
+    Invoke-Oni host "speed $($Speeds[-1] - 1)" 20 | Out-Null
 
     # --- lowmass on vs off: per-client cell traffic over equal windows at the last speed ---
     Invoke-Oni host 'synccfg lowmass=1' 20 | Out-Null

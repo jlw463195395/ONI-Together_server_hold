@@ -167,10 +167,15 @@ static class SimEdgePhase1Tests
         s.MarkApplied(12);
         True(s.Pending);
         Equal(12, s.PendingCells);
+        Equal(ClientFlushState.NativeCallsToGrid, s.CallsNeeded);
         False(s.ShouldFlush(false, true)); // switched off: counted as skipped, still pending
         Equal(1L, s.Skipped);
         True(s.Pending);
         True(s.ShouldFlush(true, true));
+        s.OnNativeCall(); // double-buffered native frames (gate G1): the first call only starts the frame that applies them
+        True(s.Pending);
+        Equal(1, s.CallsNeeded);
+        Equal(0L, s.Consumed);
         s.OnNativeCall();
         False(s.Pending);
         Equal(1L, s.Flushes);
@@ -178,6 +183,10 @@ static class SimEdgePhase1Tests
         s.OnNativeCall(); // a native call with nothing pending consumes nothing
         Equal(1L, s.Consumed);
         s.MarkApplied(3);
+        s.OnNativeCall();
+        s.MarkApplied(2); // new cells after one call need two calls again
+        Equal(2, s.CallsNeeded);
+        Equal(5, s.PendingCells);
         False(s.ShouldFlush(true, false)); // sim not ready (loading, swap)
         s.Reset();
         False(s.Pending);
@@ -212,21 +221,27 @@ static class SimEdgePhase1Tests
 
         var ring = new LatencyRing(16);
         for (int i = 0; i < 20; i++)
-            ring.Add(new LatencySample { Cell = i, Element = 3, MassCode = (ushort)(100 + i), T0 = 1000 + i, T1 = 2000 + i, Step = (uint)i });
+            ring.Add(new LatencySample { Cell = i, Element = 3, MassCode = (ushort)(100 + i), T0 = 1000 + i, T1 = 2000 + i, Step = (uint)i, Tier = (byte)(i % 3) });
         Equal(16, ring.Count);
         Equal(4L, ring.Overwritten);
         Equal(4, ring.Get(0).Cell); // oldest kept
         Equal(19, ring.Get(15).Cell);
 
         var sw = new StringWriter();
-        ring.Write(sw, "host", 10000000);
-        var back = LatencyRing.Read(new StringReader(sw.ToString()), out string role, out long freq);
+        ring.Write(sw, "host", 10000000, "qpc");
+        var back = LatencyRing.Read(new StringReader(sw.ToString()), out string role, out long freq, out string clock);
         Equal("host", role);
         Equal(10000000L, freq);
+        Equal("qpc", clock);
         Equal(16, back.Count);
         Equal(ring.Get(7).Key, back[7].Key);
         Equal(ring.Get(7).T1, back[7].T1);
         Equal(ring.Get(7).Step, back[7].Step);
+        Equal(ring.Get(7).Tier, back[7].Tier);
+        // The 6-column dump of the first probe build still reads (tier unknown).
+        var old = LatencyRing.Read(new StringReader("# latprobe role=client freq=10000000\n5,3,100,1,2,0\n"), out _, out _);
+        Equal(1, old.Count);
+        Equal(LatencySample.UnknownTier, old[0].Tier);
     }
 
     static void LatencyMatcherPercentiles()
@@ -252,6 +267,9 @@ static class SimEdgePhase1Tests
         Near(5.0, r.Visible.P95, 1e-9);
         Near(16.0 + 4.9, r.Total.P50, 0.11);
         True(r.Total.Max <= 16.0 + 9.9 + 1e-9);
+        // Tier filter: only the host samples of that tier are matched (all the synthetic ones are tier 0).
+        Equal(100, LatencyMatcher.Match(host, client, f, hostTier: 0).Matched);
+        Equal(0, LatencyMatcher.Match(host, client, f, hostTier: 1).Matched);
         // A client entry before the host queued it never matches (no negative latency).
         var early = new List<LatencySample> { new LatencySample { Cell = 1, Element = 2, MassCode = 9, T0 = 100, T1 = 200 } };
         var late = new List<LatencySample> { new LatencySample { Cell = 1, Element = 2, MassCode = 9, T0 = 90, T1 = 95 } };
