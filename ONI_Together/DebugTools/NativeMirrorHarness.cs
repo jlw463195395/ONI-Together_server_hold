@@ -34,9 +34,42 @@ namespace ONI_Together.DebugTools
                 + $" callbacksFailed={f.Failed} callbacksPending={f.Count} unbalancedPops={ClientSimWriteFilter.UnbalancedPops} -> {path}";
         }
 
+        /// <summary>"fields find [WORLD]": the 16x16 chunks of a world with the most sunlit and the most irradiated cells.</summary>
+        private static unsafe string Find(int world)
+        {
+            var cm = ClusterManager.Instance;
+            if (world < 0) world = cm != null ? cm.activeWorldId : 0;
+            var container = cm != null ? cm.GetWorld(world) : null;
+            if (container == null) return $"no world {world}";
+            int ox = container.WorldOffset.x, oy = container.WorldOffset.y, w = container.WorldSize.x, h = container.WorldSize.y;
+            int bestSun = -1, bestSunCount = 0, bestRad = -1, bestRadCount = 0;
+            long sunTotal = 0, radTotal = 0;
+            for (int cy = oy; cy < oy + h; cy += 16)
+                for (int cx = ox; cx < ox + w; cx += 16)
+                {
+                    int sun = 0, rad = 0;
+                    for (int y = cy; y < Math.Min(cy + 16, oy + h); y++)
+                        for (int x = cx; x < Math.Min(cx + 16, ox + w); x++)
+                        {
+                            int cell = Grid.XYToCell(x, y);
+                            if (!Grid.IsValidCell(cell) || Grid.WorldIdx[cell] != world) continue;
+                            if (Grid.exposedToSunlight != null && Grid.exposedToSunlight[cell] != 0) sun++;
+                            if (Grid.radiation != null && Grid.radiation[cell] > 0f) rad++;
+                        }
+                    sunTotal += sun;
+                    radTotal += rad;
+                    int center = Grid.XYToCell(Math.Min(cx + 8, ox + w - 1), Math.Min(cy + 8, oy + h - 1));
+                    if (sun > bestSunCount) { bestSunCount = sun; bestSun = center; }
+                    if (rad > bestRadCount) { bestRadCount = rad; bestRad = center; }
+                }
+            return $"world={world} sun={bestSun} sunCells={bestSunCount} rad={bestRad} radCells={bestRadCount} sunTotal={sunTotal} radTotal={radTotal}";
+        }
+
         internal static unsafe string Fields(string[] a, Func<string, object, string> writeJson)
         {
             if (Grid.WidthInCells <= 0 || Game.Instance == null) return "no game";
+            if (a.Length > 1 && a[1] == "find")
+                return Find(a.Length > 2 ? int.Parse(a[2], CultureInfo.InvariantCulture) : -1);
             var area = GridVisibleArea.GetVisibleArea();
             int x0 = Math.Max(0, area.Min.x), y0 = Math.Max(0, area.Min.y);
             int x1 = Math.Min(Grid.WidthInCells - 1, area.Max.x), y1 = Math.Min(Grid.HeightInCells - 1, area.Max.y);
