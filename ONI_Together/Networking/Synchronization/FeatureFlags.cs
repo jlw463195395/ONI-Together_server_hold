@@ -19,7 +19,9 @@ namespace ONI_Together.Networking.Synchronization
 		AnimEventQueue = 4,
 		/// <summary>m4/rockets-2: a jump of more than NetworkTransform.TeleportDistance cells is a cut, not interpolated across the map.</summary>
 		TeleportCut = 8,
-		All = RocketSync | StorageReconcile | AnimEventQueue | TeleportCut,
+		/// <summary>Slice 3c: logic tick bundles; clients freeze their logic senders and door latches (LogicTickBundleSync).</summary>
+		LogicTickBundle = 16,
+		All = RocketSync | StorageReconcile | AnimEventQueue | TeleportCut | LogicTickBundle,
 	}
 
 	/// <summary>
@@ -42,6 +44,7 @@ namespace ONI_Together.Networking.Synchronization
 		public static bool StorageReconcile => IsOn(SyncFeature.StorageReconcile);
 		public static bool AnimEventQueue => IsOn(SyncFeature.AnimEventQueue);
 		public static bool TeleportCut => IsOn(SyncFeature.TeleportCut);
+		public static bool LogicTickBundle => IsOn(SyncFeature.LogicTickBundle);
 
 		public static bool IsOn(SyncFeature feature) => (Current & feature) == feature;
 
@@ -59,20 +62,27 @@ namespace ONI_Together.Networking.Synchronization
 		public static SyncFeature HostSettings()
 		{
 			var s = Configuration.Instance?.Host?.Server;
-			if (s == null) return SyncFeature.All;
+			if (s == null) return HighTickSettings.LogicTickBundle ? SyncFeature.All : SyncFeature.All & ~SyncFeature.LogicTickBundle;
 			SyncFeature on = SyncFeature.None;
 			if (s.RocketSync) on |= SyncFeature.RocketSync;
 			if (s.StorageReconcile) on |= SyncFeature.StorageReconcile;
 			if (s.AnimEventQueue) on |= SyncFeature.AnimEventQueue;
 			if (s.TeleportCut) on |= SyncFeature.TeleportCut;
+			if (HighTickSettings.LogicTickBundle) on |= SyncFeature.LogicTickBundle; // Slice 3c: live, not saved
 			return on;
 		}
 
 		/// <summary>Sets the host switches named in <paramref name="names"/> ("rockets", "storage", "animqueue", "teleport", "all").</summary>
 		public static void SetHost(SyncFeature features, bool on)
 		{
+			if ((features & SyncFeature.LogicTickBundle) != 0) HighTickSettings.LogicTickBundle = on;
 			var s = Configuration.Instance?.Host?.Server;
-			if (s == null) return;
+			if (s == null)
+			{
+				ApplyLocal();
+				BroadcastIfChanged();
+				return;
+			}
 			if ((features & SyncFeature.RocketSync) != 0) s.RocketSync = on;
 			if ((features & SyncFeature.StorageReconcile) != 0) s.StorageReconcile = on;
 			if ((features & SyncFeature.AnimEventQueue) != 0) s.AnimEventQueue = on;
@@ -94,6 +104,7 @@ namespace ONI_Together.Networking.Synchronization
 					case "storage": case "storagereconcile": result |= SyncFeature.StorageReconcile; break;
 					case "animqueue": case "anim": case "animeventqueue": result |= SyncFeature.AnimEventQueue; break;
 					case "teleport": case "teleportcut": result |= SyncFeature.TeleportCut; break;
+					case "logictickbundle": case "logicbundle": result |= SyncFeature.LogicTickBundle; break;
 				}
 			}
 			return result;
@@ -115,6 +126,7 @@ namespace ONI_Together.Networking.Synchronization
 		public static void ApplyLocal()
 		{
 			Shared.OxySync.NetworkTransform.TeleportCutEnabled = TeleportCut;
+			LogicTickBundleSync.SetEnabled(LogicTickBundle);
 		}
 
 		/// <summary>Host: tell one client the switches (it reported Ready).</summary>
@@ -159,7 +171,7 @@ namespace ONI_Together.Networking.Synchronization
 		{
 			SyncFeature c = Current;
 			string Flag(SyncFeature f) => (c & f) != 0 ? "1" : "0";
-			return $"rockets={Flag(SyncFeature.RocketSync)} storage={Flag(SyncFeature.StorageReconcile)} animqueue={Flag(SyncFeature.AnimEventQueue)} teleport={Flag(SyncFeature.TeleportCut)}"
+			return $"rockets={Flag(SyncFeature.RocketSync)} storage={Flag(SyncFeature.StorageReconcile)} animqueue={Flag(SyncFeature.AnimEventQueue)} teleport={Flag(SyncFeature.TeleportCut)} logictickbundle={Flag(SyncFeature.LogicTickBundle)}"
 				+ (EnvOff() != SyncFeature.None ? $" envOff={EnvOff()}" : "") + (MultiplayerSession.IsClient ? " (from host)" : "");
 		}
 
@@ -169,6 +181,7 @@ namespace ONI_Together.Networking.Synchronization
 			["storage"] = StorageReconcile,
 			["animQueue"] = AnimEventQueue,
 			["teleportCut"] = TeleportCut,
+			["logicTickBundle"] = LogicTickBundle,
 			["envOff"] = EnvOff().ToString(),
 			["fromHost"] = MultiplayerSession.IsClient,
 		};

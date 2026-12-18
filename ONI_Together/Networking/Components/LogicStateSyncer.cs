@@ -75,6 +75,9 @@ namespace ONI_Together.Networking.Components
         // After every tick, and at most every DigestFrameSeconds between ticks, each tracked building's discrete state is
         // reduced to a digest without allocations; only buildings whose digest moved are fully sampled and sent, at once.
         // The 1 s pass stays for continuous readings (timer progress, wattage, filter/buffer countdown) and new buildings.
+        // Slice 3c: with logic tick bundles on (LogicTickBundleSync.HostActive) the digest pass is held; the bundles carry every
+        // sender's output per tick, and a frozen client applies this syncer's packets to building state only (its senders
+        // keep the host's values).
         private const float DigestFrameSeconds = 0.05f;
         private const int MaxDigestSendsPerPass = 128;
         private float _lastDigestPass = float.NegativeInfinity;
@@ -97,6 +100,7 @@ namespace ONI_Together.Networking.Components
 
         public static void ResetOnLevelLoad()
         {
+            LogicTickBundleSync.ResetOnLevelLoad(); // Slice 3c
             var inst = Instance;
             if (inst == null) return;
             inst._tracked.Clear();
@@ -174,7 +178,8 @@ namespace ONI_Together.Networking.Components
             bool hasPlayers = MultiplayerSession.InActiveSession && MultiplayerSession.SessionHasPlayers;
 
             // Phase 1.4: what changed between logic ticks (a player toggle, a sensor's own update) goes out this frame.
-            if (hasPlayers && HighTickSettings.LogicTickSync && _lastTickPassFrame != Time.frameCount
+            // Slice 3c: not while logic tick bundles carry every sender's output per tick (only the 1 s pass below stays).
+            if (hasPlayers && HighTickSettings.LogicTickSync && !LogicTickBundleSync.HostActive && _lastTickPassFrame != Time.frameCount
                 && Time.unscaledTime - _lastDigestPass >= DigestFrameSeconds)
                 DigestPass();
 
@@ -281,6 +286,8 @@ namespace ONI_Together.Networking.Components
                 return;
             if (Game.Instance == null || !Game.Instance.isSpawned || !MultiplayerSession.SessionHasPlayers)
                 return;
+            if (LogicTickBundleSync.HostActive)
+                return; // Slice 3c: the logic tick bundle carries this tick
             _lastTickPassFrame = Time.frameCount;
             DigestPass();
         }
@@ -371,6 +378,7 @@ namespace ONI_Together.Networking.Components
         public Dictionary<string, object> DescribeTick() => new Dictionary<string, object>
         {
             ["enabled"] = HighTickSettings.LogicTickSync,
+            ["heldByBundle"] = LogicTickBundleSync.HostActive,
             ["tracked"] = _tracked.Count,
             ["digestPasses"] = DigestPasses,
             ["digestSends"] = DigestSends,

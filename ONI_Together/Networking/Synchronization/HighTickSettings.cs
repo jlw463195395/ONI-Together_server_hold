@@ -175,6 +175,13 @@ namespace ONI_Together.Networking.Synchronization
         /// CellDeltaSyncer). No wire change.
         /// </summary>
         public static bool CellHotLane = true;
+        // ---- Slice 3c: logic tick bundle ----
+        /// <summary>
+        /// Host: automation as one LogicTickBundlePacket per frame and client (LogicTickBundleSync); clients freeze their
+        /// logic senders and door latches. "synccfg logictickbundle=0/1", live, not saved; a FeatureFlags bit, so the
+        /// clients follow the host's value. Off = the Slice 2 behaviour (local logic + LogicStateSyncer's digest sends).
+        /// </summary>
+        public static bool LogicTickBundle = true;
 
         public static CellDeltaThresholds CellThresholds => new CellDeltaThresholds
         {
@@ -282,6 +289,7 @@ namespace ONI_Together.Networking.Synchronization
                 ["reliableLatest"] = CellReliableLatest,
                 ["cellDropPercent"] = CellDropPercent,
                 ["hotCell"] = CellHotLane, // Slice 3a
+                ["logicTickBundle"] = FeatureFlags.LogicTickBundle, // Slice 3c (in effect: a client shows the host's)
                 ["clientFlush"] = ClientSimFlush.Mode,
                 ["mirror"] = SimMirror.Describe(),
                 ["simProbe"] = SimNativeProbe.Enabled,
@@ -396,6 +404,7 @@ namespace ONI_Together.Networking.Synchronization
                     case "rl": CellReliableLatest = flag; break;
                     case "droppct": CellDropPercent = Mathf.Clamp((int)number, 0, 90); break;
                     case "hotcell": CellHotLane = flag; break; // Slice 3a
+                    case "logictickbundle": FeatureFlags.SetHost(SyncFeature.LogicTickBundle, flag); break; // Slice 3c (host)
                     // clientflush=0 off | 1 (on) pipelined, one 0 s call per frame | 2 immediate, all missing calls at once
                     case "clientflush": ClientSimFlush.Mode = flag && number < 1f ? 1 : Mathf.Clamp((int)number, 0, 2); break;
                     case "mirror":

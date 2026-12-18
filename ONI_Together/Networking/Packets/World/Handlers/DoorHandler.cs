@@ -22,6 +22,7 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 			DoorStateHash,
 			DoorStateCompleteHash,
 			DoorOpenStateHash,
+			ONI_Together.Networking.Synchronization.LogicTickBundleSync.DoorLogicStateHash,
 		};
 
 		public int[] SupportedConfigHashes => _hashes;
@@ -33,10 +34,29 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 			bool isStateChange = packet.ConfigHash == DoorStateHash;
 			bool isStateComplete = packet.ConfigHash == DoorStateCompleteHash;
 			bool isOpenState = packet.ConfigHash == DoorOpenStateHash;
-			if (!isStateChange && !isStateComplete && !isOpenState) return false;
+			bool isLogicState = packet.ConfigHash == ONI_Together.Networking.Synchronization.LogicTickBundleSync.DoorLogicStateHash;
+			if (!isStateChange && !isStateComplete && !isOpenState && !isLogicState) return false;
 
 			var door = go.GetComponent<Door>();
 			if (door == null) return false;
+
+			// ---- Slice 3c: logic tick bundle ----
+			// The host's door applied its logic latch (Door.Sim200ms): the client's door makes the same change (its own latch
+			// is off while bundle mode is on), ordered against chore completions by host frame.
+			if (isLogicState)
+			{
+				if (MultiplayerSession.IsHost || ONI_Together.Networking.Synchronization.LogicTickBundleSync.IsStaleDoorControl(packet.NetId, packet.HostFrame))
+					return true;
+				if (door.changeStateChore != null)
+				{
+					door.changeStateChore.Cancel("Host logic latch");
+					door.changeStateChore = null;
+				}
+				door.requestedState = (Door.ControlState)(int)packet.Value;
+				door.ApplyRequestedControlState();
+				ONI_Together.Networking.Synchronization.LogicTickBundleSync.DoorEventsApplied++;
+				return true;
+			}
 
 			if (isOpenState)
 			{
@@ -46,6 +66,8 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 						ONI_Together.Networking.Packets.World.WorldUpdatePacket.MarkCellEvent(doorCell, packet.HostFrame);
 				bool shouldBeOpen = packet.Value > 0.5f;
 				var smi = ControllerRef(door);
+				if (smi != null && shouldBeOpen != door.IsOpen())
+					ONI_Together.Networking.Synchronization.LogicTickBundleSync.DoorOpenCorrections++;
 				if (smi != null)
 				{
 					if (shouldBeOpen)
@@ -78,6 +100,11 @@ namespace ONI_Together.Networking.Packets.World.Handlers
 
 			if (isStateComplete)
 			{
+				// Slice 3c: with bundle mode on, a completion older than the last logic latch applied to this door is stale
+				// (completions ride ch0, latches ch3).
+				if (ONI_Together.Networking.Synchronization.LogicTickBundleSync.ClientFrozen
+					&& ONI_Together.Networking.Synchronization.LogicTickBundleSync.IsStaleDoorControl(packet.NetId, packet.HostFrame))
+					return true;
 				// Host finished the door work chore: cancel any lingering client chore,
 				// clear the pending status icon, and apply the final control state directly.
 				if (door.changeStateChore != null)

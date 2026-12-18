@@ -235,6 +235,7 @@ namespace ONI_Together.DebugTools
 		///  synccfg [legacy|m5] [key=value ...] (M5 switches, live) | world N (look at world N)
 		///  simprobe [dump TAG]|on|off|reset|cell CELL|findgas|modify CELL ELEMENT KG [TEMPK] [flush]  (Phase 0 native gates G1-G4)
 		///  latprobe on|off|reset|dump TAG|report HOST_TXT CLIENT_TXT NAME  (Phase 1 cell latency, host + client on one machine)
+		///  logictick [status]|reset|watch CELL..|unwatch|dump TAG|timer CELL ON OFF|probe CELL  (Slice 3c logic tick bundles)
 		///  cells TAG (per-world, per-chunk cell digests) | celldiff HOST_JSON CLIENT_JSON NAME [WORST]
 		///  resync [NAME [reset]] | resync reset | resync hold on|off | resync world W [PLAYER] | resync chunk W CX CY [PLAYER] | resync inject heat|mass|solid [CELL]
 		///  rockets [NAME] | rocketbuild findpad|pad CELL|above MODULE PREFAB|PAD [ENGINE] [HABITAT] | rocketop base|add|convert|remove|up|down TARGET [PREFAB] | rocketfly ... (rocket sync, see RocketCommands / RocketFlightCommands)
@@ -400,6 +401,10 @@ namespace ONI_Together.DebugTools
 				case "latprobe":
 					// Phase 1.8: latprobe on|off|reset|dump TAG|report HOST_TXT CLIENT_TXT NAME (cell latency, host and client on one machine)
 					return Networking.Synchronization.SyncLatencyProbe.Execute(a, Dir);
+				case "logictick":
+					// ---- Slice 3c: logic tick bundle ----
+					// logictick [status]|reset|watch CELL..|unwatch|dump TAG|timer CELL ON OFF|probe CELL (edges by host logic tick, door transitions)
+					return Networking.Synchronization.LogicTickBundleSync.Command(a, WriteJson);
 				case "world":
 				{
 					// world N: look at world N (ClusterManager.SetActiveWorld), as a player clicking it in the world selector

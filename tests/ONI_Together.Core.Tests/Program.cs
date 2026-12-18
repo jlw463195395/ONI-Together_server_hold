@@ -61,6 +61,7 @@ tests = tests.Concat(CellStepOrderTests.All).Concat(WorldEpochFilterTests.All).C
 tests = tests.Concat(ConduitCodecRoundTripTests.All).Concat(FallingBatchTests.All).ToArray(); // own line: Slice 2 (protocol 39) compact codecs + governor loss
 tests = tests.Concat(SyncVarHoldTests.All).ToArray(); // own line: Slice 2 review fix (SyncVarHold for single fields, quiet retry)
 tests = tests.Concat(HotCellSetTests.All).Concat(HotThresholdTests.All).ToArray(); // own line: Slice 3a hot cells
+tests = tests.Concat(LogicTickPlayoutTests.All).ToArray(); // ---- Slice 3c: logic tick bundle ----
 
 var failures = 0;
 foreach (var test in tests)

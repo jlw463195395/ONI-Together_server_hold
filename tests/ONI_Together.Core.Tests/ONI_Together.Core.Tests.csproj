@@ -56,6 +56,8 @@
     <Compile Include="../../Shared/Sync/CellOrderFilter.cs" Link="Production/CellOrderFilter.cs" />
     <Compile Include="../../Shared/Sync/ReliableLatestTracker.cs" Link="Production/ReliableLatestTracker.cs" />
     <Compile Include="../../Shared/Sync/CompactCodecs.cs" Link="Production/CompactCodecs.cs" />
+    <!-- ---- Slice 3c: logic tick bundle ---- -->
+    <Compile Include="../../Shared/Sync/LogicTickRules.cs" Link="Production/LogicTickRules.cs" />
     <Compile Include="../../Shared/OxySync/SyncVarHoldQueue.cs" Link="Production/SyncVarHoldQueue.cs" />
     <Compile Include="../../Shared/Sync/HotCellSet.cs" Link="Production/HotCellSet.cs" />
     <Compile Include="../../Shared/Sync/HotCellThresholds.cs" Link="Production/HotCellThresholds.cs" />

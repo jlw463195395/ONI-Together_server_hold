@@ -171,6 +171,7 @@ namespace ONI_Together.DebugTools
             DupeWorldInterest.ResetCounters();
             CellDeltaSyncer.ResetCounters();
             CellResyncClient.ResetCounters();
+            LogicTickBundleSync.ResetCounters(); // ---- Slice 3c: logic tick bundle ----
         }
 
         private static void ResolveIds()
@@ -300,6 +301,7 @@ namespace ONI_Together.DebugTools
                 report["conduitEdge"] = ONI_Together.Networking.Components.ConduitFlowSyncer.Instance?.DescribeEdge();
                 report["logicTick"] = ONI_Together.Networking.Components.LogicStateSyncer.Instance?.DescribeTick();
             }
+            report["logicTickBundle"] = LogicTickBundleSync.Describe(); // ---- Slice 3c: logic tick bundle ----
             report["lookupFailures"] = NetworkIdentityRegistry.DescribeFailures();
             report["pendingRemovals"] = ONI_Together.Networking.Packets.World.GroundItemPickedUpPacket.DescribePending();
             report["frameMs"] = Histogram(SyncLatency.Frames);
