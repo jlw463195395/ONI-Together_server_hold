@@ -29,6 +29,9 @@ param([string[]]$Rigs = @('vacuumfood', 'liquidlock', 'doorcompress', 'magmadrip
     [string[]]$AllowErrorPattern = @(), [string[]]$Steps = @('rigs'), [int]$World = -1, [int]$SettleSeconds = 5)
 $ErrorActionPreference = 'Continue'
 . "$PSScriptRoot\oni_ctl.ps1"
+# powershell -File passes "-Rigs a,b" as one string "a,b" (no array parsing): split every list parameter on commas
+$Rigs = @($Rigs | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
+$Steps = @($Steps | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
 
 $script:Failures = 0
 function Check([string]$Name, [bool]$Ok, [string]$Detail) {
