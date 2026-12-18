@@ -212,9 +212,9 @@ namespace ONI_Together.Networking.Synchronization
             string B(int i) => string.Format(CultureInfo.InvariantCulture, "calls={0} processed={1} noData={2} avgMs={3:F3} maxMs={4:F3}",
                 Calls[i], Processed[i], NoData[i], Calls[i] > 0 ? MsSum[i] / Calls[i] : 0.0, MsMax[i]);
             return $"simprobe enabled={Enabled} mirror={SimMirror.Describe()} | dt0 {B(0)} | step {B(1)} | pendingCallbacks={_pendingCallbacksLast} (max {_pendingCallbacksMax})"
-                + string.Format(CultureInfo.InvariantCulture, " | flush on={0} n={1} p50={2:F3} p95={3:F3} max={4:F3}ms stepFrameSkips={5}",
-                    ClientSimFlush.Enabled, ClientSimFlush.Stats.Flushes, ClientSimFlush.RecentPercentile(0.5), ClientSimFlush.RecentPercentile(0.95), ClientSimFlush.MaxMs,
-                    ClientSimFlush.StepFrameSkips);
+                + string.Format(CultureInfo.InvariantCulture, " | flush on={0} mode={1} n={2} p50={3:F3} p95={4:F3} max={5:F3}ms stepFrameSkips={6} callFrameSkips={7}",
+                    ClientSimFlush.Enabled, ClientSimFlush.Mode, ClientSimFlush.Stats.Flushes, ClientSimFlush.RecentPercentile(0.5), ClientSimFlush.RecentPercentile(0.95), ClientSimFlush.MaxMs,
+                    ClientSimFlush.StepFrameSkips, ClientSimFlush.CallFrameSkips);
         }
 
         public static Dictionary<string, object> Describe()
@@ -241,7 +241,9 @@ namespace ONI_Together.Networking.Synchronization
                 {
                     ["enabled"] = ClientSimFlush.Enabled, ["flushes"] = ClientSimFlush.Stats.Flushes, ["skipped"] = ClientSimFlush.Stats.Skipped,
                     ["consumed"] = ClientSimFlush.Stats.Consumed, ["failures"] = ClientSimFlush.Failures,
+                    ["mode"] = ClientSimFlush.Mode,
                     ["stepFrameSkips"] = ClientSimFlush.StepFrameSkips,
+                    ["callFrameSkips"] = ClientSimFlush.CallFrameSkips,
                     ["totalMs"] = Math.Round(ClientSimFlush.TotalMs, 3), ["maxMs"] = Math.Round(ClientSimFlush.MaxMs, 4),
                     ["p50Ms"] = Math.Round(ClientSimFlush.RecentPercentile(0.5), 4), ["p95Ms"] = Math.Round(ClientSimFlush.RecentPercentile(0.95), 4),
                 },

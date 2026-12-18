@@ -20,7 +20,10 @@ namespace ONI_Together.Networking.Synchronization
     {
         /// <summary>Host: native steps since load (the step number of the latency probe).</summary>
         public static uint HostStep { get; private set; }
-        /// <summary>Stopwatch ticks at the end of the last native step (both roles).</summary>
+        /// <summary>
+        /// QPC timestamp (<see cref="SyncLatencyProbe.Now"/>) at the end of the last native step, both roles; only
+        /// updated while the latency probe is on.
+        /// </summary>
         public static long LastStepTimestamp { get; private set; }
         public static long HostEdges, Errors;
 
@@ -75,19 +78,22 @@ namespace ONI_Together.Networking.Synchronization
     internal static class ClientSimFlush
     {
         /// <summary>
-        /// 0 off. 1 pipelined (default when on): one 0 s call per frame while cells wait; the native frame a call starts
-        /// completes before the next frame's call returns it, so each call is cheap (owner's PC: ~0.4 ms) and the cells
-        /// show one frame later. 2 immediate: the missing calls at once, visible this frame, but the second call waits for
-        /// the frame the first one started (owner's PC: p50 ~4 ms per flush, 2026-12-18 local round 2).
+        /// 0 off. 1 pipelined (default when on): at most one native call per frame while cells wait; the native frame a
+        /// call starts completes before the next frame's call returns it, so each call is cheap (owner's PC: p50 ~0.1 ms)
+        /// and the cells show one frame later. A frame in which the game already made a native call is skipped: that call
+        /// counts as one of the two, and a second one would wait for the frame it started (2026-12-18 local round 4: a
+        /// dedicated server's client makes ~11 vanilla 0 s calls a second, and those flushes cost 2.5-4 ms). 2 immediate:
+        /// the missing calls at once, visible this frame, but the second call waits for the frame the first one started
+        /// (owner's PC: p50 ~4 ms per flush, 2026-12-18 local round 2).
         /// </summary>
         public static int Mode;
         public static bool Enabled => Mode != 0;
         private static readonly ClientFlushState State = new ClientFlushState();
         private static readonly double[] Samples = new double[256];
         private static int _sampleNext, _sampleCount;
-        private static int _lastStepFrame = -1;
+        private static int _lastStepFrame = -1, _lastCallFrame = -1;
         public static double TotalMs, MaxMs;
-        public static long Failures, StepFrameSkips;
+        public static long Failures, StepFrameSkips, CallFrameSkips;
 
         public static ClientFlushState Stats => State;
 
@@ -95,8 +101,9 @@ namespace ONI_Together.Networking.Synchronization
         {
             State.Reset();
             _sampleNext = _sampleCount = 0;
+            _lastStepFrame = _lastCallFrame = -1;
             TotalMs = MaxMs = 0;
-            Failures = StepFrameSkips = 0;
+            Failures = StepFrameSkips = CallFrameSkips = 0;
         }
 
         /// <summary>Host cells were handed to SimMessages (WorldUpdatePacket, chunk resync).</summary>
@@ -104,8 +111,10 @@ namespace ONI_Together.Networking.Synchronization
 
         internal static void OnNativeCall(bool step)
         {
+            int frame = Time.frameCount;
             if (step)
-                _lastStepFrame = Time.frameCount;
+                _lastStepFrame = frame;
+            _lastCallFrame = frame;
             State.OnNativeCall();
             SyncLatencyProbe.OnClientNativeCall();
         }
@@ -115,10 +124,19 @@ namespace ONI_Together.Networking.Synchronization
         {
             if (!State.Pending)
                 return;
-            if (Enabled && _lastStepFrame == Time.frameCount)
+            if (Enabled)
             {
-                StepFrameSkips++; // a native step started this frame: flush on the next one instead of waiting for it
-                return;
+                int frame = Time.frameCount;
+                if (_lastStepFrame == frame)
+                {
+                    StepFrameSkips++; // a native step started this frame: flush on the next one instead of waiting for it
+                    return;
+                }
+                if (Mode == 1 && _lastCallFrame == frame)
+                {
+                    CallFrameSkips++; // the game's own 0 s call of this frame already did this frame's part
+                    return;
+                }
             }
             var game = Game.Instance;
             bool simReady = game != null && game.isSpawned && !game.isLoading
