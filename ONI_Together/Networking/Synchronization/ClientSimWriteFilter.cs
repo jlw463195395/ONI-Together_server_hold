@@ -134,9 +134,12 @@ namespace ONI_Together.Networking.Synchronization
                     var method = trace.GetFrame(i)?.GetMethod();
                     var type = method?.DeclaringType;
                     if (method == null || type == null) continue;
+                    // SimMessages itself, the filter and its prefixes, and Harmony's replacement of the patched SimMessages method
+                    // (MonoMod: type "DynamicMethodDefinition", method "SimMessages.X_Patch1").
                     if (type == typeof(SimMessages) || type == typeof(ClientSimWriteFilter)
                         || (type.Namespace != null && type.Namespace.StartsWith("ONI_Together.Patches.World", StringComparison.Ordinal) && type.Name.Contains("Mirror"))
-                        || type.Name.StartsWith("DMD<", StringComparison.Ordinal) || method.Name.StartsWith("DMD<", StringComparison.Ordinal))
+                        || type.Name == "DynamicMethodDefinition" || type.Name.StartsWith("DMD<", StringComparison.Ordinal)
+                        || method.Name.StartsWith("DMD<", StringComparison.Ordinal) || method.Name.Contains("_Patch"))
                         continue;
                     return (type.DeclaringType != null ? type.DeclaringType.Name + "." : "") + type.Name + "." + method.Name;
                 }

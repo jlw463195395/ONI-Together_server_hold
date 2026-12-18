@@ -80,8 +80,10 @@ function Test-Mirror([string]$Tag, $w, [bool]$WantOn) {
         Check "$Tag nothing filtered while off" ([long]$f.blockedTotal -eq 0) "blockedTotal=$($f.blockedTotal)"
     }
 }
+$script:Rect = ''
 function Read-Fields([string]$Instance, [string]$Tag) {
-    $r = Invoke-Oni $Instance "fields $Tag" 30
+    # the same fixed rectangle on both sides (camera areas differ by a row between a windowed and a headless instance)
+    $r = Invoke-Oni $Instance "fields $Tag $script:Rect" 30
     $o = @{ Line = $r }
     if ($r -match 'rad: nonzero=(\d+) sum=(-?\d+) max=(-?\d+) hash=([0-9A-F]+) sun: nonzero=(\d+) sum=(\d+) hash=([0-9A-F]+) light: nonzero=(\d+) sum=(\d+)') {
         $o.RadN = [long]$Matches[1]; $o.RadSum = [double]$Matches[2]; $o.RadHash = $Matches[4]
@@ -149,7 +151,15 @@ try {
     "FIELDS find :: $find"
     $fw = [int](Get-Field $find 'world'); $sun = [int](Get-Field $find 'sun'); $sunCells = [int](Get-Field $find 'sunCells')
     $rad = [int](Get-Field $find 'rad'); $radCells = [int](Get-Field $find 'radCells')
+    $gw = [int](Get-Field $find 'gridWidth')
+    function Set-Rect([int]$Cell) {
+        if ($gw -le 0) { $script:Rect = ''; return }
+        $cx = $Cell % $gw; $cy = [math]::Floor($Cell / $gw)
+        $script:Rect = "$([math]::Max(0, $cx - 20)) $([math]::Max(0, $cy - 14)) $($cx + 20) $($cy + 14)"
+    }
     if ($sun -ge 0 -and $sunCells -gt 0) {
+        Set-Rect $sun
+        "FIELDS rect :: $script:Rect (gridWidth=$gw)"
         foreach ($i in 'host', 'client') { Invoke-Oni $i "world $fw" 20 | Out-Null; Invoke-Oni $i "camera $sun 12" 20 | Out-Null }
         Start-Sleep -Seconds 4
         $h0 = Read-Fields host 'sun0'; $c0 = Read-Fields client 'sun0'
@@ -175,6 +185,7 @@ try {
 
     # --- 3b. radiation hold test (DLC1) ---
     if ($rad -ge 0 -and $radCells -gt 0) {
+        Set-Rect $rad
         foreach ($i in 'host', 'client') { Invoke-Oni $i "world $fw" 20 | Out-Null; Invoke-Oni $i "camera $rad 12" 20 | Out-Null }
         Start-Sleep -Seconds 4
         Invoke-Oni host 'speed 2' 20 | Out-Null
@@ -184,6 +195,7 @@ try {
         $hr1 = Read-Fields host 'rad1'; $cr1 = Read-Fields client 'rad1'
         Show-Fields 'rad1' $hr1 $cr1
         "INFO radiation host changed=$($hr0.RadHash -ne $hr1.RadHash) (sum $($hr0.RadSum) -> $($hr1.RadSum)) client changed=$($cr0.RadHash -ne $cr1.RadHash) (sum $($cr0.RadSum) -> $($cr1.RadSum))"
+        "INFO radiation in the rect: host nonzero=$($hr1.RadN) sum=$($hr1.RadSum) | client nonzero=$($cr1.RadN) sum=$($cr1.RadSum) (equal only with the Slice 4b stream)"
         "INFO radiation: without the Slice 4b stream a B0 client's field holds still (its emitters' RadiationGridEmitter deltas are blocked, the native step is 0 s)"
         Invoke-Oni host 'speed 0' 20 | Out-Null
     } else { "SKIP radiation hold test :: no irradiated cell in world $fw ($find)" }

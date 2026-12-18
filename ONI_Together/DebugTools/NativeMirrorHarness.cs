@@ -62,7 +62,7 @@ namespace ONI_Together.DebugTools
                     if (sun > bestSunCount) { bestSunCount = sun; bestSun = center; }
                     if (rad > bestRadCount) { bestRadCount = rad; bestRad = center; }
                 }
-            return $"world={world} sun={bestSun} sunCells={bestSunCount} rad={bestRad} radCells={bestRadCount} sunTotal={sunTotal} radTotal={radTotal}";
+            return $"world={world} sun={bestSun} sunCells={bestSunCount} rad={bestRad} radCells={bestRadCount} sunTotal={sunTotal} radTotal={radTotal} gridWidth={Grid.WidthInCells}";
         }
 
         internal static unsafe string Fields(string[] a, Func<string, object, string> writeJson)
@@ -70,9 +70,20 @@ namespace ONI_Together.DebugTools
             if (Grid.WidthInCells <= 0 || Game.Instance == null) return "no game";
             if (a.Length > 1 && a[1] == "find")
                 return Find(a.Length > 2 ? int.Parse(a[2], CultureInfo.InvariantCulture) : -1);
-            var area = GridVisibleArea.GetVisibleArea();
-            int x0 = Math.Max(0, area.Min.x), y0 = Math.Max(0, area.Min.y);
-            int x1 = Math.Min(Grid.WidthInCells - 1, area.Max.x), y1 = Math.Min(Grid.HeightInCells - 1, area.Max.y);
+            // "fields TAG X0 Y0 X1 Y1": a fixed rectangle (host and client compare the same cells); otherwise the camera area.
+            int x0, y0, x1, y1;
+            if (a.Length > 5)
+            {
+                x0 = int.Parse(a[2], CultureInfo.InvariantCulture); y0 = int.Parse(a[3], CultureInfo.InvariantCulture);
+                x1 = int.Parse(a[4], CultureInfo.InvariantCulture); y1 = int.Parse(a[5], CultureInfo.InvariantCulture);
+            }
+            else
+            {
+                var area = GridVisibleArea.GetVisibleArea();
+                x0 = area.Min.x; y0 = area.Min.y; x1 = area.Max.x; y1 = area.Max.y;
+            }
+            x0 = Math.Max(0, x0); y0 = Math.Max(0, y0);
+            x1 = Math.Min(Grid.WidthInCells - 1, x1); y1 = Math.Min(Grid.HeightInCells - 1, y1);
             bool radiation = Grid.radiation != null;
             bool sunlight = Grid.exposedToSunlight != null;
             string tag = a.Length > 1 ? a[1] : null;
