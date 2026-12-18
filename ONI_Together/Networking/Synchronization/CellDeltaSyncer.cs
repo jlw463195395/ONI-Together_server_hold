@@ -1176,8 +1176,9 @@ namespace ONI_Together.Networking.Synchronization
                     count = next;
                     _unreliableSplits++;
                 }
-                // synccfg droppct (test only): the packet is recorded as sent but never leaves, like a loss on the wire.
-                if (tracked && HighTickSettings.CellDropPercent > 0 && DropRng.Next(100) < HighTickSettings.CellDropPercent)
+                // synccfg droppct (test only): an unreliable cell packet is recorded as sent but never leaves, like a loss on
+                // the wire (with rl=0 too, the control without resends).
+                if ((mode & PacketSendMode.Reliable) == 0 && HighTickSettings.CellDropPercent > 0 && DropRng.Next(100) < HighTickSettings.CellDropPercent)
                     _injectedDrops++;
                 else
                     PacketSender.SendPreSerializedToPlayer(client.Player, packet, ref serialized, mode);

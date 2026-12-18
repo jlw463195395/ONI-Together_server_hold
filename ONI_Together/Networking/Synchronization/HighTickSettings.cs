@@ -163,8 +163,8 @@ namespace ONI_Together.Networking.Synchronization
         /// changes on reliable ch0 again and no resends (acknowledgements are still counted).
         /// </summary>
         public static bool CellReliableLatest = true;
-        /// <summary>Host test switch ("synccfg droppct=N", 0-90): drops N % of the tracked unreliable cell packets at send
-        /// time, so reliable latest can be measured (recovery, loss rate). Never set on a live server.</summary>
+        /// <summary>Host test switch ("synccfg droppct=N", 0-90): drops N % of the unreliable cell packets at send time, so
+        /// reliable latest can be measured (recovery, loss rate; rl=0 is the control). Never set on a live server.</summary>
         public static int CellDropPercent;
 
         public static CellDeltaThresholds CellThresholds => new CellDeltaThresholds

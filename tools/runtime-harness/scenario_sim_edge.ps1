@@ -15,9 +15,10 @@
 # -ClientFps N runs the client at N fps (vsync off): above 60 fps at 1x some frames hold less than one 1/60 s sim sub-tick
 # and the game makes its own 0 s native call there, the case the pipelined flush must skip. -SkipExtras drops the b0
 # preview and the lowmass comparison.
-# -LossTest (protocol 39) drops 10 % of the host's tracked cell packets (synccfg droppct=10) for one 1x window with the
-# pipelined flush: reliable latest must resend the still-newest cells, the loss-to-ack recovery P95 within one RTO (the RTO
-# in effect, max(2 RTT, 100 ms, SRTT + 4 RTTVAR)). Every speed prints an RL line (sent, acked, lost, spurious, superseded,
+# -LossTest (protocol 39) drops 10 % of the host's unreliable cell packets (synccfg droppct=10) for one 1x window with the
+# pipelined flush and chunk resync held: reliable latest must resend the still-newest cells, the loss-to-ack recovery P95
+# within one RTO (the RTO in effect, max(2 RTT, 100 ms, SRTT + 4 RTTVAR)), and after a pause (the drain) the client's
+# cells must match the host's (cells + celldiff); the same window with rl=0 is the control. Every speed prints an RL line (sent, acked, lost, spurious, superseded,
 # resent, ack delay, RTO, recovery, ch0 queue depth) and checks loss rate < 5 % and ch0 depth P95 <= 8.
 # -BudgetAB (with -Server: only the dedicated profile scales the budget) adds, at each speed, the pipelined flush with the
 # flat 48 KiB/s cell budget (budgetspeed=0) against the speed-scaled one (48/72/96 KiB/s at 1x/2x/3x): LAT and TRAFFIC
@@ -109,6 +110,18 @@ function Get-RlLine($n) {
     $r = @($n.cellSync.clients)[0].reliableLatest
     if (-not $r) { return 'no reliableLatest stats' }
     return "sent=$($r.sent) tracked=$($r.trackedSent) acked=$($r.acked) lost=$($r.lost) spurious=$($r.spuriousLosses) lossRate=$($r.lossRate) lostCells=$($r.lostCells) superseded=$($r.supersededCells) resent=$($r.resentCells) deferred=$($r.resendDeferred) inFlight=$($r.inFlight) awaiting=$($r.awaitingResend) reused=$($r.reusedUnacked) ackRttMs=$($r.ackRttMs) rtoMs=$($r.rtoMs) acks=$($r.acksReceived) ackLatestAgeMs=$($r.ackLatestAgeMs) recoveries=$($r.recoveries) recoveryMs=$($r.recoveryMsP50)/$($r.recoveryMsP95)/$($r.recoveryMsMax) ch0Depth=$($r.ch0DepthP50)/$($r.ch0DepthP95)/$($r.ch0DepthMax) drops=$($n.cellSync.injectedDrops)"
+}
+function Get-Drift([string]$Tag) {
+    # host paused by the caller: cell digests on both sides, then host vs client (scenario_netsync's Invoke-CellDiff)
+    $hb = (Get-OniResultLines host).Count; $cb = (Get-OniResultLines client).Count
+    Invoke-Oni host "cells h$Tag" 20 | Out-Null
+    Invoke-Oni client "cells c$Tag" 20 | Out-Null
+    [void](Wait-OniResult host "cells h$Tag (done|FAILED)" $hb 180)
+    [void](Wait-OniResult client "cells c$Tag (done|FAILED)" $cb 180)
+    $line = Invoke-Oni client "celldiff $script:OniRoot\host\harness\cells_h$Tag.json $script:OniRoot\client\harness\cells_c$Tag.json d$Tag 10" 180
+    $j = Get-OniJson client "celldiff_d$Tag"
+    $elem = 0; foreach ($w in @($j.worlds)) { $elem += [int]$w.elementMismatch }
+    return @{ Line = ($line -replace '^.*=> ', ''); Json = $j; ElementMismatch = $elem }
 }
 function Get-CellTraffic([string]$Tag) {
     Invoke-Oni host "netstats $Tag" 30 | Out-Null
@@ -248,19 +261,36 @@ try {
     }
 
     if ($LossTest) {
-        # protocol 39: 10 % of the tracked cell packets never leave the host; reliable latest resends what is still newest
+        # protocol 39: 10 % of the unreliable cell packets never leave the host; reliable latest resends what is still newest.
+        # Chunk resync is held, so only the stream itself can repair; then pause (drain) and compare every cell.
         Invoke-Oni host 'speed 0' 20 | Out-Null
         Invoke-Oni client 'synccfg clientflush=1' 20 | Out-Null
-        Invoke-Oni host 'synccfg droppct=10' 20 | Out-Null
+        Invoke-Oni host 'resync hold on' 20 | Out-Null
+        Invoke-Oni host 'synccfg rl=1 droppct=10' 20 | Out-Null
         Invoke-Oni host 'netstats reset' 20 | Out-Null
         $null = Measure-Latency 's1loss10'
         Invoke-Oni host 'netstats loss10' 30 | Out-Null
-        Invoke-Oni host 'synccfg droppct=0' 20 | Out-Null
         $n = Get-OniJson host 'netstats_loss10'
         $rlc = @($n.cellSync.clients)[0].reliableLatest
         "RL loss10 :: " + (Get-RlLine $n)
         Check 'injected losses are resent (reliable latest)' ($rlc -and $rlc.lost -gt 0 -and $rlc.resentCells -gt 0 -and $rlc.recoveries -gt 0) (Get-RlLine $n)
         Check 'loss recovery P95 within one RTO' ($rlc -and $rlc.recoveryMsP95 -ge 0 -and $rlc.recoveryMsP95 -le $rlc.rtoMs) (Get-RlLine $n)
+        Invoke-Oni host 'pause' 20 | Out-Null
+        Start-Sleep -Seconds 4
+        $d1 = Get-Drift 'loss10rl1'
+        "DRIFT rl=1 loss=10% :: elementMismatch=$($d1.ElementMismatch) :: $($d1.Line)"
+        Invoke-Oni host 'unpause' 20 | Out-Null
+        # the control: the same loss without reliable latest (element changes back on reliable ch0, no resends)
+        Invoke-Oni host 'synccfg rl=0' 20 | Out-Null
+        Start-Sleep -Seconds $ProbeSeconds
+        Invoke-Oni host 'pause' 20 | Out-Null
+        Start-Sleep -Seconds 4
+        $d0 = Get-Drift 'loss10rl0'
+        "DRIFT rl=0 loss=10% :: elementMismatch=$($d0.ElementMismatch) :: $($d0.Line)"
+        Invoke-Oni host 'unpause' 20 | Out-Null
+        Invoke-Oni host 'synccfg rl=1 droppct=0' 20 | Out-Null
+        Invoke-Oni host 'resync hold off' 20 | Out-Null
+        Check 'no element mismatch after 10 % loss with reliable latest (resync held, after the pause drain)' ($d1.Json -and $d1.ElementMismatch -eq 0) $d1.Line
         Invoke-Oni client 'synccfg clientflush=0' 20 | Out-Null
     }
     if ($SkipExtras) { return }
