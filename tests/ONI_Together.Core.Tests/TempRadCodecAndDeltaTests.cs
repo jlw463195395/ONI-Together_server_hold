@@ -22,7 +22,6 @@ static class TempRadCodecAndDeltaTests
         ("thermal shadow: radiation zeros are confirmed, repeated once at the age-out, then forgotten (0 is the default)", RadiationZeroLifecycle),
         ("thermal scan: paused-world isolation, the global pause gate, the staggered clock", PausedIsolation),
         ("thermal shadow: a live swap clears one world's entries only (and that world's radiation cells)", LiveSwapForgetsOneWorld),
-        ("thermal client: radiation expected-value tracking, no double delta before a write lands", RadiationExpectedTracking),
         ("thermal caps: the largest |delta| first, the zero lane apart, capped entries stay unsent", CapsKeepLargest),
         ("thermal client: an older scan's packet is stale, a restarted host stream is not", StaleScans),
         ("thermal scan: a zoomed-out viewport's radiation is read in a rotating band of rows within the budget", RowWindowRotates),
@@ -424,28 +423,6 @@ static class TempRadCodecAndDeltaTests
             "after the ACK the swapped world's building goes as first sight");
         peer.Clear();
         Check(peer.Count == 0 && peer.RadiationConfirmed.CountSet == 0, "a client that leaves or reloads starts over");
-    }
-
-    static void RadiationExpectedTracking()
-    {
-        var exp = new RadiationExpectation(3);
-        float grid = 10f;
-        Check(exp.DeltaTo(4, 50f, grid, 100) == 40f, "first write: target - Grid");
-        exp.Applied(4, 50f, 100);
-        // The Grid still shows 10 (double-buffered native frames); the next packet says 60.
-        float d2 = exp.DeltaTo(4, 60f, grid, 101);
-        Check(d2 == 10f, $"only the difference to the pending value, not 50 again (got {d2})");
-        exp.Applied(4, 60f, 101);
-        Check(exp.DeltaTo(4, 60f, grid, 102) == 0f, "the same target again before it lands: no second delta");
-        grid = 60f; // landed (a client without the tracking would hold 10 + 40 + 50 + 50 = 150)
-        Check(exp.DeltaTo(4, 60f, grid, 104) == 0f && exp.DeltaTo(4, 55f, grid, 104) == -5f, "landed: the Grid is the basis again");
-        Check(exp.Expire(103) == 0 && exp.Expire(104) == 1 && exp.Count == 0, "landed writes are forgotten");
-        Check(exp.PendingBases == 2, "two lookups used the pending value");
-        exp.Applied(1, 5f, 200);
-        exp.Applied(2, 5f, 200);
-        Check(exp.ForgetWhere(c => c == 1) == 1 && exp.Count == 1, "a live swap drops its rect's cells");
-        exp.Clear();
-        Check(exp.Count == 0, "a level load clears");
     }
 
     static void CapsKeepLargest()

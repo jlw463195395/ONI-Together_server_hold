@@ -792,68 +792,6 @@ namespace Shared.Sync
     }
 
     /// <summary>
-    /// Slice 4b, client: radiation writes are deltas (SimMessages.ModifyRadiationOnCell) that reach the Grid
-    /// <see cref="FramesToGrid"/> native calls later. What each recent write made a cell, so that a second packet before
-    /// then does not add the same delta again.
-    /// </summary>
-    public sealed class RadiationExpectation
-    {
-        private struct Pending
-        {
-            public float Value;
-            public uint Frame;
-        }
-
-        private readonly Dictionary<int, Pending> _pending = new Dictionary<int, Pending>();
-        private readonly List<int> _scratch = new List<int>();
-
-        public readonly uint FramesToGrid;
-        public long PendingBases;
-
-        /// <param name="framesToGrid">Native calls until a message shows in the Grid (measured 2), plus a margin.</param>
-        public RadiationExpectation(uint framesToGrid = 3)
-        {
-            FramesToGrid = Math.Max(1u, framesToGrid);
-        }
-
-        public int Count => _pending.Count;
-
-        /// <summary>What the cell holds once every write so far has landed: a pending write's value, else the Grid's.</summary>
-        public float Basis(int cell, float grid, uint frame)
-        {
-            if (_pending.TryGetValue(cell, out var p) && unchecked(frame - p.Frame) < FramesToGrid)
-            {
-                PendingBases++;
-                return p.Value;
-            }
-            return grid;
-        }
-
-        /// <summary>The delta that takes the cell to <paramref name="target"/>.</summary>
-        public float DeltaTo(int cell, float target, float grid, uint frame) => target - Basis(cell, grid, frame);
-
-        public void Applied(int cell, float target, uint frame) => _pending[cell] = new Pending { Value = target, Frame = frame };
-
-        /// <summary>Forgets the writes the Grid shows by now.</summary>
-        public int Expire(uint frame) => RemoveWhere((cell, p) => unchecked(frame - p.Frame) >= FramesToGrid);
-
-        public int ForgetWhere(Func<int, bool> cell) => RemoveWhere((c, _) => cell(c));
-
-        public void Clear() => _pending.Clear();
-
-        private int RemoveWhere(Func<int, Pending, bool> match)
-        {
-            _scratch.Clear();
-            foreach (var kv in _pending)
-                if (match(kv.Key, kv.Value)) _scratch.Add(kv.Key);
-            for (int i = 0; i < _scratch.Count; i++) _pending.Remove(_scratch[i]);
-            int n = _scratch.Count;
-            _scratch.Clear();
-            return n;
-        }
-    }
-
-    /// <summary>
     /// Slice 4b, client: the host's radiation values of the cells it was told about. 188 (2026-12-19) showed that a native
     /// sim stepped with elapsed 0 never folds SimMessages.ModifyRadiationOnCell into its field (228 deltas, no cell moved),
     /// so the mirror client writes these values into Grid.radiation itself: at once when a packet arrives, and after every
