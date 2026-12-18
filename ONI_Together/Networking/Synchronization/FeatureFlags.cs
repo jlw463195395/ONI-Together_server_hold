@@ -21,7 +21,10 @@ namespace ONI_Together.Networking.Synchronization
 		TeleportCut = 8,
 		/// <summary>Slice 3c: logic tick bundles; clients freeze their logic senders and door latches (LogicTickBundleSync).</summary>
 		LogicTickBundle = 16,
-		All = RocketSync | StorageReconcile | AnimEventQueue | TeleportCut | LogicTickBundle,
+		/// <summary>Slice 4a: B0 client native mirror (ClientNativeMirror): clients' native frames with elapsed 0, the central
+		/// sim write whitelist (ClientSimWriteFilter) and the 1 Hz building / item temperature and radiation streams.</summary>
+		ClientNativeMirror = 32,
+		All = RocketSync | StorageReconcile | AnimEventQueue | TeleportCut | LogicTickBundle | ClientNativeMirror,
 	}
 
 	/// <summary>
@@ -45,6 +48,7 @@ namespace ONI_Together.Networking.Synchronization
 		public static bool AnimEventQueue => IsOn(SyncFeature.AnimEventQueue);
 		public static bool TeleportCut => IsOn(SyncFeature.TeleportCut);
 		public static bool LogicTickBundle => IsOn(SyncFeature.LogicTickBundle);
+		public static bool ClientNativeMirror => IsOn(SyncFeature.ClientNativeMirror);
 
 		public static bool IsOn(SyncFeature feature) => (Current & feature) == feature;
 
@@ -62,13 +66,15 @@ namespace ONI_Together.Networking.Synchronization
 		public static SyncFeature HostSettings()
 		{
 			var s = Configuration.Instance?.Host?.Server;
-			if (s == null) return HighTickSettings.LogicTickBundle ? SyncFeature.All : SyncFeature.All & ~SyncFeature.LogicTickBundle;
-			SyncFeature on = SyncFeature.None;
+			SyncFeature live = SyncFeature.None; // Slice 3c / 4a: live, not saved
+			if (HighTickSettings.LogicTickBundle) live |= SyncFeature.LogicTickBundle;
+			if (HighTickSettings.NativeMirror) live |= SyncFeature.ClientNativeMirror;
+			if (s == null) return (SyncFeature.All & ~(SyncFeature.LogicTickBundle | SyncFeature.ClientNativeMirror)) | live;
+			SyncFeature on = live;
 			if (s.RocketSync) on |= SyncFeature.RocketSync;
 			if (s.StorageReconcile) on |= SyncFeature.StorageReconcile;
 			if (s.AnimEventQueue) on |= SyncFeature.AnimEventQueue;
 			if (s.TeleportCut) on |= SyncFeature.TeleportCut;
-			if (HighTickSettings.LogicTickBundle) on |= SyncFeature.LogicTickBundle; // Slice 3c: live, not saved
 			return on;
 		}
 
@@ -76,6 +82,7 @@ namespace ONI_Together.Networking.Synchronization
 		public static void SetHost(SyncFeature features, bool on)
 		{
 			if ((features & SyncFeature.LogicTickBundle) != 0) HighTickSettings.LogicTickBundle = on;
+			if ((features & SyncFeature.ClientNativeMirror) != 0) HighTickSettings.NativeMirror = on;
 			var s = Configuration.Instance?.Host?.Server;
 			if (s == null)
 			{
@@ -105,6 +112,7 @@ namespace ONI_Together.Networking.Synchronization
 					case "animqueue": case "anim": case "animeventqueue": result |= SyncFeature.AnimEventQueue; break;
 					case "teleport": case "teleportcut": result |= SyncFeature.TeleportCut; break;
 					case "logictickbundle": case "logicbundle": result |= SyncFeature.LogicTickBundle; break;
+					case "nativemirror": case "clientnativemirror": result |= SyncFeature.ClientNativeMirror; break;
 				}
 			}
 			return result;
@@ -127,6 +135,7 @@ namespace ONI_Together.Networking.Synchronization
 		{
 			Shared.OxySync.NetworkTransform.TeleportCutEnabled = TeleportCut;
 			LogicTickBundleSync.SetEnabled(LogicTickBundle);
+			Synchronization.ClientNativeMirror.SetEnabled(ClientNativeMirror);
 		}
 
 		/// <summary>Host: tell one client the switches (it reported Ready).</summary>
@@ -171,7 +180,7 @@ namespace ONI_Together.Networking.Synchronization
 		{
 			SyncFeature c = Current;
 			string Flag(SyncFeature f) => (c & f) != 0 ? "1" : "0";
-			return $"rockets={Flag(SyncFeature.RocketSync)} storage={Flag(SyncFeature.StorageReconcile)} animqueue={Flag(SyncFeature.AnimEventQueue)} teleport={Flag(SyncFeature.TeleportCut)} logictickbundle={Flag(SyncFeature.LogicTickBundle)}"
+			return $"rockets={Flag(SyncFeature.RocketSync)} storage={Flag(SyncFeature.StorageReconcile)} animqueue={Flag(SyncFeature.AnimEventQueue)} teleport={Flag(SyncFeature.TeleportCut)} logictickbundle={Flag(SyncFeature.LogicTickBundle)} nativemirror={Flag(SyncFeature.ClientNativeMirror)}"
 				+ (EnvOff() != SyncFeature.None ? $" envOff={EnvOff()}" : "") + (MultiplayerSession.IsClient ? " (from host)" : "");
 		}
 
@@ -182,6 +191,7 @@ namespace ONI_Together.Networking.Synchronization
 			["animQueue"] = AnimEventQueue,
 			["teleportCut"] = TeleportCut,
 			["logicTickBundle"] = LogicTickBundle,
+			["nativeMirror"] = ClientNativeMirror,
 			["envOff"] = EnvOff().ToString(),
 			["fromHost"] = MultiplayerSession.IsClient,
 		};

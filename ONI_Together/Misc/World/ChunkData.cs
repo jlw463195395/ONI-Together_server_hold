@@ -61,6 +61,7 @@ namespace ONI_Together.Misc.World
 		public void Apply()
 		{
 			using var _ = Profiler.Scope();
+			using var mirrorScope = ONI_Together.Networking.Synchronization.ClientSimWriteFilter.Enter(Shared.Sync.MirrorWriteScope.HostCells); // Slice 4a: host chunk data
 
 			if (Width <= 0 || Height <= 0 || Tiles == null || Temperatures == null || Masses == null || DiseaseIdx == null || DiseaseCount == null)
 				return;

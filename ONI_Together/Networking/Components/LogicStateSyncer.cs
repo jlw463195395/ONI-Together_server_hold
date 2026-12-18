@@ -101,6 +101,7 @@ namespace ONI_Together.Networking.Components
         public static void ResetOnLevelLoad()
         {
             LogicTickBundleSync.ResetOnLevelLoad(); // Slice 3c
+            ClientNativeMirror.ResetOnLevelLoad(); // Slice 4a
             var inst = Instance;
             if (inst == null) return;
             inst._tracked.Clear();

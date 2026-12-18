@@ -267,6 +267,8 @@ namespace ONI_Together.Networking.Packets.World
 
 		public void OnDispatched()
 		{
+			// Slice 4a: host cell data (the cell stream and CellChunkResync) is what a native-mirror client's sim may take.
+			using var mirrorScope = ONI_Together.Networking.Synchronization.ClientSimWriteFilter.Enter(Shared.Sync.MirrorWriteScope.HostCells);
 			try
 			{
 				DispatchCells();

@@ -143,8 +143,15 @@ namespace ONI_Together.Patches.World.SideScreen
 
 			var m_TargetMethod = AccessTools.Method("Door, Assembly-CSharp:SetWorldState", new[] { typeof(bool) });
 			var m_Postfix = AccessTools.Method(typeof(Door_SetWorldState_Patch), nameof(Postfix));
+			// Slice 4a: on a native-mirror client the door's sim state (Door.SetSimState: a dig and a displace whose
+			// OnSimDoorOpened / OnSimDoorClosed callbacks the door waits for) is a structural write (ClientSimWriteFilter).
+			var m_Prefix = AccessTools.Method(typeof(ClientNativeMirrorPatches), nameof(ClientNativeMirrorPatches.DoorStatePrefix));
+			var m_Finalizer = AccessTools.Method(typeof(ClientNativeMirrorPatches), nameof(ClientNativeMirrorPatches.DoorStateFinalizer));
 			if (m_TargetMethod != null && m_Postfix != null)
-				MultiplayerMod.Harmony.Patch(m_TargetMethod, null, new HarmonyMethod(m_Postfix));
+				MultiplayerMod.Harmony.Patch(m_TargetMethod,
+					prefix: m_Prefix != null ? new HarmonyMethod(m_Prefix) : null,
+					postfix: new HarmonyMethod(m_Postfix),
+					finalizer: m_Finalizer != null ? new HarmonyMethod(m_Finalizer) : null);
 		}
 	}
 

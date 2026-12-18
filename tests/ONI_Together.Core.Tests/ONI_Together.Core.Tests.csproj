@@ -60,6 +60,7 @@
     <Compile Include="../../Shared/Sync/LogicTickRules.cs" Link="Production/LogicTickRules.cs" />
     <Compile Include="../../Shared/OxySync/SyncVarHoldQueue.cs" Link="Production/SyncVarHoldQueue.cs" />
     <Compile Include="../../Shared/Sync/HotCellSet.cs" Link="Production/HotCellSet.cs" />
+    <Compile Include="../../Shared/Sync/MirrorWriteRules.cs" Link="Production/MirrorWriteRules.cs" />
     <Compile Include="../../Shared/Sync/HotCellThresholds.cs" Link="Production/HotCellThresholds.cs" />
     <Compile Include="../../Shared/Sync/StorageReconcile.cs" Link="Production/StorageReconcile.cs" />
     <Compile Include="../../Shared/Sync/SyncCadence.cs" Link="Production/SyncCadence.cs" />

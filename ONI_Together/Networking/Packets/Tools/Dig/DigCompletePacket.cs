@@ -51,6 +51,7 @@ public class DigCompletePacket : IPacket, ONI_Together.Networking.Packets.Archit
 
 		if (MultiplayerSession.IsHost)
 			return;
+		using var mirrorScope = ONI_Together.Networking.Synchronization.ClientSimWriteFilter.Enter(Shared.Sync.MirrorWriteScope.HostCells); // Slice 4a: the host's dig
 
 		if (!Grid.IsValidCell(Cell))
 			return;

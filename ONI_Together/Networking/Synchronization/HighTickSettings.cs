@@ -196,6 +196,15 @@ namespace ONI_Together.Networking.Synchronization
         public static bool ConduitFineTemperature = true;
         // ---- end Slice 3b ----
 
+        // ---- Slice 4a: client native mirror ----
+        /// <summary>
+        /// Host: B0 client native mirror ("synccfg nativemirror=0/1", default 1 in this branch, live, not saved; a FeatureFlags
+        /// bit, so every client follows the host). Clients send native frames with elapsed 0 and block local sim writes outside
+        /// the host's scopes (ClientNativeMirror, ClientSimWriteFilter); the host streams building / item temperatures and the
+        /// radiation field at 1 Hz (Slice 4b). Off = the Slice 3 behaviour, no restart.
+        /// </summary>
+        public static bool NativeMirror = true;
+
         public static CellDeltaThresholds CellThresholds => new CellDeltaThresholds
         {
             MassKg = 0.01f,
@@ -310,6 +319,7 @@ namespace ONI_Together.Networking.Synchronization
                 // ---- Slice 3b: conduit freeze ----
                 ["conduitFreeze"] = ConduitFreeze,
                 ["conduitFine"] = ConduitFineTemperature,
+                ["nativeMirror"] = FeatureFlags.ClientNativeMirror, // Slice 4a (in effect: a client shows the host's)
             };
         }
 
@@ -436,6 +446,7 @@ namespace ONI_Together.Networking.Synchronization
                     // ---- Slice 3b: conduit freeze (host: for every client; client: its own switch on top) ----
                     case "conduitfreeze": ConduitFreeze = flag; break;
                     case "conduitfine": ConduitFineTemperature = flag; break;
+                    case "nativemirror": FeatureFlags.SetHost(SyncFeature.ClientNativeMirror, flag); break; // Slice 4a (host, pushed to clients)
                     // Integration feature switches (FeatureFlags; host-authoritative, pushed to clients).
                     case "rockets": FeatureFlags.SetHost(SyncFeature.RocketSync, flag); break;
                     case "storage": FeatureFlags.SetHost(SyncFeature.StorageReconcile, flag); break;

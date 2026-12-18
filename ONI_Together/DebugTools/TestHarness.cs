@@ -409,6 +409,13 @@ namespace ONI_Together.DebugTools
 				case "pipes":
 					// pipes [NAME] (freeze counters -> pipes_NAME.json) | pipes find [WORLD] (most moving pipes) | pipes view (camera area)
 					return ONI_Together.Networking.Components.ConduitFreezeHarness.Run(a, WriteJson);
+				// ---- Slice 4a: native mirror ----
+				case "nativemirror":
+					// nativemirror [NAME] (B0 frames + write filter -> nativemirror_NAME.json) | nativemirror reset
+					return NativeMirrorHarness.Mirror(a, WriteJson);
+				case "fields":
+					// fields [TAG]: camera-area radiation / sunlight exposure / light sums and hashes (TAG: per cell -> fields_TAG.json)
+					return NativeMirrorHarness.Fields(a, WriteJson);
 				case "world":
 				{
 					// world N: look at world N (ClusterManager.SetActiveWorld), as a player clicking it in the world selector

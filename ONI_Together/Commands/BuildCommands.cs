@@ -167,6 +167,7 @@ namespace ONI_Together.Commands
 
 		private static GameObject BuildNow(BuildingDef def, int cell, Vector3 pos, Orientation orientation, List<Tag> elements, string facade, GameObject preview)
 		{
+			using var mirrorScope = ONI_Together.Networking.Synchronization.ClientSimWriteFilter.Enter(Shared.Sync.MirrorWriteScope.HostCells); // Slice 4a: the backwall dig of a placed build
 			if (!def.IsValidBuildLocation(preview, pos, orientation) || !def.IsValidPlaceLocation(preview, pos, orientation, out _))
 				return null;
 			if (def.ObjectLayer == ObjectLayer.Building)

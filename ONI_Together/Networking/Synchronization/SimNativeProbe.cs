@@ -153,7 +153,8 @@ namespace ONI_Together.Networking.Synchronization
             string before = ReadCell(cell);
             _watch = new Watch { Cell = cell, Element = element.idx, Mass = mass, IssuedAt = Stopwatch.GetTimestamp(), Active = true, CallbackRequested = callback };
             int callbackIdx = callback ? Game.Instance.callbackManager.Add(new Game.CallbackInfo(OnProbeCallback)).index : -1;
-            SimMessages.ModifyCell(cell, element.idx, temp, mass, byte.MaxValue, 0, SimMessages.ReplaceType.Replace, false, callbackIdx);
+            using (ClientSimWriteFilter.Enter(Shared.Sync.MirrorWriteScope.Test)) // Slice 4a: a probe write
+                SimMessages.ModifyCell(cell, element.idx, temp, mass, byte.MaxValue, 0, SimMessages.ReplaceType.Replace, false, callbackIdx);
             string flushed = "";
             if (flush && Game.Instance != null)
             {

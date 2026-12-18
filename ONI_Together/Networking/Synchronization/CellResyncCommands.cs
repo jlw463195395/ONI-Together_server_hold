@@ -159,6 +159,7 @@ namespace ONI_Together.Networking.Synchronization
         private static string Inject(string kind, int cell)
         {
             if (MultiplayerSession.IsHost) return "inject runs on a client (the host's own changes go out as deltas)";
+            using var mirrorScope = ClientSimWriteFilter.Enter(Shared.Sync.MirrorWriteScope.Test); // Slice 4a: deliberate drift
             if (cell < 0)
             {
                 if (!WorldStateSyncer.TryGetLocalViewport(out var rect, 0)) return "no viewport";

@@ -94,6 +94,7 @@ namespace ONI_Together.Networking.Packets.Tools.Build
         public void OnDispatched()
         {
             using var _ = Profiler.Scope();
+            using var mirrorScope = ONI_Together.Networking.Synchronization.ClientSimWriteFilter.Enter(Shared.Sync.MirrorWriteScope.HostCells); // Slice 4a: a build the host placed
 
             if (!Grid.IsValidCell(Cell))
             {
