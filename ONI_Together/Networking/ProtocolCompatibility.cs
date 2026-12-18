@@ -239,6 +239,8 @@ namespace ONI_Together.Networking
 		//   one world per packet); CellChunkResyncPacket and DigCompletePacket append the host frame (the repair also the
 		//   epoch). The client drops cell data older than what the cell holds and packets from before its last live swap
 		//   of the world (CellOrderFilter), replacing the 2 s ReliableElemGuard. Old and new builds must not mix.
+		//   ---- Slice 3c: logic tick bundle ---- (still 39, unreleased) adds LogicTickBundlePacket (ch3, one per frame and
+		//   client: every host logic tick's sender changes) and the DoorLogicState door event; the packet fingerprint changes.
 		public const int CurrentProtocolVersion = 39;
 
 		private static int? _packetFingerprint;

@@ -68,7 +68,7 @@ namespace ONI_Together.Networking.Synchronization
         public static long HostBundles, HostBundleSends, HostKeyframeSends, HostTicksBundled, HostEntriesBundled, HostBytes, HostMaxTicksPerBundle;
         public static long HostPausedNetworksSkipped, HostRescans, DoorEventsSent, Errors;
         // client counters
-        public static long ClientBundles, ClientDroppedNotReady, ClientUnresolved, ClientWritten, ClientTicksPropagated;
+        public static long ClientBundles, ClientHeldNotReady, ClientPendingOverflow, ClientUnresolved, ClientWritten, ClientTicksPropagated;
         public static long FrozenBlocked, FrozenSubstituted, GateRestores, NativeTicksSkipped, ForcedResyncs, ReplayErrors;
         public static long DoorEventsApplied, DoorEventsStale, DoorLatchesIgnored, DoorOpenCorrections;
 
@@ -78,6 +78,7 @@ namespace ONI_Together.Networking.Synchronization
             Synced.Clear();
             _hostScanning = false;
             Replayer.Reset();
+            Pending.Clear();
             DoorControlFrames.Clear();
             Writing = Replaying = NativeSkip = false;
             ResetHarness();
@@ -120,7 +121,12 @@ namespace ONI_Together.Networking.Synchronization
                     ScanHost();
                     return;
                 }
-                if (!ClientFrozen || Replaying) return;
+                if (Replaying) return;
+                if (!ClientFrozen)
+                {
+                    ClientNativeTick++; // bundle mode off: the client's own ticks (the harness edge log counts them)
+                    return;
+                }
                 if (force)
                 {
                     ResyncSendersFromHost(); // a rebuild: senders that just joined a network take the host's values first
@@ -139,9 +145,15 @@ namespace ONI_Together.Networking.Synchronization
         internal static void AfterPropagate()
         {
             NativeSkip = false;
-            if (MultiplayerSession.IsHost && WatchedCells.Count > 0)
+            if (WatchedCells.Count == 0) return;
+            if (MultiplayerSession.IsHost)
                 RecordEdges(HostTick);
+            else if (MultiplayerSession.IsClient && !ClientFrozen && !Replaying)
+                RecordEdges(ClientNativeTick); // the control: the client's own ticks, comparable by count only
         }
+
+        /// <summary>Client, bundle mode off: its own PropagateSignals calls (the harness edge log's tick numbers then).</summary>
+        public static uint ClientNativeTick { get; private set; }
 
         private static void BeginHostScanning()
         {
@@ -201,6 +213,8 @@ namespace ONI_Together.Networking.Synchronization
             {
                 if (MultiplayerSession.IsHost)
                     FlushHost();
+                else if (Pending.Count > 0)
+                    DrainPending();
                 if (DoorWatches.Count > 0)
                     PollDoors();
             }
@@ -384,11 +398,35 @@ namespace ONI_Together.Networking.Synchronization
         {
             if (!MultiplayerSession.IsClient) return;
             ClientBundles++;
-            if (!ClientCanReplay())
+            if (!ClientCanReplay() || Pending.Count > 0)
             {
-                ClientDroppedNotReady++;
+                // Not in the game yet (the keyframe can beat the end of loading): held in order, replayed once it is.
+                if (packet.Keyframe) Pending.Clear(); // a keyframe supersedes everything before it
+                if (Pending.Count >= MaxPending)
+                {
+                    Pending.Dequeue();
+                    ClientPendingOverflow++;
+                }
+                Pending.Enqueue(packet);
+                ClientHeldNotReady++;
+                DrainPending();
                 return;
             }
+            Replay(packet);
+        }
+
+        private const int MaxPending = 1024;
+        private static readonly Queue<LogicTickBundlePacket> Pending = new Queue<LogicTickBundlePacket>();
+
+        private static void DrainPending()
+        {
+            if (Pending.Count == 0 || !ClientCanReplay()) return;
+            while (Pending.Count > 0)
+                Replay(Pending.Dequeue());
+        }
+
+        private static void Replay(LogicTickBundlePacket packet)
+        {
             try
             {
                 Replayer.Replay(packet.Keyframe, packet.Ticks, packet.Entries, WriteAction, PropagateAction);

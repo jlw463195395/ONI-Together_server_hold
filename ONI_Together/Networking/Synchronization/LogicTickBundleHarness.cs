@@ -41,7 +41,7 @@ namespace ONI_Together.Networking.Synchronization
         {
             HostBundles = HostBundleSends = HostKeyframeSends = HostTicksBundled = HostEntriesBundled = HostBytes = HostMaxTicksPerBundle = 0;
             HostPausedNetworksSkipped = HostRescans = DoorEventsSent = Errors = 0;
-            ClientBundles = ClientDroppedNotReady = ClientUnresolved = ClientWritten = ClientTicksPropagated = 0;
+            ClientBundles = ClientHeldNotReady = ClientPendingOverflow = ClientUnresolved = ClientWritten = ClientTicksPropagated = 0;
             FrozenBlocked = FrozenSubstituted = GateRestores = NativeTicksSkipped = ForcedResyncs = ReplayErrors = 0;
             DoorEventsApplied = DoorEventsStale = DoorLatchesIgnored = DoorOpenCorrections = 0;
             Collector.TicksScanned = Collector.SendersObserved = Collector.EntriesCollected = Collector.SendersSwept = 0;
@@ -109,6 +109,8 @@ namespace ONI_Together.Networking.Synchronization
                 ["enabled"] = Enabled,
                 ["role"] = MultiplayerSession.IsHost ? "host" : "client",
                 ["errors"] = Errors,
+                // the edge log's tick numbers: the host's own, the host's replayed on a frozen client, or a client's own (bundle mode off)
+                ["edgeTicks"] = MultiplayerSession.IsHost ? "host" : ClientFrozen ? "host-replay" : "client-native",
             };
             if (MultiplayerSession.IsHost)
             {
@@ -142,7 +144,9 @@ namespace ONI_Together.Networking.Synchronization
                 d["clientFrozen"] = ClientFrozen;
                 d["lastTick"] = Replayer.HasTick ? (long)Replayer.LastTick : -1L;
                 d["bundles"] = ClientBundles;
-                d["droppedNotReady"] = ClientDroppedNotReady;
+                d["heldNotReady"] = ClientHeldNotReady;
+                d["pendingOverflow"] = ClientPendingOverflow;
+                d["pending"] = Pending.Count;
                 d["keyframes"] = Replayer.Keyframes;
                 d["ticksReplayed"] = Replayer.TicksReplayed;
                 d["ticksPropagated"] = ClientTicksPropagated;
@@ -259,7 +263,7 @@ namespace ONI_Together.Networking.Synchronization
             var sb = new StringBuilder();
             var manager = Game.Instance != null ? Game.Instance.logicCircuitManager : null;
             var network = manager != null ? manager.GetNetworkForCell(cell) : null;
-            sb.Append($"cell={cell} network={(network != null ? network.id : -1)} value={(network != null ? network.OutputValue : 0)}");
+            sb.Append($"cell={cell} world={Grid.WorldIdx[cell]} network={(network != null ? network.id : -1)} value={(network != null ? network.OutputValue : 0)}");
             if (network != null)
             {
                 sb.Append($" senders={network.Senders.Count} receivers={network.Receivers.Count}");
