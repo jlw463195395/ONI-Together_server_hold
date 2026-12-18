@@ -883,7 +883,8 @@ namespace ONI_Together.Networking.Components
 					bool tracked = hadShown && shown.Epoch == epoch;
 					if (tracked)
 					{
-						var current = flow.GetContents(u.Cell);
+						// The grid node holds element and mass (GetContents(int) adds temperature and can log an error).
+						var current = flow.grid[u.Cell].contents;
 						if (ConduitFreezeRules.IsLocalChange(shown.Element, shown.Mass, (int)current.element, current.mass))
 							ConduitClientFreeze.CountLocalOverwrite(frozen);
 					}
