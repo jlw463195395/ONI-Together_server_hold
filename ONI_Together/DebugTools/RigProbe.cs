@@ -28,7 +28,7 @@ namespace ONI_Together.DebugTools
             internal string Prefab;
             internal bool WasOpen;
             internal int Control;
-            internal long Opens, Closes, ControlChanges, Rebinds;
+            internal long Opens, Closes, ControlChanges, OpenRequests, Rebinds;
         }
 
         private static RigRuntime _instance;
@@ -164,6 +164,7 @@ namespace ONI_Together.DebugTools
                 if (control != t.Control)
                 {
                     t.ControlChanges++;
+                    if (control == (int)Door.ControlState.Opened) t.OpenRequests++;
                     t.Control = control;
                 }
             }
@@ -314,6 +315,11 @@ namespace ONI_Together.DebugTools
                 int origin = Grid.PosToCell(door.gameObject);
                 RigRuntime.TryIsOpen(door, out bool open);
                 var sample = new RigDoorSample { Cell = origin, Prefab = door.gameObject.PrefabID().Name, Open = open, Control = door.CurrentState.ToString() };
+                var operational = door.GetComponent<Operational>();
+                var consumer = door.GetComponent<EnergyConsumer>();
+                sample.Operational = operational != null && operational.IsOperational;
+                sample.Powered = consumer != null && consumer.IsPowered;
+                sample.State = door.controller != null ? door.controller.GetCurrentState()?.name ?? string.Empty : string.Empty;
                 var track = watched ? rt.Doors.Find(d => d.Cell == origin) : null;
                 if (track != null)
                 {
@@ -321,6 +327,7 @@ namespace ONI_Together.DebugTools
                     sample.Opens = track.Opens;
                     sample.Closes = track.Closes;
                     sample.ControlChanges = track.ControlChanges;
+                    sample.OpenRequests = track.OpenRequests;
                 }
                 snap.Doors.Add(sample);
             }

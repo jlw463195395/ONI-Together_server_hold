@@ -38,7 +38,12 @@ namespace Shared.Sync
         public string Control = string.Empty;
         /// <summary>Transitions since "rig watch" (sampled every frame); 0 when not watched.</summary>
         public long Opens, Closes, ControlChanges;
+        /// <summary>Control-state changes into Opened (the logic latches that ask the door to open) since "rig watch".</summary>
+        public long OpenRequests;
         public bool Watched;
+        /// <summary>The door's Operational / EnergyConsumer state and its state machine state when dumped (diagnostics).</summary>
+        public bool Operational, Powered;
+        public string State = string.Empty;
     }
 
     public sealed class RigBuildingSample
@@ -176,6 +181,8 @@ namespace Shared.Sync
         public double ItemMaxDeltaK;
         public int Doors, DoorsMissing, DoorsIdle;
         public long DoorCountDiff, HostDoorTransitions, ClientDoorTransitions;
+        /// <summary>Sum over doors of |host - client| control-state changes (the host's logic latches the client applied).</summary>
+        public long DoorLatchDiff, HostOpenRequests, ClientOpenRequests;
         public int Pipes, PipesMissing, PipeElementMismatches, FinePipes, FinePipeBad;
         public double PipeMaxDeltaK, FinePipeMaxDeltaK;
         public RigDropSample HostDrops = new RigDropSample(), ClientDrops = new RigDropSample();
@@ -428,11 +435,17 @@ namespace Shared.Sync
                 r.Doors++;
                 if (h.Opens == 0) r.DoorsIdle++;
                 r.HostDoorTransitions += h.Opens + h.Closes;
+                r.HostOpenRequests += h.OpenRequests;
                 if (!clientBy.TryGetValue(h.Cell, out var c)) { r.DoorsMissing++; Note(r, $"missing door {h.Prefab}@{h.Cell}"); continue; }
                 r.ClientDoorTransitions += c.Opens + c.Closes;
+                r.ClientOpenRequests += c.OpenRequests;
                 long diff = Math.Abs(h.Opens - c.Opens) + Math.Abs(h.Closes - c.Closes);
+                long latch = Math.Abs(h.ControlChanges - c.ControlChanges);
                 r.DoorCountDiff += diff;
-                if (diff != 0) Note(r, $"door {h.Cell} host opens={h.Opens} closes={h.Closes} client opens={c.Opens} closes={c.Closes}");
+                r.DoorLatchDiff += latch;
+                if (diff != 0 || latch != 0)
+                    Note(r, $"door {h.Cell} host opens={h.Opens} closes={h.Closes} latches={h.ControlChanges} openRequests={h.OpenRequests} {h.State} powered={h.Powered}"
+                        + $" client opens={c.Opens} closes={c.Closes} latches={c.ControlChanges} openRequests={c.OpenRequests} {c.State} powered={c.Powered}");
             }
         }
 
@@ -565,10 +578,17 @@ namespace Shared.Sync
 
         private static void DoorChecks(List<RigCheck> list, RigCompareResult r, bool t0, bool end)
         {
-            string doors = $"doors={r.Doors} idle={r.DoorsIdle} diff={r.DoorCountDiff} host transitions={r.HostDoorTransitions} client={r.ClientDoorTransitions}";
+            string doors = $"doors={r.Doors} idle={r.DoorsIdle} diff={r.DoorCountDiff} host transitions={r.HostDoorTransitions} client={r.ClientDoorTransitions}"
+                + $" | latchDiff={r.DoorLatchDiff} openRequests host={r.HostOpenRequests} client={r.ClientOpenRequests}";
             if (t0) return;
             Add(list, "doors cycle on the host", r.Doors > 0 && r.DoorsIdle == 0, true, doors);
-            if (end) Add(list, "door open/close counts equal", r.Doors > 0 && r.DoorCountDiff == 0, false, doors);
+            if (end)
+            {
+                Add(list, "door open/close counts equal", r.Doors > 0 && r.DoorCountDiff == 0, false, doors);
+                // Diagnostic beside the limit: every host logic latch applied once on the client (Slice 3c), whatever the
+                // door's own state machine made of it.
+                Add(list, "door latches equal (control-state changes, Slice 3c)", r.Doors > 0 && r.DoorLatchDiff == 0, false, doors);
+            }
             else Skip(list, "door open/close counts equal", "mid-cycle, checked at the end: " + doors);
         }
 
@@ -616,7 +636,8 @@ namespace Shared.Sync
                 }
                 sb.Append(']');
             }
-            sb.Append(" doors=").Append(r.Doors).Append(" doorDiff=").Append(r.DoorCountDiff).Append(" (h=").Append(r.HostDoorTransitions).Append(" c=").Append(r.ClientDoorTransitions).Append(')');
+            sb.Append(" doors=").Append(r.Doors).Append(" doorDiff=").Append(r.DoorCountDiff).Append(" (h=").Append(r.HostDoorTransitions).Append(" c=").Append(r.ClientDoorTransitions).Append(')')
+                .Append(" latchDiff=").Append(r.DoorLatchDiff);
             sb.Append(" drops=h").Append(r.HostDrops.Events).Append('/').Append(r.HostDrops.Particles).Append('/').Append(F(r.HostDrops.MassKg, 1))
                 .Append("kg,c").Append(r.ClientDrops.Events).Append('/').Append(r.ClientDrops.Particles).Append('/').Append(F(r.ClientDrops.MassKg, 1)).Append("kg");
             sb.Append(" plates=").Append(r.Plates).Append(" plateMaxDT=").Append(F(r.PlateMaxDeltaK, 3)).Append(" stream=").Append(r.ThermalStream);

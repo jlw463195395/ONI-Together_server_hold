@@ -17,7 +17,7 @@ static class RigCompareTests
         ("rig compare: region fluid mass (1 kg floor, solids on request) and foreign gas behind a liquid lock", Regions),
         ("rig compare: plate temperatures and the Slice 4b stream detection (absent skips, present and unknown check)", PlatesAndStream),
         ("rig compare: rottables by NetId; an item the host warmed while the client's stayed awaits the stream", Rottables),
-        ("rig compare: door counts are checked at the end only, an idle host door fails in both modes", Doors),
+        ("rig compare: door counts and latches are checked at the end only, an idle host door fails in both modes", Doors),
         ("rig compare: pipe elements (empty pipes equal) and fine pipe cells within 0.1 K", Pipes),
         ("rig compare: droplets by mass (5 %) and events (max(1, 10 %)) at the end", Drops),
         ("rig compare: mirror-only and both-mode checks per rig kind on identical sides", CheckGates),
@@ -219,10 +219,10 @@ static class RigCompareTests
         Check(r.ItemsMissing == 1, "without a NetId only prefab and cell match: missing");
     }
 
-    static RigSnapshot Doored(long opens, long closes)
+    static RigSnapshot Doored(long opens, long closes, long latches = 0)
     {
         var s = Box("doorcompress");
-        s.Doors.Add(new RigDoorSample { Cell = 105, Prefab = "PressureDoor", Opens = opens, Closes = closes, Watched = true });
+        s.Doors.Add(new RigDoorSample { Cell = 105, Prefab = "PressureDoor", Opens = opens, Closes = closes, ControlChanges = latches, OpenRequests = latches / 2, Watched = true });
         s.Meta!.Regions.Add(new RigRegion { Name = "cavity", X0 = 1, Y0 = 1, X1 = 3, Y1 = 2 });
         return s;
     }
@@ -240,6 +240,16 @@ static class RigCompareTests
         var idle = Find(RigCompareRules.Checks(r, l, "end"), "doors cycle on the host");
         Check(!idle.Ok && idle.Both, "an idle host door fails in both modes");
         Check(!RigCompareRules.Checks(r, l, "t0").Any(c => c.Name.StartsWith("door", StringComparison.Ordinal)), "no door checks at t0");
+        // 188 boiler: every latch applied, the door's own state machine opened on more pulses on one side
+        r = RigCompareRules.Compare(Doored(38, 38, 140), Doored(57, 57, 140), l);
+        var counts = Find(RigCompareRules.Checks(r, l, "end"), "door open/close counts equal");
+        var latches = Find(RigCompareRules.Checks(r, l, "end"), "door latches equal");
+        Check(r.DoorCountDiff == 38 && r.DoorLatchDiff == 0 && r.HostOpenRequests == 70 && r.ClientOpenRequests == 70, "counts apart, latches equal");
+        Check(!counts.Ok && latches.Ok && !latches.Both && !latches.Skip, "the count limit fails, the latch diagnostic passes (mirror-only)");
+        r = RigCompareRules.Compare(Doored(3, 3, 6), Doored(3, 3, 5), l);
+        Check(r.DoorLatchDiff == 1 && !Find(RigCompareRules.Checks(r, l, "end"), "door latches equal").Ok, "a lost latch fails");
+        Check(!RigCompareRules.Checks(r, l, "mid").Any(c => c.Name.StartsWith("door latches", StringComparison.Ordinal)), "latches: end only");
+        Check(RigCompareRules.Summary(r).Contains("latchDiff=1"), "the summary line has the latch difference");
     }
 
     static RigSnapshot Piped(string el, double kg, double temp, bool fine)
