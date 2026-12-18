@@ -94,8 +94,24 @@ namespace ONI_Together.DebugTools
         private void LateUpdate()
         {
             if (!Watching || Grid.WidthInCells <= 0) return;
-            SampleDoors();
+            try { SampleDoors(); }
+            catch (Exception ex)
+            {
+                // never let a frame callback throw: the game would show it as a crash
+                if (_doorErrors++ == 0) DebugConsole.LogWarning("[RigHarness] door sampling: " + ex.Message);
+            }
             if (DropError == null) SampleDrops();
+        }
+
+        private int _doorErrors;
+
+        /// <summary>Door.IsOpen reads the door's state machine, which exists only once the door spawned.</summary>
+        internal static bool TryIsOpen(Door door, out bool open)
+        {
+            open = false;
+            if (door == null || door.controller == null) return false;
+            open = door.IsOpen();
+            return true;
         }
 
         private void ScanDoors()
@@ -108,11 +124,12 @@ namespace ONI_Together.DebugTools
                     var go = Grid.Objects[cell, (int)ObjectLayer.Building];
                     var door = go != null ? go.GetComponent<Door>() : null;
                     if (door == null) continue;
+                    if (!TryIsOpen(door, out bool open)) continue; // not spawned yet: the next scan takes it
                     int origin = Grid.PosToCell(door.gameObject);
                     bool known = false;
                     foreach (var t in Doors) known |= t.Cell == origin;
                     if (!known)
-                        Doors.Add(new DoorTrack { Cell = origin, Door = door, Prefab = go.PrefabID().Name, WasOpen = door.IsOpen(), Control = (int)door.CurrentState });
+                        Doors.Add(new DoorTrack { Cell = origin, Door = door, Prefab = go.PrefabID().Name, WasOpen = open, Control = (int)door.CurrentState });
                 }
         }
 
@@ -130,14 +147,14 @@ namespace ONI_Together.DebugTools
                     // destroyed (a client rebuild): follow the door that now stands there, from its current state
                     var go = Grid.IsValidCell(t.Cell) ? Grid.Objects[t.Cell, (int)ObjectLayer.Building] : null;
                     var door = go != null ? go.GetComponent<Door>() : null;
-                    if (door == null) continue;
+                    if (!TryIsOpen(door, out bool wasOpen)) continue;
                     t.Door = door;
                     t.Rebinds++;
-                    t.WasOpen = door.IsOpen();
+                    t.WasOpen = wasOpen;
                     t.Control = (int)door.CurrentState;
                     continue;
                 }
-                bool open = t.Door.IsOpen();
+                if (!TryIsOpen(t.Door, out bool open)) continue;
                 if (open != t.WasOpen)
                 {
                     if (open) t.Opens++; else t.Closes++;
@@ -295,7 +312,8 @@ namespace ONI_Together.DebugTools
             foreach (var door in doors)
             {
                 int origin = Grid.PosToCell(door.gameObject);
-                var sample = new RigDoorSample { Cell = origin, Prefab = door.gameObject.PrefabID().Name, Open = door.IsOpen(), Control = door.CurrentState.ToString() };
+                RigRuntime.TryIsOpen(door, out bool open);
+                var sample = new RigDoorSample { Cell = origin, Prefab = door.gameObject.PrefabID().Name, Open = open, Control = door.CurrentState.ToString() };
                 var track = watched ? rt.Doors.Find(d => d.Cell == origin) : null;
                 if (track != null)
                 {
@@ -362,10 +380,14 @@ namespace ONI_Together.DebugTools
             var rot = go.GetSMI<Rottable.Instance>();
             if (rot != null)
             {
-                sample.Refrigeration = Rottable.RefrigerationLevel(rot).ToString();
-                sample.Atmosphere = Rottable.AtmosphereQuality(rot).ToString();
-                sample.RotState = rot.GetCurrentState()?.name ?? string.Empty;
-                sample.Rot = Math.Round(rot.RotValue, 2);
+                try
+                {
+                    sample.Refrigeration = Rottable.RefrigerationLevel(rot).ToString();
+                    sample.Atmosphere = Rottable.AtmosphereQuality(rot).ToString();
+                    sample.RotState = rot.GetCurrentState()?.name ?? string.Empty;
+                    sample.Rot = Math.Round(rot.RotValue, 2);
+                }
+                catch (Exception ex) { sample.RotState = "error: " + ex.GetType().Name; } // an item that has not spawned yet
             }
             snap.Items.Add(sample);
         }
