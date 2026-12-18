@@ -23,13 +23,6 @@ namespace ONI_Together.Patches.World
             private static void Finalizer() => LogicTickBundleSync.AfterPropagate();
         }
 
-        /// <summary>Game.Update calls it once per frame (not while loading): every logic tick of the frame is done.</summary>
-        [HarmonyPatch(typeof(LogicCircuitManager), nameof(LogicCircuitManager.RenderEveryTick))]
-        internal static class LogicCircuitManager_RenderEveryTick_BundlePatch
-        {
-            private static void Postfix() => LogicTickBundleSync.AfterLogicFrame();
-        }
-
         /// <summary>A frozen client's own clock tick leaves the networks alone (also inside WorldTimeline's filtered loop).</summary>
         [HarmonyPatch(typeof(LogicCircuitNetwork), nameof(LogicCircuitNetwork.UpdateLogicValue))]
         internal static class LogicCircuitNetwork_UpdateLogicValue_BundlePatch
@@ -79,9 +72,11 @@ namespace ONI_Together.Patches.World
                 _patched = true;
                 var sim = AccessTools.Method("Door, Assembly-CSharp:Sim200ms");
                 var onLogic = AccessTools.Method("Door, Assembly-CSharp:OnLogicValueChanged");
+                var worldState = AccessTools.Method("Door, Assembly-CSharp:SetWorldState", new[] { typeof(bool) });
                 var simPrefix = AccessTools.Method(typeof(Door_LogicTickBundle_Patches), nameof(Sim200msPrefix));
                 var simPostfix = AccessTools.Method(typeof(Door_LogicTickBundle_Patches), nameof(Sim200msPostfix));
                 var logicPrefix = AccessTools.Method(typeof(Door_LogicTickBundle_Patches), nameof(OnLogicValueChangedPrefix));
+                var worldStatePostfix = AccessTools.Method(typeof(Door_LogicTickBundle_Patches), nameof(SetWorldStatePostfix));
                 if (sim != null)
                     MultiplayerMod.Harmony.Patch(sim, new HarmonyMethod(simPrefix), new HarmonyMethod(simPostfix));
                 else
@@ -90,6 +85,9 @@ namespace ONI_Together.Patches.World
                     MultiplayerMod.Harmony.Patch(onLogic, new HarmonyMethod(logicPrefix));
                 else
                     DebugConsole.LogWarning("[LogicTickBundle] Door.OnLogicValueChanged not found: client doors keep their own latch");
+                // TestHarness door watch only (a list check otherwise); a class of its own next to Door_SetWorldState_Patch and the 3a hook.
+                if (worldState != null)
+                    MultiplayerMod.Harmony.Patch(worldState, postfix: new HarmonyMethod(worldStatePostfix));
             }
 
             public static void Sim200msPrefix(Door __instance, out int __state) => __state = LogicTickBundleSync.DoorLatchBefore(__instance);
@@ -97,6 +95,8 @@ namespace ONI_Together.Patches.World
             public static void Sim200msPostfix(Door __instance, int __state) => LogicTickBundleSync.DoorLatchAfter(__instance, __state);
 
             public static bool OnLogicValueChangedPrefix(object data) => LogicTickBundleSync.AllowDoorLatch(data);
+
+            public static void SetWorldStatePostfix(Door __instance, bool updateSim) => LogicTickBundleSync.OnDoorWorldState(__instance, updateSim);
         }
     }
 }

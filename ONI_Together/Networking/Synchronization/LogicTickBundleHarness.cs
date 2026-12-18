@@ -81,23 +81,35 @@ namespace ONI_Together.Networking.Synchronization
                 Edges.Record(WatchedCells[i], tick, NetworkValueAt(WatchedCells[i]));
         }
 
-        private static void PollDoors()
+        /// <summary>
+        /// Door.SetWorldState postfix, both roles, only while a door is watched (event-driven, so no frame aliasing):
+        /// updateSim=true is the state machine entering open / closed / locked (the world-state changes the host reports
+        /// as DoorOpenState), updateSim=false is RefreshControlState (a control state applied: logic latch, chore, event).
+        /// </summary>
+        internal static void OnDoorWorldState(Door door, bool updateSim)
         {
+            if (DoorWatches.Count == 0 || door == null) return;
             for (int i = 0; i < DoorWatches.Count; i++)
             {
                 var w = DoorWatches[i];
-                if (w.Door == null) continue;
-                bool open = w.Door.IsOpen();
-                if (open != w.WasOpen)
+                if (!ReferenceEquals(w.Door, door)) continue;
+                if (updateSim)
                 {
-                    if (open) w.Opens++; else w.Closes++;
-                    w.WasOpen = open;
+                    bool open = door.IsOpen();
+                    if (open != w.WasOpen)
+                    {
+                        if (open) w.Opens++; else w.Closes++;
+                        w.WasOpen = open;
+                    }
                 }
-                int control = (int)w.Door.CurrentState;
-                if (control != w.ControlState)
+                else
                 {
-                    w.ControlChanges++;
-                    w.ControlState = control;
+                    int control = (int)door.CurrentState;
+                    if (control != w.ControlState)
+                    {
+                        w.ControlChanges++;
+                        w.ControlState = control;
+                    }
                 }
             }
         }
@@ -268,7 +280,7 @@ namespace ONI_Together.Networking.Synchronization
             {
                 sb.Append($" senders={network.Senders.Count} receivers={network.Receivers.Count}");
                 foreach (var sender in network.Senders)
-                    if (sender != null && sender.GetLogicCell() == cell)
+                    if (!IsDead(sender) && sender.GetLogicCell() == cell)
                         sb.Append($" sender={sender.GetType().Name}:{sender.GetLogicValue()}");
             }
             if (!MultiplayerSession.IsHost)

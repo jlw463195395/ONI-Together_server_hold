@@ -6,7 +6,7 @@
 
 - **主机**：`LogicCircuitManager.PropagateSignals` 前缀（`Priority.First`，比 WorldTimeline 的过滤前缀先跑）每次调用 `HostTick++`，再扫描每个未暂停网络的全部发送端（端口 `LogicEventSender` 和门电路 `LogicGate` 本身，反编译确认只有这两种 `ILogicEventSender`），和上一 tick 比较（`LogicTickCollector`，按发送端对象记影子，新对象一定发一次）。
   - 取值点是 tick 开始时：`UpdateLogicValue` 读的正是这些值；门电路在本 tick `SendLogicEvents` 里改的输出，下一 tick 才被网络读到，所以记在下一 tick，与原版一致。
-  - 一帧内所有 tick 在 `RenderEveryTick` 后置里编成一个包，对每个就绪客户端发一次（ch3 可靠有序，`SendPreSerializedToPlayer`，不进热加入回放）。没有变化的 tick 不发。
+  - 一帧内所有 tick 在 `LogicStateSyncer.LateUpdate` 里编成一个包（不挂 `RenderEveryTick` 后置：它只有一次调用，Mono 可能把它内联进 `Game.Update`），对每个就绪客户端发一次（ch3 可靠有序，`SendPreSerializedToPlayer`，不进热加入回放）。没有变化的 tick 不发。
   - 客户端就绪（或开关重新打开）时发关键帧：整张影子表，外加接在逻辑线上的门的当前控制状态。
   - 暂停的星不扫描：暂停期间 0 流量；暂停期间的变化留在影子里，恢复后第一个 tick 作为普通 tick 发出，不补放暂停期间的过程。
   - 门：`Door.Sim200ms` 前后比较 `controlState`，逻辑锁存造成的变化发 `DoorLogicState`（`BuildingConfigPacket`，与 `DoorOpenState` 同在 ch3，带 `HostFrame`）。
@@ -26,7 +26,7 @@
 
 ## 进度
 
-- [x] 代码：`3aa8ed45`（主体）及后续修正（测试工程 XML 注释、未进游戏时暂存、关闭模式下客户端按本地 tick 计边沿、探针输出星号）。
+- [x] 代码：`3aa8ed45`（主体）、`7cf39c6f`（场景脚本、未进游戏时暂存、关闭模式下客户端按本地 tick 计边沿）及之后一个提交（`LateUpdate` 发包、已销毁门电路跳过、单条写入异常不丢整个 tick、门计数改为事件驱动、慢门窗口）。
 - [x] Core Tests `LogicTickPlayoutTests` 9 项：编解码往返、tick 回绕、坏输入拒绝、0.1 s 脉冲（每帧 1/3 个 tick）、缓冲/过滤/计数门链按 tick 顺序、暂停星隔离（暂停期 0 条、恢复后同一 tick 出边沿）、迟到 tick 与关键帧、晚加入、清扫与快照。
 - [x] TestHarness `logictick`、netstats `logicTickBundle`、`tools/runtime-harness/scenario_logic_tick.ps1`。
 - [ ] 8ka 全套门禁（见「验证」）。
@@ -42,11 +42,11 @@
 1. 8ka 产物 `~/oni-build/mod-output-s3c/ONI_Together_dev/` 部署到 188 测试床（`deploy_mod.ps1`），主机和客户端同一 DLL。
 2. `powershell -File D:\oni-test\scripts\scenario_logic_tick.ps1`（listen；`-Server` 再跑一轮）。每个窗口打印 `EDGES` / `DOOR` / `BUNDLE` 行，以及：
    - `PASS <窗口> rising edges identical on host and client (by host logic tick)`、`falling edges identical`；
-   - `PASS <窗口> door follows the host: 0 fights (equal opens and closes)`；
+   - `PASS <窗口> door takes every host logic latch once (equal control-state changes)`；慢窗口 `s1door`（2.0/3.0 s）另有 `PASS s1door door follows the host: 0 fights (equal opens and closes)`，快窗口只打印 `INFO <窗口> door fights=N`；
    - `PASS <窗口> ch3 queue depth P95 <= 8`；
    - `PASS <窗口> client replays in tick order (0 late ticks, 0 replay errors, frozen)`；
    - `PASS <窗口> client door ignores its own latch and applies the host's`、`no bundle errors`；
-   - 窗口 `s1p23`（1x 0.2/0.3 s）、`s1p11`（1x 0.1/0.1 s）、`s3p23`（3x）、`s1pause`（中途暂停再恢复装置所在的星：`paused world: 0 logic entries while paused`、`resumed world: pulses continue`；存档没有按星时间线时打印 SKIP）、`s1off`（关合包对照，只打印 `CONTROL` 行）、`s1back`（重新打开后再次全部 PASS）；
+   - 窗口 `s1p23`（1x 0.2/0.3 s）、`s1p11`（1x 0.1/0.1 s）、`s3p23`（3x）、`s1door`（1x 2.0/3.0 s）、`s1pause`（中途暂停再恢复装置所在的星：`paused world: 0 logic entries while paused`、`resumed world: pulses continue`；存档没有按星时间线时打印 SKIP）、`s1off`（关合包对照，只打印 `CONTROL` 行）、`s1back`（重新打开后再次全部 PASS）；
    - 最后 `PASS no [ERROR] in the host/client Player.log`，`RESULT failures=0 aborted=False`。
 3. 装置：主机在打印舱旁 `p30 find_open 3` 找 3 格宽的空地，`p30 build_direct LogicTimerSensor` / `Door`，`p30 instantbuild on` 后 `ubuild LogicWire` 连起来；门在传感器右边两格。场景不存档。
 
@@ -56,7 +56,10 @@
 - 门电路的动画在客户端比主机晚一个 tick（输出值要等下一个回放 tick 写入）；网络上的值与主机同 tick。
 - 加载期间广播的 `DoorLogicState` 会被丢弃，靠关键帧里的门状态补；关键帧若早于加载结束到达，门状态那部分不暂存（只有逻辑关键帧暂存）。
 - 构建装置依赖 `p30 build_direct`（BuildTool + 瞬建）在主机上可用；无头 Moono 主机上没验证过。
-- `scenario_logic_tick.ps1` 的门「无冲突」判据是主客两边开、关次数完全相等；两边都在定时器停住、门停稳后才比较，理论上不受窗口边界影响，但还没实跑。
+- 门的计数挂在 `Door.SetWorldState`（单独的补丁类，只在 harness 盯门时干活）：`updateSim=true` 是状态机进入 open/closed/locked，`false` 是 `RefreshControlState`（控制状态落地），都是事件计数，没有帧采样的混叠。
+- 「门无冲突」= 两边开、关次数相等，只在慢窗口检查。快脉冲下，一个锁存事件如果恰好落在开门/关门动画结束前后一帧内，主客两边会走不同的状态机分支（例如一边开到 open、一边在 unlocking 里就被锁回去），随后主机的 `DoorOpenState` 会把客户端拉回来；这是动画时序，不是两个驱动源打架，所以快窗口只打印次数，改查「控制状态变化次数相等」（每个主机锁存在客户端恰好落地一次）。
+- 两边都在定时器停住、门停稳后才比较，不受窗口边界影响；还没实跑。
+- 每帧的合包在 `LogicStateSyncer.LateUpdate` 发，不挂 `LogicCircuitManager.RenderEveryTick` 后置：后者 IL 只有 8 字节，Mono 可能把它内联进 `Game.Update`，补丁就不生效。其余补丁目标都远超 Mono 的 20 字节内联上限（`LogicEventSender.SetValue` 28 字节）。
 
 ## 踩过的坑
 

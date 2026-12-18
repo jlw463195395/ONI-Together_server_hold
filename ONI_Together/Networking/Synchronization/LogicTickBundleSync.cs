@@ -14,7 +14,7 @@ namespace ONI_Together.Networking.Synchronization
     /// <item>Host: at the start of every LogicCircuitManager.PropagateSignals (the 0.1 s logic tick, or a circuit rebuild)
     /// the outputs of all senders (port senders and gates) of every network that is not paused go through
     /// <see cref="LogicTickCollector{TSender}"/>; the changes of all ticks of a frame leave as one LogicTickBundlePacket per
-    /// ready client on ch3 (LogicCircuitManager.RenderEveryTick postfix). A client that becomes ready gets a keyframe (the
+    /// ready client on ch3 (LogicStateSyncer.LateUpdate). A client that becomes ready gets a keyframe (the
     /// whole table). A paused world is not scanned: no traffic, and its changes go out in the first tick after the resume.
     /// The door's logic latch (Door.Sim200ms applying the requested state) goes out as a DoorLogicState event.</item>
     /// <item>Client: replays the ticks in order, writing each tick's values into its own senders and running the networks
@@ -193,7 +193,7 @@ namespace ONI_Together.Networking.Synchronization
                     for (int j = 0; j < senders.Count; j++)
                     {
                         var sender = senders[j];
-                        if (sender != null)
+                        if (!IsDead(sender))
                             Collector.Observe(sender, sender.GetLogicValue(), CellOf);
                     }
                 }
@@ -206,7 +206,7 @@ namespace ONI_Together.Networking.Synchronization
                 Collector.Sweep(tick, SweepMaxAge);
         }
 
-        /// <summary>LogicCircuitManager.RenderEveryTick postfix: this frame's ticks are done.</summary>
+        /// <summary>LogicStateSyncer.LateUpdate (game running, not loading): this frame's ticks are done.</summary>
         internal static void AfterLogicFrame()
         {
             try
@@ -215,8 +215,6 @@ namespace ONI_Together.Networking.Synchronization
                     FlushHost();
                 else if (Pending.Count > 0)
                     DrainPending();
-                if (DoorWatches.Count > 0)
-                    PollDoors();
             }
             catch (Exception ex)
             {
@@ -445,23 +443,34 @@ namespace ONI_Together.Networking.Synchronization
 
         private static void WriteSenderAt(int cell, int value)
         {
-            var network = Game.Instance.logicCircuitManager.GetNetworkForCell(cell);
-            if (network == null)
+            try
             {
-                ClientUnresolved++; // no wire there (yet): the value waits in HostValues for the sender
-                return;
+                var network = Grid.IsValidCell(cell) ? Game.Instance.logicCircuitManager.GetNetworkForCell(cell) : null;
+                if (network == null)
+                {
+                    ClientUnresolved++; // no wire there (yet): the value waits in HostValues for the sender
+                    return;
+                }
+                var senders = network.Senders;
+                bool found = false;
+                for (int i = 0; i < senders.Count; i++)
+                {
+                    var sender = senders[i];
+                    if (IsDead(sender) || sender.GetLogicCell() != cell) continue;
+                    found = true;
+                    WriteSender(sender, value);
+                }
+                if (!found) ClientUnresolved++;
             }
-            var senders = network.Senders;
-            bool found = false;
-            for (int i = 0; i < senders.Count; i++)
+            catch (Exception ex)
             {
-                var sender = senders[i];
-                if (sender == null || sender.GetLogicCell() != cell) continue;
-                found = true;
-                WriteSender(sender, value);
+                ReplayErrors++; // one bad sender must not drop the rest of the tick
+                Fail("write", ex);
             }
-            if (!found) ClientUnresolved++;
         }
+
+        /// <summary>A null sender, or a gate whose building was destroyed but is still listed until the next rebuild.</summary>
+        private static bool IsDead(ILogicEventSender sender) => sender == null || (sender is UnityEngine.Object unity && unity == null);
 
         private static void WriteSender(ILogicEventSender sender, int value)
         {
@@ -530,7 +539,7 @@ namespace ONI_Together.Networking.Synchronization
                 for (int j = 0; j < senders.Count; j++)
                 {
                     var sender = senders[j];
-                    if (sender != null && Replayer.TryGetHostValue(sender.GetLogicCell(), out int value))
+                    if (!IsDead(sender) && Replayer.TryGetHostValue(sender.GetLogicCell(), out int value))
                         WriteSender(sender, value);
                 }
             }

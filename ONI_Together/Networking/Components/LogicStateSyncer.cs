@@ -165,6 +165,18 @@ namespace ONI_Together.Networking.Components
             ClientUpdate();
         }
 
+        /// <summary>
+        /// Slice 3c: after every Update of the frame, so after Game.Update ran this frame's logic ticks: the host sends the
+        /// frame's logic tick bundle. (Not a postfix on LogicCircuitManager.RenderEveryTick: that one-call method is small
+        /// enough for Mono to inline into Game.Update.)
+        /// </summary>
+        private void LateUpdate()
+        {
+            if (Game.Instance == null || !Game.Instance.isSpawned || Game.Instance.isLoading)
+                return;
+            LogicTickBundleSync.AfterLogicFrame();
+        }
+
         private void HostUpdate()
         {
             if (!_initialized)
