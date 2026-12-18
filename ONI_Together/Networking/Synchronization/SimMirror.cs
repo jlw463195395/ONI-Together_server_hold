@@ -27,7 +27,10 @@ namespace ONI_Together.Networking.Synchronization
         private static Game.SimActiveRegion _dummy;
         private const int NewGameFrameMessageId = -775326397; // SimMessages.NewGameFrame (U60)
 
-        public static string Describe() => Mode == SimMirrorMode.G5 ? "g5:" + G5World.ToString(CultureInfo.InvariantCulture) : Mode.ToString().ToLowerInvariant();
+        public static string Describe() =>
+            Mode == SimMirrorMode.G5 ? "g5:" + G5World.ToString(CultureInfo.InvariantCulture)
+            : Mode == SimMirrorMode.B1 ? "b1:" + DummyKind + "@" + DummyCell.ToString(CultureInfo.InvariantCulture)
+            : Mode.ToString().ToLowerInvariant();
 
         /// <summary>Returns null on success, otherwise the error text.</summary>
         public static string SetMode(string value)
@@ -45,33 +48,60 @@ namespace ONI_Together.Networking.Synchronization
             if (mode != SimMirrorMode.Off && MultiplayerSession.IsHost)
                 return "mirror is a client-only test switch (the host stays authoritative)";
             if (mode == SimMirrorMode.B1 && !ResolveDummy())
-                return "mirror b1: no grid cell outside every world";
+                return "mirror b1: no grid cell outside every world and no 2x2 Neutronium block";
             Mode = mode;
             G5World = world;
             Frames = 0;
-            DebugConsole.LogWarning($"[SimMirror] native mirror mode {Describe()} (Phase 0 test switch; client physics differ from play)");
+            string dummy = mode == SimMirrorMode.B1 ? $" dummy={DummyKind}@{DummyCell}" : "";
+            DebugConsole.LogWarning($"[SimMirror] native mirror mode {Describe()}{dummy} (Phase 0 test switch; client physics differ from play)");
             return null;
         }
 
+        /// <summary>"blank" (a cell no world owns) or "neutronium" (fallback: a 2x2 block of the indestructible border).</summary>
+        public static string DummyKind { get; private set; } = "";
+
+        /// <summary>
+        /// The b1 dummy region: preferably a grid cell no world owns (Spaced Out clusters have them); a single-world save
+        /// fills the whole grid, so the fallback is a 2x2 block of Neutronium (Unobtanium) border, which has no flow and
+        /// conducts no heat, far from the camera at the start of the grid.
+        /// </summary>
         private static bool ResolveDummy()
         {
             int count = Grid.CellCount;
-            if (count <= 0 || Grid.WorldIdx == null) return false;
+            int width = Grid.WidthInCells;
+            if (count <= 0 || Grid.WorldIdx == null || width <= 1) return false;
+            ushort neutronium = ElementLoader.GetElementIndex(SimHashes.Unobtanium);
+            int fallback = -1;
             for (int cell = 0; cell < count; cell++)
             {
-                if (Grid.WorldIdx[cell] != ClusterManager.INVALID_WORLD_IDX) continue;
                 Grid.CellToXY(cell, out int x, out int y);
-                if (x + 1 >= Grid.WidthInCells || y + 1 >= Grid.HeightInCells) continue;
-                DummyCell = cell;
-                _dummy = new Game.SimActiveRegion
+                if (x + 1 >= width || y + 1 >= Grid.HeightInCells) continue;
+                if (Grid.WorldIdx[cell] == ClusterManager.INVALID_WORLD_IDX)
                 {
-                    region = new Pair<Vector2I, Vector2I>(new Vector2I(x, y), new Vector2I(x + 1, y + 1)),
-                    currentSunlightIntensity = 0f,
-                    currentCosmicRadiationIntensity = 0f,
-                };
-                return true;
+                    UseDummy(cell, x, y, "blank");
+                    return true;
+                }
+                if (fallback < 0 && neutronium != ushort.MaxValue
+                    && Grid.ElementIdx[cell] == neutronium && Grid.ElementIdx[cell + 1] == neutronium
+                    && Grid.ElementIdx[cell + width] == neutronium && Grid.ElementIdx[cell + width + 1] == neutronium)
+                    fallback = cell;
             }
-            return false;
+            if (fallback < 0) return false;
+            Grid.CellToXY(fallback, out int fx, out int fy);
+            UseDummy(fallback, fx, fy, "neutronium");
+            return true;
+        }
+
+        private static void UseDummy(int cell, int x, int y, string kind)
+        {
+            DummyCell = cell;
+            DummyKind = kind;
+            _dummy = new Game.SimActiveRegion
+            {
+                region = new Pair<Vector2I, Vector2I>(new Vector2I(x, y), new Vector2I(x + 1, y + 1)),
+                currentSunlightIntensity = 0f,
+                currentCosmicRadiationIntensity = 0f,
+            };
         }
 
         /// <summary>NewGameFrame prefix body; false = the frame was sent here (g5).</summary>

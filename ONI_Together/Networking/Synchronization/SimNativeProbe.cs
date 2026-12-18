@@ -29,12 +29,22 @@ namespace ONI_Together.Networking.Synchronization
 
         private struct Watch
         {
-            public int Cell, Calls, SeenAfterCalls;
+            public int Cell, Calls, SeenAfterCalls, CallbackAfterCalls;
             public ushort Element;
             public float Mass;
-            public long IssuedAt, SeenAt;
-            public bool Active, Seen;
+            public long IssuedAt, SeenAt, CallbackAt;
+            public bool Active, Seen, CallbackRequested, CallbackFired;
             public string SeenState;
+        }
+
+        /// <summary>The ModifyCell completion callback of "simprobe modify ... cb": Klei.CallbackInfo.Release runs it from
+        /// World.UpdateCellInfo, i.e. only on a native call with numFramesProcessed &gt; 0 (the B0 question).</summary>
+        private static void OnProbeCallback()
+        {
+            if (!_watch.Active || _watch.CallbackFired) return;
+            _watch.CallbackFired = true;
+            _watch.CallbackAt = Stopwatch.GetTimestamp();
+            _watch.CallbackAfterCalls = _watch.Calls;
         }
 
         private static Watch _watch;
@@ -102,8 +112,9 @@ namespace ONI_Together.Networking.Synchronization
 
         private static void CheckWatch(long now)
         {
-            if (_watch.Seen || !Grid.IsValidCell(_watch.Cell)) return;
+            if (!Grid.IsValidCell(_watch.Cell)) return;
             _watch.Calls++;
+            if (_watch.Seen) return;
             if (Grid.ElementIdx[_watch.Cell] != _watch.Element) return;
             if (Math.Abs(Grid.Mass[_watch.Cell] - _watch.Mass) > Math.Max(0.002f, _watch.Mass * 0.02f)) return;
             _watch.Seen = true;
@@ -124,29 +135,33 @@ namespace ONI_Together.Networking.Synchronization
                 e != null ? e.id.ToString() : Grid.ElementIdx[cell].ToString(), Grid.Mass[cell], Grid.Temperature[cell], Grid.Solid[cell], sun, Grid.Radiation[cell], liquid, liquidData);
         }
 
-        /// <summary>"simprobe modify CELL ELEMENT KG [TEMPK] [flush]": a local ModifyCell, optionally followed by one 0 s call.</summary>
+        /// <summary>"simprobe modify CELL ELEMENT KG [TEMPK] [flush] [cb]": a local ModifyCell, optionally followed by one 0 s
+        /// call, optionally with a completion callback (whether and when native processing releases it).</summary>
         private static string Modify(string[] a)
         {
-            if (a.Length < 5) return "usage: simprobe modify CELL ELEMENT KG [TEMPK] [flush]";
+            if (a.Length < 5) return "usage: simprobe modify CELL ELEMENT KG [TEMPK] [flush] [cb]";
             int cell = int.Parse(a[2], CultureInfo.InvariantCulture);
             if (!Grid.IsValidCell(cell)) return $"invalid cell {cell}";
             if (!Enum.TryParse(a[3], true, out SimHashes hash)) return $"unknown element {a[3]}";
             var element = ElementLoader.FindElementByHash(hash);
             if (element == null) return $"element {a[3]} not loaded";
             float mass = float.Parse(a[4], CultureInfo.InvariantCulture);
-            float temp = a.Length > 5 && a[5] != "flush" ? float.Parse(a[5], CultureInfo.InvariantCulture) : element.defaultValues.temperature;
+            float temp = a.Length > 5 && a[5] != "flush" && a[5] != "cb" ? float.Parse(a[5], CultureInfo.InvariantCulture) : element.defaultValues.temperature;
             bool flush = Array.IndexOf(a, "flush") > 0;
+            bool callback = Array.IndexOf(a, "cb") > 0 && Game.Instance != null;
             SetEnabled(true);
             string before = ReadCell(cell);
-            _watch = new Watch { Cell = cell, Element = element.idx, Mass = mass, IssuedAt = Stopwatch.GetTimestamp(), Active = true };
-            SimMessages.ModifyCell(cell, element.idx, temp, mass, byte.MaxValue, 0, SimMessages.ReplaceType.Replace);
+            _watch = new Watch { Cell = cell, Element = element.idx, Mass = mass, IssuedAt = Stopwatch.GetTimestamp(), Active = true, CallbackRequested = callback };
+            int callbackIdx = callback ? Game.Instance.callbackManager.Add(new Game.CallbackInfo(OnProbeCallback)).index : -1;
+            SimMessages.ModifyCell(cell, element.idx, temp, mass, byte.MaxValue, 0, SimMessages.ReplaceType.Replace, false, callbackIdx);
             string flushed = "";
             if (flush && Game.Instance != null)
             {
                 Game.Instance.UnsafeSim200ms(0f);
                 flushed = $" flushFrames={_lastFrames} seen={_watch.Seen}";
             }
-            return $"modify cell={cell} {hash} {mass}kg {temp}K before[{before}] after[{ReadCell(cell)}]{flushed}";
+            string cb = callback ? $" callbackFired={_watch.CallbackFired}" : "";
+            return $"modify cell={cell} {hash} {mass}kg {temp}K before[{before}] after[{ReadCell(cell)}]{flushed}{cb}";
         }
 
         /// <summary>"simprobe findgas": a gas cell without buildings near the camera centre (a test cell for modify), as "cell=N ...".</summary>
@@ -233,6 +248,9 @@ namespace ONI_Together.Networking.Synchronization
                     ["cell"] = w.Cell, ["seen"] = w.Seen, ["nativeCallsUntilSeen"] = w.SeenAfterCalls, ["nativeCallsSoFar"] = w.Calls,
                     ["msUntilSeen"] = w.Seen ? Math.Round((w.SeenAt - w.IssuedAt) * 1000.0 / Stopwatch.Frequency, 3) : -1.0,
                     ["seenState"] = w.SeenState, ["now"] = ReadCell(w.Cell),
+                    ["callbackRequested"] = w.CallbackRequested, ["callbackFired"] = w.CallbackFired,
+                    ["nativeCallsUntilCallback"] = w.CallbackFired ? w.CallbackAfterCalls : -1,
+                    ["msUntilCallback"] = w.CallbackFired ? Math.Round((w.CallbackAt - w.IssuedAt) * 1000.0 / Stopwatch.Frequency, 3) : -1.0,
                 },
             };
         }

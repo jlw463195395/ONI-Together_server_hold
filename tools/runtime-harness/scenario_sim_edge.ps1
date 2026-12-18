@@ -1,13 +1,28 @@
 # Phase 0 gates + Phase 1 Sim-Edge acceptance on 188 (2026-12-18), warehouse save, host + client on one machine.
 # Phase 0 (client): G2 numFramesProcessed of 0 s native calls (simprobe counters), G1 a local ModifyCell visible right
-# after one 0 s call (paused and running), G3 the same with mirror=b1 (no real active region), the B0 callback backlog
-# (mirror=b0), G4 the cost of the client 0 s flush (clientflush=1). Phase 1 (host + client): cell latency from the native
-# step edge to the client Grid (latprobe; one machine shares the Stopwatch clock) at each -Speeds, edge on vs off
-# (simedge=0 = protocol 38 timing) and with the client flush. Prints GATE / LAT lines; fails only on harness errors,
-# [ERROR] log lines, missing data, or Sim-Edge not running. Quits both, restores mods.json; artifacts in runs\<time>-simedge.
+# after one 0 s call (paused and running), G3 the same with mirror=b1 (no real active region; the dummy region falls back
+# to a Neutronium block on single-world saves), B0 (mirror=b0: step processed/calls decides; plus a ModifyCell completion
+# callback that only fires on a processed native call), G4 the cost of the client 0 s flush (clientflush=1).
+# Phase 1 (host + client): cell latency from the native step edge to the client Grid (latprobe; one machine shares the
+# Stopwatch clock) at each -Speeds, edge on vs off (simedge=0 = protocol 38 timing) and with the client flush; the host's
+# conduit edge scans; lowmass on vs off traffic. Prints GATE / LAT / TRAFFIC lines; fails on harness errors, [ERROR] log
+# lines, missing data, or the new hooks not running. Needs both instances on the vanilla engine (engine_config.json).
+# Only processes under the test root are ever stopped (Stop-OniProcesses is overridden below): 188 also runs the live
+# dedicated server (OniMoono.exe under D:\oni-dedicated), which must never be touched.
 param([int]$ProbeSeconds = 25, [int[]]$Speeds = @(1, 3), [switch]$Server, [switch]$SkipGates, [string[]]$AllowErrorPattern = @())
 $ErrorActionPreference = 'Continue'
 . "$PSScriptRoot\oni_ctl.ps1"
+
+# Path-scoped process stop: never by name alone (a live OniMoono.exe dedicated server may run on the same machine).
+function Stop-OniProcesses {
+    $root = $script:OniRoot.TrimEnd('\') + '\'
+    foreach ($name in 'Restarter', 'OxygenNotIncluded', 'OniMoono') {
+        Get-Process $name -ErrorAction SilentlyContinue |
+            Where-Object { $_.Path -and $_.Path.StartsWith($root, [StringComparison]::OrdinalIgnoreCase) } |
+            ForEach-Object { "force stopping $name pid=$($_.Id) path=$($_.Path)"; Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }
+    }
+}
+
 $script:Failures = 0
 function Check([string]$Name, [bool]$Ok, [string]$Detail) {
     if ($Ok) { "PASS $Name :: $Detail" } else { $script:Failures++; "FAIL $Name :: $Detail" }
@@ -38,15 +53,38 @@ function Restore-Cell([string]$Before, [int]$Cell) {
     $elem = Get-Field $Before 'elem'; $mass = Get-Field $Before 'mass'; $temp = Get-Field $Before 'temp'
     if ($elem -and $mass -and $temp) { Invoke-Oni client "simprobe modify $Cell $elem $mass $temp flush" 20 | Out-Null }
 }
-function Test-Modify([string]$Label, [int]$Cell) {
-    $r = Invoke-Oni client "simprobe modify $Cell Water 50 300 flush" 20
+function Test-Modify([string]$Label, [int]$Cell, [switch]$Callback) {
+    $extra = if ($Callback) { ' cb' } else { '' }
+    $r = Invoke-Oni client "simprobe modify $Cell Water 50 300 flush$extra" 20
     $before = if ($r -match 'before\[([^\]]*)\]') { $Matches[1] } else { '' }
     $after = if ($r -match 'after\[([^\]]*)\]') { $Matches[1] } else { '' }
     $seen = $r -match 'seen=True'
     $texChanged = (Get-Field $before 'liquidTex') -ne (Get-Field $after 'liquidTex')
     "GATE $Label :: gridAfterOneZeroCall=$seen liquidTexChanged=$texChanged flushFrames=$(Get-Field $r 'flushFrames') :: $r"
+    if ($Callback) {
+        Start-Sleep -Seconds 4 # several native steps (or 0 s frames) for the callback to come back
+        Invoke-Oni client "simprobe dump cb_$($Label -replace '\W', '')" 30 | Out-Null
+        $j = Get-OniJson client "simprobe_cb_$($Label -replace '\W', '')"
+        "GATE $Label callback :: fired=$($j.watch.callbackFired) nativeCallsUntil=$($j.watch.nativeCallsUntilCallback) msUntil=$($j.watch.msUntilCallback) nativeCallsSoFar=$($j.watch.nativeCallsSoFar) pendingCallbacks=$($j.pendingCallbacksLast)"
+    }
     Restore-Cell $before $Cell
     return $seen
+}
+function Get-CellTraffic([string]$Tag) {
+    Invoke-Oni host "netstats $Tag" 30 | Out-Null
+    $n = Get-OniJson host "netstats_$Tag"
+    $c = @($n.cellSync.clients)[0]
+    return "unreliable=$($c.unreliableUpdates) reliable=$($c.reliableUpdates) packets=$($c.packets) bytes=$($c.estimatedBytes) starvedTicks=$($c.starvedTicks)/$($c.ticks) tempOnly=$($c.temperatureOnly)"
+}
+
+# Both instances must be the windowed vanilla game: the gates read Camera.main and the native PropertyTextures.
+$engineCfg = "$script:OniRoot\engine_config.json"
+if (Test-Path $engineCfg) {
+    $engines = Get-Content $engineCfg -Raw | ConvertFrom-Json
+    if ($engines.host -eq 'moono' -or $engines.client -eq 'moono') {
+        "ABORT: $engineCfg selects moono ($((Get-Content $engineCfg -Raw).Trim())); set host and client to vanilla for this scenario"
+        exit 2
+    }
 }
 
 "MODE server=$Server probe=${ProbeSeconds}s speeds=$($Speeds -join ',') gates=$(-not $SkipGates)"
@@ -70,15 +108,14 @@ try {
         Invoke-Oni client 'simprobe reset' 20 | Out-Null
         Invoke-Oni client 'simprobe on' 20 | Out-Null
         Start-Sleep -Seconds 5
-        $g = Invoke-Oni client 'simprobe dump g2paused' 30
-        "GATE G2 paused :: $g"
+        "GATE G2 paused :: " + (Invoke-Oni client 'simprobe dump g2paused' 30)
         $j = Get-OniJson client 'simprobe_g2paused'
         Check 'G2 probe sees 0 s native calls while paused' ($j -and $j.dt0.calls -gt 0 -and $j.dt0.noData -eq 0) "dt0 calls=$($j.dt0.calls) processed=$($j.dt0.processed) noData=$($j.dt0.noData)"
-        "GATE G2 verdict paused :: dt0 processed/calls = $($j.dt0.processed)/$($j.dt0.calls) (processed>0 means 0 s frames run World.UpdateCellInfo)"
+        "GATE G2 verdict paused :: dt0 processed/calls = $($j.dt0.processed)/$($j.dt0.calls) (processed>0: 0 s frames run World.UpdateCellInfo)"
         $gas = Invoke-Oni client 'simprobe findgas' 20
         $cell = [int](Get-Field $gas 'cell')
         Check 'test gas cell near the client camera' ($cell -gt 0) $gas
-        if ($cell -gt 0) { $null = Test-Modify 'G1 paused' $cell }
+        if ($cell -gt 0) { $null = Test-Modify 'G1 paused' $cell -Callback }
 
         # --- Phase 0, running at 3x ---
         Invoke-Oni host 'toggle' 20 | Out-Null
@@ -86,29 +123,34 @@ try {
         Invoke-Oni host 'speed 3' 20 | Out-Null
         Invoke-Oni client 'simprobe reset' 20 | Out-Null
         Start-Sleep -Seconds 8
-        $g = Invoke-Oni client 'simprobe dump g2run' 30
-        "GATE G2 running :: $g"
+        "GATE G2 running :: " + (Invoke-Oni client 'simprobe dump g2run' 30)
         $j = Get-OniJson client 'simprobe_g2run'
         Check 'G2 probe sees native steps while running' ($j -and $j.step.calls -gt 10 -and $j.step.processed -gt 0) "step calls=$($j.step.calls) processed=$($j.step.processed); dt0 $($j.dt0.processed)/$($j.dt0.calls)"
-        if ($cell -gt 0) { $null = Test-Modify 'G1 3x' $cell }
+        if ($cell -gt 0) { $null = Test-Modify 'G1 3x' $cell -Callback }
 
-        # --- G3: mirror b1 (one dummy region outside every world) ---
+        # --- G3: mirror b1 (one dummy region outside every world, or a Neutronium block on a single-world save) ---
         $m = Invoke-Oni client 'synccfg mirror=b1' 20
-        "GATE G3 mirror=b1 :: $m"
-        Start-Sleep -Seconds 2
-        if ($cell -gt 0 -and $m -notmatch 'no grid cell') { $null = Test-Modify 'G3 b1' $cell }
+        $b1ok = $m -match 'mirror=b1:'
+        Check 'G3 mirror=b1 dummy region resolved' $b1ok ("mirror=" + (Get-Field $m 'mirror'))
+        if ($b1ok -and $cell -gt 0) {
+            Start-Sleep -Seconds 2
+            $null = Test-Modify 'G3 b1' $cell -Callback
+        }
         Invoke-Oni client 'synccfg mirror=off' 20 | Out-Null
 
-        # --- B0: all regions with elapsed 0; does the callback backlog grow? ---
+        # --- B0: every region with elapsed 0. Verdict: step processed == 0 means the B0 trap (callbacks, solid and
+        # liquid change events, nav updates never run); the ModifyCell callback shows it directly. ---
         Invoke-Oni client 'synccfg mirror=b0' 20 | Out-Null
         Invoke-Oni client 'simprobe reset' 20 | Out-Null
         Start-Sleep -Seconds 8
-        $g = Invoke-Oni client 'simprobe dump b0' 30
-        "GATE B0 :: $g"
+        "GATE B0 :: " + (Invoke-Oni client 'simprobe dump b0' 30)
         $j = Get-OniJson client 'simprobe_b0'
-        "GATE B0 verdict :: step processed/calls=$($j.step.processed)/$($j.step.calls) pendingCallbacksMax=$($j.pendingCallbacksMax) (0 processed + growing backlog = the B0 trap)"
-        if ($cell -gt 0) { $null = Test-Modify 'G1 b0' $cell }
+        $trap = ($j.step.calls -gt 0 -and $j.step.processed -eq 0)
+        "GATE B0 verdict :: trap=$trap step processed/calls=$($j.step.processed)/$($j.step.calls) dt0 processed/calls=$($j.dt0.processed)/$($j.dt0.calls) pendingCallbacksMax=$($j.pendingCallbacksMax)"
+        if ($cell -gt 0) { $null = Test-Modify 'G1 b0' $cell -Callback }
         Invoke-Oni client 'synccfg mirror=off' 20 | Out-Null
+        Start-Sleep -Seconds 2
+        "GATE B0 after mirror=off :: " + (Invoke-Oni client 'simprobe' 20)
     }
     else {
         Invoke-Oni host 'toggle' 20 | Out-Null
@@ -121,21 +163,38 @@ try {
         Start-Sleep -Seconds 3
         Invoke-Oni host 'synccfg simedge=1' 20 | Out-Null
         Invoke-Oni client 'synccfg clientflush=0' 20 | Out-Null
+        Invoke-Oni host 'netstats reset' 20 | Out-Null
         $edge = Measure-Latency "s${speed}edge"
         Invoke-Oni host 'synccfg simedge=0' 20 | Out-Null
-        $base = Measure-Latency "s${speed}timer"
+        $null = Measure-Latency "s${speed}timer"
         Invoke-Oni host 'synccfg simedge=1' 20 | Out-Null
         Invoke-Oni client 'synccfg clientflush=1' 20 | Out-Null
         Invoke-Oni client 'simprobe reset' 20 | Out-Null
         Invoke-Oni client 'simprobe on' 20 | Out-Null
-        $flush = Measure-Latency "s${speed}flush"
+        $null = Measure-Latency "s${speed}flush"
         "GATE G4 s$speed :: " + (Invoke-Oni client 'simprobe' 20)
         Invoke-Oni client 'synccfg clientflush=0' 20 | Out-Null
         Check "latency probe matched samples at ${speed}x" ([int](Get-Field $edge 'matched') -gt 20) $edge
-        $edges = Invoke-Oni host 'netstats simedge' 30
-        $n = Get-OniJson host 'netstats_simedge'
-        Check "Sim-Edge ticks run on the host at ${speed}x" ($n -and $n.cellSync.simEdge.edgeTicks -gt 0) "edgeTicks=$($n.cellSync.simEdge.edgeTicks) gateClosed=$($n.cellSync.simEdge.gateClosed) splits=$($n.cellSync.simEdge.unreliableSplits) conduitEdge=$($n.conduitEdge.edgeScans)/$($n.conduitEdge.timerScans) logicDigest=$($n.logicTick.digestSends) wheelSteps/s=$($n.wheelStepsPerSec) ticks/s=$($n.serverTicksPerSec)"
+        Invoke-Oni host "netstats simedge$speed" 30 | Out-Null
+        $n = Get-OniJson host "netstats_simedge$speed"
+        $hooks = "edgeTicks=$($n.cellSync.simEdge.edgeTicks) gateClosed=$($n.cellSync.simEdge.gateClosed) splits=$($n.cellSync.simEdge.unreliableSplits) conduitEdge=$($n.conduitEdge.edgeScans)/$($n.conduitEdge.timerScans) logicDigest=$($n.logicTick.digestSends)/$($n.logicTick.digestPasses) wheelSteps/s=$($n.wheelStepsPerSec) ticks/s=$($n.serverTicksPerSec)"
+        Check "Sim-Edge cell ticks run on the host at ${speed}x" ($n -and $n.cellSync.simEdge.edgeTicks -gt 0) $hooks
+        Check "conduit tick edge runs on the host at ${speed}x (ConduitFlow.Sim200ms patch live)" ($n -and $n.conduitEdge.edgeScans -gt 0) $hooks
+        Check "logic tick digest passes run on the host at ${speed}x" ($n -and $n.logicTick.digestPasses -gt 0) $hooks
     }
+
+    # --- lowmass on vs off: per-client cell traffic over equal windows at the last speed ---
+    Invoke-Oni host 'synccfg lowmass=1' 20 | Out-Null
+    Invoke-Oni host 'netstats reset' 20 | Out-Null
+    Start-Sleep -Seconds $ProbeSeconds
+    $on = Get-CellTraffic 'lowmass1'
+    Invoke-Oni host 'synccfg lowmass=0' 20 | Out-Null
+    Invoke-Oni host 'netstats reset' 20 | Out-Null
+    Start-Sleep -Seconds $ProbeSeconds
+    $off = Get-CellTraffic 'lowmass0'
+    Invoke-Oni host 'synccfg lowmass=1' 20 | Out-Null
+    "TRAFFIC lowmass=1 :: $on"
+    "TRAFFIC lowmass=0 :: $off"
 }
 catch {
     $aborted = $true
