@@ -255,11 +255,23 @@ namespace ONI_Together.Networking.Components
 				return false;
 			}
 
-			Camera cam = Camera.main;
-			Vector3 bl = cam.ViewportToWorldPoint(new Vector3(0, 0, 0));
-			Vector3 tr = cam.ViewportToWorldPoint(new Vector3(1, 1, 0));
-			Grid.PosToXY(bl, out int x1, out int y1);
-			Grid.PosToXY(tr, out int x2, out int y2);
+			int x1, y1, x2, y2;
+			// Slice 4 (188, 2026-12-19): the game's own visible area (GridVisibleArea: Game.MainCamera with its own z) when it
+			// has one; Camera.main with z 0 gave a headless OniMoono client a one-column rect away from its camera.
+			var area = Game.MainCamera != null ? GridVisibleArea.GetVisibleArea() : default;
+			if (area.Max.x > area.Min.x && area.Max.y > area.Min.y)
+			{
+				x1 = area.Min.x; y1 = area.Min.y;
+				x2 = area.Max.x - 1; y2 = area.Max.y - 1;
+			}
+			else
+			{
+				Camera cam = Camera.main;
+				Vector3 bl = cam.ViewportToWorldPoint(new Vector3(0, 0, 0));
+				Vector3 tr = cam.ViewportToWorldPoint(new Vector3(1, 1, 0));
+				Grid.PosToXY(bl, out x1, out y1);
+				Grid.PosToXY(tr, out x2, out y2);
+			}
 
 			int boundMinX = 0;
 			int boundMinY = 0;

@@ -143,15 +143,32 @@ namespace ONI_Together.Networking.Components
 			// Calculate Viewport (clamped to active world and 16-bit wire bounds so BiggerCameraZoomOut
 			// can never wrap short coordinates or spill into neighboring asteroids).
 			int minX = 0, minY = 0, maxX = 0, maxY = 0;
-			if (Camera.main != null && Grid.WidthInCells > 0 && Grid.HeightInCells > 0)
+			// Slice 4 (188, 2026-12-19): the game's own visible area (GridVisibleArea: Game.MainCamera, the camera's own z),
+			// the cells it renders. Camera.main with z 0 gave a headless OniMoono client a one-column rect away from its
+			// camera, so the host streamed that client's viewport tier (cells, pipes, thermal) for the wrong cells.
+			bool haveView = false;
+			int x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+			if (Game.MainCamera != null && Grid.WidthInCells > 0 && Grid.HeightInCells > 0)
+			{
+				var area = GridVisibleArea.GetVisibleArea();
+				if (area.Max.x > area.Min.x && area.Max.y > area.Min.y)
+				{
+					x1 = area.Min.x; y1 = area.Min.y;
+					x2 = area.Max.x - 1; y2 = area.Max.y - 1; // GridArea's max is exclusive, the wire's inclusive
+					haveView = true;
+				}
+			}
+			if (!haveView && Camera.main != null && Grid.WidthInCells > 0 && Grid.HeightInCells > 0)
 			{
 				Camera cam = Camera.main;
 				Vector3 bl = cam.ViewportToWorldPoint(new Vector3(0, 0, 0));
 				Vector3 tr = cam.ViewportToWorldPoint(new Vector3(1, 1, 0));
-
-				Grid.PosToXY(bl, out int x1, out int y1);
-				Grid.PosToXY(tr, out int x2, out int y2);
-
+				Grid.PosToXY(bl, out x1, out y1);
+				Grid.PosToXY(tr, out x2, out y2);
+				haveView = true;
+			}
+			if (haveView)
+			{
 				int boundMinX = 0, boundMinY = 0;
 				int boundMaxX = Mathf.Min(Grid.WidthInCells - 1, short.MaxValue);
 				int boundMaxY = Mathf.Min(Grid.HeightInCells - 1, short.MaxValue);
