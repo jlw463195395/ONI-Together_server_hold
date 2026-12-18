@@ -54,6 +54,51 @@ function Measure-Window([string]$Tag, [int]$Seconds) {
     if ($c.thermalSync) { "WINDOW $Tag thermal client :: " + ($c.thermalSync | ConvertTo-Json -Compress -Depth 4) }
     if ($h.thermalSync) { "WINDOW $Tag thermal host :: " + ($h.thermalSync | ConvertTo-Json -Compress -Depth 4) }
 }
+$script:GridWidth = 0
+function Compare-Thermal($h, $c) {
+    # thermal_TAG.json (Slice 4b harness, scenario_native_mirror's Compare-Thermal): buildings "cell:layer" -> K, items
+    # NetId -> [K, level, atmosphere, held], radiation cell -> rads (non-zero only) over each side's camera area; compared
+    # where both have the key / area.
+    if (-not $h -or -not $c) { return $null }
+    $r = @{ B = 0; BOver = 0; BMax = 0.0; I = 0; IOver = 0; IMax = 0.0; Rot = 0; RotMiss = 0; R = 0; RZeroMiss = 0; ROver = 0 }
+    foreach ($p in $h.buildings.PSObject.Properties) {
+        $cv = $c.buildings.($p.Name)
+        if ($null -eq $cv) { continue }
+        $d = [math]::Abs([double]$p.Value - [double]$cv); $r.B++
+        if ($d -gt $r.BMax) { $r.BMax = $d }
+        if ($d -gt 1.05) { $r.BOver++ }
+    }
+    foreach ($p in $h.items.PSObject.Properties) {
+        $cv = $c.items.($p.Name)
+        if ($null -eq $cv) { continue }
+        $hv = @($p.Value); $cw = @($cv)
+        $d = [math]::Abs([double]$hv[0] - [double]$cw[0]); $r.I++
+        if ($d -gt $r.IMax) { $r.IMax = $d }
+        if ($d -gt 1.05) { $r.IOver++ }
+        if ([int]$hv[1] -ge 0) {
+            $r.Rot++
+            if ([int]$hv[1] -ne [int]$cw[1] -or [int]$hv[2] -ne [int]$cw[2]) { $r.RotMiss++ }
+        }
+    }
+    $ha = @($h.area); $ca = @($c.area); $gw = $script:GridWidth
+    if ($gw -gt 0 -and $ha.Count -eq 4 -and $ca.Count -eq 4) {
+        $x0 = [math]::Max([int]$ha[0], [int]$ca[0]); $y0 = [math]::Max([int]$ha[1], [int]$ca[1])
+        $x1 = [math]::Min([int]$ha[2], [int]$ca[2]); $y1 = [math]::Min([int]$ha[3], [int]$ca[3])
+        for ($y = $y0; $y -le $y1; $y++) {
+            for ($x = $x0; $x -le $x1; $x++) {
+                $key = [string]($y * $gw + $x)
+                $hv = $h.radiation.$key; $cv = $c.radiation.$key
+                $hr = if ($null -eq $hv) { 0.0 } else { [double]$hv }
+                $cr = if ($null -eq $cv) { 0.0 } else { [double]$cv }
+                if ($hr -eq 0 -and $cr -eq 0) { continue }
+                $r.R++
+                if (($hr -eq 0) -ne ($cr -eq 0)) { $r.RZeroMiss++ }
+                elseif ([math]::Abs($hr - $cr) -gt [math]::Max(5.5, 0.055 * $hr)) { $r.ROver++ }
+            }
+        }
+    }
+    return $r
+}
 
 "MODE save=$Save server=$Server probe=${ProbeSeconds}s spot=w$SpotWorld $SpotCell r=$SpotRadius"
 $aborted = $false
@@ -78,7 +123,9 @@ try {
     Invoke-Oni client 'dialogs close' 20 | Out-Null
     Invoke-Oni client 'picker esc' 20 | Out-Null
     "SYNCCFG host: " + (Invoke-Oni host 'synccfg' 20)
-    "WORLDS host :: " + (Invoke-Oni host 'worlds' 20)
+    $worlds = Invoke-Oni host 'worlds' 20
+    "WORLDS host :: $worlds"
+    if ($worlds -match '\bgrid=(\d+)x\d+') { $script:GridWidth = [int]$Matches[1] }
     $s = Invoke-Oni host 'status' 20
     if ($s -match '\bpaused=True') { Invoke-Oni host 'toggle' 20 | Out-Null }
     Invoke-Oni host 'speed 0' 20 | Out-Null
@@ -124,6 +171,15 @@ try {
     $ht = Invoke-Oni host 'thermal spot' 30; $ct = Invoke-Oni client 'thermal spot' 30
     "SPOT thermal host :: $ht"
     "SPOT thermal client :: $ct"
+    # F3 building / item temperatures, the kitchen's food refrigeration state and the radiation overlay (Slice 4b)
+    $t = Compare-Thermal (Get-OniJson host 'thermal_spot') (Get-OniJson client 'thermal_spot')
+    if ($t) {
+        "SPOT thermal compare :: buildings=$($t.B) over1K=$($t.BOver) max=$([math]::Round($t.BMax, 3)) | items=$($t.I) over1K=$($t.IOver) max=$([math]::Round($t.IMax, 3)) | rottables=$($t.Rot) mismatched=$($t.RotMiss) | radiation cells=$($t.R) zeroMismatch=$($t.RZeroMiss) over=$($t.ROver) gridWidth=$script:GridWidth"
+        Check 'spot: building temperatures = host within 1 K' ($t.B -gt 0 -and $t.BOver -eq 0) "buildings=$($t.B) over1K=$($t.BOver) max=$([math]::Round($t.BMax, 3)) K"
+        Check 'spot: item / food temperatures = host within 1 K' ($t.IOver -eq 0) "items=$($t.I) over1K=$($t.IOver) max=$([math]::Round($t.IMax, 3)) K"
+        Check 'spot: food refrigeration level and atmosphere = host' ($t.RotMiss -eq 0) "rottables=$($t.Rot) mismatched=$($t.RotMiss)"
+        Check 'spot: radiation = host (0 <-> >0 exact, values within max(5, 5 %))' ($script:GridWidth -gt 0 -and $t.RZeroMiss -eq 0 -and $t.ROver -eq 0) "cells=$($t.R) zeroMismatch=$($t.RZeroMiss) overThreshold=$($t.ROver)"
+    } else { Check 'spot thermal dumps on both' $false 'missing thermal_spot json' }
     Invoke-Oni host 'toggle' 20 | Out-Null
     Start-Sleep -Seconds 5
 }
