@@ -420,6 +420,9 @@ namespace ONI_Together.DebugTools
 				case "fields":
 					// fields [TAG]: camera-area radiation / sunlight exposure / light sums and hashes (TAG: per cell -> fields_TAG.json)
 					return NativeMirrorHarness.Fields(a, WriteJson);
+				// ---- Slice 4c: extreme-engineering rigs (RigHarness: sealed box, rig make, rig watch / dump / compare) ----
+				case "rig":
+					return RigHarness.Command(a, WriteJson);
 				case "world":
 				{
 					// world N: look at world N (ClusterManager.SetActiveWorld), as a player clicking it in the world selector
