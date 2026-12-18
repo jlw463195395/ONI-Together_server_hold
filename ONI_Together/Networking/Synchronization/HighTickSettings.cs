@@ -312,7 +312,8 @@ namespace ONI_Together.Networking.Synchronization
         /// resyncRecheckMs, resyncMass, resyncGasMass, resyncTempK, resyncLiquid, resyncGas, resyncConfirm, resyncCooldownMs,
         /// resyncShare, resyncWorld, resyncEscPct, resyncEscRounds; legacy (all M5 switches off) and m5 (all defaults).
         /// Integration switches (FeatureFlags, pushed to clients): rockets, storage, animqueue, teleport; features=0/1 (all of
-        /// them plus resync). Phase 1 Sim-Edge (host): simedge, conduitedge, logictick, lowmass; Phase 0/1 probes (each
+        /// them plus resync). Phase 1 Sim-Edge (host): simedge, conduitedge, logictick, lowmass; Slice 3c (host, pushed to
+        /// clients): logictickbundle; Phase 0/1 probes (each
         /// instance for itself): clientflush, mirror=off|b0|b1|g5:WORLD (client test switch), simprobe, latprobe, latshift.
         /// </summary>
         public static string Apply(string[] args, int start)

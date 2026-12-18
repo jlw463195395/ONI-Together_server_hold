@@ -26,16 +26,16 @@
 
 ## 进度
 
-- [x] 代码：`3aa8ed45`（主体）、`7cf39c6f`（场景脚本、未进游戏时暂存、关闭模式下客户端按本地 tick 计边沿）及之后一个提交（`LateUpdate` 发包、已销毁门电路跳过、单条写入异常不丢整个 tick、门计数改为事件驱动、慢门窗口）。
+- [x] 代码：`3aa8ed45`（主体）、`7cf39c6f`（场景脚本、未进游戏时暂存、关闭模式下客户端按本地 tick 计边沿）、`8bb6ebee`（`LateUpdate` 发包、已销毁门电路跳过、单条写入异常不丢整个 tick、门计数改为事件驱动、慢门窗口），最后一个提交只改文档和注释。
 - [x] Core Tests `LogicTickPlayoutTests` 9 项：编解码往返、tick 回绕、坏输入拒绝、0.1 s 脉冲（每帧 1/3 个 tick）、缓冲/过滤/计数门链按 tick 顺序、暂停星隔离（暂停期 0 条、恢复后同一 tick 出边沿）、迟到 tick 与关键帧、晚加入、清扫与快照。
 - [x] TestHarness `logictick`、netstats `logicTickBundle`、`tools/runtime-harness/scenario_logic_tick.ps1`。
-- [ ] 8ka 全套门禁（见「验证」）。
+- [x] 8ka 全套门禁（见「验证」）。
 - [ ] 188 实机（由 lead 跑，本分支不碰 188）。
 
 ## 验证
 
-- 8ka（`~/oni-build/wt-s3c`）：`dotnet build ONI_Together` 0 错误，本次文件无新告警；Core Tests 727/727（新增 9 项）。
-- 全套门禁 `gate-s3.sh s3c feat/s3c-logic-tick`：见最终提交说明。
+- 8ka `gate-s3.sh s3c feat/s3c-logic-tick`（`8bb6ebee`，`7cf39c6f` 也过）：三个项目 0 错误、`NEWWARN` 均为 0（告警 270 / 14 / 7）；Core Tests 727/727（新增 9 项）；Cecil 审计协议 39、1326 个补丁类 0 未解析、11573 条成员引用 0 未解析、`AUDIT_ERRORS=0`；Web 面板 typecheck / build / test 9/9；`ONI_Together.dll` 8,229,888 B，SHA-256 `bb9d0f3e66ea7bdd755dddf426854d7e4bc6bd25d40279f3186b153da123361d`。
+- Harmony 实装（`/tmp/patchcheck-s3c`，CoreCLR + Lib.Harmony 2.4.2 打到 U60 真 DLL）：本片 6 个属性补丁类和 3 个 Door 手动补丁全部打上，`PropagateSignals` 上与 WorldTimeline、Sim-Edge 的补丁共存（Patch1/2/3）。同次失败的 7 个是既有 WorldTimeline/Sim-Edge 补丁，原因都是 CoreCLR 的 "ECall methods must be packaged into a system module"（p1 已记，游戏里的 Mono 不受影响）。
 
 ## 188 验收步骤（lead 执行）
 
