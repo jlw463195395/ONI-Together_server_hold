@@ -20,12 +20,15 @@
 # within one RTO (the RTO in effect, max(2 RTT, 100 ms, SRTT + 4 RTTVAR)), and after a pause (the drain) the client's
 # cells must match the host's (cells + celldiff); the same window with rl=0 is the control. Every speed prints an RL line (sent, acked, lost, spurious, superseded,
 # resent, ack delay, RTO, recovery, ch0 queue depth) and checks loss rate < 5 % and ch0 depth P95 <= 8.
+# -FpsProbe: right after the join, the frame caps in force on both instances (fps), then 10 s of frame times at 1x with
+# the defaults and 10 s with vsync off and no cap on both (fps -1 0); prints FPS lines and stops (why 188 ran at ~30 fps).
 # -BudgetAB (with -Server: only the dedicated profile scales the budget) adds, at each speed, the pipelined flush with the
 # flat 48 KiB/s cell budget (budgetspeed=0) against the speed-scaled one (48/72/96 KiB/s at 1x/2x/3x): LAT and TRAFFIC
 # lines with starvedViewport and the governed budget. clientflush defaults to 1 since Slice 1; the gates and the edge /
 # timer windows set it to 0 themselves.
 param([int]$ProbeSeconds = 25, [int[]]$Speeds = @(1, 3), [switch]$Server, [switch]$SkipGates, [switch]$RunHome, [string]$ModSource = '',
-    [string[]]$AllowErrorPattern = @(), [int]$ClientFps = 0, [switch]$SkipExtras, [switch]$BudgetAB, [switch]$LossTest)
+    [string[]]$AllowErrorPattern = @(), [int]$ClientFps = 0, [switch]$SkipExtras, [switch]$BudgetAB, [switch]$LossTest,
+    [switch]$FpsProbe)
 $ErrorActionPreference = 'Continue'
 . "$PSScriptRoot\oni_ctl.ps1"
 
@@ -155,6 +158,26 @@ try {
     $s = Wait-Status client 'client=InGame' 300
     if ($s -notmatch 'client=InGame') { throw 'client did not get into the game' }
     "SYNCCFG host: " + (Invoke-Oni host 'synccfg' 20)
+    if ($FpsProbe) {
+        foreach ($i in 'host', 'client') { "FPS $i caps :: " + (Invoke-Oni $i 'fps' 20) }
+        $s = Invoke-Oni host 'status' 20
+        if ($s -match 'paused=True') { Invoke-Oni host 'toggle' 20 | Out-Null }
+        Invoke-Oni host 'speed 0' 20 | Out-Null
+        foreach ($phase in @(@{ Tag = 'default'; Cmd = $null }, @{ Tag = 'novsync'; Cmd = 'fps -1 0' })) {
+            if ($phase.Cmd) { foreach ($i in 'host', 'client') { "FPS $i set :: " + (Invoke-Oni $i $phase.Cmd 20) } }
+            Start-Sleep -Seconds 2
+            foreach ($i in 'host', 'client') { Invoke-Oni $i 'netstats reset' 20 | Out-Null }
+            Start-Sleep -Seconds 10
+            foreach ($i in 'host', 'client') {
+                Invoke-Oni $i "netstats fps$($phase.Tag)" 30 | Out-Null
+                $n = Get-OniJson $i "netstats_fps$($phase.Tag)"
+                $f = $n.frameMs
+                $fps = if ($f -and [double]$f.mean -gt 0) { [math]::Round(1000.0 / [double]$f.mean, 1) } else { -1 }
+                "FPS $i $($phase.Tag) :: fps=$fps frameMs mean=$($f.mean) p50=$($f.p50) p95=$($f.p95) p99=$($f.p99) max=$($f.max) n=$($f.count) ticks/s=$($n.serverTicksPerSec)"
+            }
+        }
+        return
+    }
     if ($ClientFps -gt 0) { "CLIENTFPS :: " + (Invoke-Oni client "fps $ClientFps 0" 20) }
 
     if (-not $SkipGates) {
