@@ -981,7 +981,8 @@ namespace ONI_Together.Networking.Synchronization
         // ---- Protocol 39 reliable latest (Slice 2) ----
         private static readonly int[] SentCells = new int[ReliableLatestTracker.MaxCellsPerPacket];
         private static readonly List<int> LostCells = new List<int>(256);
-        private static long _acksFromUnknownPlayers;
+        private static long _acksFromUnknownPlayers, _injectedDrops;
+        private static readonly System.Random DropRng = new System.Random(0x5EED);
 
         /// <summary>
         /// Host: the client's cell stream acknowledgement arrived (PlayerCursorPacket, 30 Hz): newest Seq and the 64
@@ -1147,7 +1148,11 @@ namespace ONI_Together.Networking.Synchronization
                     count = next;
                     _unreliableSplits++;
                 }
-                PacketSender.SendPreSerializedToPlayer(client.Player, packet, ref serialized, mode);
+                // synccfg droppct (test only): the packet is recorded as sent but never leaves, like a loss on the wire.
+                if (tracked && HighTickSettings.CellDropPercent > 0 && DropRng.Next(100) < HighTickSettings.CellDropPercent)
+                    _injectedDrops++;
+                else
+                    PacketSender.SendPreSerializedToPlayer(client.Player, packet, ref serialized, mode);
                 for (int j = 0; j < count; j++)
                     SentCells[j] = updates[i + j].Cell;
                 client.Rl.OnSent(packet.Seq, SentCells, count, tracked, now, client.PendingResend);
@@ -1166,7 +1171,7 @@ namespace ONI_Together.Networking.Synchronization
             foreach (var client in Clients.Values) client.ResetCounters();
             ResetResync(false);
             _errors = 0;
-            _edgeTicks = _edgeGateClosed = _unreliableSplits = _acksFromUnknownPlayers = 0;
+            _edgeTicks = _edgeGateClosed = _unreliableSplits = _acksFromUnknownPlayers = _injectedDrops = 0;
         }
 
         public static Dictionary<string, object> Describe()
@@ -1213,6 +1218,7 @@ namespace ONI_Together.Networking.Synchronization
                 ["lastError"] = _lastError,
                 ["reliableLatest"] = HighTickSettings.CellReliableLatest,
                 ["acksFromUnknownPlayers"] = _acksFromUnknownPlayers,
+                ["injectedDrops"] = _injectedDrops,
                 ["simEdge"] = new Dictionary<string, object>
                 {
                     ["enabled"] = HighTickSettings.CellSimEdge,

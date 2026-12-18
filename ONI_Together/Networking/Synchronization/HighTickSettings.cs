@@ -163,6 +163,9 @@ namespace ONI_Together.Networking.Synchronization
         /// changes on reliable ch0 again and no resends (acknowledgements are still counted).
         /// </summary>
         public static bool CellReliableLatest = true;
+        /// <summary>Host test switch ("synccfg droppct=N", 0-90): drops N % of the tracked unreliable cell packets at send
+        /// time, so reliable latest can be measured (recovery, loss rate). Never set on a live server.</summary>
+        public static int CellDropPercent;
 
         public static CellDeltaThresholds CellThresholds => new CellDeltaThresholds
         {
@@ -268,6 +271,7 @@ namespace ONI_Together.Networking.Synchronization
                 ["logicTick"] = LogicTickSync,
                 ["lowMass"] = CellLowMassFloor,
                 ["reliableLatest"] = CellReliableLatest,
+                ["cellDropPercent"] = CellDropPercent,
                 ["clientFlush"] = ClientSimFlush.Mode,
                 ["mirror"] = SimMirror.Describe(),
                 ["simProbe"] = SimNativeProbe.Enabled,
@@ -380,6 +384,7 @@ namespace ONI_Together.Networking.Synchronization
                     case "logictick": LogicTickSync = flag; break;
                     case "lowmass": CellLowMassFloor = flag; break;
                     case "rl": CellReliableLatest = flag; break;
+                    case "droppct": CellDropPercent = Mathf.Clamp((int)number, 0, 90); break;
                     // clientflush=0 off | 1 (on) pipelined, one 0 s call per frame | 2 immediate, all missing calls at once
                     case "clientflush": ClientSimFlush.Mode = flag && number < 1f ? 1 : Mathf.Clamp((int)number, 0, 2); break;
                     case "mirror":
