@@ -454,7 +454,13 @@ public static class OniSched {
         $hooks = "edgeTicks=$($n.cellSync.simEdge.edgeTicks) gateClosed=$($n.cellSync.simEdge.gateClosed) splits=$($n.cellSync.simEdge.unreliableSplits) conduitEdge=$($n.conduitEdge.edgeScans)/$($n.conduitEdge.timerScans) logicDigest=$($n.logicTick.digestSends)/$($n.logicTick.digestPasses) wheelSteps/s=$($n.wheelStepsPerSec) ticks/s=$($n.serverTicksPerSec)"
         Check "Sim-Edge cell ticks run on the host at ${speed}x" ($n -and $n.cellSync.simEdge.edgeTicks -gt 0) $hooks
         Check "conduit tick edge runs on the host at ${speed}x (ConduitFlow.Sim200ms patch live)" ($n -and $n.conduitEdge.edgeScans -gt 0) $hooks
-        Check "logic tick digest passes run on the host at ${speed}x" ($n -and $n.logicTick.digestPasses -gt 0) $hooks
+        # Slice 3c: with logic tick bundles on, the per-tick digest pass is held on purpose (the bundles carry every tick):
+        # then the host's per-tick sender scan must run instead.
+        $lb = $n.logicTickBundle
+        if ($n -and $n.logicTick.heldByBundle) {
+            Check "logic tick bundles scan every host logic tick at ${speed}x (Slice 3c; digest pass held)" ($lb -and $lb.hostActive -and [long]$lb.ticksScanned -gt 0) "ticksScanned=$($lb.ticksScanned) bundles=$($lb.bundles) sends=$($lb.bundleSends) keyframes=$($lb.keyframeSends) entries=$($lb.entriesBundled) bytes=$($lb.bytes) :: $hooks"
+        }
+        else { Check "logic tick digest passes run on the host at ${speed}x" ($n -and $n.logicTick.digestPasses -gt 0) $hooks }
         $rlc = @($n.cellSync.clients)[0].reliableLatest
         "RL s$speed :: " + (Get-RlLine $n)
         Invoke-Oni client "netstats rlclient$speed" 30 | Out-Null
