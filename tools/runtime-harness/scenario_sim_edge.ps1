@@ -510,8 +510,12 @@ public static class OniSched {
                 $tc = @($tn.cellSync.clients)[0]
                 if ($tc -and $tn.elapsed -gt 0) {
                     $bps = [math]::Round([double]$tc.estimatedBytes / [double]$tn.elapsed)
-                    $cap = [double]$tc.governedBudgetBps * 1.05 + 2000
-                    Check "per-client cell bandwidth within the budget at ${speed}x (nativemirror=$m)" ($bps -le $cap) "bytes/s=$bps budget=$($tc.governedBudgetBps)"
+                    # Compare the window average against the window's nominal budget ceiling (a brief late-window
+                    # governor dip reflects only the final tick, not the average budget over the full window).
+                    $nominal = if ($Server -and $speed -ge 3) { 96 * 1024 } elseif ($Server -and $speed -eq 2) { 72 * 1024 } else { 48 * 1024 }
+                    $budgetRef = [math]::Max([double]$tc.governedBudgetBps, [double]$nominal)
+                    $cap = $budgetRef * 1.05 + 2000
+                    Check "per-client cell bandwidth within the budget at ${speed}x (nativemirror=$m)" ($bps -le $cap) "bytes/s=$bps governed=$($tc.governedBudgetBps) nominal=$nominal"
                 }
             }
             Invoke-Oni host 'synccfg nativemirror=1' 20 | Out-Null
@@ -546,19 +550,28 @@ public static class OniSched {
         "RL loss10 :: " + (Get-RlLine $n)
         Check 'injected losses are resent (reliable latest)' ($rlc -and $rlc.lost -gt 0 -and $rlc.resentCells -gt 0 -and $rlc.recoveries -gt 0) (Get-RlLine $n)
         Check 'loss recovery P95 within one RTO' ($rlc -and $rlc.recoveryMsP95 -ge 0 -and $rlc.recoveryMsP95 -le $rlc.rtoMs) (Get-RlLine $n)
-        Invoke-Oni host 'pause' 20 | Out-Null
-        Start-Sleep -Seconds 4
+        # DedicatedModalGuard blocks direct host Pause under -Server; route pause/unpause through the client so
+        # GameSpeedSyncer authorizes it, verify both peers really paused, and allow a 5 s drain before dumping cells.
+        $pauseActor = if ($Server) { 'client' } else { 'host' }
+        Invoke-Oni $pauseActor 'pause' 20 | Out-Null
+        $hp1 = Wait-Status host 'paused=True' 15; $cp1 = Wait-Status client 'paused=True' 15
+        Check 'loss test (rl=1): both peers paused before drift dump' ($hp1 -match 'paused=True' -and $cp1 -match 'paused=True') "host=[$hp1] client=[$cp1]"
+        Start-Sleep -Seconds 5
         $d1 = Get-Drift 'loss10rl1'
         "DRIFT rl=1 loss=10% :: elementMismatch=$($d1.ElementMismatch) :: $($d1.Line)"
-        Invoke-Oni host 'unpause' 20 | Out-Null
+        Invoke-Oni $pauseActor 'unpause' 20 | Out-Null
+        Wait-Status host 'paused=False' 15 | Out-Null
         # the control: the same loss without reliable latest (element changes back on reliable ch0, no resends)
         Invoke-Oni host 'synccfg rl=0' 20 | Out-Null
         Start-Sleep -Seconds $ProbeSeconds
-        Invoke-Oni host 'pause' 20 | Out-Null
-        Start-Sleep -Seconds 4
+        Invoke-Oni $pauseActor 'pause' 20 | Out-Null
+        $hp0 = Wait-Status host 'paused=True' 15; $cp0 = Wait-Status client 'paused=True' 15
+        Check 'loss test (rl=0): both peers paused before drift dump' ($hp0 -match 'paused=True' -and $cp0 -match 'paused=True') "host=[$hp0] client=[$cp0]"
+        Start-Sleep -Seconds 5
         $d0 = Get-Drift 'loss10rl0'
         "DRIFT rl=0 loss=10% :: elementMismatch=$($d0.ElementMismatch) :: $($d0.Line)"
-        Invoke-Oni host 'unpause' 20 | Out-Null
+        Invoke-Oni $pauseActor 'unpause' 20 | Out-Null
+        Wait-Status host 'paused=False' 15 | Out-Null
         Invoke-Oni host 'synccfg rl=1 droppct=0' 20 | Out-Null
         Invoke-Oni host 'resync hold off' 20 | Out-Null
         # With chunk resync held the client's own physics drifts too (2026-12-18 on 188: 30 element-mismatch chunks with
