@@ -49,6 +49,24 @@ namespace Shared.SharedUniverse
             int y = cell / gridWidth;
             return ContainsTile(x, y);
         }
+
+        /// <summary>
+        /// True if any tile of the global chunk (16x16 square aligned to cell 0) overlaps this world's rectangle.
+        /// Used by LiveWorldSwap broadcast/reconciler guards to hold W-overlapping chunks without stalling other worlds.
+        /// </summary>
+        public bool IntersectsChunk(int chunk, int gridWidth, int chunkSize = 16)
+        {
+            if (chunk < 0 || gridWidth <= 0 || chunkSize <= 0 || Width <= 0 || Height <= 0)
+                return false;
+            int perRow = Math.Max(1, (gridWidth + chunkSize - 1) / chunkSize);
+            int cx = chunk % perRow;
+            int cy = chunk / perRow;
+            int cMinX = cx * chunkSize;
+            int cMaxX = cMinX + chunkSize;
+            int cMinY = cy * chunkSize;
+            int cMaxY = cMinY + chunkSize;
+            return cMinX < MaxXExclusive && cMaxX > OffsetX && cMinY < MaxYExclusive && cMaxY > OffsetY;
+        }
     }
 
     public sealed class KSerializationTemplateEntry
@@ -154,14 +172,31 @@ namespace Shared.SharedUniverse
         public bool TryWriteEquippableAssigneeId(int assigneeRefOffset, int newAssigneeId)
         {
             var blob = FindComponent("Equippable");
-            if (blob == null || assigneeRefOffset < 0 || blob.RawBytes.Length < assigneeRefOffset + 8)
+            return blob != null && TryWriteRefFieldId(blob, assigneeRefOffset, newAssigneeId);
+        }
+
+        public static bool TryReadRefFieldId(SaveComponentBlob? blob, int refOffset, out int id)
+        {
+            id = -1;
+            if (blob == null || refOffset < 0 || blob.RawBytes.Length < refOffset + 4)
                 return false;
-            int refLen = BitConverter.ToInt32(blob.RawBytes, assigneeRefOffset);
+            int refLen = BitConverter.ToInt32(blob.RawBytes, refOffset);
+            if (refLen < 4 || blob.RawBytes.Length < refOffset + 8)
+                return false;
+            id = BitConverter.ToInt32(blob.RawBytes, refOffset + 4);
+            return true;
+        }
+
+        public static bool TryWriteRefFieldId(SaveComponentBlob? blob, int refOffset, int newId)
+        {
+            if (blob == null || refOffset < 0 || blob.RawBytes.Length < refOffset + 8)
+                return false;
+            int refLen = BitConverter.ToInt32(blob.RawBytes, refOffset);
             if (refLen < 4)
                 return false;
             byte[] copy = (byte[])blob.RawBytes.Clone();
-            byte[] idBytes = BitConverter.GetBytes(newAssigneeId);
-            Buffer.BlockCopy(idBytes, 0, copy, assigneeRefOffset + 4, 4);
+            byte[] idBytes = BitConverter.GetBytes(newId);
+            Buffer.BlockCopy(idBytes, 0, copy, refOffset + 4, 4);
             blob.RawBytes = copy;
             return true;
         }
@@ -1110,6 +1145,71 @@ namespace Shared.SharedUniverse
                 DeduplicatedNetIds = dedupNetIds,
                 OutputMaxInstanceId = localMaxId,
             };
+        }
+
+        /// <summary>
+        /// Collects every non-zero KPrefabID.InstanceID referenced by <paramref name="payload"/> (top-level EntityGroups,
+        /// inline Storage items, and SolidConduit items) so a client can relocate any colliding live local KPrefabIDs
+        /// (such as TargetLocator or post-join W_other entities) BEFORE Phase 4 deserializes <paramref name="payload"/>
+        /// unmodified — preserving every opaque internal Ref&lt;T&gt; (Geyser, StateMachine, Studyable, etc.) inside payload.
+        /// </summary>
+        public static HashSet<int> CollectPayloadInstanceIds(LiveWorldSwapPayload payload, out int maxPayloadInstanceId)
+        {
+            var ids = new HashSet<int>();
+            maxPayloadInstanceId = payload?.OutputMaxInstanceId ?? 0;
+            if (payload == null)
+                return ids;
+
+            int storageHeaderBytes = 10;
+            if (payload.MergedKSerializationDirectory != null && payload.MergedKSerializationDirectory.Length >= 4)
+            {
+                try
+                {
+                    using var dirMs = new MemoryStream(payload.MergedKSerializationDirectory, writable: false);
+                    using var dirR = new BinaryReader(dirMs, Encoding.UTF8, leaveOpen: true);
+                    var templates = ReadKSerializationDirectory(dirR);
+                    storageHeaderBytes = ComputeFixedPrefixSizeFromDirectory(templates, "Storage", defaultSize: 10);
+                }
+                catch { }
+            }
+
+            for (int g = 0; g < payload.EntityGroups.Count; g++)
+            {
+                var recs = payload.EntityGroups[g].Records;
+                for (int i = 0; i < recs.Count; i++)
+                {
+                    var rec = recs[i];
+                    if (rec.TryReadKPrefabInstanceId(out int id) && id != 0 && id != -1)
+                    {
+                        ids.Add(id);
+                        if (id > maxPayloadInstanceId)
+                            maxPayloadInstanceId = id;
+                    }
+                    CollectInlineStorageIds(rec, storageHeaderBytes, ids, ref maxPayloadInstanceId);
+                }
+            }
+
+            if (payload.SolidConduitEntriesForW != null && payload.SolidConduitEntriesForW.Length >= 4)
+            {
+                try
+                {
+                    var solidItems = ReadSolidConduitEntries(payload.SolidConduitEntriesForW);
+                    for (int i = 0; i < solidItems.Count; i++)
+                    {
+                        var root = solidItems[i].Root;
+                        if (root.TryReadKPrefabInstanceId(out int sid) && sid != 0 && sid != -1)
+                        {
+                            ids.Add(sid);
+                            if (sid > maxPayloadInstanceId)
+                                maxPayloadInstanceId = sid;
+                        }
+                        CollectInlineStorageIds(root, storageHeaderBytes, ids, ref maxPayloadInstanceId);
+                    }
+                }
+                catch { }
+            }
+
+            return ids;
         }
 
         private static KsavSection SpliceKsav(

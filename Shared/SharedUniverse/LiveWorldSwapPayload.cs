@@ -201,6 +201,54 @@ namespace Shared.SharedUniverse
             }
             throw new InvalidOperationException("Exhausted NetId space during live world swap.");
         }
+
+        /// <summary>
+        /// Plans fresh, collision-free KPrefabID.InstanceIDs for already-live client entities (e.g. TargetLocator or
+        /// post-join W_other spawns) whose IDs overlap an incoming LiveWorldSwapPayload. Relocating the live client
+        /// entities (whose in-memory Ref&lt;T&gt; objects already cache direct references) instead of mutating the
+        /// serialized payload keeps every opaque serialized Ref&lt;T&gt; (Geyser, StateMachine, Studyable, etc.) in the
+        /// historical world 100% intact.
+        /// </summary>
+        public static Dictionary<int, int> PlanClientKPrefabIdRelocations(
+            IEnumerable<int> incomingPayloadIds,
+            ISet<int> occupiedLiveIds,
+            ref int nextUniqueId)
+        {
+            var plan = new Dictionary<int, int>();
+            if (incomingPayloadIds == null || occupiedLiveIds == null || occupiedLiveIds.Count == 0)
+                return plan;
+
+            int floor = nextUniqueId;
+            foreach (int oid in occupiedLiveIds)
+            {
+                if (oid >= floor)
+                    floor = oid + 1;
+            }
+            var collisions = new List<int>();
+            foreach (int pid in incomingPayloadIds)
+            {
+                if (pid >= floor)
+                    floor = pid + 1;
+                if (pid != 0 && pid != -1 && occupiedLiveIds.Contains(pid))
+                    collisions.Add(pid);
+            }
+            if (collisions.Count == 0)
+            {
+                if (floor > nextUniqueId)
+                    nextUniqueId = floor;
+                return plan;
+            }
+
+            collisions.Sort();
+            nextUniqueId = Math.Max(nextUniqueId, floor + 256);
+            for (int i = 0; i < collisions.Count; i++)
+            {
+                int oldId = collisions[i];
+                if (!plan.ContainsKey(oldId))
+                    plan[oldId] = nextUniqueId++;
+            }
+            return plan;
+        }
     }
 
     /// <summary>

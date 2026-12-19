@@ -905,11 +905,16 @@ namespace ONI_Together.Networking.Components
 					if (conduit.idx != -1)
 					{
 						var soa = flow.soaInfo;
-						// Slice 3b: a frozen client's frame start changes only at the host's ticks, as vanilla's BeginFrame (the re-phase
-						// took it from the pre-tick contents); only a cell this epoch has not tracked yet (first sight, hot join) shows its
-						// new contents at once.
-						if (!(frozen && tracked))
+						// Slice 3b: a frozen client's frame start normally changes only at the host's ticks (matching vanilla's
+						// BeginFrame) so neighbour arrivals do not double-render. Out-of-tick updates (paused/force/immediate)
+						// and in-place empties/drains/element-swaps with no outgoing flow must sync initialContents right away
+						// so emptied stationary pipes never leave a permanent ghost liquid/gas blob.
+						var init = soa.initialContents[conduit.idx];
+						if (ConduitFreezeRules.ShouldSyncInitialContents(
+							frozen, tracked, packet.Tick.TickEdge, u.FlowDirection, u.Element, u.Mass, (int)init.element, init.mass))
+						{
 							soa.initialContents[conduit.idx] = syncedContents;
+						}
 						soa.ResetLastFlowInfo(conduit.idx);
 						if (u.FlowDirection != (byte)ConduitFlow.FlowDirections.None && u.FlowMass > 0f)
 						{

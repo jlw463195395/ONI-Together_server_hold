@@ -141,10 +141,75 @@ public static class SaveHelper
 
 			ONI_Together.ServerMode.QuickCheckpointScreen.OnSessionEnded();
 			ONI_Together.SharedUniverse.WorldTimelineUi.DestroyUi();
+			DisarmReportErrorDialogsBeforeReload();
 		}
 		catch (System.Exception ex)
 		{
 			DebugConsole.LogWarning($"[SaveHelper] Could not close the world UI before reload: {ex.Message}");
+		}
+	}
+
+	/// <summary>
+	/// ReportErrorDialog.OnDestroy() calls App.QuitCode(1) whenever KCrashReporter.terminateOnError is true.
+	/// If a recoverable error spawned a ReportErrorDialog before an automatic multiplayer fallback reload,
+	/// disarm and destroy it synchronously here so LoadScreen.DoLoad unloading the old scene does not kill the game.
+	/// </summary>
+	private static void DisarmReportErrorDialogsBeforeReload()
+	{
+		bool prevTerminate = KCrashReporter.terminateOnError;
+		try
+		{
+			var dialogs = UnityEngine.Object.FindObjectsByType<ReportErrorDialog>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+			var reporters = UnityEngine.Object.FindObjectsByType<KCrashReporter>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+			var errorScreenField = AccessTools.Field(typeof(KCrashReporter), "errorScreen");
+
+			bool any = (dialogs != null && dialogs.Length > 0);
+			if (!any && reporters != null && errorScreenField != null)
+			{
+				for (int i = 0; i < reporters.Length; i++)
+				{
+					if (reporters[i] != null && errorScreenField.GetValue(reporters[i]) is GameObject es && es != null)
+					{
+						any = true;
+						break;
+					}
+				}
+			}
+			if (!any)
+				return;
+
+			KCrashReporter.terminateOnError = false;
+			if (dialogs != null)
+			{
+				for (int i = 0; i < dialogs.Length; i++)
+				{
+					var d = dialogs[i];
+					if (d != null && d.gameObject != null && d.gameObject.scene.IsValid())
+						UnityEngine.Object.DestroyImmediate(d.gameObject);
+				}
+			}
+			if (reporters != null && errorScreenField != null)
+			{
+				for (int i = 0; i < reporters.Length; i++)
+				{
+					var r = reporters[i];
+					if (r == null)
+						continue;
+					if (errorScreenField.GetValue(r) is GameObject es && es != null && es.scene.IsValid())
+						UnityEngine.Object.DestroyImmediate(es);
+					errorScreenField.SetValue(r, null);
+				}
+			}
+			KCrashReporter.hasCrash = false;
+			DebugConsole.Log("[SaveHelper] Disarmed active ReportErrorDialog before multiplayer save reload.");
+		}
+		catch (System.Exception ex)
+		{
+			DebugConsole.LogWarning($"[SaveHelper] DisarmReportErrorDialogsBeforeReload warning: {ex.Message}");
+		}
+		finally
+		{
+			KCrashReporter.terminateOnError = prevTerminate;
 		}
 	}
 

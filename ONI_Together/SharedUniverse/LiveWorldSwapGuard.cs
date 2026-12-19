@@ -151,6 +151,73 @@ namespace ONI_Together.SharedUniverse
 			_destroyingInstanceIds.Clear();
 			_spawningInstanceIds.Clear();
 		}
+
+		private static readonly AccessTools.FieldRef<KPrefabIDTracker, Dictionary<int, KPrefabID>>? KPrefabIdMapRef =
+			TryCreateKPrefabIdMapRef();
+
+		private static AccessTools.FieldRef<KPrefabIDTracker, Dictionary<int, KPrefabID>>? TryCreateKPrefabIdMapRef()
+		{
+			try { return AccessTools.FieldRefAccess<KPrefabIDTracker, Dictionary<int, KPrefabID>>("prefabIdMap"); }
+			catch { return null; }
+		}
+
+		internal static Dictionary<int, KPrefabID>? TryGetKPrefabIdMap(KPrefabIDTracker? tracker)
+		{
+			if (tracker == null || KPrefabIdMapRef == null)
+				return null;
+			try { return KPrefabIdMapRef(tracker); }
+			catch { return null; }
+		}
+
+		internal static int PurgeDestroyedKPrefabIdEntries()
+		{
+			var map = TryGetKPrefabIdMap(KPrefabIDTracker.Get());
+			if (map == null || map.Count == 0)
+				return 0;
+
+			List<int>? stale = null;
+			foreach (var kv in map)
+			{
+				if (kv.Value == null || kv.Value.IsNullOrDestroyed())
+				{
+					stale ??= new List<int>();
+					stale.Add(kv.Key);
+				}
+			}
+			if (stale == null)
+				return 0;
+			for (int i = 0; i < stale.Count; i++)
+				map.Remove(stale[i]);
+			return stale.Count;
+		}
+
+		internal static HashSet<int> SnapshotLiveKPrefabIds()
+		{
+			var live = new HashSet<int>();
+			var map = TryGetKPrefabIdMap(KPrefabIDTracker.Get());
+			if (map == null || map.Count == 0)
+				return live;
+
+			List<int>? stale = null;
+			foreach (var kv in map)
+			{
+				if (kv.Value == null || kv.Value.IsNullOrDestroyed())
+				{
+					stale ??= new List<int>();
+					stale.Add(kv.Key);
+				}
+				else if (kv.Key != 0 && kv.Key != -1)
+				{
+					live.Add(kv.Key);
+				}
+			}
+			if (stale != null)
+			{
+				for (int i = 0; i < stale.Count; i++)
+					map.Remove(stale[i]);
+			}
+			return live;
+		}
 	}
 
 	/// <summary>
@@ -251,6 +318,74 @@ namespace ONI_Together.SharedUniverse
 			private static bool Prefix(int cell)
 			{
 				return !LiveWorldSwapGuard.ShouldSuppressCell(cell);
+			}
+		}
+
+		/// <summary>
+		/// Guards KPrefabIDTracker.Register against zombie destroyed KPrefabID entries left behind by inactive
+		/// Storage items or prior teardowns. Vanilla logs <c>prefabIdMap[id].gameObject</c> on ContainsKey, which
+		/// throws <c>UnityEngine.Component.ThrowDestroyed()</c> (NullReferenceException) on OniMoono.
+		/// </summary>
+		[HarmonyPatch(typeof(KPrefabIDTracker), nameof(KPrefabIDTracker.Register))]
+		internal static class KPrefabIDTracker_Register_Guard
+		{
+			private static bool Prefix(KPrefabIDTracker __instance, KPrefabID instance)
+			{
+				if (__instance == null || instance == null || instance.InstanceID == -1)
+					return true;
+				var map = LiveWorldSwapGuard.TryGetKPrefabIdMap(__instance);
+				if (map == null)
+					return true;
+				if (map.TryGetValue(instance.InstanceID, out var existing))
+				{
+					if (ReferenceEquals(existing, instance))
+						return false;
+					if (existing == null || existing.IsNullOrDestroyed())
+						map.Remove(instance.InstanceID);
+				}
+				return true;
+			}
+		}
+
+		/// <summary>
+		/// Prevents a destroyed duplicate/evicted KPrefabID from unregistering a different live entity that now
+		/// owns the same InstanceID in KPrefabIDTracker.
+		/// </summary>
+		[HarmonyPatch(typeof(KPrefabIDTracker), nameof(KPrefabIDTracker.Unregister))]
+		internal static class KPrefabIDTracker_Unregister_Guard
+		{
+			private static bool Prefix(KPrefabIDTracker __instance, KPrefabID instance)
+			{
+				if (__instance == null || instance == null || instance.InstanceID == -1)
+					return true;
+				var map = LiveWorldSwapGuard.TryGetKPrefabIdMap(__instance);
+				if (map == null)
+					return true;
+				if (map.TryGetValue(instance.InstanceID, out var existing)
+					&& existing != null
+					&& !existing.IsNullOrDestroyed()
+					&& !ReferenceEquals(existing, instance))
+				{
+					return false;
+				}
+				return true;
+			}
+		}
+
+		/// <summary>
+		/// Suppresses Klei's fatal ReportErrorDialog and crashed-pause lock while a recoverable LiveWorldSwap is in
+		/// progress: any exception inside the 5-phase swap is caught by LiveWorldSwapService and recovered via solo
+		/// Hot-Join (client) or spliced-save reload (host). Without this guard, an internal Debug.LogError inside
+		/// KSerialization spawns ReportErrorDialog whose OnDestroy() later calls App.QuitCode(1) during fallback reload.
+		/// </summary>
+		[HarmonyPatch(typeof(KCrashReporter), "HandleLog", new[] { typeof(string), typeof(string), typeof(LogType) })]
+		internal static class KCrashReporter_HandleLog_LiveSwapGuard
+		{
+			private static bool Prefix(LogType type)
+			{
+				if (LiveWorldSwapGuard.IsSwapping && (type == LogType.Error || type == LogType.Exception))
+					return false;
+				return true;
 			}
 		}
 	}

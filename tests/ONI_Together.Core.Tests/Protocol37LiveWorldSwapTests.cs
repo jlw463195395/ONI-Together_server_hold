@@ -21,6 +21,8 @@ internal static class Protocol37LiveWorldSwapTests
         ("P37 LiveSwap: LiveWorldSwapPayload binary + zlib round-trip preserves all slices and entity groups", LiveSwapPayloadRoundTrip),
         ("P37 LiveSwap: ExtractSimSaveRect extracts exact sub-world Main, Disease, and Backwall tiles", ExtractSimSaveRectAccuracy),
         ("P37 LiveSwap: ExtractTargetWorldForLiveSwap deduplicates InstanceIDs + NetIds (incl. inline Storage/Rail), remaps proxies/suits, and enforces spawn order", ExtractTargetWorldDedupAndOrder),
+        ("P39 LiveSwap: CollectPayloadInstanceIds + PlanClientKPrefabIdRelocations relocates colliding client IDs above both spaces while keeping payload unmodified", PlanClientKPrefabIdRelocationsLeavesPayloadUnmodified),
+        ("P39 LiveSwap: WorldRect.IntersectsChunk accurately detects interior, straddling, and off-world reconciliation chunks", WorldRectIntersectsChunkBoundaries),
     };
 
     private static void SpeedSeedDoesNotDragTeammates()
@@ -384,6 +386,103 @@ internal static class Protocol37LiveWorldSwapTests
         AssertEqual("IgneousRock", railItems[0].Tag);
         AssertTrue(railItems[0].Root.TryReadKPrefabInstanceId(out int railId) && railId != 600);
         AssertTrue(railItems[0].Root.TryReadNetworkIdentityNetId(out int railNid) && railNid != 99999 && railNid != 0);
+    }
+
+    private static void PlanClientKPrefabIdRelocationsLeavesPayloadUnmodified()
+    {
+        var dupeRec = MakeRecord("Minion", 10f, 10f, instanceId: 983730, netId: 40001);
+        var tileRec = MakeRecord("InsulationTileComplete", 11f, 10f, instanceId: 983722, netId: 40004);
+        var geyserRec = MakeRecord("GeyserGeneric_steam", 12f, 10f, instanceId: 550000, netId: 40005);
+
+        var lockerRec = MakeRecord("StorageLocker", 13f, 10f, instanceId: 550001, netId: 40006);
+        var storedItem = MakeRecord("IgneousRock", 0f, 0f, instanceId: 983740, netId: 40007);
+        using (var stMs = new MemoryStream())
+        using (var stW = new BinaryWriter(stMs, Encoding.UTF8, leaveOpen: true))
+        {
+            stW.Write(new byte[10]);
+            stW.Write(1);
+            SingleWorldSaveSplicer.WriteKleiString(stW, "IgneousRock");
+            SingleWorldSaveSplicer.WriteSaveLoadRoot(stW, storedItem);
+            stW.Flush();
+            lockerRec.Components.Add(new SaveComponentBlob { TypeName = "Storage", RawBytes = stMs.ToArray() });
+        }
+
+        var railItem = MakeRecord("IgneousRock", 0f, 0f, instanceId: 983750, netId: 40008);
+        byte[] solidBlob = BuildSolidConduitBlob(new[] { (Cell: 100, Tag: "IgneousRock", Root: railItem) });
+
+        var payload = new LiveWorldSwapPayload
+        {
+            SwapId = 2,
+            WorldId = 0,
+            OutputMaxInstanceId = 984000,
+            EntityGroups = new List<KsavPrefabGroup>
+            {
+                new KsavPrefabGroup { PrefabTag = "InsulationTileComplete", Records = new List<SaveLoadRootRecord> { tileRec } },
+                new KsavPrefabGroup { PrefabTag = "Minion", Records = new List<SaveLoadRootRecord> { dupeRec } },
+                new KsavPrefabGroup { PrefabTag = "GeyserGeneric_steam", Records = new List<SaveLoadRootRecord> { geyserRec } },
+                new KsavPrefabGroup { PrefabTag = "StorageLocker", Records = new List<SaveLoadRootRecord> { lockerRec } },
+            },
+            SolidConduitEntriesForW = solidBlob,
+        };
+
+        var incomingIds = SingleWorldSaveSplicer.CollectPayloadInstanceIds(payload, out int payloadMax);
+        AssertEqual(6, incomingIds.Count);
+        AssertTrue(incomingIds.Contains(983722));
+        AssertTrue(incomingIds.Contains(983730));
+        AssertTrue(incomingIds.Contains(550000));
+        AssertTrue(incomingIds.Contains(550001));
+        AssertTrue(incomingIds.Contains(983740));
+        AssertTrue(incomingIds.Contains(983750));
+        AssertEqual(984000, payloadMax);
+
+        // Client has live TargetLocator/W4 entities at 983722, 550000, 983740, 983750, and max live ID 990000
+        var clientLiveIds = new HashSet<int> { 983722, 550000, 983740, 983750, 990000 };
+        int nextUniqueId = 985000;
+        var plan = LiveWorldSwapRules.PlanClientKPrefabIdRelocations(incomingIds, clientLiveIds, ref nextUniqueId);
+
+        AssertEqual(4, plan.Count);
+        AssertTrue(plan.ContainsKey(550000) && plan[550000] > 990000);
+        AssertTrue(plan.ContainsKey(983722) && plan[983722] > 990000);
+        AssertTrue(plan.ContainsKey(983740) && plan[983740] > 990000);
+        AssertTrue(plan.ContainsKey(983750) && plan[983750] > 990000);
+        AssertFalse(plan.ContainsKey(990000));
+        AssertFalse(plan.ContainsKey(983730));
+
+        // All relocated fresh IDs are strictly unique and disjoint from both incomingIds and clientLiveIds
+        var freshSet = new HashSet<int>(plan.Values);
+        AssertEqual(4, freshSet.Count);
+        foreach (int fid in freshSet)
+        {
+            AssertFalse(incomingIds.Contains(fid));
+            AssertFalse(clientLiveIds.Contains(fid));
+            AssertTrue(fid < nextUniqueId);
+        }
+
+        // Payload itself stayed 100% unmodified (so opaque internal Ref<T>s inside Geyser/StateMachine stay valid!)
+        AssertTrue(geyserRec.TryReadKPrefabInstanceId(out int gId) && gId == 550000);
+        AssertTrue(tileRec.TryReadKPrefabInstanceId(out int tId) && tId == 983722);
+    }
+
+    private static void WorldRectIntersectsChunkBoundaries()
+    {
+        const int gridWidth = 128; // 8 chunks per row (16x16)
+        // World spanning x=[20..52), y=[16..48) -> straddles chunk x=1 (16..32), fully covers x=2 (32..48), straddles x=3 (48..64)
+        var w = new WorldRect(0, 20, 16, 32, 32);
+
+        // Chunk (0, 1): x=[0..16), y=[16..32) -> outside left
+        AssertFalse(w.IntersectsChunk(1 * 8 + 0, gridWidth));
+        // Chunk (1, 1): x=[16..32), y=[16..32) -> straddles left edge (20..32)
+        AssertTrue(w.IntersectsChunk(1 * 8 + 1, gridWidth));
+        // Chunk (2, 1): x=[32..48), y=[16..32) -> interior
+        AssertTrue(w.IntersectsChunk(1 * 8 + 2, gridWidth));
+        // Chunk (3, 1): x=[48..64), y=[16..32) -> straddles right edge (48..52)
+        AssertTrue(w.IntersectsChunk(1 * 8 + 3, gridWidth));
+        // Chunk (4, 1): x=[64..80), y=[16..32) -> outside right
+        AssertFalse(w.IntersectsChunk(1 * 8 + 4, gridWidth));
+        // Chunk (2, 0): y=[0..16) -> outside bottom (touching y=16 exclusively)
+        AssertFalse(w.IntersectsChunk(0 * 8 + 2, gridWidth));
+        // Chunk (2, 3): y=[48..64) -> outside top (touching y=48 exclusively)
+        AssertFalse(w.IntersectsChunk(3 * 8 + 2, gridWidth));
     }
 
     private static SaveLoadRootRecord MakeRecord(string tag, float x, float y, int instanceId, int netId)

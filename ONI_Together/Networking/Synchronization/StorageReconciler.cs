@@ -303,18 +303,27 @@ namespace ONI_Together.Networking.Synchronization
 		{
 			if (!MultiplayerSession.IsHost || Grid.WidthInCells == 0 || packet?.Chunks == null || packet.Chunks.Count == 0) return;
 			int chunksServed = System.Math.Min(packet.Chunks.Count, ChunksPerRequest);
+			int servedCount = 0;
 			int totalStorages = 0;
 			int totalItems = 0;
 			for (int c = 0; c < chunksServed; c++)
 			{
-				var state = BuildState(packet.Chunks[c]);
+				int chunk = packet.Chunks[c];
+				if ((ONI_Together.SharedUniverse.LiveWorldSwapGuard.IsSwapping
+						&& ONI_Together.SharedUniverse.LiveWorldSwapGuard.SwappingRect.IntersectsChunk(chunk, Grid.WidthInCells))
+					|| ONI_Together.SharedUniverse.LiveWorldSwapService.IsClientPendingSwapForChunk(packet.RequesterId, chunk, Grid.WidthInCells))
+				{
+					continue;
+				}
+				var state = BuildState(chunk);
 				PacketSender.SendToPlayer(packet.RequesterId, state);
 				StatesSent++;
+				servedCount++;
 				totalStorages += state.Storages.Count;
 				for (int i = 0; i < state.Storages.Count; i++)
 					totalItems += state.Storages[i].Items != null ? state.Storages[i].Items.Count : 0;
 			}
-			if (chunksServed > 0 && HostResyncLogLimiter.ShouldEmit(packet.RequesterId, MonotonicClock.Seconds, 15.0, out int suppressed))
+			if (servedCount > 0 && HostResyncLogLimiter.ShouldEmit(packet.RequesterId, MonotonicClock.Seconds, 15.0, out int suppressed))
 			{
 				string actor = DedicatedDiagnostics.FormatActor(packet.RequesterId);
 				DebugConsole.Log($"[StorageReconciler] Resync served: target={actor} chunks=[{string.Join(",", packet.Chunks.Take(chunksServed))}] storages={totalStorages} items={totalItems} totalStatesSent={StatesSent}{DiagnosticLogRateLimiter<int>.FormatSuppressedSuffix(suppressed)}");
@@ -350,7 +359,7 @@ namespace ONI_Together.Networking.Synchronization
 
 		internal static void OnDigest(StorageDigestPacket packet)
 		{
-			if (MultiplayerSession.IsHost || packet.GridWidth != Grid.WidthInCells || !Utils.IsInGame()) return;
+			if (MultiplayerSession.IsHost || packet.GridWidth != Grid.WidthInCells || !Utils.IsInGame() || ONI_Together.SharedUniverse.LiveWorldSwapGuard.IsSwapping) return;
 			double now = MonotonicClock.Seconds;
 			_lastDigestAt = now;
 			var local = Compute(packet.Chunks, packet.GridWidth);

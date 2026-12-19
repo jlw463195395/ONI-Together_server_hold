@@ -16,6 +16,7 @@ using ONI_Together.Networking.Components;
 using ONI_Together.Networking.OxySync.Components;
 using ONI_Together.Networking.OxySync.Packets;
 using ONI_Together.Networking.Packets.Architecture;
+using ONI_Together.Networking.Packets.DuplicantActions;
 using ONI_Together.Networking.Packets.World;
 using ONI_Together.Networking.Synchronization;
 using ONI_Together.ServerMode;
@@ -53,6 +54,7 @@ namespace ONI_Together.SharedUniverse
 		{
 			public int SwapId;
 			public int WorldId;
+			public WorldRect Rect;
 			public double StartedAt;
 			public HashSet<ulong> PendingClients = new HashSet<ulong>();
 		}
@@ -112,12 +114,64 @@ namespace ONI_Together.SharedUniverse
 			return worldId != byte.MaxValue && IsClientPendingSwapForWorld(clientId, worldId);
 		}
 
+		public static bool IsClientPendingSwapForChunk(ulong clientId, int chunk, int gridWidth)
+		{
+			if (_pendingAcksByWorld.Count == 0 || chunk < 0 || gridWidth <= 0)
+				return false;
+			double now = MonotonicClock.Seconds;
+			foreach (var kv in _pendingAcksByWorld)
+			{
+				var state = kv.Value;
+				if (state.PendingClients.Count == 0 || now - state.StartedAt > MaxAckWaitSeconds)
+					continue;
+				if (state.PendingClients.Contains(clientId) && state.Rect.IntersectsChunk(chunk, gridWidth))
+					return true;
+			}
+			return false;
+		}
+
+		private static readonly Dictionary<Type, Func<object, int>?> PacketNetIdExtractorCache = new Dictionary<Type, Func<object, int>?>();
+		private static readonly string[] PacketNetIdFieldNames =
+		{
+			"NetId", "NetID", "MinionNetId", "TargetNetId", "EntityNetId", "BuildingNetId", "ObjectNetId", "WorkerNetId"
+		};
+
+		private static int ExtractPacketNetId(IPacket packet)
+		{
+			var type = packet.GetType();
+			if (!PacketNetIdExtractorCache.TryGetValue(type, out var getter))
+			{
+				FieldInfo? field = null;
+				for (int i = 0; i < PacketNetIdFieldNames.Length; i++)
+				{
+					var f = type.GetField(PacketNetIdFieldNames[i], BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+					if (f != null && f.FieldType == typeof(int))
+					{
+						field = f;
+						break;
+					}
+				}
+				if (field != null)
+				{
+					var captured = field;
+					getter = pkt => (int)captured.GetValue(pkt);
+				}
+				PacketNetIdExtractorCache[type] = getter;
+			}
+			return getter != null ? getter(packet) : 0;
+		}
+
 		public static bool IsClientPendingSwapForNetId(ulong clientId, int netId)
 		{
 			if (_pendingAcksByWorld.Count == 0 || netId == 0)
 				return false;
 			if (!NetworkIdentityRegistry.TryGetQuiet(netId, out var identity))
-				return false;
+			{
+				// During host swap phases (teardown or Phase 4/5 OnSpawn before NetworkIdentity.OnSpawn registers),
+				// an unregistered NetId belongs to the swapping world; hold it for clients pending that world's swap.
+				return LiveWorldSwapGuard.IsSwapping
+					&& IsClientPendingSwapForWorld(clientId, LiveWorldSwapGuard.SwappingWorldId);
+			}
 			int worldId = identity.gameObject.GetMyWorldId();
 			if (worldId < 0)
 			{
@@ -153,8 +207,19 @@ namespace ONI_Together.SharedUniverse
 				return IsClientPendingSwapForNetId(clientId, svbp.NetId);
 			if (packet is ClientRpcPacket rpc)
 				return IsClientPendingSwapForNetId(clientId, rpc.NetId);
+			if (packet is ToggleEffectPacket tep)
+				return IsClientPendingSwapForNetId(clientId, tep.MinionNetId);
+			if (packet is StorageItemPacket sip)
+				return IsClientPendingSwapForNetId(clientId, sip.StorageNetId) || IsClientPendingSwapForNetId(clientId, sip.NetId);
+			if (packet is EntityChunkStatePacket ecsp)
+				return IsClientPendingSwapForChunk(clientId, ecsp.Chunk, ecsp.GridWidth);
+			if (packet is StorageChunkStatePacket scsp)
+				return IsClientPendingSwapForChunk(clientId, scsp.Chunk, scsp.GridWidth);
 			if (packet is IViewportCullable vp)
 				return IsClientPendingSwapForCell(clientId, vp.GetViewportCell());
+			int extractedNetId = ExtractPacketNetId(packet);
+			if (extractedNetId != 0)
+				return IsClientPendingSwapForNetId(clientId, extractedNetId);
 			return false;
 		}
 
@@ -307,6 +372,21 @@ namespace ONI_Together.SharedUniverse
 				failure = ex;
 			}
 
+			// Collect currently ready remote clients and arm the per-world ACK broadcast hold BEFORE
+			// Phase 1 starts so mid-swap/OnSpawn broadcasts for W never leak to clients still running old W.
+			var initialClients = CollectReadyRemoteClients();
+			if (initialClients.Count > 0)
+			{
+				_pendingAcksByWorld[payload.WorldId] = new PendingHostAckState
+				{
+					SwapId = payload.SwapId,
+					WorldId = payload.WorldId,
+					Rect = payload.Rect,
+					StartedAt = MonotonicClock.Seconds,
+					PendingClients = new HashSet<ulong>(initialClients),
+				};
+			}
+
 			if (failure == null)
 			{
 				var swapEnum = ExecuteFivePhaseSwapCore(payload, isHost: true, err => failure = err);
@@ -330,6 +410,7 @@ namespace ONI_Together.SharedUniverse
 
 			if (failure != null)
 			{
+				_pendingAcksByWorld.Remove(payload.WorldId);
 				DebugConsole.LogError($"[LiveWorldSwap] Host live swap #{payload.SwapId} on w{payload.WorldId} failed ({failure.GetType().Name}: {failure.Message}); falling back atomically to QuickCheckpointService.ReloadSplicedCheckpoint!\n{failure}");
 				JoinReplayManager.InvalidateAll("live-swap-fallback-reload");
 				string? fallbackPath = null;
@@ -346,17 +427,8 @@ namespace ONI_Together.SharedUniverse
 			// cleanly retry a fresh zero-pause snapshot on Ready without pausing teammates).
 			JoinReplayManager.InvalidateAll($"live-world-swap-w{payload.WorldId}");
 
-			// Collect ready remote clients to receive the exact same live swap payload over Channel 2.
-			var targetClients = new List<ulong>();
-			ulong hostId = MultiplayerSession.HostUserID;
-			foreach (var kv in MultiplayerSession.ConnectedPlayers)
-			{
-				if (kv.Key != hostId && kv.Value?.Connection != null && kv.Value.ProtocolVerified
-					&& kv.Value.readyState == Networking.States.ClientReadyState.Ready)
-				{
-					targetClients.Add(kv.Key);
-				}
-			}
+			// Refresh ready remote clients after the 5-phase swap and reset StartedAt so the ACK timeout starts at stream time.
+			var targetClients = CollectReadyRemoteClients();
 
 			DebugConsole.Log(string.Format(
 				CultureInfo.InvariantCulture,
@@ -381,11 +453,31 @@ namespace ONI_Together.SharedUniverse
 				{
 					SwapId = payload.SwapId,
 					WorldId = payload.WorldId,
+					Rect = payload.Rect,
 					StartedAt = MonotonicClock.Seconds,
 					PendingClients = new HashSet<ulong>(targetClients),
 				};
 				CoroutineRunner.RunOne(StreamSwapPayloadToClientsCoroutine(payload.SwapId, payload.WorldId, compressedPayload, adler32, targetClients));
 			}
+			else
+			{
+				_pendingAcksByWorld.Remove(payload.WorldId);
+			}
+		}
+
+		private static List<ulong> CollectReadyRemoteClients()
+		{
+			var targetClients = new List<ulong>();
+			ulong hostId = MultiplayerSession.HostUserID;
+			foreach (var kv in MultiplayerSession.ConnectedPlayers)
+			{
+				if (kv.Key != hostId && kv.Value?.Connection != null && kv.Value.ProtocolVerified
+					&& kv.Value.readyState == Networking.States.ClientReadyState.Ready)
+				{
+					targetClients.Add(kv.Key);
+				}
+			}
+			return targetClients;
 		}
 
 		private static IEnumerator StreamSwapPayloadToClientsCoroutine(
@@ -580,7 +672,7 @@ namespace ONI_Together.SharedUniverse
 			LiveWorldSwapGuard.SetSpawningPhase(true);
 			try
 			{
-				Phase4DeserializeHistoricalEntities(payload);
+				Phase4DeserializeHistoricalEntities(payload, isHost);
 			}
 			catch (Exception ex)
 			{
@@ -733,6 +825,7 @@ namespace ONI_Together.SharedUniverse
 			ONI_Together.Networking.Packets.World.AssignmentPacket.IsApplying = true;
 			try
 			{
+				var kpidTracker = KPrefabIDTracker.Get();
 				for (int i = 0; i < targetObjects.Count; i++)
 				{
 					var go = targetObjects[i];
@@ -740,6 +833,11 @@ namespace ONI_Together.SharedUniverse
 						continue;
 
 					LiveWorldSwapGuard.TrackDestroying(go);
+
+					// Explicitly unregister every torn-down entity (including inactive Storage items whose Awake/OnDestroy
+					// may never run) so no zombie destroyed KPrefabID remains in KPrefabIDTracker before Phase 4.
+					if (kpidTracker != null && go.TryGetComponent<KPrefabID>(out var tearKpid) && tearKpid != null && tearKpid.InstanceID != -1)
+						kpidTracker.Unregister(tearKpid);
 
 					if (go.TryGetComponent<SimCellOccupier>(out var sco) && sco != null && SimCellOccupierCallDestroyRef != null)
 						SimCellOccupierCallDestroyRef(sco) = false;
@@ -1222,6 +1320,9 @@ namespace ONI_Together.SharedUniverse
 		private static void Phase2ScrubGridAfterDrain(WorldRect rect)
 		{
 			NetworkIdentityRegistry.PurgeDestroyedEntries();
+			int purgedKpids = LiveWorldSwapGuard.PurgeDestroyedKPrefabIdEntries();
+			if (purgedKpids > 0)
+				DebugConsole.Log($"[LiveWorldSwap] Phase 2 purged {purgedKpids} destroyed KPrefabIDTracker entry(s).");
 
 			int width = Grid.WidthInCells;
 			int minX = Math.Max(0, rect.OffsetX);
@@ -1505,14 +1606,66 @@ namespace ONI_Together.SharedUniverse
 			}
 		}
 
-		private static void Phase4DeserializeHistoricalEntities(LiveWorldSwapPayload payload)
+		private static void Phase4DeserializeHistoricalEntities(LiveWorldSwapPayload payload, bool isHost)
 		{
 			// 1. Load merged KSerialization directory (strict superset of live templates!).
 			if (payload.MergedKSerializationDirectory != null && payload.MergedKSerializationDirectory.Length > 0)
 				KSerialization.Manager.DeserializeDirectory(new FastReader(payload.MergedKSerializationDirectory));
 
-			// 2. Bump KPrefabID.NextUniqueID strictly above all deduplicated IDs so future runtime spawns never collide.
-			int minNext = payload.OutputMaxInstanceId + 256;
+			// 1b. Client-side live KPrefabID collision avoidance: long-running clients allocate local KPrefabIDs
+			//     (TargetLocator, EntityReconciler, StorageReconciler, etc.) independently of the host. Instead of mutating
+			//     the serialized payload (which would break opaque internal Ref<T> fields inside Geyser/StateMachine/etc.),
+			//     relocate any colliding already-live client KPrefabID to a fresh ID above both spaces — live Ref<T>s on
+			//     W_other already hold direct C# object references and read InstanceID dynamically via UpdateID().
+			int effectiveMaxInstanceId = payload.OutputMaxInstanceId;
+			if (!isHost)
+			{
+				var incomingIds = SingleWorldSaveSplicer.CollectPayloadInstanceIds(payload, out int payloadMaxId);
+				if (payloadMaxId > effectiveMaxInstanceId)
+					effectiveMaxInstanceId = payloadMaxId;
+				var liveClientIds = LiveWorldSwapGuard.SnapshotLiveKPrefabIds();
+				var kpidMap = LiveWorldSwapGuard.TryGetKPrefabIdMap(KPrefabIDTracker.Get());
+				if (liveClientIds.Count > 0 && kpidMap != null)
+				{
+					int nextId = Math.Max(KPrefabID.NextUniqueID, effectiveMaxInstanceId + 1);
+					var plan = LiveWorldSwapRules.PlanClientKPrefabIdRelocations(incomingIds, liveClientIds, ref nextId);
+					if (plan.Count > 0)
+					{
+						int moved = 0;
+						foreach (var kv in plan)
+						{
+							int oldId = kv.Key;
+							int freshId = kv.Value;
+							if (!kpidMap.TryGetValue(oldId, out var existing))
+								continue;
+							kpidMap.Remove(oldId);
+							if (existing != null && !existing.IsNullOrDestroyed())
+							{
+								existing.InstanceID = freshId;
+								kpidMap[freshId] = existing;
+								moved++;
+							}
+						}
+						var proxies = global::Components.MinionAssignablesProxy?.Items;
+						if (proxies != null)
+						{
+							for (int p = 0; p < proxies.Count; p++)
+							{
+								var proxy = proxies[p];
+								if (proxy != null && plan.TryGetValue(proxy.target_instance_id, out int newTid))
+									proxy.target_instance_id = newTid;
+							}
+						}
+						if (nextId > effectiveMaxInstanceId)
+							effectiveMaxInstanceId = nextId;
+						if (moved > 0)
+							DebugConsole.Log($"[LiveWorldSwap] Client relocated {moved} colliding live KPrefabID(s) before w{payload.WorldId} swap (nextId={nextId}).");
+					}
+				}
+			}
+
+			// 2. Bump KPrefabID.NextUniqueID strictly above all deduplicated/relocated IDs so future runtime spawns never collide.
+			int minNext = effectiveMaxInstanceId + 256;
 			if (KPrefabID.NextUniqueID < minNext)
 				KPrefabID.NextUniqueID = minNext;
 

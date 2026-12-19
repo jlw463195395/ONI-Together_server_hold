@@ -104,6 +104,17 @@ namespace ONI_Together.Networking.Synchronization
 			_nextDigest = now + DigestIntervalSeconds;
 			StorageReconciler.HostWatchSteps(_schedule);
 			_schedule.Next(ChunksPerDigest, now, Batch);
+			if (ONI_Together.SharedUniverse.LiveWorldSwapGuard.IsSwapping)
+			{
+				var swapRect = ONI_Together.SharedUniverse.LiveWorldSwapGuard.SwappingRect;
+				for (int i = Batch.Count - 1; i >= 0; i--)
+				{
+					if (swapRect.IntersectsChunk(Batch[i], Grid.WidthInCells))
+						Batch.RemoveAt(i);
+				}
+				if (Batch.Count == 0)
+					return;
+			}
 			var digests = Compute(Batch);
 			var packet = new EntityDigestPacket { GridWidth = Grid.WidthInCells };
 			foreach (int chunk in Batch)
@@ -119,7 +130,7 @@ namespace ONI_Together.Networking.Synchronization
 
 		internal static void OnDigest(EntityDigestPacket packet)
 		{
-			if (MultiplayerSession.IsHost || packet.GridWidth != Grid.WidthInCells || !Utils.IsInGame()) return;
+			if (MultiplayerSession.IsHost || packet.GridWidth != Grid.WidthInCells || !Utils.IsInGame() || ONI_Together.SharedUniverse.LiveWorldSwapGuard.IsSwapping) return;
 			var local = Compute(packet.Chunks);
 			for (int i = 0; i < packet.Chunks.Count; i++)
 			{
@@ -142,17 +153,26 @@ namespace ONI_Together.Networking.Synchronization
 		{
 			if (!MultiplayerSession.IsHost || Grid.WidthInCells == 0 || packet?.Chunks == null || packet.Chunks.Count == 0) return;
 			int chunksServed = System.Math.Min(packet.Chunks.Count, ChunksPerRequest);
+			int servedCount = 0;
 			int totalBuildings = 0;
 			int totalItems = 0;
 			for (int c = 0; c < chunksServed; c++)
 			{
-				var state = BuildState(packet.Chunks[c]);
+				int chunk = packet.Chunks[c];
+				if ((ONI_Together.SharedUniverse.LiveWorldSwapGuard.IsSwapping
+						&& ONI_Together.SharedUniverse.LiveWorldSwapGuard.SwappingRect.IntersectsChunk(chunk, Grid.WidthInCells))
+					|| ONI_Together.SharedUniverse.LiveWorldSwapService.IsClientPendingSwapForChunk(packet.RequesterId, chunk, Grid.WidthInCells))
+				{
+					continue;
+				}
+				var state = BuildState(chunk);
 				PacketSender.SendToPlayer(packet.RequesterId, state);
 				StatesSent++;
+				servedCount++;
 				totalBuildings += state.Buildings.Count;
 				totalItems += state.Items.Count;
 			}
-			if (chunksServed > 0 && HostResyncLogLimiter.ShouldEmit(packet.RequesterId, MonotonicClock.Seconds, 15.0, out int suppressed))
+			if (servedCount > 0 && HostResyncLogLimiter.ShouldEmit(packet.RequesterId, MonotonicClock.Seconds, 15.0, out int suppressed))
 			{
 				string actor = DedicatedDiagnostics.FormatActor(packet.RequesterId);
 				DebugConsole.Log($"[EntityReconciler] Resync served: target={actor} chunks=[{string.Join(",", packet.Chunks.Take(chunksServed))}] buildings={totalBuildings} items={totalItems} totalStatesSent={StatesSent}{DiagnosticLogRateLimiter<int>.FormatSuppressedSuffix(suppressed)}");

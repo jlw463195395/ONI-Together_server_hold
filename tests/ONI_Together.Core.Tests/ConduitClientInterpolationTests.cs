@@ -21,6 +21,7 @@ static class ConduitClientInterpolationTests
         ("conduit freeze: tick header round-trips in 3 B (1 B off-tick); a pulse is a few bytes", TickHeaderRoundTrip),
         ("conduit freeze: dry runs give vanilla's AddElement / RemoveElement masses", DryRuns),
         ("conduit freeze: local change test (phase fights) and phase error stats", LocalChangeAndStats),
+        ("conduit freeze: ShouldSyncInitialContents clears emptied/drained/off-tick stationary blobs while preserving neighbour arrival and outflow lerps", InitialContentsSyncRules),
     };
 
     static void RephaseOnTickEdge()
@@ -341,5 +342,35 @@ static class ConduitClientInterpolationTests
         st.Reset();
         Check.Equal(0L, st.Count);
         Check.Equal(0.0, st.MeanAbs);
+    }
+
+    static void InitialContentsSyncRules()
+    {
+        const int Vacuum = 758759285, Water = 1836671383, Oil = -1528777920;
+
+        // 1. Untracked (first sight) or unfrozen: always sync immediately.
+        Check.True(ConduitFreezeRules.ShouldSyncInitialContents(frozen: false, tracked: true, isTickEdge: true, flowDirection: 1, Water, 0f, Water, 10f));
+        Check.True(ConduitFreezeRules.ShouldSyncInitialContents(frozen: true, tracked: false, isTickEdge: true, flowDirection: 0, Water, 10f, Vacuum, 0f));
+
+        // 2. Out-of-tick updates (paused empty, immediate emit, periodic force refresh): always sync immediately.
+        Check.True(ConduitFreezeRules.ShouldSyncInitialContents(frozen: true, tracked: true, isTickEdge: false, flowDirection: 0, Vacuum, 0f, Oil, 10f));
+        Check.True(ConduitFreezeRules.ShouldSyncInitialContents(frozen: true, tracked: true, isTickEdge: false, flowDirection: 0, Water, 10f, Vacuum, 0f));
+
+        // 3. Tick-edge plumber EmptyConduit (10 kg Oil -> 0 kg Empty, FlowDirection = None): MUST clear ghost oil ball!
+        Check.True(ConduitFreezeRules.ShouldSyncInitialContents(frozen: true, tracked: true, isTickEdge: true, flowDirection: 0, Vacuum, 0f, Oil, 10f));
+
+        // 4. Tick-edge in-place consumption (10 kg -> 4 kg, FlowDirection = None) and in-place element swap: sync immediately.
+        Check.True(ConduitFreezeRules.ShouldSyncInitialContents(frozen: true, tracked: true, isTickEdge: true, flowDirection: 0, Oil, 4f, Oil, 10f));
+        Check.True(ConduitFreezeRules.ShouldSyncInitialContents(frozen: true, tracked: true, isTickEdge: true, flowDirection: 0, Water, 10f, Oil, 10f));
+
+        // 5. Tick-edge arrival from neighbour (0 -> 10 kg or partial 4 -> 10 kg same element, FlowDirection = None):
+        //    keep pre-tick initialContents so the neighbour's sliding ball does not double-render!
+        Check.False(ConduitFreezeRules.ShouldSyncInitialContents(frozen: true, tracked: true, isTickEdge: true, flowDirection: 0, Oil, 10f, Vacuum, 0f));
+        Check.False(ConduitFreezeRules.ShouldSyncInitialContents(frozen: true, tracked: true, isTickEdge: true, flowDirection: 0, Oil, 10f, Oil, 4f));
+        Check.False(ConduitFreezeRules.ShouldSyncInitialContents(frozen: true, tracked: true, isTickEdge: true, flowDirection: 0, Oil, 10f, Oil, 10f));
+
+        // 6. Tick-edge normal outflow (10 -> 0 kg, FlowDirection != None): keep pre-tick initialContents so moving ball lerps out smoothly!
+        Check.False(ConduitFreezeRules.ShouldSyncInitialContents(frozen: true, tracked: true, isTickEdge: true, flowDirection: 1, Vacuum, 0f, Oil, 10f));
+        Check.False(ConduitFreezeRules.ShouldSyncInitialContents(frozen: true, tracked: true, isTickEdge: true, flowDirection: 2, Oil, 2f, Oil, 10f));
     }
 }
